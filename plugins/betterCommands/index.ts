@@ -1,6 +1,10 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, commands, messages, stores, RestAPI } = equicord;
+import { commands } from "@api/Commands";
+import { messages } from "@api/Messages";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     autoFillArguments: {

@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, notifications, stores } = equicord;
+import { notifications } from "@api/Notifications";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const CHANNEL_DM = 1;
 const CHANNEL_GROUP_DM = 3;

@@ -1,6 +1,8 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, native, userSettings } = equicord;
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { userSettings } from "@api/UserSettings";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const SteamStatus = {
     Online: "online",

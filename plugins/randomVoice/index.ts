@@ -1,6 +1,10 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, gateway, stores, native } = equicord;
+import { gateway } from "@api/Gateway";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const NO_SERVERS = "__NONE__";
 

@@ -1,6 +1,12 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, dataStore, commands, native, ui, badges, stores, Settings } = equicord;
+import { badges } from "@api/Badges";
+import { commands } from "@api/Commands";
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { Settings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const KNOWN_KEY = "NewPluginsManager_knownPlugins";
 const LEGACY_KEY = "NewPluginsManager_KnownPlugins";

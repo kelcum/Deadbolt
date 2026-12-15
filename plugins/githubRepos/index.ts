@@ -1,10 +1,14 @@
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { getLanguageColor } from "./colors";
 import { fetchOrgRepos, fetchReposByUserId, fetchReposByUsername, fetchUserInfo, fetchUserOrgs } from "./githubApi";
 import { GitHubConnection, GitHubRepo, RepoGroup, RepoSortMode } from "./types";
 import { buildRepoGroups, PERSONAL_GROUP_KEY, sortGroups } from "./utils";
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, stores, native, RestAPI } = equicord;
 
 interface LoadedProfile {
     username: string;

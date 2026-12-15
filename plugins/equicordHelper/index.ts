@@ -1,6 +1,8 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { definePlugin, ui, stores, native } = equicord;
+import { native } from "@api/Native";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const GUILD_ID = "1173279886065029291";
 const SUPPORT_CHANNEL_ID = "1297590739911573585";

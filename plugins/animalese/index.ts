@@ -1,6 +1,8 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, audio, stores } = equicord;
+import { audio } from "@api/Audio";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const BASE_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/animalese";
 const URL_PATTERN = /https?:\/\/[^\s]+/;

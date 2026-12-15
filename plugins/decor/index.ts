@@ -1,6 +1,10 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_BASE_URL = "https://decor.fieryflames.dev";
 const DEFAULT_CDN_URL = "https://ugc.decor.fieryflames.dev";

@@ -1,6 +1,10 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, stores, ui, styles } = equicord;
+import { dataStore } from "@api/DataStore";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { styles } from "@api/Styles";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const LEGACY_LOCAL_KEY = "ProfileSets_presets";
 const LEGACY_PRESETS_KEY = "ProfileDataset";

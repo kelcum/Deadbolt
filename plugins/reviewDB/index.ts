@@ -1,6 +1,11 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, storage, ui, stores, native } = equicord;
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const API_BASE = "https://manti.vendicated.dev/api/reviewdb";
 const BLOCKED_KEY = "ReviewDB_blockedUsers";

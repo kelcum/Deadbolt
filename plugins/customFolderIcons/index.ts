@@ -1,6 +1,11 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, userSettings, native, styles } = equicord;
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { styles } from "@api/Styles";
+import { ui } from "@api/UI";
+import { userSettings } from "@api/UserSettings";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 interface FolderIconEntry {
     url: string;

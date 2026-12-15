@@ -1,7 +1,11 @@
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, RestAPI, messages, native } = equicord;
 
 let running = false;
 let removePinBtn: (() => void) | null = null;

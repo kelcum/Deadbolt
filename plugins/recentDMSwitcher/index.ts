@@ -1,6 +1,9 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, stores, native } = equicord;
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STORAGE_KEY = "RDMSwitch_history";
 const LEGACY_STORAGE_KEY = "RecentDMSwitcher_history";

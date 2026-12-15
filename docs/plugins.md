@@ -21,7 +21,9 @@ Before you write one, open a plugin request and say you want to build it.
 `plugins/quietServers/index.ts`:
 
 ```ts
-const { OptionType, definePlugin, definePluginSettings } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     servers: {
@@ -34,7 +36,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "QuietServers",
     description: "Hide when people in servers are typing.",
-    authors: [{ name: "thororen", id: "848339671629299742" }],
+    authors: [Devs.thororen],
     tags: ["Chat"],
     settings,
     gatewayBefore: {

@@ -1,6 +1,13 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, gateway, stores, ui, notices, native, audio, RestAPI } = equicord;
+import { audio } from "@api/Audio";
+import { gateway } from "@api/Gateway";
+import { native } from "@api/Native";
+import { notices } from "@api/Notices";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const NOTIFICATION_AUDIO_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/waitForSlot/notification.mp3";
 

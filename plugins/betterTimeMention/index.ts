@@ -1,6 +1,6 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, native } = equicord;
+import { native } from "@api/Native";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const UNIT = String.raw`seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w`;
 const UNIT_SECONDS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };

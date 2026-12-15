@@ -1,6 +1,10 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, notifications, notices, log } = equicord;
+import { dataStore } from "@api/DataStore";
+import { notices } from "@api/Notices";
+import { notifications } from "@api/Notifications";
+import { definePluginSettings } from "@api/Settings";
+import { Devs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     attemptToPreventCrashes: {

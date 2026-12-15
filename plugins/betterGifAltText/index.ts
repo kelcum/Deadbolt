@@ -1,6 +1,5 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin } = equicord;
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 function altFromUrl(url: unknown): string | null {
     if (typeof url !== "string" || !url) return null;

@@ -1,6 +1,8 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, styles } = equicord;
+import { dataStore } from "@api/DataStore";
+import { definePluginSettings } from "@api/Settings";
+import { styles } from "@api/Styles";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "SortFriendRequests_receivedAt";
 const SORT_FRIENDS_CSS = `

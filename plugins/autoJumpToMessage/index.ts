@@ -1,6 +1,8 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, stores, native } = equicord;
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     onlyWhenUnfocused: {

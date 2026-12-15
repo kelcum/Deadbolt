@@ -1,6 +1,8 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, storage, native } = equicord;
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const FORMATS_KEY = "formats";
 const LEGACY_FORMAT_KEY = "cozyFormat";

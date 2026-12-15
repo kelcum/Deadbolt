@@ -1,6 +1,11 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, Settings, definePlugin, definePluginSettings, native, localSocket, stores, gateway, dataStore } = equicord;
+import { dataStore } from "@api/DataStore";
+import { gateway } from "@api/Gateway";
+import { localSocket } from "@api/LocalSocket";
+import { native } from "@api/Native";
+import { Settings, definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 interface SoundboardSoundPayload {
     sound_id: string;

@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, RestAPI, messages } = equicord;
+import { messages } from "@api/Messages";
+import { RestAPI } from "@api/RestAPI";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 interface FriendInvite {
     code: string;

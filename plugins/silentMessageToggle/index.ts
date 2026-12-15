@@ -1,6 +1,7 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const SUPPRESS_NOTIFICATIONS = 1 << 12; // 4096
 const IS_VOICE_MESSAGE = 1 << 13; // 8192

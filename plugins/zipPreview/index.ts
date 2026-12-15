@@ -1,7 +1,7 @@
-import { EquicordDevs } from "../shared/constants";
-
-
-const { definePlugin, ui, native } = equicord;
+import { native } from "@api/Native";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const MAX_ZIP_BYTES = 50 * 1024 * 1024;
 const MAX_TRACKED_ACCESSORIES = 200;

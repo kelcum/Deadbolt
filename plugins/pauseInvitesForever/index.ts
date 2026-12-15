@@ -1,6 +1,9 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, RestAPI, native, stores, ui } = equicord;
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const channelToGuild = new Map<string, string>();
 const guildFeatures = new Map<string, string[]>();

@@ -1,6 +1,11 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, messages, stores, ui, native, RestAPI } = equicord;
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const embedUrlRe = /(?:youtube\.com\/(?:embed\/|shorts\/|watch\?(?:[^#]*&)?v=)|youtu\.be\/)([a-zA-Z0-9_-]{11})/;
 

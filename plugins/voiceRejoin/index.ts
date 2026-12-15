@@ -1,6 +1,9 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, storage, stores, gateway } = equicord;
+import { gateway } from "@api/Gateway";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STORAGE_KEY = "lastVoiceSession";
 

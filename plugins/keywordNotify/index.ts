@@ -1,6 +1,10 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, storage, stores, native, notifications } = equicord;
+import { native } from "@api/Native";
+import { notifications } from "@api/Notifications";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 type ListType = "BlackList" | "Whitelist";
 

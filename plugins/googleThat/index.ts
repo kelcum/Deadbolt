@@ -1,6 +1,7 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, commands } = equicord;
+import { commands } from "@api/Commands";
+import { definePluginSettings } from "@api/Settings";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const searchEngines: Record<string, string> = {
     Google: "https://www.google.com/search?q=",

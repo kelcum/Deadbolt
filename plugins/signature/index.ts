@@ -1,6 +1,8 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, commands } = equicord;
+import { commands } from "@api/Commands";
+import { definePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 let running = false;
 let removeButton: (() => void) | undefined;

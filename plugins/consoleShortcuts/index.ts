@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, stores, native } = equicord;
+import { native } from "@api/Native";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const installedKeys: string[] = [];
 let lastChannelId: string | undefined;

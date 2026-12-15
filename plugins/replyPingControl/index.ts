@@ -1,6 +1,9 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, log } = equicord;
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { Devs, EquicordDevs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     alwaysPingOnReply: {

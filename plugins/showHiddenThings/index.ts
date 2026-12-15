@@ -1,6 +1,6 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const MODERATE_MEMBERS = 1n << 40n;
 const MANAGE_GUILD = 1n << 5n;

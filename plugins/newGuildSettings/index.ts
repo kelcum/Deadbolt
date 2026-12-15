@@ -1,6 +1,10 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, ui, native } = equicord;
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const OPT_IN_CHANNELS_OFF = 1 << 13;
 const OPT_IN_CHANNELS_ON = 1 << 14;

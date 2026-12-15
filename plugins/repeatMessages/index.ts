@@ -1,7 +1,10 @@
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { migratePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { definePlugin, migratePluginSettings, ui, RestAPI, native } = equicord;
 
 const cleanups: (() => void)[] = [];
 

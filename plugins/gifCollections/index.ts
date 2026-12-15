@@ -1,6 +1,12 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native, RestAPI } = equicord;
+import { dataStore } from "@api/DataStore";
+import { files } from "@api/Files";
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const DATA_COLLECTION_NAME = "gif-collections-collections";
 
@@ -304,7 +310,7 @@ function addGifToTargetCollection(target: GifCollection, gif: GifEntry): boolean
 }
 
 function doImportCollections(): void {
-    void equicord.files.pickJson().then(raw => {
+    void files.pickJson().then(raw => {
         if (!raw) return;
         try {
             const parsed = JSON.parse(raw);
@@ -586,7 +592,7 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action === "export") {
-                void equicord.files.saveJson("gif-collections.json", JSON.stringify({ collections }, null, 4));
+                void files.saveJson("gif-collections.json", JSON.stringify({ collections }, null, 4));
             }
         },
     },

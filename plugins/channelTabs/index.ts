@@ -1,6 +1,11 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 
 const PERSISTED_TABS_KEY = "ChannelTabs_openChannels_v2";
 const LEGACY_TABS_KEY = "ChannelTabs_openTabs";
@@ -197,7 +202,7 @@ function persistTabs(): void {
     void dataStore.update<Record<string, PersistedAccountTabs>>(PERSISTED_TABS_KEY, old => ({
         ...(old ?? {}),
         [key]: snapshot,
-    })).catch(error => equicord.log.warn("Could not save channel tabs", error));
+    })).catch(error => log.warn("Could not save channel tabs", error));
 }
 
 function savePresetTabs(): void {
@@ -205,7 +210,7 @@ function savePresetTabs(): void {
     const snapshot = openTabs.map(tab => ({ ...tab }));
     presetTabsByAccount = { ...presetTabsByAccount, [key]: snapshot };
     void dataStore.set(PRESET_TABS_KEY, presetTabsByAccount).catch(error => {
-        equicord.log.warn("Could not save preset tabs", error);
+        log.warn("Could not save preset tabs", error);
     });
     native.showToast?.(`Saved ${snapshot.length} startup preset tab(s).`, "success");
 }

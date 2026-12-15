@@ -1,7 +1,13 @@
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI, native, log } = equicord;
 
 const settings = definePluginSettings({
     apiKey: {

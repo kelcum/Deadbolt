@@ -1,6 +1,11 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, audio, definePlugin, definePluginSettings, native, notifications, stores, ui } = equicord;
+import { audio } from "@api/Audio";
+import { native } from "@api/Native";
+import { notifications } from "@api/Notifications";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const SILENT_PING_FLAG = 1 << 12;
 

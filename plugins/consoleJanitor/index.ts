@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, storage } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const LEVELS_KEY = "allowLevel";
 

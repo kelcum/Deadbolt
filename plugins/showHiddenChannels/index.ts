@@ -1,6 +1,8 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, log, stores } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { Devs, EquicordDevs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 
 const VIEW_CHANNEL = 1n << 10n;
 const ADMINISTRATOR = 1n << 3n;

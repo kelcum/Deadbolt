@@ -1,7 +1,7 @@
-import { EquicordDevs } from "../shared/constants";
-
-
-const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const MAX_ACCESSORIES = 200;
 const accessoryDisposers = new Map<string, () => void>();

@@ -1,6 +1,6 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, migratePluginSettings } = equicord;
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 function normalizeHex(raw: string, fallback: string): string {
     const trimmed = raw.trim();

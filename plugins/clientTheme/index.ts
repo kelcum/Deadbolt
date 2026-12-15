@@ -1,6 +1,10 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, native, storage, styles, userSettings } = equicord;
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { styles } from "@api/Styles";
+import { userSettings } from "@api/UserSettings";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const COLOR_KEY = "color";
 const DEFAULT_COLOR = "313338";

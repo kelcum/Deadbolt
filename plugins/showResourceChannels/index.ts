@@ -1,6 +1,5 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin } = equicord;
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const IS_GUILD_RESOURCE_CHANNEL = 1 << 7;
 

@@ -1,6 +1,11 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, messages, stores, RestAPI, native, storage } = equicord;
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     addFreakyEnding: {

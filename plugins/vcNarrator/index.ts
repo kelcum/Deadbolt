@@ -1,6 +1,9 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, migrateSettingsFromPlugin, native, storage, stores } = equicord;
+import { native } from "@api/Native";
+import { definePluginSettings, migrateSettingsFromPlugin } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const VOICE_KEY = "selectedVoice";
 const STAGE_CHANNEL_TYPE = 13;

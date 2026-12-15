@@ -1,6 +1,5 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin } = equicord;
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 // Matches fenced code blocks, single/double-backtick inline code spans, or markdown masked links
 // `[label](url)` / `[label](<url>)` (supporting one level of balanced parentheses in URLs such as Wikipedia articles).

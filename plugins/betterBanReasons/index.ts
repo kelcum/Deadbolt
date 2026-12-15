@@ -1,6 +1,7 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore } = equicord;
+import { dataStore } from "@api/DataStore";
+import { definePluginSettings } from "@api/Settings";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const REASONS_KEY = "BetterBanReasons_reasons";
 

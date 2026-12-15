@@ -1,6 +1,9 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, badges, dataStore, native } = equicord;
+import { badges } from "@api/Badges";
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const CACHE_KEY = "global-badges-cache";
 const INVITE_LINK = "kwHCJPxp8t";

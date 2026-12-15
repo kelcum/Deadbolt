@@ -1,6 +1,6 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, native } = equicord;
+import { native } from "@api/Native";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const DOUBLE_PICK_WINDOW_MS = 10_000;
 const stagedByChannel = new Map<string, { stickerIds: string[]; stagedAt: number }>();

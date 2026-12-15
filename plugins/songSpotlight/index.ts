@@ -1,6 +1,11 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, audio, storage, ui, stores, native } = equicord;
+import { audio } from "@api/Audio";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const SONGS_KEY = "songs";
 const SONG_LIMIT = 6;

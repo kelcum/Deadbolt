@@ -1,6 +1,8 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, RestAPI, definePlugin, definePluginSettings, native } = equicord;
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const remoteAuth = "/users/@me/remote-auth";
 const tokenRegex = /^https:\/\/discord\.com\/ra\/([\w-]+)$/;

@@ -1,6 +1,13 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, RestAPI, definePlugin, definePluginSettings, native, storage, userSettings, ui, messages, log } = equicord;
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { ui } from "@api/UI";
+import { userSettings } from "@api/UserSettings";
+import { Devs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 
 const providerOptions = [
     { label: "Tenor", value: "tenor" },

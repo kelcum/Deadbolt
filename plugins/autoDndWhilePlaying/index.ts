@@ -1,6 +1,8 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, stores, userSettings } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { userSettings } from "@api/UserSettings";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     statusToSet: {

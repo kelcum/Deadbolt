@@ -1,6 +1,6 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, styles } = equicord;
+import { styles } from "@api/Styles";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const STYLE_ID = "plain-folder-icon";
 const STYLE_CSS = `.vc-plainFolderIcon-plain {

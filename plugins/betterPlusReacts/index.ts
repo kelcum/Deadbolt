@@ -1,6 +1,8 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, RestAPI, stores, native } = equicord;
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const MAX_HISTORY = 50;
 const recentByChannel = new Map<string, string[]>(); // channelId -> message IDs (oldest -> newest)

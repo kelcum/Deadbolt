@@ -1,7 +1,12 @@
+import { gateway } from "@api/Gateway";
+import { memberListDecorators } from "@api/MemberListDecorators";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, memberListDecorators, ui, stores, gateway, native } = equicord;
 
 const settings = definePluginSettings({
     showInUserProfileModal: {

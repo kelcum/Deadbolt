@@ -1,6 +1,11 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, stores, ui, native, userSettings } = equicord;
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { userSettings } from "@api/UserSettings";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const CUSTOM_NICKNAMES_KEY = "SMYNCustomNicknames";
 const DEFAULT_TEMPLATE = "{custom, friend, nick} [{display}] (@{user})";

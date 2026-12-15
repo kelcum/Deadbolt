@@ -1,7 +1,8 @@
+import { definePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
 
 const POPOVER_ID = "unit-converter";
 const MAX_ACCESSORIES = 100;

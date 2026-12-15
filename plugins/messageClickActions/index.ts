@@ -1,7 +1,7 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-
-const { OptionType, definePlugin, definePluginSettings, storage } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const MAX_ADDITIONAL_REACT_EMOJIS = 8;
 

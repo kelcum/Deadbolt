@@ -1,6 +1,5 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin } = equicord;
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 function stripAutoUnreadOverrides(overrides: Record<string, any>): boolean {
     let stripped = false;

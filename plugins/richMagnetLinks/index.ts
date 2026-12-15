@@ -1,7 +1,5 @@
-import { EquicordDevs } from "../shared/constants";
-
-
-const { definePlugin } = equicord;
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const MAGNET_RE = /magnet:\?[^\s<>]+/gi;
 

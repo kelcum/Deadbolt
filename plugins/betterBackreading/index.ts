@@ -1,6 +1,11 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, storage, native, ui, stores, styles } = equicord;
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { styles } from "@api/Styles";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const HISTORY_KEY = "savedPositions";
 const BUTTON_ID = "better-backreading";

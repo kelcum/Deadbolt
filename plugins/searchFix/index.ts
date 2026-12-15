@@ -1,6 +1,6 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, native } = equicord;
+import { native } from "@api/Native";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 let guardedCount = 0;
 

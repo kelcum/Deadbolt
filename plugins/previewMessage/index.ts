@@ -1,6 +1,9 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, ui, native, stores, messages } = equicord;
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 let removeBtn: (() => void) | undefined;
 

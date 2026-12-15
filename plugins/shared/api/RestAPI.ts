@@ -1,0 +1,1 @@
+export const { RestAPI } = equicord;

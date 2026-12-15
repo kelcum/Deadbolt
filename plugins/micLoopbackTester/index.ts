@@ -1,6 +1,8 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, ui, native, log } = equicord;
+import { native } from "@api/Native";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin from "@utils/types";
 
 const SLOT_ID = "mic-loopback-tester";
 let removeButton: (() => void) | undefined;

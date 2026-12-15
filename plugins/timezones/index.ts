@@ -1,6 +1,12 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native, notifications } = equicord;
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { notifications } from "@api/Notifications";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "timezones-local-map";
 const UPSTREAM_STORE_KEY = "vencord-timezones";
@@ -240,7 +246,7 @@ async function loadDatabaseZones(force = false): Promise<boolean> {
             loadedDatabase = root;
             return true;
         } catch (error) {
-            equicord.log.warn("Could not refresh timezone database", error);
+            log.warn("Could not refresh timezone database", error);
             return false;
         } finally {
             pendingDatabase = undefined;

@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, stores, native } = equicord;
+import { native } from "@api/Native";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const DOUBLE_CLICK_WINDOW_MS = 500;
 const GUILD_VOCAL_TYPES = new Set([2, 13]); // GuildVoice, GuildStageVoice

@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, stores, styles } = equicord;
+import { stores } from "@api/Stores";
+import { styles } from "@api/Styles";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const STYLE_ID = "theme-attributes";
 const AVATAR_SIZES = [128, 256, 512, 1024, 2048, 4096] as const;

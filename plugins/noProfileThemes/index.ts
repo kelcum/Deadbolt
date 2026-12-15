@@ -1,6 +1,6 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, stores } = equicord;
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 let selfId: string | null = null;
 

@@ -1,8 +1,10 @@
+import { native } from "@api/Native";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { GoogleLanguages } from "../translate/languages";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, migratePluginSettings, ui, native } = equicord;
 
 const EXTRA_LANGUAGES: Record<string, string> = {
     tp: "Toki Pona",

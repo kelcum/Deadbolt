@@ -1,7 +1,10 @@
-import { Devs } from "../shared/constants";
-
-
-const { OptionType, definePlugin, definePluginSettings, ui, native, storage, stores } = equicord;
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     targetLanguage: {

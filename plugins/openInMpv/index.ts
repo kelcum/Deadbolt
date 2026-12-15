@@ -1,7 +1,9 @@
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
 
 const settings = definePluginSettings({
     openOnClick: {

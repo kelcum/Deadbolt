@@ -1,6 +1,7 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, audio } = equicord;
+import { audio } from "@api/Audio";
+import { definePluginSettings } from "@api/Settings";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const BASE_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/keyboardSounds";
 const TYPING_URL_RE = /^\/channels\/\d+\/typing(?:\?|$)/;

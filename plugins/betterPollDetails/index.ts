@@ -1,6 +1,7 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, stores, messages } = equicord;
+import { messages } from "@api/Messages";
+import { stores } from "@api/Stores";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const SUFFIX_RE = /\s*\(\d+ votes?, \d+%\)$/;
 

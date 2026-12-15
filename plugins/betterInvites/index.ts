@@ -1,6 +1,9 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, RestAPI, stores, messages, styles } = equicord;
+import { messages } from "@api/Messages";
+import { RestAPI } from "@api/RestAPI";
+import { stores } from "@api/Stores";
+import { styles } from "@api/Styles";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const INVITE_RE = /https?:\/\/(?:(?:www\.)?discord\.gg|(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com\/invite)\/([a-zA-Z0-9-]{2,32})/gi;
 const MAX_CACHE = 500;

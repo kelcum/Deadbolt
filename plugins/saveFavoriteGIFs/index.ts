@@ -1,6 +1,11 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, storage, userSettings, files, notifications, commands } = equicord;
+import { commands } from "@api/Commands";
+import { files } from "@api/Files";
+import { notifications } from "@api/Notifications";
+import { definePluginSettings, Settings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { userSettings } from "@api/UserSettings";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STORAGE_KEY = "favoriteGifs";
 const MEDIA_URL_RE = /https?:\/\/[^\s"'<>\\)\x00-\x1f]+/gi;
@@ -143,7 +148,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: true,
         restartNeeded: true,
-        hidden: () => !equicord.Settings.plugins.EquicordToolbox?.enabled,
+        hidden: () => !Settings.plugins.EquicordToolbox?.enabled,
     },
 });
 

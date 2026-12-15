@@ -1,6 +1,9 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, stores, storage } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const HIDDEN_ROLES_KEY = "hidden-role-ids";
 const MAX_MESSAGE_DECOS = 200;

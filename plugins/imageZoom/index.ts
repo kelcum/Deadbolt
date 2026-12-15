@@ -1,7 +1,9 @@
-import { Devs } from "../shared/constants";
-
-
-const { OptionType, definePlugin, definePluginSettings, ui, native, styles } = equicord;
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { styles } from "@api/Styles";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const ZOOM_MARKERS = [1, 5, 10, 20, 30, 40, 50] as const;
 const SIZE_MARKERS = [50, 100, 250, 500, 750, 1000] as const;

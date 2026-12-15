@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, stores, gateway } = equicord;
+import { gateway } from "@api/Gateway";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 let trackedVoiceChannelId: string | null = null;
 let keepAliveTimer: number | null = null;

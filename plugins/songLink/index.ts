@@ -1,6 +1,11 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, RestAPI, commands, messages, native, ui } = equicord;
+import { commands } from "@api/Commands";
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const PROVIDERS: Record<string, { name: string; native?: boolean }> = {
     amazonMusic: { name: "Amazon Music" },

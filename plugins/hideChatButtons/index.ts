@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, migratePluginSetting, ui } = equicord;
+import { definePluginSettings, migratePluginSetting } from "@api/Settings";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const BUTTON_ID = "hide-chat-buttons";
 

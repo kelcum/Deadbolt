@@ -1,7 +1,10 @@
+import { audio } from "@api/Audio";
+import { native } from "@api/Native";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, stores, audio, ui, native } = equicord;
 
 const IS_VOICE_MESSAGE = 1 << 13;
 

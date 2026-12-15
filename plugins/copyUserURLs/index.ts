@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, ui, native } = equicord;
+import { native } from "@api/Native";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 let removeMenu: (() => void) | null = null;
 

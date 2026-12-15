@@ -1,6 +1,11 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, stores, messages, styles, ui, native } = equicord;
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { styles } from "@api/Styles";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const EPHEMERAL = 64;
 const ADMINISTRATOR = 1n << 3n;

@@ -1,6 +1,8 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, native, messages } = equicord;
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const tarExtMatcher = /\.tar\.\w+$/;
 const renamed = new Map<string, string[]>();

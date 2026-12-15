@@ -1,6 +1,11 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, definePluginSettings, OptionType, dataStore, ui, stores, files, native } = equicord;
+import { dataStore } from "@api/DataStore";
+import { files } from "@api/Files";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "EditUsers_overrides";
 

@@ -1,6 +1,10 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, ui, stores, RestAPI, native, log } = equicord;
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin from "@utils/types";
 
 const cleanups: (() => void)[] = [];
 

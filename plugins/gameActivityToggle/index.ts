@@ -1,6 +1,11 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, gateway, stores, storage, ui, RestAPI } = equicord;
+import { gateway } from "@api/Gateway";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings, Settings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STORAGE_KEY = "showCurrentGame";
 const BUTTON_ID = "game-activity-toggle";
@@ -20,7 +25,7 @@ const settings = definePluginSettings({
             { label: "Equicord Toolbox", value: "TOOLBOX" },
         ],
         onChange: registerButton,
-        hidden: () => !equicord.Settings.plugins.EquicordToolbox?.enabled,
+        hidden: () => !Settings.plugins.EquicordToolbox?.enabled,
     },
 });
 

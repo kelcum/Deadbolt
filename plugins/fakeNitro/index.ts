@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const mediaSizes = [16, 32, 48, 56, 64, 96, 128, 160, 256, 512, 1024] as const;
 const DEFAULT_EMOJI_SIZE = 48;

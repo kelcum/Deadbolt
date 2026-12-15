@@ -1,7 +1,12 @@
+import { audio } from "@api/Audio";
+import { dataStore } from "@api/DataStore";
+import { files } from "@api/Files";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { Devs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 import { soundTypes } from "./sounds";
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, native, audio, files, log, dataStore } = equicord;
 
 const AUDIO_STORE_KEY = "ScattrdCustomSounds";
 const names = new Map(soundTypes.flatMap(sound => [sound.id, ...(sound.seasonal ?? [])].map(name => [name, sound] as const)));

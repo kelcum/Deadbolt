@@ -1,6 +1,11 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, storage, stores, native, ui, userSettings } = equicord;
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { userSettings } from "@api/UserSettings";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STORAGE_KEY = "hiddenGuildIds";
 const INDICATOR_ID = "hide-servers-indicator";

@@ -1,6 +1,12 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, storage, dataStore, native, stores, localSocket, styles } = equicord;
+import { dataStore } from "@api/DataStore";
+import { localSocket } from "@api/LocalSocket";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { styles } from "@api/Styles";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const CACHE_KEY = "lyricsCache";
 const DATASTORE_LYRICS_KEY = "MusicControlsLyricsCache";

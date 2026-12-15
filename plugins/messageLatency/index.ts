@@ -1,7 +1,10 @@
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { timestampFromSnowflake } from "../shared/snowflake";
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, stores, ui, native } = equicord;
 
 const DISCORD_KT_DELAY = 1471228928;
 const TROLL_LIMIT = 2 * 60 * 1000;

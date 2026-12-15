@@ -1,7 +1,12 @@
+import { files } from "@api/Files";
+import { native } from "@api/Native";
+import { notifications } from "@api/Notifications";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, files, ui, stores, notifications, native } = equicord;
 
 interface ContactEntry {
     id: string;

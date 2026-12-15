@@ -1,6 +1,6 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, styles } = equicord;
+import { styles } from "@api/Styles";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const STYLE_CSS = `
 .vc-bms-line {

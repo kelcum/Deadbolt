@@ -1,6 +1,9 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, RestAPI, users, stores, messages } = equicord;
+import { messages } from "@api/Messages";
+import { RestAPI } from "@api/RestAPI";
+import { stores } from "@api/Stores";
+import { users } from "@api/Users";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const MENTION_RE = /<@!?(\d{17,20})>/g;
 const userCache = new Map<string, Record<string, any>>();

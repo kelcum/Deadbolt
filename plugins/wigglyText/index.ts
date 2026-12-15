@@ -1,6 +1,7 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, styles } = equicord;
+import { definePluginSettings } from "@api/Settings";
+import { styles } from "@api/Styles";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STYLE_ID = "wiggly-text-keyframes";
 let running = false;

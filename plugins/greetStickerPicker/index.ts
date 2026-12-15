@@ -1,6 +1,10 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, RestAPI, definePlugin, definePluginSettings, native, stores, ui } = equicord;
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_WELCOME_STICKER_ID = "749054660769218631";
 

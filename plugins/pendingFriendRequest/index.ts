@@ -1,6 +1,9 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, RestAPI, native, stores, ui } = equicord;
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const OUTGOING_REQUEST = 4;
 const outgoing = new Map<string, string>(); // userId -> username

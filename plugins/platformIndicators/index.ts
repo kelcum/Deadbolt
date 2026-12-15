@@ -1,6 +1,10 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, memberListDecorators, stores, styles, ui } = equicord;
+import { memberListDecorators } from "@api/MemberListDecorators";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { styles } from "@api/Styles";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STYLE_ID = "platform-indicators";
 const STYLE_CSS = `.vc-platform-indicator {

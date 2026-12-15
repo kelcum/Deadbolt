@@ -1,7 +1,10 @@
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { styles } from "@api/Styles";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, native, styles } = equicord;
 
 const VIDEO_EXTENSION = /\.(?:mp4|webm|mov|mkv|m4v|ogv|avi)(?:$|[?#])/i;
 const STYLE_ID = "picture-in-picture";

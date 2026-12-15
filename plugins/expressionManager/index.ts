@@ -1,7 +1,11 @@
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, stores, native, RestAPI } = equicord;
 
 const STICKER_EXT_MAP: Record<number, string> = {
     1: "png",

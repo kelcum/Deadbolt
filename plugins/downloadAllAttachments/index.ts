@@ -1,7 +1,9 @@
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
 
 const MAX_ZIP_BYTES = 1024 ** 3;
 const MEDIA_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|mp4|mov|webm|mkv|mp3|wav|ogg|flac|m4a|opus)$/i;

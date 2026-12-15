@@ -1,7 +1,9 @@
+import { native } from "@api/Native";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, migratePluginSettings, ui, native } = equicord;
 
 const DefaultEngines: Record<string, string> = {
     Google: "https://www.google.com/search?q=",

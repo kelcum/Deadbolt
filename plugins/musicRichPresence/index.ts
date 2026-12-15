@@ -1,6 +1,9 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, migratePluginSetting, migratePluginSettings, gateway, stores, RestAPI } = equicord;
+import { gateway } from "@api/Gateway";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings, migratePluginSetting, migratePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const DISCORD_APP_ID = "1108588077900898414";
 const LASTFM_PLACEHOLDER_IMAGE_HASH = "2a96cbd8b46e442fc41c2b86b821562f";

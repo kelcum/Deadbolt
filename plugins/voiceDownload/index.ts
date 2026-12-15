@@ -1,7 +1,8 @@
+import { native } from "@api/Native";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { Devs } from "../shared/constants";
-
-const { definePlugin, ui, native } = equicord;
 
 function voiceAttachment(message?: Record<string, any>): Record<string, any> | undefined {
     if (!Array.isArray(message?.attachments)) return;

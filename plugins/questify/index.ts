@@ -1,6 +1,11 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, ui, RestAPI, native, notifications, audio } = equicord;
+import { audio } from "@api/Audio";
+import { native } from "@api/Native";
+import { notifications } from "@api/Notifications";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_QUEST_TILE_UNCLAIMED_COLOR = 2842239;
 const DEFAULT_QUEST_TILE_CLAIMED_COLOR = 6105983;

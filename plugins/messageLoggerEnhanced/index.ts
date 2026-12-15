@@ -1,6 +1,14 @@
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, storage, native, messages, ui, stores, notifications, files, RestAPI } = equicord;
+import { files } from "@api/Files";
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { notifications } from "@api/Notifications";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs, EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const LOGS_KEY = "loggedMessages";
 const EPHEMERAL = 64;

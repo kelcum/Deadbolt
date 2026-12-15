@@ -1,6 +1,8 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, stores } = equicord;
+import { dataStore } from "@api/DataStore";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const APP_IDS_KEY = "RPCEditor_appIds";
 const LEGACY_UPSTREAM_KEY = "ReplaceActivityType_appids";

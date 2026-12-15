@@ -1,6 +1,5 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin } = equicord;
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const USE_VAD = 1n << 25n;
 

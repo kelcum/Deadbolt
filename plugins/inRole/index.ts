@@ -1,7 +1,10 @@
+import { native } from "@api/Native";
+import { stores } from "@api/Stores";
+import { styles } from "@api/Styles";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-import { Devs } from "../shared/constants";
-
-const { definePlugin, native, stores, ui, styles } = equicord;
 
 const INROLE_CSS = `.vc-inrole-member-list {
     max-height: 400px;

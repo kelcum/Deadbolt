@@ -1,6 +1,8 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, RestAPI, stores, messages } = equicord;
+import { messages } from "@api/Messages";
+import { RestAPI } from "@api/RestAPI";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const msgCache = new Map<string, Record<string, any>>();
 const deletedReplies = new Set<string>();

@@ -1,6 +1,8 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, messages, stores, commands } = equicord;
+import { commands } from "@api/Commands";
+import { messages } from "@api/Messages";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 interface SpotifyTrackInfo {
     syncId: string | null;

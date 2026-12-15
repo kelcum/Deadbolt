@@ -1,6 +1,12 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, RestAPI, definePlugin, definePluginSettings, log, notifications, notices, storage, users } = equicord;
+import { notices } from "@api/Notices";
+import { notifications } from "@api/Notifications";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { users } from "@api/Users";
+import { Devs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     notices: {

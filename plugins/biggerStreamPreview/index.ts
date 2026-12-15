@@ -1,6 +1,8 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, ui, stores, RestAPI } = equicord;
+import { RestAPI } from "@api/RestAPI";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 interface TrackedStream {
     streamKey: string;

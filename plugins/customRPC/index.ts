@@ -1,6 +1,14 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, gateway, stores, storage, native, RestAPI, ui, userSettings } = equicord;
+import { dataStore } from "@api/DataStore";
+import { gateway } from "@api/Gateway";
+import { native } from "@api/Native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings } from "@api/Settings";
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { userSettings } from "@api/UserSettings";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const enum ActivityType {
     PLAYING = 0,

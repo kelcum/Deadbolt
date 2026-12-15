@@ -1,6 +1,8 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, dataStore, styles } = equicord;
+import { dataStore } from "@api/DataStore";
+import { definePluginSettings } from "@api/Settings";
+import { styles } from "@api/Styles";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const WORDS_KEY = "ContentWarning_words";
 const LEGACY_WORDS_KEY = "ContentWarning_flaggedWords";

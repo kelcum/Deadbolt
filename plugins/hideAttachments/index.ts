@@ -1,7 +1,11 @@
+import { dataStore } from "@api/DataStore";
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 import { getContextMessage, getRestMessage } from "../viewRaw/messageContext";
-import { Devs } from "../shared/constants";
-
-const { definePlugin, dataStore, ui, messages, native, stores } = equicord;
 
 const STORE_KEY = "HideMedia_HiddenIds";
 const LEGACY_STORE_KEY = "HideAttachments_HiddenIds";

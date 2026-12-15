@@ -1,6 +1,10 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, gateway, notices, native } = equicord;
+import { gateway } from "@api/Gateway";
+import { native } from "@api/Native";
+import { notices } from "@api/Notices";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     idleTimeout: {
@@ -40,7 +44,7 @@ function confirmBackOnline(): void {
         notices.dismiss(remainNoticeId);
         remainNoticeId = null;
     }
-    const current = equicord.stores.status();
+    const current = stores.status();
     try {
         gateway.send(3, {
             status: "online",

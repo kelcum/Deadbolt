@@ -1,6 +1,9 @@
-import { Devs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, stores, localSocket, log } = equicord;
+import { localSocket } from "@api/LocalSocket";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     webSocketPort: {

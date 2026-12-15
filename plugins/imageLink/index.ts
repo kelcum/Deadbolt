@@ -1,6 +1,6 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, stores } = equicord;
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const SIMPLE_EMBED_TYPES = new Set(["image", "gifv", "video"]);
 const SINGLE_URL_RE = /^https?:\/\/\S+$/i;

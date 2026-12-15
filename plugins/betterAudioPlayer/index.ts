@@ -1,7 +1,8 @@
-import { Devs } from "../shared/constants";
-
-
-const { OptionType, definePlugin, definePluginSettings, native, styles } = equicord;
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { styles } from "@api/Styles";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STYLE_ID = "better-audio-player-style";
 

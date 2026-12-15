@@ -7,7 +7,11 @@
         "module": "preserve",
         "moduleDetection": "force",
         "types": [],
-        "skipLibCheck": true
+        "skipLibCheck": true,
+        "paths": {
+            "@api/*": ["./shared/api/*"],
+            "@utils/*": ["./shared/utils/*"]
+        }
     },
     "include": ["../crates/equicord-loader/equicord.d.ts", "*/**/*.ts"],
     "exclude": ["node_modules"]

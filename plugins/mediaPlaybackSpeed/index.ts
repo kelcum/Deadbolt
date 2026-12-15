@@ -1,7 +1,8 @@
-import { Devs } from "../shared/constants";
-
-
-const { OptionType, definePlugin, definePluginSettings, audio, styles } = equicord;
+import { audio } from "@api/Audio";
+import { definePluginSettings } from "@api/Settings";
+import { styles } from "@api/Styles";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
 const STYLE_ID = "media-playback-speed";
 const STYLE_CSS = `

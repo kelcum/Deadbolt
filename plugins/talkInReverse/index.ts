@@ -1,6 +1,6 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, ui } = equicord;
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const BUTTON_ID = "talk-in-reverse-toggle";
 let enabled = true;

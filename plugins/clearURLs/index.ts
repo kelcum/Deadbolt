@@ -1,6 +1,7 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, log, storage } = equicord;
+import { storage } from "@api/Storage";
+import { Devs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin from "@utils/types";
 
 const CLEAR_URLS_JSON_URL = "https://raw.githubusercontent.com/ClearURLs/Rules/master/data.min.json";
 

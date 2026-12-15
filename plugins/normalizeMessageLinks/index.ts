@@ -1,6 +1,5 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin } = equicord;
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const DISCORD_LINK_RE = /(https?:\/\/)(?:ptb\.|canary\.)discord(?:app)?\.com(\/channels\/(?:\d+|@me)\/\d+(?:\/\d+)?)/gi;
 

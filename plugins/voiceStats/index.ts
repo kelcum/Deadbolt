@@ -1,6 +1,7 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, storage, stores } = equicord;
+import { storage } from "@api/Storage";
+import { stores } from "@api/Stores";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const STORAGE_KEY = "totals";
 const SAVE_INTERVAL_MS = 30_000;

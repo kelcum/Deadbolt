@@ -1,15 +1,11 @@
-import { EquicordDevs } from "../shared/constants";
-
-const {
-    OptionType,
-    definePlugin,
-    definePluginSettings,
-    dataStore,
-    native,
-    notifications,
-    stores,
-    log,
-} = equicord;
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { notifications } from "@api/Notifications";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { EquicordDevs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 
 const TOKEN_KEY = "ThemeLibrary_uniqueToken";
 const API_URL = "https://themes.equicord.org/api";

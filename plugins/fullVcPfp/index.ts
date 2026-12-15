@@ -1,6 +1,7 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, styles, stores } = equicord;
+import { stores } from "@api/Stores";
+import { styles } from "@api/Styles";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const STYLE_ID = "full-vc-pfp";
 const BASE_CSS = `

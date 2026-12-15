@@ -1,6 +1,6 @@
-import { type Dev, Devs, EquicordDevs } from "../shared/constants";
-
-const { definePlugin, badges } = equicord;
+import { badges } from "@api/Badges";
+import { type Dev, Devs, EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const badgeIds = (devs: Dev[]) => new Set(devs.filter(dev => dev.id !== "0" && dev.badge !== false).map(dev => dev.id));
 

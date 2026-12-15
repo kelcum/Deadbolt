@@ -1,6 +1,9 @@
-import { Devs } from "../shared/constants";
-
-const { definePlugin, dataStore, stores, native, notices } = equicord;
+import { dataStore } from "@api/DataStore";
+import { native } from "@api/Native";
+import { notices } from "@api/Notices";
+import { stores } from "@api/Stores";
+import { Devs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const STORE_KEY = "KeepCurrentChannel_previousData";
 const CHANNEL_ACTIVITY_RE = /^\/channels\/(\d+)\/(?:messages(?:\/\d+\/ack)?|typing)(?:\?|$)/;

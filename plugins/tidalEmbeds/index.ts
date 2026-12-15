@@ -1,6 +1,9 @@
-import { EquicordDevs } from "../shared/constants";
-
-const { definePlugin, messages, native, stores, ui } = equicord;
+import { messages } from "@api/Messages";
+import { native } from "@api/Native";
+import { stores } from "@api/Stores";
+import { ui } from "@api/UI";
+import { EquicordDevs } from "@utils/constants";
+import definePlugin from "@utils/types";
 
 const TIDAL_RE = /https?:\/\/(?:listen\.)?tidal\.com\/(?:browse\/)?(track|album|playlist|video)\/([a-zA-Z0-9-]+)/i;
 const TIDAL_EMBED_PREFIXES = [

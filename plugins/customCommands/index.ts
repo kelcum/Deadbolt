@@ -1,6 +1,10 @@
-import { Devs } from "../shared/constants";
+import { commands } from "@api/Commands";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { ui } from "@api/UI";
+import { Devs } from "@utils/constants";
+import definePlugin, { OptionType } from "@utils/types";
 
-const { OptionType, definePlugin, definePluginSettings, commands, ui, native } = equicord;
 const { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } = commands;
 
 interface Tag {

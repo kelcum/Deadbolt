@@ -1,7 +1,12 @@
+import { gateway } from "@api/Gateway";
+import { localSocket } from "@api/LocalSocket";
+import { native } from "@api/Native";
+import { definePluginSettings } from "@api/Settings";
+import { stores } from "@api/Stores";
+import { Devs, EquicordDevs } from "@utils/constants";
+import { log } from "@utils/Logger";
+import definePlugin, { OptionType } from "@utils/types";
 import { md5Hex } from "./md5";
-import { Devs, EquicordDevs } from "../shared/constants";
-
-const { OptionType, definePlugin, definePluginSettings, gateway, localSocket, stores, native, log } = equicord;
 
 const NameFormat = {
     StatusName: "status-name",
