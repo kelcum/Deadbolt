@@ -13,7 +13,7 @@ use crate::utils::image::{Branch, Image};
 static UPLOAD_BTN_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
-    let closers = image.functions_at_column(b"chat/actions/pickers.rs", 47);
+    let closers = image.functions_in_file(b"chat/actions/pickers.rs");
     if closers.is_empty() {
         return Err("pickers.rs closer not found".to_owned());
     }

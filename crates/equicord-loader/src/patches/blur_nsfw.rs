@@ -13,9 +13,9 @@ use crate::utils::image::{Image, SMALL_CALLEE_MAX_BYTES, Slots};
 static BLUR_NSFW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 pub fn locate_blur_nsfw(image: &Image) -> Result<usize, String> {
-    let checks = image.functions_at_column(b"api/src/forwarding.rs", 44);
+    let checks = image.functions_in_file(b"api/src/forwarding.rs");
     if checks.is_empty() {
-        return Err("forwarding.rs:44 not found".to_owned());
+        return Err("forwarding.rs not found".to_owned());
     }
     let callees = |func: usize| image.callees(func, OUTSIDE_CALLS);
     let tail = |func: usize| -> Option<usize> {

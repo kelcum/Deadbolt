@@ -50,7 +50,7 @@ pub fn locate_platform_binds(image: &Image) -> Result<usize, String> {
     };
     let labels = functions_referencing(image, b"KEYBIND_SOUNDBOARD_HOLD");
     let candidates: BTreeSet<usize> = image
-        .functions_at_column(b"discord-desktop-workspace/src/custom_keybinds.rs", 30)
+        .functions_in_file(b"discord-desktop-workspace/src/custom_keybinds.rs")
         .into_iter()
         .flat_map(|(refresh, _)| callers(refresh))
         .collect();

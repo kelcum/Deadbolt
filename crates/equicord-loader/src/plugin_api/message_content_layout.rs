@@ -436,7 +436,7 @@ fn timeline_markup_receives_a_borrowed_message_text_slice() {
     .expect("timeline prepare reachable from the message row");
 
     let build: HashSet<_> = image
-        .functions_at_column(b"discord-desktop-chat-model/src/markup/build.rs", 30)
+        .functions_in_file(b"discord-desktop-chat-model/src/markup/build.rs")
         .into_iter()
         .map(|(start, _)| start)
         .collect();

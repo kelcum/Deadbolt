@@ -6,7 +6,7 @@ use crate::api::settings_model;
 use crate::utils::arguments::forwards;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Bounded, Image};
+use crate::utils::image::{Bounded, Image, Survivors};
 
 static DOWNLOAD_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static DOMAIN_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -29,21 +29,25 @@ pub struct AlwaysTrustTargets {
 struct DownloadName([u64; 3]);
 
 pub fn locate(image: &Image) -> Result<AlwaysTrustTargets, String> {
-    let downloads = image.functions_at_column(b"markup/src/suspicious_download.rs", 34);
-    let [(suspicious_download, _)] = downloads[..] else {
-        return Err(format!("suspicious_download not unique ({} matches)", downloads.len()));
-    };
-    let clicks: Vec<usize> = functions_referencing(image, b"getOnClick")
+    let clicks: Vec<(usize, Vec<usize>)> = functions_referencing(image, b"getOnClick")
         .into_iter()
-        .filter(|&f| {
-            image
-                .callees(f, OUTSIDE_DIRECT_AND_SLOT_CALLS)
-                .contains(&suspicious_download)
-        })
+        .map(|f| (f, image.callees(f, OUTSIDE_DIRECT_AND_SLOT_CALLS)))
         .collect();
-    let [click] = clicks[..] else {
-        return Err(format!("getOnClick not unique ({} matches)", clicks.len()));
-    };
+    let (suspicious_download, click) = image
+        .choose_in_file(
+            &[b"markup/src/suspicious_download.rs"],
+            34,
+            Survivors::One,
+            |(download, _)| match clicks
+                .iter()
+                .filter(|(_, callees)| callees.contains(&download))
+                .collect::<Vec<_>>()[..]
+            {
+                [&(click, _)] => Ok((download, click)),
+                ref found => Err(format!("getOnClick not unique ({} matches)", found.len())),
+            },
+        )
+        .named("suspicious_download")?;
     let mut checks: Vec<(usize, usize)> = Vec::new();
     for target in image.callees(click, OUTSIDE_DIRECT_AND_SLOT_CALLS) {
         if checks.iter().any(|&(check, _)| check == target) {

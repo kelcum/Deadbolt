@@ -14,7 +14,7 @@ pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, S
     if !image.arm64 {
         // `cmp byte [is_unread], 0; jne visible` after the kind mask: the jne jumps to the next instruction.
         let mut hits = Vec::new();
-        for (fs, fe) in image.functions_at_column(b"libdiscord/crates/channels/src/lib.rs", 17) {
+        for (fs, fe) in image.functions_in_file(b"libdiscord/crates/channels/src/lib.rs") {
             let code = x86_code(image, fs, fe);
             for (i, ins) in code.iter().enumerate() {
                 let Some([bt, _, cmp, jne]) = code.get(i + 1..i + 5) else {
@@ -67,7 +67,7 @@ pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, S
     let mut direct_callees: Vec<usize> = image.calls_in(ms, me).into_iter().map(|(_, c)| c).collect();
     direct_callees.sort_unstable();
     direct_callees.dedup();
-    let mut bodies = image.functions_at_column(b"libdiscord/crates/channels/src/lib.rs", 17);
+    let mut bodies = image.functions_in_file(b"libdiscord/crates/channels/src/lib.rs");
     for callee in direct_callees {
         bodies.extend(
             image
