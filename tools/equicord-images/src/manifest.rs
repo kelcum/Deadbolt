@@ -107,6 +107,7 @@ pub enum ManifestError {
     UnsupportedVersion(u32),
     MissingPhoenixTarget(String),
     InvalidPhoenixVersion,
+    UnpinnableUrl,
 }
 
 impl fmt::Display for ManifestError {
@@ -141,6 +142,11 @@ impl fmt::Display for ManifestError {
                 write!(f, "the tracker has no Phoenix image for {target}")
             }
             ManifestError::InvalidPhoenixVersion => write!(f, "the tracker has an invalid Phoenix version"),
+            ManifestError::UnpinnableUrl => write!(
+                f,
+                "the tracker URL does not contain its version, so {} cannot pick another one",
+                crate::template::VERSION_VAR
+            ),
         }
     }
 }
@@ -209,12 +215,22 @@ pub fn parse_phoenix_index(bytes: &[u8], target: crate::target::Target) -> Resul
     if !entry.url.starts_with("https://") {
         return Err(ManifestError::NotHttps);
     }
-    let parts: Option<Vec<u32>> = entry.version.split('.').map(|part| part.parse().ok()).collect();
+    let (version, url) = match std::env::var(crate::template::VERSION_VAR) {
+        Ok(pin) => {
+            let url = entry.url.replacen(&format!("/{}/", entry.version), &format!("/{pin}/"), 1);
+            if url == entry.url && pin != entry.version {
+                return Err(ManifestError::UnpinnableUrl);
+            }
+            (pin, url)
+        }
+        Err(_) => (entry.version.clone(), entry.url.clone()),
+    };
+    let parts: Option<Vec<u32>> = version.split('.').map(|part| part.parse().ok()).collect();
     let parts = parts.filter(|parts| !parts.is_empty() && parts.len() <= MAX_VERSION_PARTS);
     let version = Version(parts.ok_or(ManifestError::InvalidPhoenixVersion)?);
     Ok(Package {
         version,
-        url: entry.url.clone(),
+        url,
         size: None,
         sha256: None,
     })

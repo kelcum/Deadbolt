@@ -8,6 +8,7 @@ pub const LOCAL_FILE: &str = "manifest-url.local";
 pub const ENV_VAR: &str = "EQUICORD_IMAGES_MANIFEST_URL";
 pub const CHANNEL: &str = "canary";
 pub const CHANNEL_VAR: &str = "EQUICORD_IMAGES_CHANNEL";
+pub const VERSION_VAR: &str = "EQUICORD_IMAGES_VERSION";
 
 pub fn channel() -> String {
     std::env::var(CHANNEL_VAR).unwrap_or_else(|_| CHANNEL.to_owned())

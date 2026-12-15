@@ -26,7 +26,8 @@ The update server's address is not in the repository. Put its address in
 `{platform}`, `{arch}` and `{channel}`, or a direct Discord Tracker index URL.
 For the tracker, the tool reads `phoenix.canary` (set `EQUICORD_IMAGES_CHANNEL` to `development`, `ptb`
 or `stable` for another channel) and selects the requested
-platform and architecture. Without either address, the tool stops and says
+platform and architecture. Set `EQUICORD_IMAGES_VERSION` to fetch an older
+build of that channel instead of the newest. Without either address, the tool stops and says
 which file to create.
 
 The loader build needs the bundled plugins, so run `pnpm install` and
