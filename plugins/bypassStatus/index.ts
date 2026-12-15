@@ -150,25 +150,14 @@ function getAvatarUrl(author: Record<string, any>): string | undefined {
 }
 
 function toggleBypass(kind: "guild" | "channel" | "user", id: string | undefined): void {
-    if (!id) {
-        native.showToast?.(`No ${kind} selected to toggle status bypass.`, "warning");
-        return;
-    }
+    if (!id) return;
     const myId = selfId ?? stores.me()?.id ?? null;
-    if (kind === "user" && myId && id === myId) {
-        native.showToast?.("You cannot add yourself to Status Bypass.", "info");
-        return;
-    }
+    if (kind === "user" && myId && id === myId) return;
 
     const key = `${kind}s` as "guilds" | "channels" | "users";
     const list = Array.from(parseIds(settings.store[key]));
-    const exists = list.includes(id);
-    const next = exists ? list.filter(item => item !== id) : [...list, id];
+    const next = list.includes(id) ? list.filter(item => item !== id) : [...list, id];
     settings.store[key] = next.join(", ");
-    native.showToast?.(
-        `${exists ? "Removed" : "Added"} ${kind} ${id} ${exists ? "from" : "to"} Status Bypass.`,
-        "success",
-    );
 }
 
 definePlugin({

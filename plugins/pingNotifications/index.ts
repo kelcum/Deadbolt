@@ -284,7 +284,7 @@ definePlugin({
 
             if (isMuted(ch, guildId, msg.channel_id)) return;
             if (settings.store.ignoreMuted && blocked.has(msg.author?.id)) return;
-            if (!settings.store.showInActive && activeChannelId && msg.channel_id === activeChannelId) return;
+            if (!settings.store.showInActive && msg.channel_id === (stores.activeChannelId() ?? activeChannelId)) return;
 
             const directMention =
                 Array.isArray(msg.mentions) && msg.mentions.some((u: any) => u?.id === currentUserId);
@@ -300,7 +300,7 @@ definePlugin({
 
             if (!shouldNotify) return;
 
-            const authorName = msg.author?.global_name || msg.author?.username || "Unknown";
+            const authorName = msg.author?.username || "Unknown";
             const channelName = ch?.name || (isDM ? (ch?.type === 3 ? "Group" : "DM") : "channel");
             const body = formatContent(msg);
             const authorId = msg.author?.id ? String(msg.author.id) : "";

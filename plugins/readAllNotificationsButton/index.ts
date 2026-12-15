@@ -1,21 +1,6 @@
-const { OptionType, definePlugin, definePluginSettings, RestAPI, native, stores, ui, styles } = equicord;
-
-const STYLE_ID = "read-all-notifications-button";
-const STYLE_CSS = `.vc-ranb-button {
-    color: var(--interactive-icon-default);
-    padding: 0 0.5em;
-    width: var(--custom-guild-list-width, 100%);
-    max-width: none;
-    font-size: 14px;
-    white-space: nowrap;
-    box-sizing: border-box;
-}
-.vc-ranb-button:hover {
-    color: var(--interactive-icon-active);
-}`;
+const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, ui } = equicord;
 
 let removeBtn: (() => void) | undefined;
-let removeStyle: (() => void) | undefined;
 let pending = false;
 let running = false;
 let hydratedFromReady = false;
@@ -88,10 +73,7 @@ function rememberChannel(channel: Record<string, any>, guildId?: string): void {
 
 async function readAll(): Promise<void> {
     if (pending) return;
-    if (!hydratedFromReady) {
-        native.showToast?.("Read states are not synced yet. Reconnect or reload Discord after enabling ReadAllNotificationsButton.", "warning");
-        return;
-    }
+    if (!hydratedFromReady) return;
     for (const channel of stores.channels()) {
         if (channel.guild_id && stores.guild(channel.guild_id)) rememberChannel(channel, channel.guild_id);
     }
@@ -102,10 +84,7 @@ async function readAll(): Promise<void> {
             unread.push({ channel_id: channelId, message_id: messageId, read_state_type: 0 });
         }
     }
-    if (!unread.length) {
-        native.showToast?.("All tracked server channels are already read.", "info");
-        return;
-    }
+    if (!unread.length) return;
     pending = true;
     try {
         for (let i = 0; i < unread.length; i += 100) {
@@ -115,10 +94,7 @@ async function readAll(): Promise<void> {
             if (!running) return;
             for (const item of chunk) rememberAck(item.channel_id, item.message_id);
         }
-        native.showToast?.(`Marked ${unread.length} channel(s) as read.`, "success");
-    } catch {
-        native.showToast?.("Failed to mark channels as read.", "danger");
-    } finally {
+    } catch { } finally {
         pending = false;
     }
 }
@@ -143,15 +119,12 @@ definePlugin({
 
     start() {
         running = true;
-        removeStyle = styles.register(STYLE_ID, STYLE_CSS);
         mountButton(Boolean(settings.store.compact));
     },
 
     stop() {
         running = false;
         hydratedFromReady = false;
-        removeStyle?.();
-        removeStyle = undefined;
         removeBtn?.();
         removeBtn = undefined;
         pending = false;

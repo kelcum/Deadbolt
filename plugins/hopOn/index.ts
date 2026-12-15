@@ -74,7 +74,7 @@ definePlugin({
             if (!channelId || !currentChannelId || channelId !== currentChannelId) return;
             const authorId = msg.author?.id ? String(msg.author.id) : "";
             const myId = selfId || (stores.me()?.id ? String(stores.me()?.id) : "");
-            if (msg.author?.bot || (myId && authorId === myId)) return;
+            if (myId && authorId === myId) return;
             if (isBlockedUser(authorId)) return;
 
             const pattern = settings.store.regex.trim();

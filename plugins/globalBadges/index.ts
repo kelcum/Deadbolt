@@ -52,7 +52,7 @@ interface RemoteBadge {
     badge?: string;
     mod?: string;
     source?: string;
-    rarity?: string;
+    rarity?: Equicord.ProfileBadge["rarity"];
 }
 
 const MOD_TO_SETTING: Record<string, ShowModKey> = Object.fromEntries(
@@ -73,15 +73,6 @@ function isModEnabled(mod: string | undefined, fromRemote: boolean): boolean {
     const settingKey = MOD_TO_SETTING[normalized];
     if (settingKey && !settings.store[settingKey]) return false;
     return true;
-}
-
-function formatBadgeDescription(badge: RemoteBadge): string {
-    const tooltip = badge.tooltip?.trim();
-    const source = badge.source?.trim();
-    if (tooltip && source && !tooltip.toLowerCase().includes(source.toLowerCase())) {
-        return `${tooltip} (${source})`;
-    }
-    return tooltip || source || badge.mod || "Global Badge";
 }
 
 function rebuildRegisteredBadges(fromRemote: boolean) {
@@ -148,62 +139,27 @@ const settings = definePluginSettings({
     },
     apiUrlPermission: {
         type: OptionType.COMPONENT,
-        description: "GlobalBadges API endpoint notice",
         render(): Equicord.UiNode {
-            const url = (settings.store.apiUrl || "https://badges.equicord.org/").trim();
             return {
-                type: "stack",
-                gap: 8,
-                children: [
-                    {
-                        type: "notice",
-                        icon: "icons/CircleInformation.svg",
-                        color: "info",
-                        text: `GlobalBadges queries ${url.replace(/\/+$/, "")}/users for cross-client mod badges.`,
-                    },
-                    {
-                        type: "row",
-                        gap: 8,
-                        children: [
-                            {
-                                type: "button",
-                                id: "refetch-global-badges",
-                                label: "Refetch Global Badges",
-                                icon: "icons/Refresh.svg",
-                                variant: "secondary",
-                                action: "refetch",
-                                disabled: !active,
-                            },
-                            {
-                                type: "button",
-                                id: "join-global-badges-server",
-                                label: "Join GlobalBadges Server",
-                                icon: "icons/LinkExternalSmall.svg",
-                                variant: "secondary",
-                                action: "invite",
-                            },
-                        ],
-                    },
-                ],
+                type: "button",
+                id: "join-global-badges-server",
+                label: "Join GlobalBadges Server",
+                variant: "secondary",
+                action: "invite",
             };
         },
         onAction(action: string) {
-            if (action === "refetch" && active) {
-                void loadBadges(true);
-            } else if (action === "invite") {
-                native.openExternal?.(`https://discord.gg/${INVITE_LINK}`);
-            }
+            if (action === "invite") native.openExternal?.(`https://discord.gg/${INVITE_LINK}`);
         },
     },
     showClientMods: {
         type: OptionType.COMPONENT,
-        description: "Specific Client Mods",
         render(): Equicord.UiNode {
             return {
                 type: "stack",
                 gap: 6,
                 children: [
-                    { type: "heading", title: "Specific Client Mods", description: "Choose which client mod badges to display." },
+                    { type: "heading", title: "Specific Client Mods" },
                     ...BADGE_OPTIONS.map(opt => ({
                         type: "switch" as const,
                         id: opt.value,
@@ -260,11 +216,18 @@ definePlugin({
         getBadges: ({ userId }) => (badgeCache.get(userId) ?? []).map((b, idx) => ({
             id: `global_badges_badge_${idx}`,
             iconSrc: b.badge,
-            description: formatBadgeDescription(b),
-            infoLabel: b.source,
+            description: b.tooltip,
             position: badges.BadgePosition.START,
+            infoLabel: b.source,
+            rarity: b.rarity,
         })),
     }],
+
+    toolboxActions: {
+        "Refetch Global Badges"() {
+            void loadBadges(true);
+        },
+    },
 
     async start() {
         active = true;

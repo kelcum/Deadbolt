@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, stores, native, gateway } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, stores, gateway } = equicord;
 
 const STORAGE_KEY = "lastVoiceSession";
 
@@ -196,9 +196,6 @@ definePlugin({
                     self_mute: Boolean(latest.selfMute),
                     self_deaf: Boolean(latest.selfDeaf),
                 });
-                const ch = stores.channel(latest.channelId);
-                const chLabel = ch?.name ? `#${ch.name} (${latest.channelId})` : `#${latest.channelId}`;
-                native.showToast?.(`VoiceRejoin: rejoining voice channel ${chLabel}`, "info");
             }, delayMs);
         },
         GUILD_CREATE(g: Record<string, any>) {

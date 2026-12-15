@@ -174,11 +174,12 @@ definePlugin({
                 }
             }
         },
-        MESSAGE_CREATE(msg: { author?: { id?: string; bot?: boolean }; content?: string }) {
+        MESSAGE_CREATE(msg: { channel_id?: string; author?: { id?: string; bot?: boolean }; content?: string }) {
             if (settings.store.ignoreBots && msg?.author?.bot) return;
             if (settings.store.ignoreBlocked && isBlockedUser(msg?.author?.id)) return;
             const content = typeof msg?.content === "string" ? msg.content : "";
             if (!content) return;
+            if (msg.channel_id !== stores.activeChannelId()) return;
             const hits = getMoyaiCount(content);
             for (let i = 0; i < hits; i++) {
                 if (i === 0) {
@@ -192,13 +193,13 @@ definePlugin({
                 }
             }
         },
-        MESSAGE_REACTION_ADD(data: { user_id?: string; message_author_id?: string; emoji?: { name?: string; id?: string } }) {
+        MESSAGE_REACTION_ADD(data: { channel_id?: string; user_id?: string; message_author_id?: string; emoji?: { name?: string; id?: string } }) {
             if (settings.store.ignoreBots && data?.user_id && stores.user(data.user_id)?.bot) return;
-            if (settings.store.ignoreBlocked && (isBlockedUser(data?.user_id) || isBlockedUser(data?.message_author_id))) return;
+            if (settings.store.ignoreBlocked && isBlockedUser(data?.message_author_id)) return;
+            if (data?.channel_id !== stores.activeChannelId()) return;
             if (isMoyaiEmoji(data?.emoji)) boom();
         },
-        VOICE_CHANNEL_EFFECT_SEND(data: { user_id?: string; emoji?: { name?: string; id?: string } }) {
-            if (settings.store.ignoreBlocked && isBlockedUser(data?.user_id)) return;
+        VOICE_CHANNEL_EFFECT_SEND(data: { emoji?: { name?: string; id?: string } }) {
             if (isMoyaiEmoji(data?.emoji)) boom();
         },
     },

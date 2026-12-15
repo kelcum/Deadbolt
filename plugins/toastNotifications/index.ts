@@ -93,7 +93,6 @@ const settings = definePluginSettings({
                     type: "button",
                     id: "toast-example",
                     label: "Show Example Notification",
-                    icon: "icons/Bell.svg",
                     variant: "primary",
                     size: "small",
                     action: "example",
@@ -319,6 +318,7 @@ definePlugin({
             const currentSelfId = selfId ?? (typeof stores.me()?.id === "string" ? stores.me()!.id : null);
             if (!currentSelfId || !msg?.channel_id || !msg?.author?.id) return;
             if (msg.author.id === currentSelfId) return;
+            if (msg.channel_id === stores.activeChannelId()) return;
             if (ignoredUsers.includes(msg.author.id)) return;
             const currentStatus = selfStatus || stores.status()?.status || "online";
             if (settings.store.respectDoNotDisturb && currentStatus === "dnd") return;

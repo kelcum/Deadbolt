@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI, native, log } = equicord;
 
 const settings = definePluginSettings({
     apiKey: {
@@ -20,6 +20,7 @@ const settings = definePluginSettings({
         description: "System Prompt for the AI. Placeholders: {current_user}, {current_time}",
         default: "You are a helpful assistant who answers questions for the user in a concise and short way while using the least amount of words and punctuation.\nCurrent user: {current_user}\nCurrent time: {current_time}",
         placeholder: "Enter system prompt.",
+        multiline: true,
     },
     maxTokens: {
         type: OptionType.NUMBER,
@@ -34,14 +35,7 @@ const settings = definePluginSettings({
     },
     endpointPermission: {
         type: OptionType.COMPONENT,
-        description: "AI endpoint permission notice",
-        render(): Equicord.UiNode {
-            return {
-                type: "notice",
-                color: "info",
-                text: `TriviaAI sends prompts to ${settings.store.endpoint || "https://openrouter.ai/api/v1/chat/completions"}.`,
-            };
-        },
+        render: () => null,
     },
     context: {
         type: OptionType.NUMBER,
@@ -142,7 +136,7 @@ async function queryAi(channelId: string, prompt: PromptMessage[], messageId?: s
     const endpoint = (settings.store.endpoint || "https://openrouter.ai/api/v1/chat/completions").trim();
     const model = (settings.store.model || "").trim();
     if (!apiKey || !endpoint || !model) {
-        messages.sendBotMessage(channelId, "TriviaAI: API settings are incomplete. Configure API key, endpoint, and model in plugin settings.");
+        native.showToast?.("TriviaAI: API settings are incomplete.", "critical");
         return;
     }
     const me = stores.me();
@@ -169,17 +163,16 @@ async function queryAi(channelId: string, prompt: PromptMessage[], messageId?: s
     let data: { error?: { message?: string; }; choices?: { message?: { content?: string; }; }[]; } = {};
     try {
         data = JSON.parse(rawBody);
-    } catch {
-        // non-JSON response handled below
-    }
+    } catch { }
     if (!res.ok || data.error) {
-        const errMsg = data.error?.message || rawBody.slice(0, 200) || `HTTP ${res.status}`;
-        messages.sendBotMessage(channelId, `TriviaAI: ${errMsg}`);
+        const errMsg = data.error?.message ?? rawBody ?? `Status ${res.status}`;
+        log.error(`API Error: ${errMsg}`);
+        native.showToast?.(errMsg, "critical");
         return;
     }
-    const answer = String(data.choices?.[0]?.message?.content ?? "").trim();
-    if (!answer) {
-        messages.sendBotMessage(channelId, "TriviaAI: empty answer from model.");
+    const answer = String(data.choices?.[0]?.message?.content ?? "");
+    if (!answer.trim()) {
+        log.warn("no response from AI model");
         return;
     }
     if (settings.store.mode === "autoreply") {
@@ -188,33 +181,19 @@ async function queryAi(channelId: string, prompt: PromptMessage[], messageId?: s
             message_reference: { channel_id: channelId, message_id: messageId },
         } : { content: answer };
         await RestAPI.post({ url: `/channels/${channelId}/messages`, body });
-    } else if (settings.store.mode === "chatbar") {
-        native.copyToClipboard?.(answer);
-        native.showToast?.("TriviaAI: answer copied to clipboard.", "success");
-        messages.sendBotMessage(channelId, `TriviaAI: ${answer}`);
-    } else {
-        messages.sendBotMessage(channelId, `TriviaAI: ${answer}`);
+    } else if (settings.store.mode === "bot") {
+        messages.sendBotMessage(channelId, answer);
     }
 }
 
 async function handleTriviaClick(event: Equicord.UiClickEvent): Promise<void> {
     const channelId = event.channelId || "";
     const msg = await getContextMessage(event);
-    if (!channelId || !msg) {
-        native.showToast?.("TriviaAI: could not load the selected message.", "warning");
-        return;
-    }
-    if (!(settings.store.apiKey || "").trim()) {
-        native.showToast?.("TriviaAI: set an API key in plugin settings first.", "warning");
-        return;
-    }
+    if (!channelId || !msg) return;
 
     const ownId = stores.me()?.id;
     const question = buildPrompt(msg, ownId, true);
-    if (!question) {
-        native.showToast?.("TriviaAI: the selected message has no supported content.", "info");
-        return;
-    }
+    if (!question) return;
 
     const contextCount = Math.max(0, Math.trunc(Number(settings.store.context) || 0));
     const context = contextCount ? stores.messages(channelId, 200)
@@ -226,16 +205,34 @@ async function handleTriviaClick(event: Equicord.UiClickEvent): Promise<void> {
         .slice(-contextCount)
         .map(candidate => buildPrompt(candidate, ownId, false))
         .filter((entry): entry is PromptMessage => entry !== undefined) : [];
-    const prompt = [...context, question];
-    if (settings.store.sendImagesAsBase64 && prompt.some(entry => Array.isArray(entry.content))) {
-        native.showToast?.("Inline image data is unavailable. Disable base64 mode to send image URLs.", "warning");
-        return;
+    let prompt = [...context, question];
+    if (settings.store.sendImagesAsBase64) {
+        prompt = await Promise.all(prompt.map(async entry => {
+            if (typeof entry.content === "string") return entry;
+            const content = await Promise.all(entry.content.map(async part => {
+                if (part.type !== "image_url") return part;
+                try {
+                    const res = await fetch(part.image_url.url);
+                    if (!res.ok) return null;
+                    let binary = "";
+                    const bytes = await res.bytes();
+                    for (let i = 0; i < bytes.length; i += 0x8000) {
+                        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+                    }
+                    return { type: "image_url", image_url: { url: `data:${res.headers.get("content-type") ?? "image/png"};base64,${btoa(binary)}` } } as PromptPart;
+                } catch (e) {
+                    log.warn("failed to convert image to base64", e);
+                    return null;
+                }
+            }));
+            return { ...entry, content: content.filter((part): part is PromptPart => part !== null) };
+        }));
     }
-    native.showToast?.("TriviaAI: querying AI model…", "info");
     try {
         await queryAi(channelId, prompt, msg.id);
-    } catch {
-        native.showToast?.("TriviaAI: request failed.", "danger");
+    } catch (e) {
+        log.error("Error getting response from AI model", e);
+        native.showToast?.("Error getting response from AI model", "critical");
     }
 }
 
@@ -248,8 +245,7 @@ definePlugin({
 
     start() {
         cleanups.push(
-            ui.contextMenus.add("message", { icon: "icons/Robot.svg", id: "vc-trivia-ai", label: "Answer With AI", onClick: handleTriviaClick }),
-            ui.messagePopover.add("trivia-ai", { icon: "icons/Robot.svg", tooltip: "Answer With AI", label: "Answer With AI", onClick: handleTriviaClick }),
+            ui.contextMenus.add("message", { icon: "icons/Robot.svg", id: "vc-trivia-ai", label: "Answer With AI", after: "Copy Text", requires: "message", onClick: handleTriviaClick }),
         );
     },
 

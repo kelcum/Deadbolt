@@ -39,7 +39,7 @@ const settings = definePluginSettings({
             { label: "High", value: "high", default: true },
             { label: "Medium", value: "med" },
             { label: "Low", value: "low" },
-            { label: "Lowest", value: "lowest" },
+            { label: "Lowest", value: "low" },
         ],
     },
 });

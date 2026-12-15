@@ -39,6 +39,12 @@ pub fn record_active_channel(channel_id: u64) {
     }
 }
 
+#[cfg(test)]
+pub fn clear_active_channel() {
+    LAST_CHANNEL_ID.store(0, Ordering::Relaxed);
+    LAST_GUILD_ID.store(0, Ordering::Relaxed);
+}
+
 #[allow(dead_code)]
 pub fn record_active_guild(guild_id: u64) {
     if is_snowflake(guild_id) {

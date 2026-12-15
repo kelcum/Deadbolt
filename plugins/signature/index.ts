@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, commands } = equicord;
 
 let running = false;
 let removeButton: (() => void) | undefined;
@@ -56,7 +56,7 @@ function refreshButton(enabledOverride?: boolean) {
     if (!running) return;
     const state = buttonState(enabledOverride);
     if (removeButton) ui.chatButtons.update("signature", state);
-    if (removeMenu) ui.contextMenus.update("textarea-context", "vc-Signature", { label: state.tooltip, active: state.active });
+    if (removeMenu) ui.contextMenus.update("textarea-context", "vc-Signature", { checked: state.active });
 }
 
 function toggle(enabled = !settings.store.isEnabled) {
@@ -81,9 +81,8 @@ function syncSlots(override?: { showIcon?: boolean; contextMenu?: boolean; }) {
     if (contextMenu && !removeMenu) {
         removeMenu = ui.contextMenus.add("textarea-context", {
             id: "vc-Signature",
-            icon: "icons/Pencil.svg",
-            label: buttonState().tooltip,
-            active: settings.store.isEnabled,
+            label: "Enable Signature",
+            checked: settings.store.isEnabled,
             onClick: () => toggle(),
         });
     } else if (!contextMenu && removeMenu) {
@@ -116,12 +115,20 @@ definePlugin({
     commands: [{
         name: "signature",
         description: "Toggle your signature",
-        usage: "/signature [true|false]",
-        execute({ rawArgs }) {
-            const value = rawArgs.trim().toLowerCase();
-            if (value && value !== "true" && value !== "false") return { reply: "Usage: /signature [true|false]" };
-            toggle(value ? value === "true" : undefined);
-            return { reply: settings.store.isEnabled ? "Signature enabled!" : "Signature disabled!" };
+        inputType: commands.ApplicationCommandInputType.BUILT_IN,
+        options: [
+            {
+                name: "value",
+                description: "Toggle your signature (default is toggle)",
+                required: false,
+                type: commands.ApplicationCommandOptionType.BOOLEAN,
+            },
+        ],
+        execute(args, ctx) {
+            toggle(!!commands.findOption(args, "value", !settings.store.isEnabled));
+            commands.sendBotMessage(ctx.channel.id, {
+                content: settings.store.isEnabled ? "Signature enabled!" : "Signature disabled!",
+            });
         },
     }],
     onBeforeMessageSend(_, message) {

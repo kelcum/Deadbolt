@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, gateway, stores, ui, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, gateway, stores, ui } = equicord;
 
 interface FollowedUser {
     userId: string;
@@ -26,17 +26,6 @@ function isFriend(userId: string): boolean {
     return rel?.type === 1;
 }
 
-function updateMenuLabel(): void {
-    if (!removeMenu) return;
-    if (!followed) {
-        ui.contextMenus.update("user-context", "fvu-follow-user", { label: "Follow User" });
-        return;
-    }
-    const u = stores.user(followed.userId);
-    const label = u?.global_name || u?.username || followed.userId;
-    ui.contextMenus.update("user-context", "fvu-follow-user", { label: `Following ${label} (Click to Toggle)` });
-}
-
 definePlugin({
     name: "FollowVoiceUser",
     description: "Follow a friend in voice chat.",
@@ -49,31 +38,11 @@ definePlugin({
             icon: "icons/UserArrowDiagonalBottomRight.svg",
             id: "fvu-follow-user",
             label: "Follow User",
+            separatorBefore: true,
             onClick(event) {
                 const userId = event.userId;
-                if (!userId) {
-                    native.showToast?.("Right-click a friend.", "info");
-                    return;
-                }
-                if (stores.me()?.id === userId) {
-                    native.showToast?.("FollowVoiceUser: you cannot follow yourself", "warning");
-                    return;
-                }
-                const user = stores.user(userId);
-                const label = user?.global_name || user?.username || userId;
-                if (followed?.userId === userId) {
-                    followed = null;
-                    updateMenuLabel();
-                    native.showToast?.(`FollowVoiceUser: stopped following ${label}`, "info");
-                    return;
-                }
-                if (!isFriend(userId)) {
-                    native.showToast?.(`FollowVoiceUser: ${label} is not in your friends list`, "warning");
-                    return;
-                }
-                followed = { userId, lastChannelId: null };
-                updateMenuLabel();
-                native.showToast?.(`Now following ${label} when they switch voice channels.`, "success");
+                if (!userId || stores.me()?.id === userId || !isFriend(userId)) return;
+                followed = followed?.userId === userId ? null : { userId, lastChannelId: null };
             },
         });
     },
@@ -103,7 +72,6 @@ definePlugin({
                         self_mute: Boolean(myState?.self_mute),
                         self_deaf: Boolean(myState?.self_deaf),
                     });
-                    native.showToast?.(`FollowVoiceUser: following into <#${vs.channel_id}>`);
                 } catch {}
             } else if (!vs.channel_id) {
                 followed.lastChannelId = null;
@@ -122,7 +90,6 @@ definePlugin({
             const removedId = data?.id !== undefined ? String(data.id) : "";
             if (followed && removedId === followed.userId) {
                 followed = null;
-                updateMenuLabel();
             }
         },
     },

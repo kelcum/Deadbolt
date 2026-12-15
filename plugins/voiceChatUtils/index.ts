@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, ui, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, ui } = equicord;
 
 const settings = definePluginSettings({
     waitAfter: {
@@ -29,12 +29,6 @@ function sleepCancellable(ms: number): Promise<void> {
         }, ms);
         activeTimers.add(id);
     });
-}
-
-function listOtherVoiceChannels(guildId: string, currentChannelId: string): Array<{ id: string; name: string }> {
-    return stores.channels(guildId)
-        .filter(ch => (ch?.type === 2 || ch?.type === 13) && typeof ch?.id === "string" && ch.id !== currentChannelId)
-        .map(ch => ({ id: String(ch.id), name: String(ch.name || ch.id) }));
 }
 
 function recordGuildVoiceStates(g: Record<string, any>): void {
@@ -70,15 +64,11 @@ async function runBulkPatch(
     guildId: string,
     userIds: string[],
     body: Record<string, Equicord.Json>,
-    label: string,
     bypassSelf = false,
 ): Promise<void> {
     const meId = selfId ?? stores.me()?.id ?? null;
     const targets = bypassSelf ? userIds : userIds.filter(uid => uid !== meId);
-    if (targets.length === 0) {
-        native.showToast?.("VoiceChatUtilities: no other users in voice channel.", "info");
-        return;
-    }
+    if (targets.length === 0) return;
 
     const batch = Math.max(1, Math.round(Number(settings.store.waitAfter) || 5));
     const waitMs = Math.max(0, (Number(settings.store.waitSeconds) || 2) * 1000);
@@ -93,24 +83,6 @@ async function runBulkPatch(
             if (gen !== runGeneration) return;
         }
     }
-    if (gen === runGeneration) {
-        native.showToast?.(`VoiceChatUtilities: ${label} ${count} user(s).`, "success");
-    }
-}
-
-function mentionVoiceUsers(ctx: { userIds: string[] }): string | null {
-    const meId = selfId ?? stores.me()?.id ?? null;
-    const mentions = ctx.userIds
-        .filter(uid => uid && uid !== meId)
-        .map(uid => `<@${uid}>`);
-    if (mentions.length === 0) {
-        native.showToast?.("VoiceChatUtilities: no other users in voice channel.", "info");
-        return null;
-    }
-    const text = `${mentions.join(" ")} `;
-    native.copyToClipboard?.(text);
-    native.showToast?.(`Copied ${mentions.length} voice mention(s) to clipboard.`, "success");
-    return text;
 }
 
 definePlugin({
@@ -128,150 +100,24 @@ definePlugin({
         if (typeof me?.id === "string") selfId = me.id;
         for (const g of stores.guilds()) recordGuildVoiceStates(g);
 
-        const items: Array<{ id: string; label: string; icon: string; danger?: boolean; run: (ev: Equicord.UiClickEvent) => void }> = [
-            {
-                id: "voice-tools-mention-all",
-                label: "Voice Tools: Mention all Users",
-                icon: "icons/At.svg",
-                run(ev) {
-                    const ctx = getChannelVoiceContext(ev.channelId, ev.guildId);
-                    if (!ctx) {
-                        native.showToast?.("VoiceChatUtilities: select or join a server voice channel first.", "info");
-                        return;
-                    }
-                    mentionVoiceUsers(ctx);
-                },
-            },
-            {
-                id: "voice-tools-disconnect-all",
-                label: "Voice Tools: Disconnect all",
-                icon: "icons/PhoneHangUp.svg",
-                danger: true,
-                run(ev) {
-                    const ctx = getChannelVoiceContext(ev.channelId, ev.guildId);
-                    if (!ctx) {
-                        native.showToast?.("VoiceChatUtilities: select or join a server voice channel first.", "info");
-                        return;
-                    }
-                    void runBulkPatch(ctx.guildId, ctx.userIds, { channel_id: null }, "disconnected", false);
-                },
-            },
-            {
-                id: "voice-tools-mute-all",
-                label: "Voice Tools: Mute all",
-                icon: "icons/MicrophoneSlash.svg",
-                run(ev) {
-                    const ctx = getChannelVoiceContext(ev.channelId, ev.guildId);
-                    if (!ctx) {
-                        native.showToast?.("VoiceChatUtilities: select or join a server voice channel first.", "info");
-                        return;
-                    }
-                    void runBulkPatch(ctx.guildId, ctx.userIds, { mute: true }, "muted", false);
-                },
-            },
-            {
-                id: "voice-tools-unmute-all",
-                label: "Voice Tools: Unmute all",
-                icon: "icons/Microphone.svg",
-                run(ev) {
-                    const ctx = getChannelVoiceContext(ev.channelId, ev.guildId);
-                    if (!ctx) {
-                        native.showToast?.("VoiceChatUtilities: select or join a server voice channel first.", "info");
-                        return;
-                    }
-                    void runBulkPatch(ctx.guildId, ctx.userIds, { mute: false }, "unmuted", false);
-                },
-            },
-            {
-                id: "voice-tools-deafen-all",
-                label: "Voice Tools: Deafen all",
-                icon: "icons/HeadphonesSlash.svg",
-                run(ev) {
-                    const ctx = getChannelVoiceContext(ev.channelId, ev.guildId);
-                    if (!ctx) {
-                        native.showToast?.("VoiceChatUtilities: select or join a server voice channel first.", "info");
-                        return;
-                    }
-                    void runBulkPatch(ctx.guildId, ctx.userIds, { deaf: true }, "deafened", false);
-                },
-            },
-            {
-                id: "voice-tools-undeafen-all",
-                label: "Voice Tools: Undeafen all",
-                icon: "icons/Headphones.svg",
-                run(ev) {
-                    const ctx = getChannelVoiceContext(ev.channelId, ev.guildId);
-                    if (!ctx) {
-                        native.showToast?.("VoiceChatUtilities: select or join a server voice channel first.", "info");
-                        return;
-                    }
-                    void runBulkPatch(ctx.guildId, ctx.userIds, { deaf: false }, "undeafened", false);
-                },
-            },
-            {
-                id: "voice-tools-move-all",
-                label: "Voice Tools: Move all",
-                icon: "icons/ArrowsLeftRight.svg",
-                run(ev) {
-                    const ctx = getChannelVoiceContext(ev.channelId, ev.guildId);
-                    if (!ctx) {
-                        native.showToast?.("VoiceChatUtilities: select or join a server voice channel first.", "info");
-                        return;
-                    }
-                    const others = listOtherVoiceChannels(ctx.guildId, ctx.channelId);
-                    if (others.length === 0) {
-                        native.showToast?.("VoiceChatUtilities: no other voice channels in this server.", "info");
-                        return;
-                    }
-                    if (others.length === 1) {
-                        const dest = others[0];
-                        ui.modals.confirm({
-                            title: "Move all users",
-                            body: `Move ${ctx.userIds.length} user(s) to #${dest.name}?`,
-                            confirmText: "Move all",
-                            onConfirm() {
-                                void runBulkPatch(ctx.guildId, ctx.userIds, { channel_id: dest.id }, `moved to #${dest.name}`, true);
-                            },
-                        });
-                        return;
-                    }
-                    const modal = ui.modals.open({
-                        title: "Move all users",
-                        size: "sm",
-                        body: {
-                            type: "scroll",
-                            maxHeight: 320,
-                            gap: 6,
-                            children: others.map(c => ({
-                                type: "button",
-                                id: `move-${c.id}`,
-                                label: c.name,
-                                variant: "secondary",
-                                action: c.id,
-                            })),
-                        },
-                        onAction(action) {
-                            const dest = others.find(c => c.id === action);
-                            if (!dest) return;
-                            modal.close();
-                            void runBulkPatch(ctx.guildId, ctx.userIds, { channel_id: dest.id }, `moved to #${dest.name}`, true);
-                        },
-                    });
-                },
-            },
-        ];
+        const patchAll = (body: Record<string, Equicord.Json>) => (ev: Equicord.UiClickEvent) => {
+            const ctx = getChannelVoiceContext(ev.channelId, ev.guildId);
+            if (ctx) void runBulkPatch(ctx.guildId, ctx.userIds, body);
+        };
 
-        for (const item of items) {
-            menuCleanups.push(
-                ui.contextMenus.add("channel-context", {
-                    id: item.id,
-                    label: item.label,
-                    icon: item.icon,
-                    danger: item.danger,
-                    onClick: item.run,
-                }),
-            );
-        }
+        menuCleanups.push(
+            ui.contextMenus.add("channel-context", {
+                id: "voice-tools",
+                label: "Voice Tools",
+                children: [
+                    { id: "voice-tools-disconnect-all", label: "Disconnect all", onClick: patchAll({ channel_id: null }) },
+                    { id: "voice-tools-mute-all", label: "Mute all", onClick: patchAll({ mute: true }) },
+                    { id: "voice-tools-unmute-all", label: "Unmute all", onClick: patchAll({ mute: false }) },
+                    { id: "voice-tools-deafen-all", label: "Deafen all", onClick: patchAll({ deaf: true }) },
+                    { id: "voice-tools-undeafen-all", label: "Undeafen all", onClick: patchAll({ deaf: false }) },
+                ],
+            }),
+        );
     },
 
     stop() {

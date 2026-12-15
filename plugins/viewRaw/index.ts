@@ -1,6 +1,6 @@
 import { getContextMessage } from "./messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, migratePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const SENSITIVE_KEYS = new Set([
     "email",
@@ -19,8 +19,8 @@ const cleanups: (() => void)[] = [];
 
 function getPopoverTooltip(): string {
     return settings.store.clickMethod === "Right"
-        ? "Copy Raw (Click) / View Raw (Right Click)"
-        : "View Raw (Click) / Copy Raw (Right Click)";
+        ? "Copy Raw (Left Click) / View Raw (Right Click)"
+        : "View Raw (Left Click) / Copy Raw (Right Click)";
 }
 
 function syncMessageContextMenu(): void {
@@ -147,10 +147,7 @@ function handleViewRaw(kind: "message" | "guild" | "channel" | "role" | "user" |
             data = event.userId ? stores.user(event.userId) : undefined;
         }
 
-        if (!data) {
-            native.showToast?.(`ViewRaw: no ${kind} data in context`, "warning");
-            return;
-        }
+        if (!data) return;
 
         const wantsCopy = popoverButton
             ? (popoverButton === "left" && settings.store.clickMethod === "Right")
@@ -159,11 +156,10 @@ function handleViewRaw(kind: "message" | "guild" | "channel" | "role" | "user" |
         if (kind === "message" && wantsCopy) {
             const content = data.message_snapshots?.[0]?.message?.content ?? data.content;
             if (typeof content !== "string" || !content) {
-                native.showToast?.("Can't copy empty message.", "danger");
+                native.showToast?.("Can't copy empty message.", "critical");
                 return;
             }
-            native.copyToClipboard?.(content);
-            native.showToast?.("Copied raw message content", "success");
+            if (native.copyToClipboard?.(content)) native.showToast?.("Copied to clipboard!", "success");
             return;
         }
 
@@ -202,7 +198,12 @@ function handleViewRaw(kind: "message" | "guild" | "channel" | "role" | "user" |
             children: jsonLines,
         });
 
-        const footer: Equicord.CustomModalFooterButton[] = [];
+        const footer: Equicord.CustomModalFooterButton[] = [{
+            id: "viewraw-copy-json",
+            label: `Copy ${typeLabel} Data`,
+            variant: "secondary",
+            action: "copy-json",
+        }];
         if (typeof rawContent === "string" && rawContent) {
             footer.push({
                 id: "viewraw-copy-content",
@@ -211,22 +212,16 @@ function handleViewRaw(kind: "message" | "guild" | "channel" | "role" | "user" |
                 action: "copy-content",
             });
         }
-        footer.push({
-            id: "viewraw-copy-json",
-            label: `Copy ${typeLabel} Data`,
-            variant: "primary",
-            action: "copy-json",
-        });
 
         ui.modals.open({
             title: `Raw ${typeLabel} Data`,
-            size: "lg",
+            size: "xl",
             body: { type: "stack", gap: 8, children },
             footer,
             onAction(action) {
                 if (action === "copy-content" && typeof rawContent === "string") {
                     if (native.copyToClipboard?.(rawContent)) {
-                        native.showToast?.("Raw content copied to clipboard!", "success");
+                        native.showToast?.("Content copied to clipboard!", "success");
                     }
                 } else if (action === "copy-json") {
                     if (native.copyToClipboard?.(formatted)) {
@@ -238,6 +233,7 @@ function handleViewRaw(kind: "message" | "guild" | "channel" | "role" | "user" |
     };
 }
 
+migratePluginSettings("ViewRaw", "ViewRawVariant");
 definePlugin({
     name: "ViewRaw",
     description: "Copy and view the raw content/data of any message, channel or guild",

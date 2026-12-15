@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, native, storage, stores } = equicord;
+const { OptionType, definePlugin, definePluginSettings, migrateSettingsFromPlugin, native, storage, stores } = equicord;
 
 const VOICE_KEY = "selectedVoice";
 const STAGE_CHANNEL_TYPE = 13;
@@ -60,55 +60,38 @@ const SAMPLE_TYPES = ["join", "leave", "move", "mute", "unmute", "deafen", "unde
 const settings = definePluginSettings({
     voice: {
         type: OptionType.COMPONENT,
-        description: "Choose a narrator voice (OS voice name, leave empty for system default)",
-        render: (): Equicord.UiNode => {
-            const voice = storage.get<string>(VOICE_KEY, "");
-            return {
-                type: "card",
-                gap: 8,
-                padding: 10,
-                bordered: true,
-                children: [
-                    { type: "heading", title: "Narrator Voice", description: "System TTS voice name (e.g. Samantha, Alex, Daniel — blank uses system default). Placeholders: {{USER}}, {{DISPLAY_NAME}}, {{NICKNAME}}, {{CHANNEL}}." },
-                    {
-                        type: "row",
-                        gap: 8,
-                        children: [
-                            { type: "input", id: "vcn-voice", value: voice, placeholder: "System Default", action: "setVoice" },
-                            { type: "button", id: "vcn-test", label: "Test Voice", icon: "icons/VoiceNormal.svg", variant: "primary", size: "small", action: "test" },
-                        ],
-                    },
-                    {
-                        type: "row",
-                        gap: 6,
-                        wrap: true,
-                        children: SAMPLE_TYPES.map((t): Equicord.UiNode => ({
-                            type: "button",
-                            id: `vcn-sample-${t}`,
-                            label: t.charAt(0).toUpperCase() + t.slice(1),
-                            icon: "icons/Play.svg",
-                            variant: "secondary",
-                            size: "small",
-                            action: `sample:${t}`,
-                        })),
-                    },
-                ],
-            };
-        },
+        render: (): Equicord.UiNode => ({
+            type: "stack",
+            gap: 8,
+            children: [
+                { type: "text", text: "You can customise the spoken messages below. You can disable specific messages by setting them to nothing" },
+                { type: "text", text: "The special placeholders {{USER}}, {{DISPLAY_NAME}}, {{NICKNAME}} and {{CHANNEL}} will be replaced with the user's name (nothing if it's yourself), the user's display name, the user's nickname on current server and the channel's name respectively" },
+                { type: "heading", title: "Play Example Sounds" },
+                {
+                    type: "row",
+                    gap: 6,
+                    wrap: true,
+                    children: SAMPLE_TYPES.map((t): Equicord.UiNode => ({
+                        type: "button",
+                        id: `vcn-sample-${t}`,
+                        label: t.charAt(0).toUpperCase() + t.slice(1),
+                        action: `sample:${t}`,
+                    })),
+                },
+                { type: "heading", title: "Voice" },
+                { type: "input", id: "vcn-voice", value: storage.get<string>(VOICE_KEY, ""), placeholder: "Select a voice", action: "setVoice" },
+            ],
+        }),
         onAction: (action, value) => {
             if (action === "setVoice") {
                 storage.set(VOICE_KEY, (value ?? "").trim());
-            } else if (action === "test") {
-                narrate(formatTemplate(settings.store.joinMessage, "Equicord", "General", "Equicord", "Equicord"));
             } else if (action.startsWith("sample:")) {
-                const kind = action.slice("sample:".length);
-                const key = `${kind}Message` as keyof typeof settings.store;
+                const key = `${action.slice("sample:".length)}Message` as keyof typeof settings.store;
                 const tmpl = settings.store[key];
                 if (typeof tmpl === "string") {
                     const me = stores.me();
                     const uname = me?.username || "Equicord";
-                    const dname = me?.global_name || uname;
-                    narrate(formatTemplate(tmpl, uname, "General", dname, dname));
+                    narrate(formatTemplate(tmpl, uname, "general", me?.global_name || uname, uname));
                 }
             }
         },
@@ -237,6 +220,8 @@ function isStageChannel(channelId: string | null): boolean {
     return t === STAGE_CHANNEL_TYPE;
 }
 
+migrateSettingsFromPlugin("VcNarrator", "VcNarratorCustom", "enabled");
+
 definePlugin({
     name: "VcNarrator",
     description: "Announces when users join, leave, or move voice channels via narrator",
@@ -337,16 +322,16 @@ definePlugin({
                 displayName: storedUser?.global_name || storedUser?.username || "Someone",
                 nickname: storedUser?.global_name || storedUser?.username || "Someone",
             };
-            const uName = isSelf && !settings.store.sayOwnName ? "You" : ident.username;
-            const dName = isSelf && !settings.store.sayOwnName ? "You" : ident.displayName;
-            const nName = isSelf && !settings.store.sayOwnName ? "You" : ident.nickname;
+            const uName = isSelf && !settings.store.sayOwnName ? "" : ident.username;
+            const dName = uName && ident.displayName;
+            const nName = uName && ident.nickname;
 
             if (isSelf) {
                 if (prevCh === nextCh && nextCh) {
                     if (nextDeaf !== prevDeaf) {
-                        narrate(formatTemplate(nextDeaf ? settings.store.deafenMessage : settings.store.undeafenMessage, uName, getChannelName(nextCh), dName, nName));
+                        narrate(formatTemplate(nextDeaf ? settings.store.deafenMessage : settings.store.undeafenMessage, "", getChannelName(nextCh), "", ""));
                     } else if (nextMute !== prevMute) {
-                        narrate(formatTemplate(nextMute ? settings.store.muteMessage : settings.store.unmuteMessage, uName, getChannelName(nextCh), dName, nName));
+                        narrate(formatTemplate(nextMute ? settings.store.muteMessage : settings.store.unmuteMessage, "", getChannelName(nextCh), "", ""));
                     }
                 } else if (nextCh && !prevCh) {
                     narrate(formatTemplate(settings.store.joinMessage, uName, getChannelName(nextCh), dName, nName));
@@ -358,10 +343,9 @@ definePlugin({
                 return;
             }
 
-            // Only narrate other users entering/leaving/moving relative to our current voice channel.
             if (!myCh) return;
             if (nextCh === myCh && prevCh !== myCh) {
-                narrate(formatTemplate(settings.store.joinMessage, uName, getChannelName(myCh), dName, nName));
+                narrate(formatTemplate(prevCh ? settings.store.moveMessage : settings.store.joinMessage, uName, getChannelName(myCh), dName, nName));
             } else if (prevCh === myCh && !nextCh) {
                 narrate(formatTemplate(settings.store.leaveMessage, uName, getChannelName(myCh), dName, nName));
             } else if (prevCh === myCh && nextCh && nextCh !== myCh) {

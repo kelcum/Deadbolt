@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, userSettings, files, notifications, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, userSettings, files, notifications, commands } = equicord;
 
 const STORAGE_KEY = "favoriteGifs";
 const MEDIA_URL_RE = /https?:\/\/[^\s"'<>\\)\x00-\x1f]+/gi;
@@ -54,26 +54,33 @@ function getAllGifUrls(): string[] {
     return loadGifs();
 }
 
+async function saveContentToFile(content: string, filename: string): Promise<void> {
+    try {
+        if (!await files.saveJson(filename, content)) return;
+        notifications.show({
+            title: "Save Favorite GIFs",
+            body: `Saved GIFs successfully as ${filename}`,
+            color: "positive",
+        });
+    } catch {
+        notifications.show({
+            title: "Save Favorite GIFs",
+            body: "Failed to save GIFs",
+            color: "danger",
+        });
+    }
+}
+
 async function saveAllGifs(): Promise<void> {
+    const filename = `favorite-gifs-${new Date().toISOString().split("T")[0]}.txt`;
     const gifUrls = getAllGifUrls();
+
     if (gifUrls.length === 0) {
         notifications.show({ title: "Save Favorite GIFs", body: "No favorite GIFs found..?" });
         return;
     }
-    const date = new Date().toISOString().split("T")[0];
-    const filename = `favorite-gifs-${date}.txt`;
-    try {
-        const saved = await files.saveJson(filename, gifUrls.join("\n"));
-        if (saved) {
-            notifications.show({
-                title: "Save Favorite GIFs",
-                body: `Saved ${gifUrls.length} GIFs successfully as ${filename}`,
-                color: "positive",
-            });
-        }
-    } catch {
-        notifications.show({ title: "Save Favorite GIFs", body: "Failed to save GIFs", color: "danger" });
-    }
+
+    await saveContentToFile(gifUrls.join("\n"), filename);
 }
 
 async function saveWorkingGifs(): Promise<void> {
@@ -96,10 +103,13 @@ async function saveWorkingGifs(): Promise<void> {
             const url = gifUrls[cursor++];
             if (!url.startsWith("https://")) continue;
             try {
-                const res = await fetch(url, { method: "GET" });
+                const res = await fetch(url, { method: "HEAD" });
                 if (res.ok) workingUrls.push(url);
             } catch {
-                // broken or unreachable URL
+                try {
+                    const res = await fetch(url);
+                    if (res.ok) workingUrls.push(url);
+                } catch { }
             }
         }
     });
@@ -113,20 +123,14 @@ async function saveWorkingGifs(): Promise<void> {
         return;
     }
 
-    const date = new Date().toISOString().split("T")[0];
-    const filename = `working-gifs-${date}.txt`;
-    try {
-        const saved = await files.saveJson(filename, workingUrls.join("\n"));
-        if (saved) {
-            notifications.show({
-                title: "Save Favorite GIFs",
-                body: `Filtered ${gifUrls.length - workingUrls.length} possibly broken GIFs. Saved ${workingUrls.length} working GIFs.`,
-                color: "positive",
-            });
-        }
-    } catch {
-        notifications.show({ title: "Save Favorite GIFs", body: "Failed to save working GIFs", color: "danger" });
-    }
+    const filename = `working-gifs-${new Date().toISOString().split("T")[0]}.txt`;
+    await saveContentToFile(workingUrls.join("\n"), filename);
+
+    notifications.show({
+        title: "Save Favorite GIFs",
+        body: `Filtered ${gifUrls.length - workingUrls.length} possibly broken GIFs. Saved ${workingUrls.length} working GIFs.`,
+        color: "positive",
+    });
 }
 
 let removeSettingsWatch: (() => void) | null = null;
@@ -190,32 +194,15 @@ definePlugin({
     commands: [
         {
             name: "savegifs",
-            description: "Save all favorite GIF urls to a file, or add a GIF URL manually",
-            usage: "/savegifs [export | add <url>]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                if (sub === "add") {
-                    const url = (ctx.args[1] || "").trim();
-                    if (!/^https?:\/\/\S+$/i.test(url)) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /savegifs add <https://...>");
-                        return { cancel: true };
-                    }
-                    addGifs([url]);
-                    native.showToast?.(`Saved GIF (${loadGifs().length} total).`, "success");
-                    return { cancel: true };
-                }
-                void saveAllGifs();
-                return { cancel: true };
-            },
+            description: "Save all favorite GIF urls to a text file",
+            inputType: commands.ApplicationCommandInputType.BUILT_IN,
+            execute: saveAllGifs,
         },
         {
             name: "saveworkinggifs",
             description: "Test all favorite GIFs and only save the ones that are still working",
-            usage: "/saveworkinggifs",
-            execute() {
-                void saveWorkingGifs();
-                return { cancel: true };
-            },
+            inputType: commands.ApplicationCommandInputType.BUILT_IN,
+            execute: saveWorkingGifs,
         },
     ],
 });

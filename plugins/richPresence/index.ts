@@ -74,7 +74,7 @@ function sendPresenceActivity(activity: Record<string, any> | null): void {
         status,
         afk: false,
     });
-    const detail = [activity.details, activity.state].filter(Boolean).join(" — ");
+    const detail = [activity.details, activity.state].filter(Boolean).join(" - ");
     lastActivitySummary = detail ? `${activity.name}: ${detail}` : String(activity.name || "RichPresence");
 }
 

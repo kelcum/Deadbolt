@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, RestAPI, messages, native, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, RestAPI, commands, messages, native, ui } = equicord;
 
 const PROVIDERS: Record<string, { name: string; native?: boolean }> = {
     amazonMusic: { name: "Amazon Music" },
@@ -141,8 +141,8 @@ function formatMessage(data: SongLinkResult): string | null {
     if (lines.length === 0) return null;
 
     const parts: string[] = [];
-    if (settings.store.includeMetadata && data.title) {
-        parts.push(data.artist ? `### **${data.title}** — *${data.artist}*` : `### **${data.title}**`);
+    if (settings.store.includeMetadata && data.title && data.artist) {
+        parts.push(`### **${data.title}** - *${data.artist}*`);
     }
     parts.push(lines.join("\n"));
     return parts.join("\n");
@@ -250,7 +250,7 @@ function attachAccessory(messageId: string, results: SongLinkResult[]) {
 }
 
 function handleResolveCommand(channelId: string, url: string) {
-    if (!url || !/^https?:\/\/\S+$/i.test(url)) {
+    if (!url) {
         messages.sendBotMessage(channelId, { content: "Please provide a music link." });
         return;
     }
@@ -294,7 +294,6 @@ const settings = definePluginSettings({
     },
     servicesComponent: {
         type: OptionType.COMPONENT,
-        description: "Toggle which streaming providers are displayed",
         render: (): Equicord.UiNode => {
             const cfg = getServices();
             const cards: Equicord.UiNode[] = [];
@@ -329,14 +328,7 @@ const settings = definePluginSettings({
                     ],
                 });
             }
-            return {
-                type: "stack",
-                gap: 8,
-                children: [
-                    { type: "heading", title: "Streaming Services", description: "Choose which platforms SongLink includes. Supports /musiclink <url>." },
-                    ...cards,
-                ],
-            };
+            return { type: "stack", gap: 8, children: cards };
         },
         onAction: action => {
             if (action.startsWith("toggle:")) {
@@ -382,41 +374,20 @@ definePlugin({
         {
             name: "musiclink",
             description: "Convert a music link to other streaming platforms.",
-            usage: "<url>",
-            execute(ctx) {
-                handleResolveCommand(ctx.channelId, ctx.args[0] ?? "");
-                return { cancel: true };
+            inputType: commands.ApplicationCommandInputType.BUILT_IN,
+            options: [
+                {
+                    name: "url",
+                    description: "Music link (Spotify, Deezer, YouTube, Tidal, Apple Music, SoundCloud)",
+                    type: commands.ApplicationCommandOptionType.STRING,
+                    required: true,
+                },
+            ],
+            execute(args, ctx) {
+                handleResolveCommand(ctx.channel.id, commands.findOption<string>(args, "url", ""));
             },
         },
     ],
-
-    gatewayBefore: {
-        MESSAGE_CREATE(msg: Record<string, any>) {
-            if (typeof msg?.content !== "string") return;
-            const matches = [...new Set(msg.content.match(MUSIC_URL_RE) ?? [])];
-            if (!matches.length) return;
-            const url = matches[0];
-            const cached = linkCache.get(cacheKey(url));
-            if (!cached) return;
-
-            const cfg = getServices();
-            const links = Object.entries(cached.links)
-                .filter(([k]) => cfg[k]?.enabled !== false)
-                .map(([k, v]) => `[${PROVIDERS[k]?.name ?? k}](${v.url})`)
-                .join(" · ");
-            if (!links) return;
-            if (!Array.isArray(msg.embeds)) msg.embeds = [];
-            msg.embeds.push({
-                type: "rich",
-                title: settings.store.includeMetadata && cached.title
-                    ? `${cached.title}${cached.artist ? ` — ${cached.artist}` : ""}`
-                    : "Listen on other platforms",
-                description: links,
-                url: cached.pageUrl,
-            });
-            return msg;
-        },
-    },
 
     gateway: {
         MESSAGE_CREATE(msg: Record<string, any>) {

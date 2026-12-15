@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI } = equicord;
 
 const settings = definePluginSettings({
     findInServer: {
@@ -15,8 +15,8 @@ const settings = definePluginSettings({
     },
     emojiID: {
         description: "Emoji ID (default (from Vencord Server): 1026532993923293184)",
-        type: OptionType.STRING,
-        default: "1026532993923293184",
+        type: OptionType.BIGINT,
+        default: 1026532993923293184n,
     },
 });
 
@@ -27,10 +27,8 @@ function resolveHuskEmoji(channelId: string): { name: string; id: string; } {
         const guildId = stores.channel(channelId)?.guild_id;
         const guild = guildId ? stores.guild(guildId) : undefined;
         const emojis: any[] = Array.isArray(guild?.emojis) ? guild.emojis : [];
-        const exact = emojis.find(e => e?.name === wantedName && e.id);
+        const exact = emojis.findLast(e => e?.name === wantedName && e.id);
         if (exact) return { name: String(exact.name), id: String(exact.id) };
-        const ci = emojis.find(e => typeof e?.name === "string" && e.name.toLowerCase() === wantedName.toLowerCase() && e.id);
-        if (ci) return { name: String(ci.name), id: String(ci.id) };
     }
     return { name: wantedName, id: fallbackId };
 }
@@ -60,15 +58,10 @@ definePlugin({
                 const msg = await getContextMessage(event);
                 if (!active) return;
                 const msgId = msg?.id;
-                if (!channelId || !msgId) {
-                    native.showToast?.("Husk: no message in context", "warning");
-                    return;
-                }
+                if (!channelId || !msgId) return;
                 const emoji = resolveHuskEmoji(channelId);
                 const encoded = encodeReaction(emoji);
-                void RestAPI.put(`/channels/${channelId}/messages/${msgId}/reactions/${encoded}/@me`)
-                    .then(() => { if (active) native.showToast?.(`Reacted with :${emoji.name}:`, "success"); })
-                    .catch(() => { if (active) native.showToast?.("Husk: failed to add reaction", "danger"); });
+                void RestAPI.put(`/channels/${channelId}/messages/${msgId}/reactions/${encoded}/@me`).catch(() => { });
             },
         });
     },

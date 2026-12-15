@@ -52,33 +52,56 @@ function getCategory(id?: string): Record<string, any> | undefined {
 
 function handleContextMenuClick(event: Equicord.UiClickEvent): void {
     const category = getCategory(event.channelId);
-    if (!category) {
-        native.showToast?.("Right-click a server category to duplicate it.", "warning");
-        return;
-    }
-    const name = String(category.name ?? "").trim();
-    if (!name) {
-        native.showToast?.("The original category has no name.", "warning");
-        return;
-    }
-    ui.modals.confirm({
+    if (!category) return;
+    let name = String(category.name ?? "");
+    let copyPermissions = true;
+    let error: string | null = null;
+
+    const buildBody = (): Equicord.UiNode => ({
+        type: "stack",
+        gap: 12,
+        children: [
+            ...(error ? [{ type: "notice", color: "danger", text: error } as const] : []),
+            { type: "text", text: "Category Name", weight: 600 },
+            { type: "input", id: "name", value: name, placeholder: "New Category", action: "name" },
+            { type: "switch", id: "copy", label: "Copy Permissions", description: "Copy the original category's permissions to the new category. Turn this off to use the server's default permissions.", value: copyPermissions, disabled: saving, action: "copy" },
+        ],
+    });
+    const buildFooter = (): Equicord.CustomModalFooterButton[] => [
+        { id: "cancel", label: "Cancel", variant: "secondary", disabled: saving, action: "cancel" },
+        { id: "create", label: "Create Category", variant: "primary", disabled: saving || !name.trim(), action: "create" },
+    ];
+
+    const modal = ui.modals.open({
         title: "Create Category",
-        body: `Create another category named “${name}” with the same permission overwrites?`,
-        confirmText: "Create Category",
-        onConfirm() {
-            if (saving) return;
-            saving = true;
-            void duplicateCategory(category.id, true, name)
-                .then(() => native.showToast?.("Category created.", "success"))
-                .catch(err => {
-                    const msg = err instanceof Error && err.message
-                        ? err.message
-                        : "Could not create the category. Check your permissions and try again.";
-                    native.showToast?.(msg, "danger");
-                })
-                .finally(() => {
-                    saving = false;
-                });
+        size: "md",
+        body: buildBody(),
+        footer: buildFooter(),
+        onAction(action, value) {
+            if (action === "name") name = value ?? "";
+            else if (action === "copy") copyPermissions = !copyPermissions;
+            else if (action === "cancel") {
+                if (!saving) modal.close();
+                return;
+            } else if (action === "create") {
+                if (saving || !name.trim()) return;
+                saving = true;
+                error = null;
+                void duplicateCategory(category.id, copyPermissions, name)
+                    .then(() => {
+                        saving = false;
+                        modal.close();
+                        native.showToast?.("Category created.", "success");
+                    })
+                    .catch(err => {
+                        saving = false;
+                        error = err instanceof Error && err.message
+                            ? err.message
+                            : "Could not create the category. Check your permissions and try again.";
+                        modal.update({ body: buildBody(), footer: buildFooter() });
+                    });
+            }
+            modal.update({ body: buildBody(), footer: buildFooter() });
         },
     });
 }
@@ -94,6 +117,7 @@ definePlugin({
             icon: "icons/Copy.svg",
             id: "vc-duplicate-category",
             label: "Duplicate Category",
+            after: ["Edit Channel", "Edit Category"],
             onClick: handleContextMenuClick,
         };
         cleanups.push(

@@ -5,7 +5,6 @@ const BLOCKED_KEY = "ReviewDB_blockedUsers";
 const TOKEN_KEY = "reviewdbToken";
 const TOKENS_BY_USER_KEY = "reviewdbTokensByUser";
 const WEBSITE = "https://reviewdb.mantikafasi.dev";
-const AUTH_CALLBACK = `${API_BASE}/auth`;
 const WARNING_FLAG = 0b00000010;
 const REVIEWS_PER_PAGE = 50;
 
@@ -73,30 +72,6 @@ function getToken(): string {
     return storage.get<string>(TOKEN_KEY, "");
 }
 
-function saveToken(token: string): void {
-    const uid = currentUserId();
-    if (uid) {
-        const prev = storage.get<Record<string, string>>(TOKENS_BY_USER_KEY, {});
-        const next: Record<string, string> = prev && typeof prev === "object" ? { ...prev } : {};
-        next[uid] = token;
-        storage.set(TOKENS_BY_USER_KEY, next);
-    }
-    storage.set(TOKEN_KEY, token);
-}
-
-function clearToken(): void {
-    const uid = currentUserId();
-    if (uid) {
-        const prev = storage.get<Record<string, string>>(TOKENS_BY_USER_KEY, {});
-        if (prev && typeof prev === "object" && uid in prev) {
-            const next = { ...prev };
-            delete next[uid];
-            storage.set(TOKENS_BY_USER_KEY, next);
-        }
-    }
-    storage.delete(TOKEN_KEY);
-}
-
 function formatReviewDate(tsSec: number): string {
     const d = new Date(tsSec * 1000);
     if (Number.isNaN(d.getTime())) return "";
@@ -104,39 +79,6 @@ function formatReviewDate(tsSec: number): string {
         return d.toLocaleDateString();
     } catch {
         return d.toISOString().slice(0, 10);
-    }
-}
-
-function authorize() {
-    const authorizeUrl = new URL("https://discord.com/oauth2/authorize");
-    authorizeUrl.searchParams.set("client_id", "915703782174752809");
-    authorizeUrl.searchParams.set("redirect_uri", AUTH_CALLBACK);
-    authorizeUrl.searchParams.set("response_type", "code");
-    authorizeUrl.searchParams.set("scope", "identify");
-    native.openExternal?.(authorizeUrl.href);
-}
-
-async function updateAuthorization(value: string) {
-    try {
-        const callback = new URL(value.trim());
-        if (`${callback.origin}${callback.pathname}` !== AUTH_CALLBACK || !callback.searchParams.get("code")) {
-            native.showToast?.("Paste the ReviewDB authorization callback URL.", "warning");
-            return;
-        }
-        callback.searchParams.set("clientMod", "vencord");
-        const response = await fetch(callback, { headers: { Accept: "application/json" } });
-        const result = await response.json<{ token?: string; message?: string; }>();
-        if (!response.ok || !result?.token) {
-            throw new Error(result?.message || "Authorization failed");
-        }
-        saveToken(result.token);
-        native.showToast?.("Successfully logged in to ReviewDB!", "success");
-        void checkNewReviews();
-    } catch (err) {
-        native.showToast?.(
-            err instanceof Error ? err.message : "Could not finish ReviewDB authorization.",
-            "danger",
-        );
     }
 }
 
@@ -210,7 +152,7 @@ async function showBlockedUsersModal() {
         const body = list.length
             ? list.map(u => `• ${u.username || "Unknown"} (${u.discordID || "?"})`).join("\n")
             : "No blocked users.";
-        ui.modals.alert("ReviewDB — Blocked Users", body);
+        ui.modals.alert("Blocked Users", body);
     } catch (err) {
         ui.modals.alert("ReviewDB", err instanceof Error ? err.message : "Could not fetch blocked users.");
     }
@@ -219,29 +161,7 @@ async function showBlockedUsersModal() {
 const settings = definePluginSettings({
     authorize: {
         type: OptionType.COMPONENT,
-        description: "Authorize with ReviewDB",
-        render(): Equicord.UiNode {
-            const signedIn = Boolean(getToken());
-            return {
-                type: "row",
-                gap: 8,
-                wrap: true,
-                children: [
-                    { type: "button", id: "rdb-auth", label: signedIn ? "Re-authorize ReviewDB" : "Authorize with ReviewDB", variant: "primary", action: "auth" },
-                    { type: "button", id: "rdb-auth-finish", label: "Finish From Clipboard", variant: "secondary", action: "finalize" },
-                    { type: "button", id: "rdb-sign-out", label: "Sign Out", variant: "danger_secondary", action: "sign-out", disabled: !signedIn },
-                ],
-            };
-        },
-        onAction(action: string) {
-            if (action === "auth") authorize();
-            if (action === "finalize") void updateAuthorization(native.readClipboard?.() ?? "");
-            if (action === "sign-out") {
-                clearToken();
-                storage.delete("lastReviewId");
-                native.showToast?.("Signed out of ReviewDB.", "info");
-            }
-        },
+        render: () => null,
     },
     notifyReviews: {
         type: OptionType.BOOLEAN,
@@ -371,26 +291,21 @@ function openUserReviews(event: Equicord.UiClickEvent) {
         : undefined;
     const userId = event.userId
         || (msg?.author?.id ? String(msg.author.id) : "");
-    if (!userId) {
-        native.showToast?.("ReviewDB: no user selected.", "warning");
-        return;
-    }
+    if (!userId) return;
     const user = stores.user(userId) ?? msg?.author;
     const displayName = String(user?.global_name || user?.username || userId);
 
-    openReviews(userId, displayName);
+    openReviews(userId, displayName, ReviewType.User);
 }
 
-function openReviews(targetId: string, displayName: string) {
+function openReviews(targetId: string, displayName: string, type: ReviewType) {
     void fetchReviews(targetId, { limit: REVIEWS_PER_PAGE, fetchVotes: true })
         .then(({ reviews, reviewCount, hasOptedOut }) => {
             if (!running) return;
             if (hasOptedOut) {
-                ui.modals.alert(`ReviewDB — ${displayName}`, "This user has opted out of ReviewDB.");
+                ui.modals.alert(`${displayName}'s Reviews`, "This user has opted out of ReviewDB.");
                 return;
             }
-            const token = getToken();
-            const openUrl = token ? `${WEBSITE}/api/redirect?token=${encodeURIComponent(token)}` : WEBSITE;
             const rows: Equicord.UiNode[] = reviews.length
                 ? reviews.map(review => {
                     const senderName = review.sender?.username || "Anonymous";
@@ -450,11 +365,11 @@ function openReviews(targetId: string, displayName: string) {
                     type: "stack",
                     align: "center",
                     paddingY: 32,
-                    children: [{ type: "text", text: "Looks like nobody reviewed this user yet. You could be the first!", size: 14, color: "muted" }],
+                    children: [{ type: "text", text: `Looks like nobody reviewed this ${type === ReviewType.User ? "user" : "server"} yet. You could be the first!`, size: 14, color: "muted" }],
                 }];
 
             ui.modals.open({
-                title: `${displayName}'s Reviews (${reviewCount})`,
+                title: reviewCount ? `${displayName}'s Reviews (${reviewCount} Reviews)` : `${displayName}'s Reviews`,
                 size: "lg",
                 body: {
                     type: "stack",
@@ -470,14 +385,8 @@ function openReviews(targetId: string, displayName: string) {
                     ],
                 },
                 footer: [
-                    { id: "rdb-open-web", label: "Open ReviewDB", variant: "primary", action: "open-web" },
                     { id: "rdb-close", label: "Close", variant: "secondary", action: "__eq_close__" },
                 ],
-                onAction(action) {
-                    if (action === "open-web") {
-                        native.openExternal?.(openUrl);
-                    }
-                },
             });
         })
         .catch(err => {
@@ -492,7 +401,7 @@ function openReviews(targetId: string, displayName: string) {
 function openServerReviews(event: Equicord.UiClickEvent) {
     const guildId = event.guildId || (event.channelId && stores.channel(event.channelId)?.guild_id);
     if (!guildId) return;
-    openReviews(guildId, stores.guild(guildId)?.name || guildId);
+    openReviews(guildId, stores.guild(guildId)?.name || guildId, ReviewType.Server);
 }
 
 definePlugin({
@@ -507,12 +416,6 @@ definePlugin({
 
     start() {
         running = true;
-        cleanups.push(ui.profileSections.add("reviewdb-section", {
-            icon: "icons/LinkExternalSmall.svg",
-            label: "User Reviews",
-            tooltip: "View ReviewDB user reviews",
-            onClick: openUserReviews,
-        }));
         for (const navId of ["user-context", "user-profile-actions", "user-profile-overflow-menu"] as const) {
             cleanups.push(ui.contextMenus.add(navId, {
                 icon: "icons/LinkExternalSmall.svg",

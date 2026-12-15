@@ -1,42 +1,16 @@
-const { OptionType, definePlugin, definePluginSettings, styles } = equicord;
-
-const SNOWFALL_CSS = `
-#snowfield {
-    pointer-events: none;
-    user-select: none;
-    z-index: 100000;
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 100vw;
-    height: 100vh;
-}
-.snowflake {
-    position: absolute;
-    color: #fff;
-    line-height: 1;
-    -webkit-font-smoothing: antialiased;
-}
-.snowflake-solid {
-    border-radius: 50%;
-    background: #ffffff;
-}
-.snowflake-image {
-    filter: drop-shadow(0 0 2px rgba(255, 255, 255, 0.5));
-}
-`;
-
-let disposeStyle: (() => void) | null = null;
+const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
     about: {
         type: OptionType.COMPONENT,
-        description: "Information",
         render: (): Equicord.UiNode => ({
-            type: "notice",
-            icon: "icons/ExperimentalSnowflake.svg",
-            color: "info",
-            text: "This plugin adds a christmas-y snowfall effect on top of Discord's interface. May cause some lag on lower end systems. Full GPUI particle overlay rendering requires a native overlay hook.",
+            type: "stack",
+            gap: 8,
+            children: [
+                { type: "heading", title: "Information" },
+                { type: "text", text: "This plugin adds a christmas-y snowfall effect on top of Discord's interface. You can change the type of snow in the settings below." },
+                { type: "text", text: "NOTE: While on most computers this plugin will not impact performance any more than your average Equicord extension, it may cause some lag on lower end systems." },
+            ],
         }),
     },
     typeOfSnow: {
@@ -79,11 +53,4 @@ definePlugin({
         { name: "square", id: "219363409097916416" },
     ],
     settings,
-    start() {
-        disposeStyle = styles.register("snowfall", SNOWFALL_CSS);
-    },
-    stop() {
-        disposeStyle?.();
-        disposeStyle = null;
-    },
 });

@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, migratePluginSettings, ui, native } = equicord;
 
 const DefaultEngines: Record<string, string> = {
     Google: "https://www.google.com/search?q=",
@@ -16,71 +16,53 @@ const DefaultEngines: Record<string, string> = {
     Kagi: "https://kagi.com/search?q=",
 };
 
-function resolveActiveEngine(): { name: string; url: string; } {
-    const customName = settings.store.customEngineName.trim();
-    const customUrl = settings.store.customEngineURL.trim();
-    const choice = settings.store.replacementEngine;
-
-    const hasCustom = Boolean(customName && customUrl);
-    if (choice === "custom" && hasCustom) {
-        return { name: customName, url: customUrl };
-    }
-    if (choice === "custom" && customUrl) {
-        return { name: "Custom Engine", url: customUrl };
-    }
-    if (choice !== "off" && DefaultEngines[choice]) {
-        return { name: choice, url: DefaultEngines[choice] };
-    }
-    return { name: "Google", url: DefaultEngines.Google };
-}
-
-function isValidHttpUrl(raw: string): boolean {
-    try {
-        const parsed = new URL(raw);
-        return parsed.protocol === "https:" || parsed.protocol === "http:";
-    } catch {
-        return false;
-    }
-}
-
-function menuLabel(): string {
-    const choice = settings.store.replacementEngine;
-    if (choice === "off") return "Search Text";
-    if (choice === "custom") {
-        const customUrl = settings.store.customEngineURL.trim();
-        if (!customUrl) return "Search Text";
-        return `Search with ${settings.store.customEngineName.trim() || "Custom Engine"}`;
-    }
-    if (DefaultEngines[choice]) {
-        return `Search with ${choice}`;
-    }
-    return "Search Text";
-}
-
 let removeMenu: (() => void) | null = null;
 let running = false;
 
-function updateMenuLabel() {
-    if (!running) return;
-    ui.contextMenus.update("message", "vc-search-text", {
-        label: menuLabel(),
-    });
+async function search(event: Equicord.UiClickEvent, engine: string) {
+    const msg = await getContextMessage(event);
+    const src = typeof msg?.content === "string" ? msg.content.trim() : "";
+    if (!src) return;
+    const targetUrl = engine + encodeURIComponent(src);
+    if (!/^https?:\/\//i.test(targetUrl) || !URL.canParse(targetUrl)) return;
+    native.openExternal?.(targetUrl);
 }
 
-function runSearch(query: string, engineUrl?: string) {
-    const trimmed = query.trim();
-    if (!trimmed) return;
-    const base = (engineUrl ?? resolveActiveEngine().url).trim();
-    const targetUrl = `${base}${encodeURIComponent(trimmed)}`;
-    if (!isValidHttpUrl(targetUrl)) {
-        native.showToast?.("ReplaceGoogleSearch: search engine URL must use https:// or http://.", "danger");
+function mountMenu() {
+    removeMenu?.();
+    removeMenu = null;
+    if (!running) return;
+
+    const customEngineName = settings.store.customEngineName.trim();
+    const customEngineURL = settings.store.customEngineURL.trim();
+    const { replacementEngine } = settings.store;
+
+    const hasCustomEngine = Boolean(customEngineName && customEngineURL);
+    const hasValidReplacementEngine = replacementEngine !== "off" && !(replacementEngine === "custom" && !hasCustomEngine);
+
+    const Engines = { ...DefaultEngines };
+    if (hasCustomEngine) Engines[customEngineName] = customEngineURL;
+
+    if (hasValidReplacementEngine) {
+        const name = replacementEngine === "custom" ? customEngineName : replacementEngine;
+        removeMenu = ui.contextMenus.add("message", {
+            id: "vc-search-text",
+            label: `Search with ${name}`,
+            onClick: event => void search(event, Engines[name]),
+        });
         return;
     }
-    try {
-        native.openExternal?.(targetUrl);
-    } catch {
-        native.showToast?.("ReplaceGoogleSearch: failed to open external browser.", "danger");
-    }
+
+    removeMenu = ui.contextMenus.add("message", {
+        id: "vc-search-text",
+        label: "Search Text",
+        icon: "icons/MagnifyingGlass.svg",
+        children: Object.keys(Engines).map(engine => ({
+            id: `vc-search-content-${engine}`,
+            label: engine,
+            onClick: (event: Equicord.UiClickEvent) => void search(event, Engines[engine]),
+        })),
+    });
 }
 
 const settings = definePluginSettings({
@@ -88,14 +70,15 @@ const settings = definePluginSettings({
         description: "Name of the custom search engine",
         type: OptionType.STRING,
         default: "",
-        onChange: updateMenuLabel,
+        onChange: mountMenu,
         placeholder: "Google",
     },
     customEngineURL: {
+        displayName: "Custom Engine URL",
         description: "The URL of your Engine",
         type: OptionType.STRING,
         default: "",
-        onChange: updateMenuLabel,
+        onChange: mountMenu,
         placeholder: "https://google.com/search?q=",
     },
     replacementEngine: {
@@ -106,10 +89,11 @@ const settings = definePluginSettings({
             { label: "Custom Engine", value: "custom" },
             ...Object.keys(DefaultEngines).map(engine => ({ label: engine, value: engine })),
         ],
-        onChange: updateMenuLabel,
+        onChange: mountMenu,
     },
 });
 
+migratePluginSettings("ReplaceGoogleSearch", "Search");
 definePlugin({
     name: "ReplaceGoogleSearch",
     description: "Replaces the Google search with different Engine(s)",
@@ -122,23 +106,7 @@ definePlugin({
 
     start() {
         running = true;
-        removeMenu = ui.contextMenus.add("message", {
-            id: "vc-search-text",
-            label: menuLabel(),
-            icon: "icons/MagnifyingGlass.svg",
-            async onClick(event) {
-                const msg = await getContextMessage(event);
-                const text = (typeof msg?.content === "string" && msg.content.trim())
-                    || native.readClipboard?.()?.trim()
-                    || "";
-                if (!text) {
-                    native.showToast?.("ReplaceGoogleSearch: Message has no text to search.", "warning");
-                    return;
-                }
-                const engine = resolveActiveEngine();
-                runSearch(text, engine.url);
-            },
-        });
+        mountMenu();
     },
 
     stop() {

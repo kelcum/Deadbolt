@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, storage, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, storage } = equicord;
 
 const HIDDEN_ROLES_KEY = "hidden-role-ids";
 const MAX_MESSAGE_DECOS = 200;
@@ -170,155 +170,12 @@ function getGuildMemberRoles(
     return { guild, roles };
 }
 
-function openGuildRolePickerModal(guild: Record<string, any>): void {
-    const guildId = String(guild.id ?? "");
-    const guildRoles = (Array.isArray(guild.roles) ? guild.roles : [])
-        .filter((r: any) => r?.id && String(r.id) !== guildId)
-        .sort(compareRoles);
-
-    if (!guildRoles.length) {
-        native.showToast?.("ShowRolesInChat: no roles found for this server.", "info");
-        return;
-    }
-
-    const buildView = () => {
-        const hiddenSet = new Set(getHiddenRoleIds());
-        const rows: Equicord.UiNode[] = guildRoles.map((role: any) => {
-            const rid = String(role.id);
-            const rname = String(role.name || rid);
-            const isHidden = hiddenSet.has(rid);
-            return {
-                type: "row",
-                gap: 8,
-                align: "center",
-                justify: "between",
-                paddingX: 8,
-                paddingY: 5,
-                radius: 6,
-                hover: true,
-                children: [
-                    {
-                        type: "text",
-                        text: isHidden ? `${rname} (hidden)` : rname,
-                        size: 13,
-                        weight: isHidden ? 400 : 600,
-                        color: isHidden ? "muted" : "text",
-                        flexGrow: 1,
-                    },
-                    {
-                        type: "button",
-                        id: `sric-role-${rid}`,
-                        label: isHidden ? "Show" : "Hide",
-                        variant: isHidden ? "secondary" : "danger_secondary",
-                        size: "small",
-                        action: `toggle:${rid}`,
-                    },
-                ],
-            };
-        });
-
-        const anyHiddenInGuild = guildRoles.some((r: any) => hiddenSet.has(String(r.id)));
-        return {
-            body: {
-                type: "scroll",
-                id: "sric-role-picker-scroll",
-                height: 340,
-                gap: 4,
-                paddingY: 4,
-                children: rows,
-            } as Equicord.UiNode,
-            footer: [
-                {
-                    id: "sric-unhide-all",
-                    label: "Unhide All",
-                    variant: "secondary" as const,
-                    disabled: !anyHiddenInGuild && hiddenSet.size === 0,
-                    action: "clear",
-                },
-                {
-                    id: "sric-close",
-                    label: "Close",
-                    variant: "primary" as const,
-                    action: "__eq_close__",
-                },
-            ],
-        };
-    };
-
-    const initial = buildView();
-    const modal = ui.modals.open({
-        title: `Hide / Show Roles — ${String(guild.name || guildId)}`,
-        size: "md",
-        body: initial.body,
-        footer: initial.footer,
-        onAction(action) {
-            if (action === "clear") {
-                setHiddenRoleIds([]);
-                native.showToast?.("ShowRolesInChat: unhid all roles.", "success");
-                modal.update(buildView());
-                return;
-            }
-            if (action.startsWith("toggle:")) {
-                const rid = action.slice("toggle:".length);
-                const found = guildRoles.find((r: any) => String(r.id) === rid);
-                const rname = String(found?.name || rid);
-                const nowHidden = toggleRole(rid);
-                native.showToast?.(
-                    nowHidden
-                        ? `ShowRolesInChat: hid role "${rname}" in chat.`
-                        : `ShowRolesInChat: showing role "${rname}" in chat.`,
-                    nowHidden ? "info" : "success",
-                );
-                modal.update(buildView());
-            }
-        },
-    });
-}
-
 function handleToggleRoleMenuClick(event: Equicord.UiClickEvent): void {
     const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined);
     const guild = guildId ? stores.guild(String(guildId)) : undefined;
-    let roleId = event.target && /^\d{17,20}$/.test(event.target) ? event.target : "";
-    let roleName = "";
-    if (roleId && guild && Array.isArray(guild.roles)) {
-        const found = guild.roles.find((r: any) => String(r?.id) === roleId);
-        if (found) roleName = String(found.name || roleId);
-        else roleId = "";
-    }
-    if (!roleId && event.userId && guildId) {
-        const { roles } = getGuildMemberRoles(event.userId, String(guildId));
-        if (roles.length) {
-            roleId = String(roles[0].id);
-            roleName = String(roles[0].name || roleId);
-        }
-    }
-    if (!roleId) {
-        if (guild && Array.isArray(guild.roles)) {
-            openGuildRolePickerModal(guild);
-            return;
-        }
-        const hidden = getHiddenRoleIds();
-        if (hidden.length) {
-            ui.modals.confirm({
-                title: "Hidden Roles in Chat",
-                body: `${hidden.length} role(s) are currently hidden:\n${hidden.join(", ")}`,
-                confirmText: "Unhide All Roles",
-                onConfirm() {
-                    setHiddenRoleIds([]);
-                    native.showToast?.("ShowRolesInChat: unhid all roles.", "success");
-                },
-            });
-        } else {
-            native.showToast?.("ShowRolesInChat: right-click a role or member in a server to hide/show it.", "info");
-        }
-        return;
-    }
-    const nowHidden = toggleRole(roleId);
-    if (nowHidden) {
-        native.showToast?.(`ShowRolesInChat: hid role "${roleName || roleId}" in chat.`, "info");
-    } else {
-        native.showToast?.(`ShowRolesInChat: showing role "${roleName || roleId}" in chat.`, "success");
-    }
+    const roleId = event.target && /^\d{17,20}$/.test(event.target) ? event.target : "";
+    if (!roleId || !Array.isArray(guild?.roles) || !guild.roles.some((r: any) => String(r?.id) === roleId)) return;
+    toggleRole(roleId);
 }
 
 definePlugin({

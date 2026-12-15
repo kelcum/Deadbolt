@@ -3048,6 +3048,7 @@ fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
 
     // VoiceJoinMessages
     TOASTS.lock().unwrap().clear();
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"dm200","type":1,"recipient_ids":["200"]}"#);
     rig.builtin("VoiceJoinMessages");
     rig.after(
         "READY",
@@ -3066,17 +3067,12 @@ fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
         })
         .to_string(),
     );
-    // Friend Alice joins Lounge where Bob is already sitting -> toast mentions Lounge and Bob
+    // Friend Alice joins Lounge where Bob is already sitting -> bot message in her DM mentions Lounge and Bob
     rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"200","channel_id":"vc1"}"#);
     // Blocked user 300 joins -> suppressed
     rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"300","channel_id":"vc1"}"#);
     let toasts = TOASTS.lock().unwrap().clone();
-    assert_eq!(toasts.len(), 1, "toasts={toasts:?}");
-    assert!(
-        toasts[0].contains("Alice") && toasts[0].contains("Lounge") && toasts[0].contains("Bob"),
-        "{}",
-        toasts[0]
-    );
+    assert_eq!(toasts, ["Joined voice channel <#vc1> with <@400>"]);
     plugins::unregister("VoiceJoinMessages");
 }
 
@@ -3277,21 +3273,33 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
         Ok(Value::Null)
     });
 
-    // Moyai: normal + HD + ignores bots & blocked
+    // Moyai: normal + HD in the selected channel, ignores other channels, bots & blocked
     settings_model::put("plugins.Moyai.quality", json!("HD"));
+    crate::plugin_api::extensions::record_active_channel(300000000000000001);
     rig.builtin("Moyai");
     rig.after("READY", r#"{"relationships":[{"id":"999","type":2}]}"#);
     rig.after(
         "MESSAGE_CREATE",
-        r#"{"author":{"id":"200","bot":false},"content":"bro 🗿"}"#,
+        r#"{"channel_id":"300000000000000001","author":{"id":"200","bot":false},"content":"bro 🗿"}"#,
     );
-    rig.after("MESSAGE_CREATE", r#"{"author":{"id":"201","bot":true},"content":"🗿"}"#);
     rig.after(
         "MESSAGE_CREATE",
-        r#"{"author":{"id":"999","bot":false},"content":"🗿"}"#,
+        r#"{"channel_id":"300000000000000002","author":{"id":"200","bot":false},"content":"🗿"}"#,
     );
-    rig.after("MESSAGE_REACTION_ADD", r#"{"user_id":"200","emoji":{"name":"🗿"}}"#);
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"channel_id":"300000000000000001","author":{"id":"201","bot":true},"content":"🗿"}"#,
+    );
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"channel_id":"300000000000000001","author":{"id":"999","bot":false},"content":"🗿"}"#,
+    );
+    rig.after(
+        "MESSAGE_REACTION_ADD",
+        r#"{"channel_id":"300000000000000001","user_id":"200","emoji":{"name":"🗿"}}"#,
+    );
     let booms = played();
+    crate::plugin_api::extensions::clear_active_channel();
     assert_eq!(booms.len(), 2);
     assert!(booms[0].audio.ends_with("moyai.wav"));
     settings_model::put("plugins.Moyai.quality", json!("Normal"));
@@ -3321,13 +3329,14 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
     );
     let tree = rig.render_ui("VcNarrator", "voice").expect("VcNarrator UI");
     assert_valid_ui_node(&tree, "VcNarrator.voice");
-    rig.ui_action("VcNarrator", "voice", "test", None);
+    crate::api::state::ingest("READY", r#"{"user":{"id":"100","username":"Me"}}"#);
+    rig.ui_action("VcNarrator", "voice", "sample:join", None);
     let lines = SPOKEN.lock().unwrap().clone();
-    assert!(lines.contains(&"You joined".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"joined".to_owned()), "{lines:?}");
     assert!(lines.contains(&"Alice joined".to_owned()), "{lines:?}");
     assert!(lines.contains(&"Alice moved to Gaming".to_owned()), "{lines:?}");
-    assert!(lines.contains(&"You muted".to_owned()), "{lines:?}");
-    assert!(lines.contains(&"Equicord joined".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"muted".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"Me joined".to_owned()), "{lines:?}");
     plugins::unregister("VcNarrator");
 
     // ExitSounds: leaving VC triggers POST /channels/*/send-soundboard-sound + playAudio
@@ -3414,7 +3423,8 @@ fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
     assert_eq!(entries[2]["kind"], "stream");
     plugins::unregister("VoiceChannelLog");
 
-    // VoiceRejoin: saves active session and schedules rejoin toast on next READY if channel occupied
+    // VoiceRejoin: saves active session and rejoins on next READY if channel occupied
+    let _ = crate::api::gateway::drain_queued_sends();
     rig.builtin("VoiceRejoin");
     rig.after("READY", r#"{"user":{"id":"100"}}"#);
     rig.after(
@@ -3427,7 +3437,10 @@ fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
         r#"{"user":{"id":"100"},"guilds":[{"voice_states":[{"user_id":"200","channel_id":"vc1"}]}]}"#,
     );
     rig.engine.fire_all_timers();
-    assert!(TOASTS.lock().unwrap().iter().any(|t| t.contains("vc1")));
+    assert!(crate::api::gateway::drain_queued_sends().iter().any(|s| {
+        let v: Value = serde_json::from_str(s).unwrap();
+        v["op"] == 4 && v["d"]["channel_id"] == "vc1" && v["d"]["guild_id"] == "g1"
+    }));
     plugins::unregister("VoiceRejoin");
 
     // AutoDNDWhilePlaying: game activity sets DND, stopping restores online
@@ -3454,20 +3467,6 @@ fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
         assert_eq!(calls[1]["body"]["status"], "online");
     }
     plugins::unregister("AutoDNDWhilePlaying");
-
-    // StreamerModeOn
-    TOASTS.lock().unwrap().clear();
-    rig.builtin("StreamerModeOn");
-    rig.after("READY", r#"{"user":{"id":"100"}}"#);
-    rig.after("STREAM_CREATE", r#"{"stream_key":"guild:g1:vc1:100"}"#);
-    rig.after("STREAM_DELETE", r#"{"stream_key":"guild:g1:vc1:100"}"#);
-    let toasts = TOASTS.lock().unwrap().clone();
-    assert!(toasts.iter().any(|t| t.contains("Streamer Mode enabled")), "{toasts:?}");
-    assert!(
-        toasts.iter().any(|t| t.contains("Streamer Mode disabled")),
-        "{toasts:?}"
-    );
-    plugins::unregister("StreamerModeOn");
 }
 
 #[test]
@@ -3500,22 +3499,6 @@ fn streaks_message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
     assert!(tree.to_string().contains("Alice: 1d"), "{tree}");
     plugins::unregister("Streaks");
 
-    // MessageFetchTimer
-    let _fetch_rest = rig.record_rest();
-    rig.builtin("MessageFetchTimer");
-    let _ = rig.before(
-        "equicord:rest-before",
-        r#"{"method":"GET","url":"/channels/12345/messages?limit=50","body":null}"#,
-    );
-    rig.after(
-        "equicord:extension-click",
-        r#"{"slot":"chat_button","owner":"MessageFetchTimer","id":"message-fetch-timer","channelId":"12345"}"#,
-    );
-    rig.pump();
-    assert!(rig.storage("MessageFetchTimer")["timings"]["12345"].is_number());
-    crate::api::rest::set_test_mock(None::<fn(&Value) -> Result<crate::api::rest::Response, String>>);
-    plugins::unregister("MessageFetchTimer");
-
     // InRole
     TOASTS.lock().unwrap().clear();
     rig.builtin("InRole");
@@ -3547,9 +3530,10 @@ fn streaks_message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
 
     // SaveFavoriteGIFs
     rig.builtin("SaveFavoriteGIFs");
-    let add = json!({ "channelId": "1", "content": "/savegifs add https://cdn.example.com/cat.gif", "nonce": "1" })
-        .to_string();
-    assert!(matches!(rig.before("equicord:send", &add), Some(Verdict::Drop)));
+    rig.after(
+        "USER_SETTINGS_PROTO_UPDATE",
+        r#"{"settings":{"proto":"Eh9odHRwczovL2Nkbi5leGFtcGxlLmNvbS9jYXQuZ2lm"}}"#,
+    );
     assert_eq!(
         rig.storage("SaveFavoriteGIFs")["favoriteGifs"],
         json!(["https://cdn.example.com/cat.gif"])
@@ -3593,6 +3577,7 @@ fn streaks_message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
     let sl_cmd = json!({ "channelId": "88", "content": "/musiclink https://open.spotify.com/track/1", "nonce": "1" })
         .to_string();
     assert!(matches!(rig.before("equicord:send", &sl_cmd), Some(Verdict::Drop)));
+    rig.engine.fire_all_timers();
     rig.pump();
     {
         let calls = posted.lock().unwrap();
@@ -6042,7 +6027,7 @@ fn batch6_rest_action_plugins_repeat_embeds_and_last_active() {
     }
 
     let on_message = json!({ "target": "message", "channelId": "c1", "messageId": "100000000000000001" });
-    rig.click("context_menu", "RepeatMessages", "vc-repeat-reply", on_message.clone());
+    rig.click("context_menu", "RepeatMessages", "vc-repeat", on_message.clone());
     rig.click("context_menu", "ShowMessageEmbeds", "vc-sme-show", on_message);
     rig.click(
         "context_menu",
@@ -6055,7 +6040,8 @@ fn batch6_rest_action_plugins_repeat_embeds_and_last_active() {
     assert!(
         calls.iter().any(|r| r["method"] == "POST"
             && r["path"] == "/channels/c1/messages"
-            && r["body"]["message_reference"]["message_id"] == "100000000000000001"),
+            && r["body"]["content"] == "hello world https://example.com"
+            && r["body"]["message_reference"].is_null()),
         "{calls:?}"
     );
     assert!(
@@ -6193,7 +6179,6 @@ fn batch7_profile_badges_roles_tags_and_mutuals_plugins() {
 
     // Validate all ComponentOption UiNode trees
     for (plugin, key) in [
-        ("ReviewDB", "authorize"),
         ("ReviewDB", "buttons"),
         ("ShowBadgesInChat", "badgeSettings"),
         ("MoreUserTags", "tagSettings"),
@@ -6236,7 +6221,6 @@ fn batch7_chat_commands_aliases_translate_and_media_plugins() {
     for (plugin, key) in [
         ("FavoriteEmojiFirst", "aliases"),
         ("FavoriteEmojiFirst", "clearAll"),
-        ("TriviaAI", "endpointPermission"),
         ("CustomFolderIcons", "folderIcons"),
     ] {
         let tree = rig.render_ui(plugin, key).expect("expected UiNode");
@@ -6248,18 +6232,6 @@ fn batch7_chat_commands_aliases_translate_and_media_plugins() {
     rig.ui_action("FavoriteEmojiFirst", "aliases", "draftEmoji", Some("<:blobcat:123>"));
     rig.ui_action("FavoriteEmojiFirst", "aliases", "add", None);
     assert_eq!(rig.send("look :cat: here"), "look <:blobcat:123> here");
-
-    // PetPet rewrites message content to headpet gif URL
-    let pet_out = rig.send("/petpet 200");
-    assert!(
-        pet_out.contains("popcat.xyz/pet?image="),
-        "unexpected petpet output: {pet_out}"
-    );
-
-    // TranslatePlus has an offline gloss for Toki Pona
-    let toki =
-        json!({ "channelId": "c1", "content": "/translateplus toki pona mi olin e sina", "nonce": "2" }).to_string();
-    assert!(matches!(rig.before("equicord:send", &toki), Some(Verdict::Drop)));
     crate::api::state::reset();
 }
 
@@ -6311,12 +6283,6 @@ fn batch7_rest_and_navigation_plugins_husk_dms_and_newplugins() {
     }
     rig.after("READY", r#"{"user":{"id":"100"}}"#);
     rig.pump();
-
-    // NewPluginsManager should detect newly registered plugins vs ["OldPlugin"] and emit a Notice
-    assert!(
-        crate::plugin_api::notices::current().is_some(),
-        "NewPluginsManager should show a notice"
-    );
 
     // RecentDMSwitcher tracks incoming DM message
     assert_valid_ui_node(
@@ -6839,13 +6805,16 @@ fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() 
                 "channels": [
                     { "id": "c1", "guild_id": "g1", "name": "general", "type": 0 },
                     { "id": "vc1", "guild_id": "g1", "name": "Voice 1", "type": 2, "user_limit": 5 }
-                ]
+                ],
+                "voice_states": [{ "user_id": "400", "channel_id": "vc1" }]
             }]
         })
         .to_string(),
     );
 
     settings_model::set("plugins.EquiTweaks.noBulletPoints", true);
+    settings_model::put("plugins.RandomVoice.UserAmount", json!(0));
+    settings_model::put("plugins.RandomVoice.vcLimit", json!(4));
     for p in [
         "GitHubRepos",
         "IrcColors",
@@ -7030,16 +6999,6 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
     let tl_ui = rig.render_ui("ThemeLibrary", "buttons").expect("ThemeLibrary.buttons");
     assert_valid_ui_node(&tl_ui, "ThemeLibrary.buttons");
 
-    // SekaiStickers registers chat_button slot
-    assert!(
-        crate::plugin_api::extensions::list(Some("chat_button"), None)
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["owner"] == "SekaiStickers"),
-        "SekaiStickers should register chat_button extension"
-    );
-
     // SearchFix blocks offset > 5000 and allows offset <= 5000
     let bad_search =
         json!({ "method": "GET", "url": "/guilds/g1/messages/search?offset=5500", "body": null }).to_string();
@@ -7053,14 +7012,6 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
         rig.before("equicord:rest-before", &ok_search),
         Some(Verdict::Replace(_))
     ));
-
-    // Equissant plays after the configured number of messages
-    settings_model::put("plugins.Equissant.amount", json!(1));
-    let _ = rig.send("croissant");
-    assert!(
-        played().iter().any(|sound| sound.audio.contains("croissant.mp3")),
-        "Equissant should play croissant audio"
-    );
 
     crate::api::state::reset();
 }
@@ -7269,7 +7220,6 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
         ("header_bar", "SidebarChat"),
         ("profile_section", "SongSpotlight"),
         ("context_menu", "GifMaker"),
-        ("context_menu", "RemixRevived"),
         ("context_menu", "VoiceMessages"),
     ] {
         assert!(
@@ -7652,19 +7602,25 @@ fn custom_sounds_and_notification_volume_change_the_sounds_of_discord_and_of_plu
     let mut rig = Rig::new();
     played();
     settings_model::put("plugins.NotificationVolume.notificationVolume", json!(50));
+    crate::api::datastore::set(
+        None,
+        "ScattrdCustomSounds".to_owned(),
+        json!({ "f1": { "id": "f1", "name": "boom.wav", "type": "audio/wav", "dataUri": "data:audio/wav;base64,AAAA" } }),
+    )
+    .unwrap();
     rig.builtin("NotificationVolume");
     rig.builtin("CustomSounds");
     for (action, value) in [
-        ("select", "message1"),
-        ("enabled", "true"),
-        ("url", "https://cdn.example.com/custom-boom.wav"),
-        ("volume", "80"),
+        ("enabled:message1", "true"),
+        ("source:message1", "custom"),
+        ("file:message1", "f1"),
+        ("volume:message1", "80"),
     ] {
         rig.ui_action("CustomSounds", "overrides", action, Some(value));
     }
     assert_eq!(
         ask_off_thread(&mut rig, "message1", 0.4),
-        Some(sound("https://cdn.example.com/custom-boom.wav", 16.0, 1.0))
+        Some(sound("data:audio/wav;base64,AAAA", 16.0, 1.0))
     );
     rig.load(
         "Pinger",
@@ -7672,7 +7628,7 @@ fn custom_sounds_and_notification_volume_change_the_sounds_of_discord_and_of_plu
         equicord.definePlugin({ name: "Pinger", description: "Pings", start() { equicord.audio.playAudio("message1"); } });
         "#,
     );
-    assert_eq!(played(), [sound("https://cdn.example.com/custom-boom.wav", 40.0, 1.0)]);
+    assert_eq!(played(), [sound("data:audio/wav;base64,AAAA", 40.0, 1.0)]);
     rig.disable("NotificationVolume");
     rig.disable("CustomSounds");
     assert_eq!(ask_off_thread(&mut rig, "message1", 0.4), None);

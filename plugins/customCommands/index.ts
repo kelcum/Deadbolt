@@ -1,4 +1,5 @@
-const { OptionType, definePlugin, definePluginSettings, commands, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, commands, ui, native } = equicord;
+const { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } = commands;
 
 interface Tag {
     name: string;
@@ -18,6 +19,7 @@ const RESERVED_COMMAND_NAMES = new Set([
     "tableflip", "unflip", "tts", "msg", "thread",
     "kick", "ban", "timeout", "leave", "mute", "apps",
 ]);
+const EXAMPLE_RESPONSE = "Hello {{user}}! I am feeling {{mood = great}}.";
 const registeredCommands = new Map<string, () => void>();
 
 function validateCommandName(name: string): string | null {
@@ -49,85 +51,12 @@ function saveTagsMap(map: Record<string, Tag>): void {
 function parseTagArguments(message: string): ParsedArg[] {
     const args: ParsedArg[] = [];
     for (const [, value] of message.matchAll(ArgumentRegex)) {
-        const eqIdx = value.indexOf("=");
-        const rawName = (eqIdx === -1 ? value : value.slice(0, eqIdx)).trim();
-        const defaultValue = eqIdx === -1 ? null : value.slice(eqIdx + 1).trim();
-        if (!rawName) continue;
-        const lower = rawName.toLowerCase();
-        if (args.some(arg => arg.name === lower)) continue;
-        args.push({ name: lower, defaultValue });
+        const [name, defaultValue] = value.split("=").map(s => s.trim());
+        if (!name) continue;
+        if (args.some(arg => arg.name === name)) continue;
+        args.push({ name: name.toLowerCase(), defaultValue: defaultValue ?? null });
     }
     return args;
-}
-
-function tokenizeArgs(rawArgs: string): string[] {
-    const tokens: string[] = [];
-    const re = /[^\s"']+=?"[^"]*"|[^\s"']+=?'[^']*'|"[^"]*"|'[^']*'|\S+/g;
-    for (const match of rawArgs.matchAll(re)) {
-        tokens.push(match[0]);
-    }
-    return tokens;
-}
-
-function stripQuotes(s: string): string {
-    if ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'"))) {
-        return s.slice(1, -1);
-    }
-    return s;
-}
-
-function renderTag(tag: Tag, rawArgs: string): { content: string; ephemeral: boolean; } {
-    const knownArgs = new Set(parseTagArguments(tag.message).map(a => a.name));
-    const provided = new Map<string, string>();
-    const positional: string[] = [];
-    let ephemeral = false;
-
-    for (const token of tokenizeArgs(rawArgs.trim())) {
-        const eq = token.indexOf("=");
-        const colon = token.indexOf(":");
-        if (eq > 0 && !token.startsWith("\"") && !token.startsWith("'")) {
-            const key = token.slice(0, eq).toLowerCase();
-            const val = stripQuotes(token.slice(eq + 1));
-            if (key === "ephemeral") {
-                ephemeral = val.toLowerCase() === "true" || val === "1";
-            } else {
-                provided.set(key, val);
-            }
-        } else if (colon > 0 && !token.startsWith("\"") && !token.startsWith("'")) {
-            const key = token.slice(0, colon).toLowerCase();
-            if (key === "ephemeral" || knownArgs.has(key)) {
-                const val = stripQuotes(token.slice(colon + 1));
-                if (key === "ephemeral") {
-                    ephemeral = val.toLowerCase() === "true" || val === "1";
-                } else {
-                    provided.set(key, val);
-                }
-                continue;
-            }
-            positional.push(stripQuotes(token));
-        } else {
-            positional.push(stripQuotes(token));
-        }
-    }
-
-    let posIdx = 0;
-    const content = tag.message
-        .replace(ArgumentRegex, (fullMatch, expr: string) => {
-            const eqIdx = expr.indexOf("=");
-            const rawKey = (eqIdx === -1 ? expr : expr.slice(0, eqIdx)).trim();
-            const defaultValue = eqIdx === -1 ? undefined : expr.slice(eqIdx + 1).trim();
-            const key = rawKey.toLowerCase();
-            if (provided.has(key)) return provided.get(key)!;
-            if (posIdx < positional.length) {
-                const val = positional[posIdx++];
-                provided.set(key, val);
-                return val;
-            }
-            return defaultValue ?? fullMatch;
-        })
-        .replace(/\\n/g, "\n");
-
-    return { content, ephemeral };
 }
 
 function unregisterTagCommand(name: string): void {
@@ -143,21 +72,36 @@ function registerTagCommand(tag: Tag): void {
     if (validateCommandName(tag.name)) return;
     unregisterTagCommand(tag.name);
 
-    const parsed = parseTagArguments(tag.message);
-    const usageParts = parsed.map(a => (a.defaultValue !== null ? `[${a.name}=${a.defaultValue}]` : `<${a.name}>`));
-    const usage = usageParts.length ? `/${tag.name} ${usageParts.join(" ")}` : `/${tag.name}`;
-
     const unsub = commands.register({
         name: tag.name,
         description: tag.name,
-        usage,
-        execute(ctx) {
-            const { content, ephemeral } = renderTag(tag, ctx.rawArgs);
-            if (ephemeral) {
-                messages.sendBotMessage(ctx.channelId, content);
-                return { cancel: true };
+        options: [
+            ...parseTagArguments(tag.message).map(arg => ({
+                name: arg.name,
+                description: arg.name,
+                type: ApplicationCommandOptionType.STRING,
+                required: arg.defaultValue === null,
+            })),
+            {
+                name: "ephemeral",
+                description: "Whether the response should only be visible to you",
+                type: ApplicationCommandOptionType.BOOLEAN,
+                required: false,
+            },
+        ],
+        execute(args, { channel }) {
+            const response = tag.message
+                .replace(ArgumentRegex, (fullMatch, value: string) => {
+                    const [argName, defaultValue] = value.split("=").map(s => s.trim());
+                    return findOption<string | null>(args, argName, null) ?? defaultValue ?? fullMatch;
+                })
+                .replaceAll("\\n", "\n");
+
+            if (findOption(args, "ephemeral", false)) {
+                sendBotMessage(channel.id, { content: response });
+                return;
             }
-            return { content };
+            return { content: response };
         },
     });
     registeredCommands.set(tag.name, unsub);
@@ -183,6 +127,72 @@ function removeTag(name: string): boolean {
     return true;
 }
 
+function openCreateTagModal(initialValue: Tag = { name: "", message: "" }): void {
+    let name = initialValue.name;
+    let message = initialValue.message.replaceAll("\\n", "\n");
+    const isEdit = Boolean(initialValue.name);
+
+    const normalizedName = () => name.trim().toLowerCase().replace(/^\/+/, "");
+    const canSave = () => {
+        const detected = parseTagArguments(message);
+        return Boolean(normalizedName()) && !validateCommandName(normalizedName()) && Boolean(message) && !detected.some(arg => arg.name === "ephemeral");
+    };
+    const buildFooter = (): Equicord.CustomModalFooterButton[] => [
+        { id: "cc-cancel", label: "Cancel", variant: "secondary", action: "cancel" },
+        { id: "cc-save", label: isEdit ? "Save" : "Create", variant: "primary", disabled: !canSave(), action: "save" },
+    ];
+    const buildBody = (): Equicord.UiNode => {
+        const detectedArguments = parseTagArguments(message);
+        const nameError = normalizedName() ? validateCommandName(normalizedName()) : null;
+        const notice = nameError
+            ?? (detectedArguments.some(arg => arg.name === "ephemeral")
+                ? 'The argument name "ephemeral" is reserved and cannot be used.'
+                : normalizedName() !== initialValue.name && getTagsMap()[normalizedName()]
+                    ? `A tag with the name "${normalizedName()}" already exists and will be overwritten.`
+                    : null);
+
+        const children: Equicord.UiNode[] = [
+            { type: "text", text: isEdit ? "Edit your custom command." : "Create a new tag which will be registered as a slash command.", color: "muted" },
+        ];
+        if (notice) children.push({ type: "notice", color: "danger", text: notice });
+        children.push(
+            { type: "heading", title: "Name" },
+            { type: "input", id: "cc-name", value: name, placeholder: "greet", action: "name" },
+            { type: "heading", title: "Response" },
+            { type: "input", id: "cc-msg", value: message, placeholder: EXAMPLE_RESPONSE, action: "message" },
+        );
+        if (detectedArguments.length > 0) {
+            children.push({ type: "heading", title: "Detected Arguments" });
+            for (const arg of detectedArguments) {
+                children.push({ type: "text", text: `${arg.name}${arg.defaultValue ? ` (default: ${arg.defaultValue})` : ""}` });
+            }
+        }
+        return { type: "stack", gap: 12, children };
+    };
+
+    const modal = ui.modals.open({
+        title: isEdit ? "Edit Tag" : "Create New Tag",
+        size: "md",
+        body: buildBody(),
+        footer: buildFooter(),
+        onAction(action, value) {
+            if (action === "cancel") {
+                modal.close();
+                return;
+            }
+            if (action === "save") {
+                if (!canSave()) return;
+                addOrUpdateTag({ name: normalizedName(), message }, isEdit ? initialValue.name : null);
+                modal.close();
+                return;
+            }
+            if (action === "name") name = value ?? "";
+            if (action === "message") message = value ?? "";
+            modal.update({ body: buildBody(), footer: buildFooter() });
+        },
+    });
+}
+
 function renderTagManager(): Equicord.UiNode {
     const map = getTagsMap();
     const tags = Object.values(map);
@@ -196,7 +206,7 @@ function renderTagManager(): Equicord.UiNode {
         {
             type: "heading",
             title: editingOriginalName ? `Edit Tag /${editingOriginalName}` : "Create Custom Command / Tag",
-            description: "Use /<name> in chat to expand a tag. Supports {{arg=default}} placeholders, ephemeral=true, and \\n newlines.",
+            description: "Use /<name> in chat to expand a tag. Supports {{arg=default}} placeholders, ephemeral:true, and \\n newlines.",
         },
     ];
 
@@ -424,80 +434,60 @@ definePlugin({
         {
             name: "tags",
             description: "Manage all custom commands",
-            usage: "/tags <create <name> <message>|list|delete <name>|preview <name> [args]>",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "list").toLowerCase();
+            inputType: ApplicationCommandInputType.BUILT_IN,
+            options: [
+                {
+                    name: "create",
+                    description: "Create a new tag",
+                    type: ApplicationCommandOptionType.SUB_COMMAND,
+                    execute() {
+                        openCreateTagModal();
+                    },
+                },
+                {
+                    name: "list",
+                    description: "List all your tags",
+                    type: ApplicationCommandOptionType.SUB_COMMAND,
+                    options: [],
+                    execute(_, ctx) {
+                        const content = Object.values(getTagsMap())
+                            .map(tag => `\`${tag.name}\`: ${tag.message.slice(0, 72).replaceAll("\\n", " ")}${tag.message.length > 72 ? "..." : ""}`)
+                            .join("\n");
 
-                if (sub === "list") {
-                    const content = Object.values(getTagsMap())
-                        .map(tag => `\`${tag.name}\`: ${tag.message.slice(0, 72).replaceAll("\\n", " ")}${tag.message.length > 72 ? "..." : ""}`)
-                        .join("\n");
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        content || "Woops! There are no tags yet, use `/tags create <name> <message>` to create one!",
-                    );
-                    return { cancel: true };
-                }
+                        sendBotMessage(ctx.channel.id, {
+                            content: content || "Woops! There are no tags yet, use `/tags create` to create one!",
+                        });
+                    },
+                },
+                {
+                    name: "delete",
+                    description: "Remove a tag by name",
+                    type: ApplicationCommandOptionType.SUB_COMMAND,
+                    options: [
+                        {
+                            name: "tag-name",
+                            description: "The name of the tag",
+                            type: ApplicationCommandOptionType.STRING,
+                            required: true,
+                        },
+                    ],
+                    execute(args, ctx) {
+                        const name: string = findOption(args, "tag-name", "");
 
-                if (sub === "create") {
-                    const rest = ctx.rawArgs.trim().replace(/^create\s*/i, "");
-                    const match = rest.match(/^(\S+)\s+([\s\S]+)$/);
-                    if (!match) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /tags create <name> <message>");
-                        return { cancel: true };
-                    }
-                    const name = match[1].toLowerCase().replace(/^\/+/, "");
-                    const body = match[2].trim();
-                    const nameErr = validateCommandName(name);
-                    if (nameErr) {
-                        messages.sendBotMessage(ctx.channelId, nameErr);
-                        return { cancel: true };
-                    }
-                    if (parseTagArguments(body).some(a => a.name === "ephemeral")) {
-                        messages.sendBotMessage(ctx.channelId, 'The argument name "ephemeral" is reserved and cannot be used.');
-                        return { cancel: true };
-                    }
-                    addOrUpdateTag({ name, message: body });
-                    messages.sendBotMessage(ctx.channelId, `Successfully created the tag **${name}**!`);
-                    return { cancel: true };
-                }
+                        if (!removeTag(name)) {
+                            sendBotMessage(ctx.channel.id, {
+                                content: `A Tag with the name **${name}** does not exist!`,
+                            });
+                            return;
+                        }
 
-                if (sub === "delete") {
-                    const name = (ctx.args[1] || "").toLowerCase().replace(/^\/+/, "");
-                    if (!name) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /tags delete <tag-name>");
-                        return { cancel: true };
-                    }
-                    if (!removeTag(name)) {
-                        messages.sendBotMessage(ctx.channelId, `A Tag with the name **${name}** does not exist!`);
-                    } else {
-                        messages.sendBotMessage(ctx.channelId, `Successfully deleted the tag **${name}**!`);
-                    }
-                    return { cancel: true };
-                }
-
-                if (sub === "preview") {
-                    const rest = ctx.rawArgs.trim().replace(/^preview\s*/i, "");
-                    const spaceIdx = rest.search(/\s/);
-                    const rawName = (spaceIdx === -1 ? rest : rest.slice(0, spaceIdx)).toLowerCase().replace(/^\/+/, "");
-                    const tagArgs = spaceIdx === -1 ? "" : rest.slice(spaceIdx + 1).trim();
-                    if (!rawName) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /tags preview <tag-name> [args]");
-                        return { cancel: true };
-                    }
-                    const tag = getTagsMap()[rawName];
-                    if (!tag) {
-                        messages.sendBotMessage(ctx.channelId, `A Tag with the name **${rawName}** does not exist!`);
-                        return { cancel: true };
-                    }
-                    const { content } = renderTag(tag, tagArgs);
-                    messages.sendBotMessage(ctx.channelId, content);
-                    return { cancel: true };
-                }
-
-                messages.sendBotMessage(ctx.channelId, "Usage: /tags <create <name> <message>|list|delete <name>|preview <name> [args]>");
-                return { cancel: true };
-            },
+                        sendBotMessage(ctx.channel.id, {
+                            content: `Successfully deleted the tag **${name}**!`,
+                        });
+                    },
+                },
+            ],
+            execute() { },
         },
     ],
 });

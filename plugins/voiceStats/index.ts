@@ -1,4 +1,4 @@
-const { definePlugin, storage, stores, ui } = equicord;
+const { definePlugin, storage, stores } = equicord;
 
 const STORAGE_KEY = "totals";
 const SAVE_INTERVAL_MS = 30_000;
@@ -10,7 +10,6 @@ const userChannel = new Map<string, string>();
 const sessionStarts = new Map<string, number>();
 const totals = new Map<string, number>();
 let saveTimer: number | null = null;
-let unregProfileSection: (() => void) | null = null;
 
 function loadTotals(): void {
     totals.clear();
@@ -36,53 +35,6 @@ function flushActive(): void {
             sessionStarts.set(uid, started + delta * 1000);
         }
     }
-}
-
-function getLiveSeconds(userId: string): number {
-    const stored = totals.get(userId) ?? 0;
-    const startedAt = sessionStarts.get(userId);
-    return startedAt !== undefined ? stored + Math.floor((Date.now() - startedAt) / 1000) : stored;
-}
-
-function formatDuration(seconds: number): string {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    const s = seconds % 60;
-    if (h > 0) return `${h}h ${m}m ${s}s`;
-    if (m > 0) return `${m}m ${s}s`;
-    return `${s}s`;
-}
-
-function resolveUserLabel(userId: string): string {
-    const u = stores.user(userId);
-    return String(u?.global_name || u?.globalName || u?.username || userId);
-}
-
-function showUserVoiceTimeModal(userId?: string): void {
-    if (userId) {
-        const secs = getLiveSeconds(userId);
-        const name = resolveUserLabel(userId);
-        const liveTag = sessionStarts.has(userId) ? " (in voice now)" : "";
-        ui.modals.alert(
-            `Voice Time — ${name}`,
-            secs > 0 ? `${formatDuration(secs)}${liveTag}` : "No recorded voice time with this user yet.",
-        );
-        return;
-    }
-
-    const allIds = new Set<string>([...totals.keys(), ...sessionStarts.keys()]);
-    const ranked = Array.from(allIds)
-        .map(uid => ({ uid, secs: getLiveSeconds(uid) }))
-        .filter(x => x.secs > 0)
-        .sort((a, b) => b.secs - a.secs)
-        .slice(0, 20);
-
-    if (ranked.length === 0) {
-        ui.modals.alert("Voice Time", "No recorded voice time with any users yet.");
-        return;
-    }
-    const lines = ranked.map((x, i) => `${i + 1}. ${resolveUserLabel(x.uid)} — ${formatDuration(x.secs)}${sessionStarts.has(x.uid) ? " (live)" : ""}`);
-    ui.modals.alert("Voice Time Leaderboard", lines.join("\n"));
 }
 
 function startTracking(channelId: string): void {
@@ -163,21 +115,9 @@ definePlugin({
             const myCh = userChannel.get(selfId) ?? stores.voiceState(selfId)?.channel_id;
             if (typeof myCh === "string") startTracking(myCh);
         }
-
-        unregProfileSection = ui.profileSections.add("voice-stats", {
-            icon: "icons/Microphone.svg",
-            label: "Voice Time",
-            tooltip: "View total voice time spent with this user",
-            color: "default",
-            onClick(event) {
-                showUserVoiceTimeModal(event.userId);
-            },
-        });
     },
 
     stop() {
-        unregProfileSection?.();
-        unregProfileSection = null;
         stopTracking();
         totals.clear();
         channelOccupants.clear();

@@ -1,11 +1,10 @@
-const { definePlugin, dataStore, commands, notices, native, ui, badges, stores } = equicord;
+const { definePlugin, dataStore, commands, native, ui, badges, stores, Settings } = equicord;
 
 const KNOWN_KEY = "NewPluginsManager_knownPlugins";
 const LEGACY_KEY = "NewPluginsManager_KnownPlugins";
 
 let newlyDiscovered: string[] = [];
 let hasSeen = false;
-let noticeId: string | null = null;
 let fallbackTimer: number | undefined;
 let running = false;
 
@@ -51,21 +50,50 @@ async function checkForNewPlugins(): Promise<void> {
     hasSeen = true;
 
     if (newlyDiscovered.length > 0) {
-        const preview = newlyDiscovered.slice(0, 5).join(", ")
-            + (newlyDiscovered.length > 5 ? ` (+${newlyDiscovered.length - 5} more)` : "");
         const mergedKnown = Array.from(new Set([...saved, ...current])).sort((a, b) => a.localeCompare(b));
-        noticeId = notices.show({
-            color: "INFO",
-            message: `${newlyDiscovered.length} new Equicord plugin${newlyDiscovered.length === 1 ? "" : "s"} detected: ${preview}`,
-            buttonText: "View & Continue",
-            callback({ dismiss }) {
-                dismiss();
-                ui.modals.alert(
-                    `New Plugins (${newlyDiscovered.length})`,
-                    `New plugins detected since your last visit:\n\n${newlyDiscovered.map(p => `• ${p}`).join("\n")}`,
-                );
-                void dataStore.set(KNOWN_KEY, mergedKnown);
-                noticeId = null;
+        const buildBody = (): Equicord.UiNode => ({
+            type: "stack",
+            gap: 8,
+            children: [
+                { type: "text", text: "New plugins have been added since your last visit. Enable any you'd like or continue to dismiss.", color: "muted" },
+                { type: "notice", color: "info", text: "Equicord is Open Source Software. If you enjoy using it, consider supporting us at https://github.com/sponsors/thororen1234." },
+                ...newlyDiscovered.map((name): Equicord.UiNode => {
+                    const enabled = Boolean(Settings.plugins[name]?.enabled);
+                    return {
+                        type: "row",
+                        gap: 8,
+                        align: "center",
+                        children: [
+                            { type: "text", text: name, flexGrow: 1 },
+                            { type: "button", id: `npm-${name}`, label: enabled ? "Disable" : "Enable", variant: enabled ? "secondary" : "primary", size: "small", action: `toggle:${name}` },
+                        ],
+                    };
+                }),
+            ],
+        });
+        const modal = ui.modals.open({
+            title: `New Plugins and Settings (${newlyDiscovered.length})`,
+            size: "md",
+            body: buildBody(),
+            footer: [
+                { id: "npm-hide", label: "Don't show this again", variant: "secondary", action: "hide" },
+                { id: "npm-continue", label: "Continue", variant: "primary", action: "continue" },
+            ],
+            onAction(action) {
+                if (action === "hide") {
+                    Settings.plugins.NewPluginsManager.enabled = false;
+                    return;
+                }
+                if (action === "continue") {
+                    void dataStore.set(KNOWN_KEY, mergedKnown);
+                    modal.close();
+                    return;
+                }
+                if (action.startsWith("toggle:")) {
+                    const plugin = Settings.plugins[action.slice("toggle:".length)];
+                    plugin.enabled = !plugin.enabled;
+                    modal.update({ body: buildBody() });
+                }
             },
         });
     } else {
@@ -97,10 +125,6 @@ definePlugin({
         if (fallbackTimer !== undefined) {
             clearTimeout(fallbackTimer);
             fallbackTimer = undefined;
-        }
-        if (noticeId) {
-            notices.dismiss(noticeId);
-            noticeId = null;
         }
         newlyDiscovered = [];
         hasSeen = false;

@@ -41,10 +41,7 @@ async function jumpToLast(event: Equicord.UiClickEvent) {
             query: { limit: 1 },
         });
         if (Array.isArray(body) && body[0]?.id) openMessage(guildId, channelId, body[0].id);
-        else native.showToast?.("No messages found in this channel.", "info");
-    } catch {
-        native.showToast?.("Could not load the last message.", "danger");
-    }
+    } catch { }
 }
 
 function channelHasRecipient(channel: Record<string, any> | undefined, userId: string): boolean {
@@ -59,10 +56,7 @@ function jumpToDm(event: Equicord.UiClickEvent, jump: (context: Equicord.UiClick
     if ((!channel || Number(channel.type) !== 1 || (event.userId && !channelHasRecipient(channel, event.userId))) && event.userId) {
         channel = stores.channels().find(ch => Number(ch?.type) === 1 && channelHasRecipient(ch, event.userId!));
     }
-    if (!channel || channel.guild_id) {
-        native.showToast?.("Select a user from their direct message.", "info");
-        return;
-    }
+    if (!channel || channel.guild_id) return;
     return jump({ ...event, channelId: String(channel.id), guildId: undefined });
 }
 
@@ -72,10 +66,7 @@ async function jumpToMessageAuthor(event: Equicord.UiClickEvent, first: boolean)
     const guildId = await resolveGuildId(channelId, event.guildId);
     const msg = messageId ? (stores.message(channelId, messageId) ?? await getContextMessage(event)) : undefined;
     const authorId = msg?.author?.id ?? event.userId;
-    if (!authorId || !guildId) {
-        native.showToast?.("Jump to author's message is only available in server channels.", "info");
-        return;
-    }
+    if (!authorId || !guildId) return;
 
     try {
         const { body } = await RestAPI.get<{ messages?: { id: string; author?: { id?: string; }; }[][]; }>({
@@ -84,9 +75,9 @@ async function jumpToMessageAuthor(event: Equicord.UiClickEvent, first: boolean)
         });
         const target = body?.messages?.flat().find(message => message.author?.id === authorId) ?? body?.messages?.[0]?.[0];
         if (target?.id) openMessage(guildId, channelId, target.id);
-        else native.showToast?.("No messages found from this user in this channel.", "info");
+        else native.showToast?.("No messages found from this user in this channel.", "critical");
     } catch {
-        native.showToast?.("Failed to search for messages.", "danger");
+        native.showToast?.("Failed to search for messages.", "critical");
     }
 }
 
@@ -102,15 +93,15 @@ definePlugin({
     start() {
         for (const navId of ["channel-context", "gdm-context", "thread-context"]) {
             cleanups.push(
-                ui.contextMenus.add(navId, { icon: "icons/ArrowLargeUp.svg", id: "vc-jump-to-first", label: "Jump To First Message", onClick: jumpToFirst }),
-                ui.contextMenus.add(navId, { icon: "icons/ArrowLargeDown.svg", id: "vc-jump-to-last", label: "Jump To Last Message", onClick: jumpToLast }),
+                ui.contextMenus.add(navId, { id: "vc-jump-to-first", label: "Jump To First Message", onClick: jumpToFirst }),
+                ui.contextMenus.add(navId, { id: "vc-jump-to-last", label: "Jump To Last Message", onClick: jumpToLast }),
             );
         }
         cleanups.push(
-            ui.contextMenus.add("user-context", { icon: "icons/ArrowLargeUp.svg", id: "vc-jump-to-first", label: "Jump To First Message", onClick: event => jumpToDm(event, jumpToFirst) }),
-            ui.contextMenus.add("user-context", { icon: "icons/ArrowLargeDown.svg", id: "vc-jump-to-last", label: "Jump To Last Message", onClick: event => jumpToDm(event, jumpToLast) }),
-            ui.contextMenus.add("message", { icon: "icons/ArrowLargeUp.svg", id: "vc-jump-to-first-user", label: "Jump To First Message", onClick: event => jumpToMessageAuthor(event, true) }),
-            ui.contextMenus.add("message", { icon: "icons/ArrowLargeDown.svg", id: "vc-jump-to-last-user", label: "Jump To Last Message", onClick: event => jumpToMessageAuthor(event, false) }),
+            ui.contextMenus.add("user-context", { id: "vc-jump-to-first", label: "Jump To First Message", onClick: event => jumpToDm(event, jumpToFirst) }),
+            ui.contextMenus.add("user-context", { id: "vc-jump-to-last", label: "Jump To Last Message", onClick: event => jumpToDm(event, jumpToLast) }),
+            ui.contextMenus.add("message", { id: "vc-jump-to-first-user", label: "Jump To First Message", onClick: event => jumpToMessageAuthor(event, true) }),
+            ui.contextMenus.add("message", { id: "vc-jump-to-last-user", label: "Jump To Last Message", onClick: event => jumpToMessageAuthor(event, false) }),
         );
     },
 

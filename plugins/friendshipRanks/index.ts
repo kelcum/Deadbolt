@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, badges, stores, ui, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, badges, stores, ui } = equicord;
 
 const settings = definePluginSettings({
     showFriendsInChat: {
@@ -63,37 +63,38 @@ const RANKS: RankInfo[] = [
     },
 ];
 
-function computeRank(sinceIso?: string): { rank: RankInfo; days: number; } {
-    if (!sinceIso) return { rank: RANKS[0], days: 0 };
-    const ts = Date.parse(sinceIso);
-    if (!Number.isFinite(ts)) return { rank: RANKS[0], days: 0 };
-    const days = Math.max(0, Math.floor((Date.now() - ts) / 86_400_000));
-    let matched = RANKS[0];
-    for (const rank of RANKS) {
-        if (days >= rank.requirement) matched = rank;
-    }
-    return { rank: matched, days };
+function daysSince(dateString: string): number {
+    return Math.floor((Date.now() - new Date(dateString).getTime()) / 86_400_000);
 }
 
 const cleanups: (() => void)[] = [];
 let started = false;
 
-function showRank(friendId: string): void {
-    const currentRel = stores.relationship(friendId);
-    const u = stores.user(friendId);
-    const name = u?.global_name || u?.username || friendId;
-    if (!currentRel || currentRel.type !== 1) {
-        native.showToast?.(`FriendshipRanks: ${name} is not in your friends list`, "info");
-        return;
-    }
-    const latest = computeRank(currentRel.since);
-    const sinceLine = currentRel.since
-        ? `\nFriends since: ${new Date(currentRel.since).toLocaleDateString()}`
-        : "";
-    ui.modals.alert(
-        latest.rank.title,
-        `${name}\n${latest.rank.description}\nDuration: ${latest.days} day(s)${sinceLine}`,
-    );
+function openRankModal(rank: RankInfo): void {
+    ui.modals.open({
+        title: rank.title,
+        size: "sm",
+        body: {
+            type: "stack",
+            gap: 8,
+            align: "center",
+            children: [
+                { type: "image", src: rank.iconSrc, size: 48, radius: 0 },
+                { type: "text", text: rank.description },
+            ],
+        },
+    });
+}
+
+function shouldShowBadge(userId: string, requirement: number, index: number): boolean {
+    const rel = stores.relationship(userId);
+    if (rel?.type !== 1) return false;
+
+    const days = daysSince(rel.since);
+
+    if (RANKS[index + 1] == null) return days > requirement;
+
+    return days > requirement && days < RANKS[index + 1].requirement;
 }
 
 function syncFriendBadges(): void {
@@ -102,20 +103,16 @@ function syncFriendBadges(): void {
     for (const rel of stores.friends()) {
         if (!rel?.id) continue;
         const friendId = String(rel.id);
-        const { rank, days } = computeRank(rel.since);
         if (settings.store.showFriendsInChat) {
             cleanups.push(
                 ui.messageDecorations.add(
                     `friendship-rank-icon-${friendId}`,
                     {
                         icon: "icons/Friends.svg",
-                        label: rank.title,
-                        tooltip: `Friend — ${rank.title} (${days}d)`,
+                        label: "Friend",
+                        tooltip: "Friend",
                         iconOnly: true,
                         authorId: friendId,
-                        onClick() {
-                            showRank(friendId);
-                        },
                     },
                     friendId,
                 ),
@@ -139,11 +136,8 @@ definePlugin({
         description: rank.title,
         iconSrc: rank.iconSrc,
         position: badges.BadgePosition.END,
-        onClick: ({ userId }) => showRank(userId),
-        shouldShow({ userId }) {
-            const rel = stores.relationship(userId);
-            return rel?.type === 1 && computeRank(rel.since).rank === rank;
-        },
+        onClick: () => openRankModal(rank),
+        shouldShow: ({ userId }) => shouldShowBadge(userId, rank.requirement, index),
     })),
 
     start() {

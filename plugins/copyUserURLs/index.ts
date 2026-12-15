@@ -14,15 +14,7 @@ definePlugin({
             id: "vc-copy-user-url",
             label: "Copy User URL",
             onClick(event) {
-                const id = event.userId;
-                if (!id) {
-                    native.showToast?.("CopyUserURLs: no user selected", "warning");
-                    return;
-                }
-                const url = `<https://discord.com/users/${id}>`;
-                if (native.copyToClipboard?.(url)) {
-                    native.showToast?.(`Copied ${url}`, "success");
-                }
+                if (event.userId) native.copyToClipboard?.(`<https://discord.com/users/${event.userId}>`);
             },
         });
     },

@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, migratePluginSetting, ui } = equicord;
 
 const BUTTON_ID = "hide-chat-buttons";
 
@@ -62,6 +62,8 @@ function applyVisibility() {
     refreshButton();
 }
 
+migratePluginSetting("HideChatButtons", "open", "Open");
+migratePluginSetting("HideChatButtons", "color", "Color");
 definePlugin({
     name: "HideChatButtons",
     description: "Able to hide the chat buttons",

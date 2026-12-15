@@ -1,4 +1,4 @@
-const { definePlugin, ui, stores, RestAPI, native } = equicord;
+const { definePlugin, ui, stores, RestAPI } = equicord;
 
 interface TrackedStream {
     streamKey: string;
@@ -48,14 +48,8 @@ function findStreamInChannel(channelId: string): TrackedStream | undefined {
 }
 
 async function openStreamPreview(userId: string): Promise<void> {
-    const user = userId ? stores.user(userId) : undefined;
-    const displayName = user?.global_name || user?.username || userId || "User";
     const stream = findStreamForUser(userId);
-
-    if (!stream) {
-        native.showToast?.(`${displayName} is not currently streaming.`, "info");
-        return;
-    }
+    if (!stream) return;
 
     try {
         const res = await RestAPI.get<{ url?: string; }>({
@@ -63,27 +57,12 @@ async function openStreamPreview(userId: string): Promise<void> {
             query: { version: Date.now() },
         });
         const previewUrl = res.body?.url;
-        if (previewUrl) {
-            native.copyToClipboard?.(previewUrl);
-            native.showToast?.(`Copied stream preview URL for ${displayName}.`, "success");
-            ui.modals.confirm({
-                title: `Stream Preview — ${displayName}`,
-                body: `Streaming live in <#${stream.channelId}>.\nPreview URL copied to clipboard:\n${previewUrl}`,
-                confirmText: "Open in Browser",
-                onConfirm() {
-                    native.openExternal?.(previewUrl);
-                },
-            });
-            return;
-        }
-    } catch {
-        // Preview endpoint unavailable or user stream has no thumbnail yet
-    }
-
-    ui.modals.alert(
-        `Stream Preview — ${displayName}`,
-        `${displayName} is live streaming in <#${stream.channelId}>.\nStream key: ${stream.streamKey}\nNo preview thumbnail URL was returned.`,
-    );
+        if (!previewUrl) return;
+        ui.modals.open({
+            size: "lg",
+            body: { type: "image", src: previewUrl, size: 640, radius: 0 },
+        });
+    } catch { }
 }
 
 function handleContextClick(event: Equicord.UiClickEvent): void {
@@ -91,10 +70,7 @@ function handleContextClick(event: Equicord.UiClickEvent): void {
     if (!userId && event.channelId) {
         userId = findStreamInChannel(event.channelId)?.ownerId;
     }
-    if (!userId) {
-        native.showToast?.("Select a streaming user to view their preview.", "warning");
-        return;
-    }
+    if (!userId) return;
     void openStreamPreview(userId);
 }
 
@@ -110,12 +86,14 @@ definePlugin({
                 icon: "icons/ScreenStream.svg",
                 id: "view-stream-preview",
                 label: "View Stream Preview",
+                separatorBefore: true,
                 onClick: handleContextClick,
             }),
             ui.contextMenus.add("stream-context", {
                 icon: "icons/ScreenStream.svg",
                 id: "view-stream-preview",
                 label: "View Stream Preview",
+                separatorBefore: true,
                 onClick: handleContextClick,
             }),
         );

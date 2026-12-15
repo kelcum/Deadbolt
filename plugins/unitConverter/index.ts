@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
 
 const POPOVER_ID = "unit-converter";
 const MAX_ACCESSORIES = 100;
@@ -174,7 +174,7 @@ let removePopover: (() => void) | null = null;
 
 definePlugin({
     name: "UnitConverter",
-    description: "Converts metric units to Imperal units and vice versa",
+    description: "Converts metric units to Imperial units and vice versa",
     tags: ["Utility"],
     authors: [{ name: "sadan", id: "521819891141967883" }],
     settings,
@@ -190,10 +190,7 @@ definePlugin({
                 const msg = await getContextMessage(event);
                 if (!running) return;
                 const text = String(msg?.content || "").trim();
-                if (!text) {
-                    native.showToast?.("UnitConverter: no message text to convert.", "warning");
-                    return;
-                }
+                if (!text) return;
                 const preferred = settings.store.myUnits === "metric" ? "metric" : "imperial";
                 const fallback = preferred === "metric" ? "imperial" : "metric";
                 let conversions = convertText(text, preferred);
@@ -202,20 +199,10 @@ definePlugin({
                     conversions = convertText(text, fallback);
                     targetUsed = fallback;
                 }
-                if (conversions.length === 0) {
-                    native.showToast?.("UnitConverter: no convertible units found in message.", "info");
-                    return;
-                }
-                const inline = conversions.join(" | ");
+                if (conversions.length === 0) return;
                 if (event.messageId) {
-                    attachConversionAccessory(event.messageId, targetUsed, inline);
+                    attachConversionAccessory(event.messageId, targetUsed, conversions.join(" | "));
                 }
-                native.copyToClipboard?.(inline);
-                ui.modals.alert(
-                    `Unit Conversions (→ ${targetUsed})`,
-                    `${conversions.map(c => `• ${c}`).join("\n")}\n\nCopied to clipboard.`,
-                );
-                native.showToast?.(inline, "success");
             },
         });
     },

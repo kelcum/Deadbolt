@@ -763,8 +763,8 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
             .lock()
             .unwrap()
             .iter()
-            .any(|t| t.contains("Alice") && t.contains("lounge") && t.contains("Charlie")),
-        "VoiceJoinMessages should toast friend joining cleaned VC name, got {:?}",
+            .any(|t| t == "Joined voice channel <#1002> with <@400>"),
+        "VoiceJoinMessages should post the friend joining with the members already in the VC, got {:?}",
         *MIRROR_TOASTS.lock().unwrap()
     );
     mirror.dispatch("VOICE_STATE_UPDATE", json!({ "user_id": "100", "channel_id": "1002" }));

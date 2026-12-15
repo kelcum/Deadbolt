@@ -2,7 +2,6 @@ const { OptionType, definePlugin, definePluginSettings, audio } = equicord;
 
 const BASE_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/keyboardSounds";
 const TYPING_URL_RE = /^\/channels\/\d+\/typing(?:\?|$)/;
-const DELETE_MSG_URL_RE = /^\/channels\/\d+\/messages\/\d+(?:\?|$)/;
 
 type PackName = "operagx" | "osu";
 type SoundCategory = "others" | "backspaces" | "enters" | "caps" | "arrows";
@@ -120,10 +119,6 @@ definePlugin({
     },
 
     onBeforeRestRequest(req) {
-        if (req.method === "POST" && TYPING_URL_RE.test(req.url)) {
-            playSound("others");
-        } else if (req.method === "DELETE" && DELETE_MSG_URL_RE.test(req.url)) {
-            playSound("backspaces");
-        }
+        if (req.method === "POST" && TYPING_URL_RE.test(req.url)) playSound("others");
     },
 });

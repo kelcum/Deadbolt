@@ -220,77 +220,42 @@ const settings = definePluginSettings({
     },
     manageTranslateSettings: {
         type: OptionType.COMPONENT,
-        description: "Customize translation languages",
-        render: (): Equicord.UiNode => ({
-            type: "card",
-            gap: 8,
-            padding: 10,
-            bordered: true,
-            children: [
-                { type: "heading", title: "Translation Languages", description: "Languages used for messages and Auto-Translate." },
-                {
-                    type: "row",
-                    gap: 12,
-                    children: [
-                        { type: "text", text: "Sent From", size: 13, weight: 600, color: "muted", width: 136 },
-                        { type: "select", id: "tr-sent-in", value: settings.store.sentInput, options: languageOptions(true), grow: true, action: "sentInput" },
-                    ],
-                },
-                {
-                    type: "row",
-                    gap: 12,
-                    children: [
-                        { type: "text", text: "Sent To", size: 13, weight: 600, color: "muted", width: 136 },
-                        { type: "select", id: "tr-sent-out", value: settings.store.sentOutput, options: languageOptions(false), grow: true, action: "sentOutput" },
-                    ],
-                },
-                {
-                    type: "row",
-                    gap: 12,
-                    children: [
-                        { type: "text", text: "Received From", size: 13, weight: 600, color: "muted", width: 136 },
-                        { type: "select", id: "tr-recv-in", value: settings.store.receivedInput, options: languageOptions(true), grow: true, action: "receivedInput" },
-                    ],
-                },
-                {
-                    type: "row",
-                    gap: 12,
-                    children: [
-                        { type: "text", text: "Received To", size: 13, weight: 600, color: "muted", width: 136 },
-                        { type: "select", id: "tr-recv-out", value: settings.store.receivedOutput, options: languageOptions(false), grow: true, action: "receivedOutput" },
-                    ],
-                },
-                { type: "divider" },
-                {
-                    type: "switch",
-                    id: "tr-auto",
-                    label: "Auto Translate",
-                    description: "Automatically translate your messages before sending.",
-                    value: settings.store.autoTranslate,
-                    action: "autoTranslate",
-                },
-            ],
-        }),
-        onAction: (action, value) => {
-            if (action === "autoTranslate") {
-                setAutoTranslate(value === undefined ? !settings.store.autoTranslate : value === "true");
-                return;
-            }
-            if (value === undefined) return;
-            if (action === "sentInput") settings.store.sentInput = value;
-            else if (action === "sentOutput") settings.store.sentOutput = value;
-            else if (action === "receivedInput") settings.store.receivedInput = value;
-            else if (action === "receivedOutput") settings.store.receivedOutput = value;
-        },
+        render: (): Equicord.UiNode => ({ type: "button", id: "tr-manage", label: "Customize translation languages & Auto-Translate", action: "open" }),
+        onAction: openTranslateModal,
     },
 });
+
+function openTranslateModal() {
+    const keys = ["receivedInput", "receivedOutput", "sentInput", "sentOutput"] as const;
+    const body = (): Equicord.UiNode => ({
+        type: "stack",
+        gap: 12,
+        children: [
+            ...keys.flatMap((key): Equicord.UiNode[] => [
+                { type: "text", text: settings.def[key].description, weight: 600 },
+                { type: "select", id: `tr-${key}`, value: settings.store[key], options: languageOptions(key.endsWith("Input")), grow: true, action: key },
+            ]),
+            { type: "divider" },
+            { type: "switch", id: "tr-auto", label: "Auto Translate", description: settings.def.autoTranslate.description, value: settings.store.autoTranslate, action: "autoTranslate" },
+        ],
+    });
+    const modal = ui.modals.open({
+        title: "Translate",
+        body: body(),
+        onAction(action, value) {
+            if (action === "autoTranslate") setAutoTranslate(value === undefined ? !settings.store.autoTranslate : value === "true");
+            else if (value !== undefined && (keys as readonly string[]).includes(action)) settings.store[action as typeof keys[number]] = value;
+            modal.update({ body: body() });
+        },
+    });
+}
 
 const removeSlots: (() => void)[] = [];
 let tooltipTimer: number | undefined;
 
 function buttonState() {
     const active = settings.store.autoTranslate;
-    return { icon: ICON, active, color: active ? "brand" : "default", tooltip: "Open Translate" };
+    return { icon: ICON, active, color: active ? "brand" : "default", tooltip: "Open Translate Modal" };
 }
 
 function refreshButton() {
@@ -302,7 +267,12 @@ function setAutoTranslate(active: boolean) {
     refreshButton();
     if (active && !settings.store.dismissedAutoTranslateAlert) {
         settings.store.dismissedAutoTranslateAlert = true;
-        ui.modals.alert("Auto-Translate Enabled", "Your messages will be translated by the selected provider before sending.");
+        ui.modals.confirm({
+            title: "Auto-Translate Enabled",
+            body: "You just enabled Auto Translate! Any message will automatically be translated before being sent.",
+            confirmText: "Disable Auto-Translate",
+            onConfirm: () => setAutoTranslate(false),
+        });
     }
 }
 
@@ -315,16 +285,10 @@ async function translateMessage(event: Equicord.UiClickEvent) {
     if (!channelId || !messageId) return;
     try {
         const message = await getContextMessage(event);
-        if (!message) {
-            native.showToast?.("Could not load that message.", "danger");
-            return;
-        }
+        if (!message) return;
         const text = message.content || message.message_snapshots?.[0]?.message?.content
             || message.embeds?.find((embed: { type: string }) => embed.type === "auto_moderation_message")?.description;
-        if (!text?.trim()) {
-            native.showToast?.("This message has no text to translate.", "info");
-            return;
-        }
+        if (!text?.trim()) return;
         const result = await translateTextWithMeta(text, settings.store.receivedInput, settings.store.receivedOutput);
         if (!running) return;
         const existing = translationAccessories.get(messageId);
@@ -354,7 +318,6 @@ async function translateMessage(event: Equicord.UiClickEvent) {
             messageId,
         );
         translationAccessories.set(messageId, dispose);
-        ui.modals.alert(`Translation (from ${result.sourceLanguage})`, result.text);
     } catch (error) {
         showTranslationError(error);
     }
@@ -393,21 +356,10 @@ definePlugin({
             ui.chatButtons.add(BUTTON_ID, {
                 chat: "main",
                 ...buttonState(),
-                onClick() {
-                    const active = settings.store.autoTranslate;
-                    const from = languageOptions(true).find(option => option.value === settings.store.sentInput)?.label ?? settings.store.sentInput;
-                    const to = languageOptions(false).find(option => option.value === settings.store.sentOutput)?.label ?? settings.store.sentOutput;
-                    ui.modals.confirm({
-                        title: "Translate",
-                        body: `Outgoing messages: ${from} → ${to}. Choose languages under Translate in plugin settings.`,
-                        confirmText: active ? "Disable Auto-Translate" : "Enable Auto-Translate",
-                        onConfirm: () => setAutoTranslate(!active),
-                    });
-                },
+                onClick: openTranslateModal,
                 onContextMenu: () => setAutoTranslate(!settings.store.autoTranslate),
             }),
-            ui.messagePopover.add(BUTTON_ID, { icon: ICON, label: "Translate", tooltip: "Translate", onClick: translateMessage }),
-            ui.contextMenus.add("message", { id: BUTTON_ID, icon: ICON, label: "Translate", onClick: translateMessage }),
+            ui.contextMenus.add("message", { id: BUTTON_ID, icon: ICON, label: "Translate", after: "Copy Text", requires: "message", onClick: translateMessage }),
         );
     },
 
@@ -449,7 +401,7 @@ definePlugin({
     onBeforeMessageSend(channelId, message) {
         if (!settings.store.autoTranslate || !message.content.trim() || message.content.startsWith("/")) return;
         if (settings.store.showAutoTranslateTooltip) {
-            ui.chatButtons.update(BUTTON_ID, { tooltip: "Auto-Translate Enabled" });
+            ui.chatButtons.update(BUTTON_ID, { tooltip: "Auto Translate Enabled" });
             clearTimeout(tooltipTimer);
             tooltipTimer = setTimeout(refreshButton, 2000);
         }
