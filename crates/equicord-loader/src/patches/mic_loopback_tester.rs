@@ -1,13 +1,16 @@
+use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::Code;
+use iced_x86::{Mnemonic, OpKind, Register};
 use serde_json::Value;
 
-use super::locate::{address_loads, functions_referencing, last_external_b, lea_sites_in, x86_code};
+use super::locate::{functions_referencing, read_u32, x86_code};
 use crate::plugin_api::notifications;
 use crate::plugins::natives;
-use crate::utils::image::{Callees, Image, Slots};
+use crate::utils::arguments::{Abi, abi};
+use crate::utils::arm64::{self, Ins};
+use crate::utils::image::{Image, Survivors, choose};
 
 static SET_MIC_TEST_FN: AtomicUsize = AtomicUsize::new(0);
 
@@ -20,66 +23,53 @@ fn entry(image: &Image) -> Result<usize, String> {
     Ok(target)
 }
 
+// The mic meter in voice settings also logs "mic test" but takes the app in a later argument.
 pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
-    let render_fns = functions_referencing(image, b"noise-popout-mic-test");
-    if render_fns.len() != 1 {
-        return Err(format!(
-            "noise_popout::render not unique ({} matches)",
-            render_fns.len()
-        ));
-    }
-    let render_fn = *render_fns.iter().next().unwrap();
-    let Some((rs, re)) = image.function_bounds(render_fn) else {
-        return Err("noise_popout::render missing bounds".to_owned());
-    };
-    let start_pc = *lea_sites_in(image, b"noise-popout-mic-test", rs, re)
-        .last()
-        .ok_or_else(|| "noise-popout-mic-test ref missing".to_owned())?;
-    let end_pc = lea_sites_in(image, b"NOISE_CANCELLATION_POPOUT_MIC_TEST_TITLE", rs, re)
-        .first()
-        .copied()
-        .unwrap_or(re);
-    if start_pc >= end_pc {
-        return Err("noise-popout-mic-test range inverted".to_owned());
-    }
-    let mut hits = Vec::new();
-    for (_, callee) in image.branches(start_pc, end_pc, Callees::CALLS) {
-        if callee >= rs && callee < re {
-            continue;
-        }
-        let Some((cs, ce)) = image.function_bounds(callee) else {
-            continue;
-        };
-        for (_, vt) in address_loads(image, cs, ce) {
-            if let Some(call_mut) = image.slot(vt + 32, Slots::InImage) {
-                let tail = if image.arm64 {
-                    last_external_b(image, call_mut)
-                } else {
-                    image.function_bounds(call_mut).and_then(|(s, e)| {
-                        x86_code(image, s, e)
-                            .iter()
-                            .filter(|ins| ins.code() == Code::Jmp_rel32_64)
-                            .map(|ins| ins.near_branch_target() as usize)
-                            .rfind(|&t| t < s || t >= e)
-                    })
-                };
-                if let Some(target) = tail
-                    && image.function_bounds(target).is_some_and(|(ts, te)| te - ts >= 0x100)
-                {
-                    hits.push(target);
+    choose(functions_referencing(image, b"mic test"), Survivors::One, |candidate| {
+        let (start, end) = image.function_bounds(candidate).ok_or("no bounds")?;
+        let passes_app = if image.arm64 {
+            let mut app = BTreeSet::from([1]);
+            (start..end).step_by(4).find_map(|pc| {
+                let word = read_u32(image, pc)?;
+                match arm64::decode(word, pc) {
+                    Ins::Bl(_) | Ins::Blr(_) => return Some(app.contains(&0)),
+                    Ins::MovReg { rd, rm } if app.contains(&rm) => {
+                        app.insert(rd);
+                    }
+                    _ => app.retain(|&reg| !arm64::writes_gpr(word, reg)),
                 }
-            }
-        }
-    }
-    hits.sort_unstable();
-    hits.dedup();
-    match hits[..] {
-        [target] => Ok(target),
-        _ => Err(format!(
-            "noise_popout::set_mic_test not unique ({} matches)",
-            hits.len()
-        )),
-    }
+                None
+            })
+        } else {
+            let (first, second) = match abi(image) {
+                Ok(Abi::Win64) => (Register::RCX, Register::RDX),
+                _ => (Register::RDI, Register::RSI),
+            };
+            let mut app = BTreeSet::from([second]);
+            x86_code(image, start, end).into_iter().find_map(|ins| {
+                if ins.mnemonic() == Mnemonic::Call {
+                    return Some(app.contains(&first));
+                }
+                if ins.op_count() > 0 && ins.op0_kind() == OpKind::Register {
+                    let to = ins.op0_register().full_register();
+                    if ins.mnemonic() == Mnemonic::Mov
+                        && ins.op1_kind() == OpKind::Register
+                        && app.contains(&ins.op1_register().full_register())
+                    {
+                        app.insert(to);
+                    } else {
+                        app.remove(&to);
+                    }
+                }
+                None
+            })
+        };
+        passes_app
+            .is_some_and(|passes| passes)
+            .then_some(candidate)
+            .ok_or_else(|| format!("{:#x} does not take the app second", candidate - image.base))
+    })
+    .named("noise_popout::set_mic_test")
 }
 
 fn set_mic_loopback(app: *mut c_void, enabled: bool) {
@@ -139,30 +129,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn locates_the_x86_sites() {
+    fn locates_set_mic_test() {
         use crate::utils::pins::{Address, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            if image.arm64 {
-                continue;
-            }
-            let at = |address: usize| Address(address - image.base);
-            let mut pins = Pins::open(&image, "mic_loopback_tester");
-            let found = locate_mic_loopback_tester(&image)
-                .and_then(|target| super::super::locate::x86_entry(&image, target, 2));
-            pins.pin("set_mic_test", found.ok().map(at));
+            let target = locate_mic_loopback_tester(&image)
+                .and_then(|target| super::super::locate::x86_entry(&image, target, 2))
+                .unwrap_or_else(|error| panic!("{variable}: {error}"));
+            Pins::open(&image, "mic_loopback_tester").pin("set_mic_test", Some(Address(target - image.base)));
         }
-    }
-
-    #[test]
-    fn locates_the_arm64_hooks() {
-        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let mic_test = locate_mic_loopback_tester(&image).expect("MicLoopbackTester");
-        assert!(mic_test > image.base);
-        crate::utils::pins::Pins::open(&image, "mic_loopback_tester").address("set_mic_test", mic_test);
     }
 }
