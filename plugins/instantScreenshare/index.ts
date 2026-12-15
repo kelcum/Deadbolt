@@ -1,9 +1,9 @@
-import { gateway } from "@api/Gateway";
-import { native } from "@api/Native";
+import { sendGatewayPayload } from "@api/Gateway";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
+import * as Storage from "@api/Storage";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const SOURCE_KEY = "preferredSource";
@@ -13,7 +13,7 @@ const settings = definePluginSettings({
         type: OptionType.COMPONENT,
         description: "Media source to stream (resets to main screen if not found)",
         render(): Equicord.UiNode {
-            const current = storage.get<string>(SOURCE_KEY, "screen:0");
+            const current = Storage.get<string>(SOURCE_KEY, "screen:0");
             const presets = [
                 { label: "Primary Display (screen:0)", value: "screen:0" },
                 { label: "Secondary Display (screen:1)", value: "screen:1" },
@@ -49,7 +49,7 @@ const settings = definePluginSettings({
         },
         onAction(action: string, value?: string) {
             if (action === "set-source" && typeof value === "string") {
-                storage.set(SOURCE_KEY, value.trim() || "screen:0");
+                Storage.set(SOURCE_KEY, value.trim() || "screen:0");
             }
         },
     },
@@ -99,7 +99,7 @@ let streamKey: string | null = null;
 
 function triggerStreamCreate(guildId: string | null, channelId: string): void {
     const type = guildId ? "guild" : "call";
-    gateway.send(18, {
+    sendGatewayPayload(18, {
         type,
         guild_id: guildId ?? null,
         channel_id: channelId,
@@ -118,7 +118,7 @@ definePlugin({
     toolboxActions: {
         "Instant Screenshare"() {
             settings.store.toolboxManagement = !settings.store.toolboxManagement;
-            native.showToast?.(
+            showToast?.(
                 `Instant Screenshare ${settings.store.toolboxManagement ? "Enabled" : "Disabled"}`,
                 "success",
             );
@@ -141,14 +141,14 @@ definePlugin({
 
     gateway: {
         STREAM_CREATE(data: Record<string, any>) {
-            const me = stores.me();
+            const me = UserStore.getCurrentUser();
             if (typeof data?.stream_key === "string" && (!me?.id || data.stream_key.endsWith(`:${me.id}`))) {
                 streamKey = data.stream_key;
                 isStreaming = true;
             }
         },
         STREAM_DELETE(data: Record<string, any>) {
-            const me = stores.me();
+            const me = UserStore.getCurrentUser();
             if (
                 typeof data?.stream_key === "string"
                 && (data.stream_key === streamKey || (me?.id && data.stream_key.endsWith(`:${me.id}`)))
@@ -158,7 +158,7 @@ definePlugin({
             }
         },
         VOICE_STATE_UPDATE(data: Record<string, any>) {
-            const me = stores.me();
+            const me = UserStore.getCurrentUser();
             if (!me?.id || data?.user_id !== me.id) return;
 
             const channelId: string | null = data.channel_id ?? null;
@@ -176,20 +176,20 @@ definePlugin({
             lastChannelId = channelId;
 
             // Upstream skips Stage channels (channel type 13)
-            const channel = stores.channel(channelId);
+            const channel = ChannelStore.getChannel(channelId);
             if (channel?.type === 13) return;
 
             if (!settings.store.instantScreenshare || !settings.store.toolboxManagement) return;
 
             if (settings.store.autoDeafen && !data.self_deaf) {
-                gateway.send(4, {
+                sendGatewayPayload(4, {
                     guild_id: guildId,
                     channel_id: channelId,
                     self_mute: true,
                     self_deaf: true,
                 });
             } else if (settings.store.autoMute && !data.self_mute) {
-                gateway.send(4, {
+                sendGatewayPayload(4, {
                     guild_id: guildId,
                     channel_id: channelId,
                     self_mute: true,
@@ -199,7 +199,7 @@ definePlugin({
 
             if (isStreaming && streamKey && streamKey.endsWith(`:${me.id}`)) return;
             triggerStreamCreate(guildId, channelId);
-            native.showToast?.("InstantScreenshare: started stream in voice channel");
+            showToast?.("InstantScreenshare: started stream in voice channel");
         },
     },
 });

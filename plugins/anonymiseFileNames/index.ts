@@ -1,7 +1,7 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { sendBotMessage } from "@api/Commands";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
+import { anonymisedUploads } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const tarExtMatcher = /\.tar\.\w+$/;
@@ -102,7 +102,7 @@ definePlugin({
             execute(ctx) {
                 const value = ctx.args[0]?.toLowerCase();
                 settings.store.spoilerMessages = value === "true" || value !== "false" && !settings.store.spoilerMessages;
-                messages.sendBotMessage(ctx.channelId, settings.store.spoilerMessages ? "Spoiler enabled!" : "Spoiler disabled!");
+                sendBotMessage(ctx.channelId, settings.store.spoilerMessages ? "Spoiler enabled!" : "Spoiler disabled!");
                 return { cancel: true };
             },
         },
@@ -112,7 +112,7 @@ definePlugin({
         const attachments: { filename: string; }[] | undefined = request.body?.attachments;
         if (request.method !== "POST" || !/^\/channels\/\d+\/messages(?:\?|$)/.test(request.url) || !attachments?.length) return;
         const nonce = String(request.body.nonce);
-        const shown = native.anonymisedUploads?.() ?? [];
+        const shown = anonymisedUploads?.() ?? [];
         const names = renamed.get(nonce) ?? attachments.map((attachment, i) =>
             shown[i] ?? settings.store.anonymiseByDefault ? anonymise(attachment.filename) : attachment.filename);
         renamed.set(nonce, names);

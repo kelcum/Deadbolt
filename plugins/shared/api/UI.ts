@@ -1,1 +1,3 @@
-export const { ui } = equicord;
+export const listUiExtensions = equicord.ui.list.bind(equicord.ui);
+export const getUiExtensionCounts = equicord.ui.counts.bind(equicord.ui);
+export const setUiExtensionHidden = equicord.ui.setHidden.bind(equicord.ui);

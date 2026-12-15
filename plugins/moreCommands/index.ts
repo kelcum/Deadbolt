@@ -1,10 +1,10 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { sendBotMessage } from "@api/Commands";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
+import * as Storage from "@api/Storage";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { getDebugInfo } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -194,9 +194,9 @@ function extractUrlsFromProto(base64: string): string[] {
 function recordSeenGifs(text: string): void {
     const found = text.match(GIF_URL_RE);
     if (!found?.length) return;
-    const saved = storage.get<string[]>(FAVORITE_GIFS_KEY, []);
+    const saved = Storage.get<string[]>(FAVORITE_GIFS_KEY, []);
     const merged = [...new Set([...found, ...(Array.isArray(saved) ? saved : [])])].slice(0, 100);
-    storage.set(FAVORITE_GIFS_KEY, merged);
+    Storage.set(FAVORITE_GIFS_KEY, merged);
 }
 
 async function sendChannelText(channelId: string, content: string): Promise<void> {
@@ -225,7 +225,7 @@ const coreCommands: Equicord.SlashCommand[] = [
         description: "Shows system information",
         usage: "/systeminfo",
         execute() {
-            const dbg = native.getDebugInfo?.();
+            const dbg = getDebugInfo?.();
             if (!dbg) {
                 return { reply: "Failed to fetch system information" };
             }
@@ -315,7 +315,7 @@ const coreCommands: Equicord.SlashCommand[] = [
                     await sendChannelText(ctx.channelId, img);
                 })
                 .catch(() => {
-                    if (running) messages.sendBotMessage(ctx.channelId, `Sorry, couldn't fetch a ${animal} picture right now 😿`);
+                    if (running) sendBotMessage(ctx.channelId, `Sorry, couldn't fetch a ${animal} picture right now 😿`);
                 });
             return { cancel: true };
         },
@@ -394,12 +394,12 @@ const coreCommands: Equicord.SlashCommand[] = [
             if (!Number.isFinite(start) || start < 1) {
                 return { reply: "Please provide a valid number between 1 and 10!" };
             }
-            messages.sendBotMessage(ctx.channelId, `Starting countdown from ${start}...`);
+            sendBotMessage(ctx.channelId, `Starting countdown from ${start}...`);
             for (let i = start; i >= 0; i--) {
                 const step = start - i + 1;
                 const value = i;
                 schedule(() => {
-                    messages.sendBotMessage(ctx.channelId, value === 0 ? "🎉 Go! 🎉" : `${value}...`);
+                    sendBotMessage(ctx.channelId, value === 0 ? "🎉 Go! 🎉" : `${value}...`);
                 }, step * 1000);
             }
             return { cancel: true };
@@ -420,7 +420,7 @@ const coreCommands: Equicord.SlashCommand[] = [
                     await sendChannelText(ctx.channelId, url);
                 })
                 .catch(() => {
-                    if (running) messages.sendBotMessage(ctx.channelId, "Failed to fetch a neko image.");
+                    if (running) sendBotMessage(ctx.channelId, "Failed to fetch a neko image.");
                 });
             return { cancel: true };
         },
@@ -444,7 +444,7 @@ const coreCommands: Equicord.SlashCommand[] = [
                     await sendChannelText(ctx.channelId, chosen);
                 })
                 .catch(() => {
-                    if (running) messages.sendBotMessage(ctx.channelId, "Failed to fetch image from Reddit.");
+                    if (running) sendBotMessage(ctx.channelId, "Failed to fetch image from Reddit.");
                 });
             return { cancel: true };
         },
@@ -482,7 +482,7 @@ const coreCommands: Equicord.SlashCommand[] = [
         execute(ctx) {
             const victim = ctx.rawArgs.trim();
             if (!victim) return { reply: "Usage: /slap <victim>" };
-            const uid = selfId || (stores.me()?.id ? String(stores.me()!.id) : null);
+            const uid = selfId || (UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : null);
             const actor = uid ? `<@${uid}>` : "Someone";
             return { content: `${actor} slaps ${victim} around a bit with a large trout` };
         },
@@ -520,7 +520,7 @@ const coreCommands: Equicord.SlashCommand[] = [
         description: "Tempt fate and send a gif",
         usage: "/gifroulette",
         execute(ctx) {
-            const guildId = String(stores.channel(ctx.channelId)?.guild_id ?? "");
+            const guildId = String(ChannelStore.getChannel(ctx.channelId)?.guild_id ?? "");
             if (RESTRICTED_GUILD_IDS.has(guildId)) {
                 return { reply: "This command is restricted in this server." };
             }
@@ -529,11 +529,11 @@ const coreCommands: Equicord.SlashCommand[] = [
                     if (!running) return;
                     let gifs = typeof res?.body?.settings === "string" ? extractUrlsFromProto(res.body.settings) : [];
                     if (!gifs.length) {
-                        const saved = storage.get<string[]>(FAVORITE_GIFS_KEY, []);
+                        const saved = Storage.get<string[]>(FAVORITE_GIFS_KEY, []);
                         if (Array.isArray(saved)) gifs = saved;
                     }
                     if (!gifs.length) {
-                        messages.sendBotMessage(ctx.channelId, "No favorite GIFs found.");
+                        sendBotMessage(ctx.channelId, "No favorite GIFs found.");
                         return;
                     }
                     const chosen = gifs[Math.floor(Math.random() * gifs.length)];
@@ -541,12 +541,12 @@ const coreCommands: Equicord.SlashCommand[] = [
                 })
                 .catch(() => {
                     if (!running) return;
-                    const saved = storage.get<string[]>(FAVORITE_GIFS_KEY, []);
+                    const saved = Storage.get<string[]>(FAVORITE_GIFS_KEY, []);
                     if (Array.isArray(saved) && saved.length) {
                         const chosen = saved[Math.floor(Math.random() * saved.length)];
                         void sendChannelText(ctx.channelId, chosen).catch(() => {});
                     } else {
-                        messages.sendBotMessage(ctx.channelId, "No favorite GIFs found.");
+                        sendBotMessage(ctx.channelId, "No favorite GIFs found.");
                     }
                 });
             return { cancel: true };
@@ -572,7 +572,7 @@ const coreCommands: Equicord.SlashCommand[] = [
                                 ? res.body
                                 : [];
                     if (!affinities.length) {
-                        messages.sendBotMessage(
+                        sendBotMessage(
                             ctx.channelId,
                             "No affinities found. Check your privacy settings (https://support.discord.com/hc/en-us/articles/21864805694999-Data-Used-to-Improve-Discord).",
                         );
@@ -581,7 +581,7 @@ const coreCommands: Equicord.SlashCommand[] = [
                     const ranked = affinities
                         .map((e: any) => {
                             const uid = String(e.user_id ?? e.otherUserId ?? "");
-                            const u = uid ? stores.user(uid) : undefined;
+                            const u = uid ? UserStore.getUser(uid) : undefined;
                             const label = u?.global_name || u?.globalName || u?.username || (uid ? `<@${uid}>` : "");
                             return {
                                 uid,
@@ -593,17 +593,17 @@ const coreCommands: Equicord.SlashCommand[] = [
                         .sort((a, b) => b.affinity - a.affinity)
                         .slice(0, count);
                     if (!ranked.length) {
-                        messages.sendBotMessage(
+                        sendBotMessage(
                             ctx.channelId,
                             "No valid users found in affinities. Check your privacy settings.",
                         );
                         return;
                     }
                     const lines = ranked.map((u, idx) => `${idx + 1}. ${u.label} (${u.affinity})`);
-                    messages.sendBotMessage(ctx.channelId, `Top ${ranked.length} interacted users:\n${lines.join("\n")}`);
+                    sendBotMessage(ctx.channelId, `Top ${ranked.length} interacted users:\n${lines.join("\n")}`);
                 })
                 .catch(() => {
-                    if (running) messages.sendBotMessage(ctx.channelId, "Failed to fetch user affinities.");
+                    if (running) sendBotMessage(ctx.channelId, "Failed to fetch user affinities.");
                 });
             return { cancel: true };
         },
@@ -631,7 +631,7 @@ definePlugin({
     start() {
         running = true;
         startedAt = Date.now();
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         selfId = typeof me?.id === "string" ? me.id : null;
     },
 

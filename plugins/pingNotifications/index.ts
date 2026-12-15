@@ -1,8 +1,8 @@
-import { native } from "@api/Native";
-import { notifications } from "@api/Notifications";
+import { showNotification } from "@api/Notifications";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, PresenceStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { openChannel } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -94,19 +94,19 @@ function recordGuildSettings(entry: Record<string, any>): void {
 }
 
 function hydrateFromStores(): void {
-    const me = stores.me();
+    const me = UserStore.getCurrentUser();
     if (typeof me?.id === "string") selfId = me.id;
-    const status = stores.status()?.status;
+    const status = PresenceStore.getStatus()?.status;
     if (typeof status === "string" && status) selfStatus = status;
-    for (const rel of stores.friends()) {
+    for (const rel of RelationshipStore.getFriends()) {
         const id = rel?.id ?? rel?.user?.id;
         if (typeof id === "string") friends.add(id);
     }
-    for (const rel of stores.blocked()) {
+    for (const rel of RelationshipStore.getBlocked()) {
         const id = rel?.id ?? rel?.user?.id;
         if (typeof id === "string") blocked.add(id);
     }
-    for (const ch of stores.channels()) {
+    for (const ch of ChannelStore.getChannels()) {
         recordChannel(ch);
     }
 }
@@ -271,14 +271,14 @@ definePlugin({
             recordGuildSettings(entry);
         },
         MESSAGE_CREATE(msg: Record<string, any>) {
-            const currentUserId = selfId ?? (typeof stores.me()?.id === "string" ? String(stores.me()!.id) : null);
+            const currentUserId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? String(UserStore.getCurrentUser()!.id) : null);
             if (!msg?.channel_id || !currentUserId) return;
             if (msg.author?.id === currentUserId) return;
             if (selfStatus === "dnd") return;
 
             let ch = channels.get(msg.channel_id);
             if (!ch) {
-                const storeCh = stores.channel(msg.channel_id);
+                const storeCh = ChannelStore.getChannel(msg.channel_id);
                 if (storeCh) {
                     recordChannel(storeCh);
                     ch = channels.get(msg.channel_id);
@@ -289,7 +289,7 @@ definePlugin({
 
             if (isMuted(ch, guildId, msg.channel_id)) return;
             if (settings.store.ignoreMuted && blocked.has(msg.author?.id)) return;
-            if (!settings.store.showInActive && msg.channel_id === (stores.activeChannelId() ?? activeChannelId)) return;
+            if (!settings.store.showInActive && msg.channel_id === (SelectedChannelStore.getChannelId() ?? activeChannelId)) return;
 
             const directMention =
                 Array.isArray(msg.mentions) && msg.mentions.some((u: any) => u?.id === currentUserId);
@@ -309,15 +309,15 @@ definePlugin({
             const channelName = ch?.name || (isDM ? (ch?.type === 3 ? "Group" : "DM") : "channel");
             const body = formatContent(msg);
             const authorId = msg.author?.id ? String(msg.author.id) : "";
-            const avatarHash = msg.author?.avatar ?? (authorId ? stores.user(authorId)?.avatar : undefined);
+            const avatarHash = msg.author?.avatar ?? (authorId ? UserStore.getUser(authorId)?.avatar : undefined);
             const icon = authorId && avatarHash
                 ? `https://cdn.discordapp.com/avatars/${authorId}/${avatarHash}.png?size=128`
                 : undefined;
-            notifications.show({
+            showNotification({
                 title: `${authorName} in ${channelName}`,
                 body,
                 icon,
-                onClick: () => native.openChannel?.(msg.channel_id, guildId ?? null, msg.id),
+                onClick: () => openChannel?.(msg.channel_id, guildId ?? null, msg.id),
             });
         },
     },

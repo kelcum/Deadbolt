@@ -1,6 +1,6 @@
-import { messages } from "@api/Messages";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
-import { ui } from "@api/UI";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -15,7 +15,7 @@ definePlugin({
     tags: ["Chat", "Utility"],
 
     start() {
-        removeContextMenu = ui.contextMenus.add("message", {
+        removeContextMenu = addContextMenuItem("message", {
             id: "unsuppress-embeds",
             label: "Unsuppress / Suppress Embeds",
             icon: "icons/Eye.svg",
@@ -35,7 +35,7 @@ definePlugin({
                     url: `/channels/${msg.channel_id}/messages/${msg.id}`,
                     body: { flags: nextFlags },
                 });
-                messages.updateMessage(msg.channel_id, msg.id, { flags: nextFlags });
+                updateMessage(msg.channel_id, msg.id, { flags: nextFlags });
             },
         });
     },

@@ -1,10 +1,10 @@
-import { files } from "@api/Files";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { pickJson, saveJson } from "@api/Files";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { GuildStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORAGE_KEY = "whitelistedEmojis";
@@ -12,17 +12,17 @@ let draftEmoji = "";
 const menuCleanups: (() => void)[] = [];
 
 function loadWhitelist(): string[] {
-    const raw = storage.get<unknown>(STORAGE_KEY, []);
+    const raw = Storage.get<unknown>(STORAGE_KEY, []);
     return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
 }
 
 function saveWhitelist(list: string[]): void {
-    storage.set(STORAGE_KEY, [...new Set(list.filter(Boolean))]);
+    Storage.set(STORAGE_KEY, [...new Set(list.filter(Boolean))]);
 }
 
 function notifyToast(text: string, kind: "info" | "success" | "danger" = "success"): void {
     if (settings.store.disableToasts) return;
-    native.showToast?.(text, kind);
+    showToast?.(text, kind);
 }
 
 function extractImportedEntries(parsed: unknown): string[] | null {
@@ -146,8 +146,7 @@ const settings = definePluginSettings({
         }),
         onAction: action => {
             if (action === "export") {
-                files
-                    .saveJson("whitelisted-emojis.json", JSON.stringify({ emojis: loadWhitelist() }, null, 4))
+                saveJson("whitelisted-emojis.json", JSON.stringify({ emojis: loadWhitelist() }, null, 4))
                     .then(ok => {
                         if (ok) notifyToast("Successfully exported emojis", "success");
                     })
@@ -165,8 +164,7 @@ const settings = definePluginSettings({
         }),
         onAction: action => {
             if (action === "import") {
-                files
-                    .pickJson()
+                pickJson()
                     .then(text => {
                         if (!text) return;
                         const entries = extractImportedEntries(JSON.parse(text));
@@ -209,7 +207,7 @@ definePlugin({
 
     start() {
         menuCleanups.push(
-            ui.contextMenus.add("expression-picker", {
+            addContextMenuItem("expression-picker", {
                 id: "white-list-emoji",
                 label: "Toggle Emoji Whitelist",
                 icon: "icons/ExperimentalCreateEmoji.svg",
@@ -233,12 +231,12 @@ definePlugin({
                     }
                 },
             }),
-            ui.contextMenus.add("guild-context", {
+            addContextMenuItem("guild-context", {
                 id: "add-white-list-guild-emojis",
                 label: "Add All Guild Emojis",
                 icon: "icons/ExperimentalCreateEmoji.svg",
                 onClick(event) {
-                    const guild = event.guildId ? stores.guild(event.guildId) : undefined;
+                    const guild = event.guildId ? GuildStore.getGuild(event.guildId) : undefined;
                     const emojis: Array<{ id?: string; name?: string }> = Array.isArray(guild?.emojis) ? guild.emojis : [];
                     if (emojis.length === 0) {
                         notifyToast("No custom emojis found for this server.", "info");
@@ -257,13 +255,13 @@ definePlugin({
                     notifyToast(`Added ${added} emojis to the list, ${emojis.length - added} already in the list`, "success");
                 },
             }),
-            ui.contextMenus.add("guild-context", {
+            addContextMenuItem("guild-context", {
                 id: "remove-white-list-guild-emojis",
                 label: "Remove All Guild Emojis",
                 icon: "icons/Trash.svg",
                 danger: true,
                 onClick(event) {
-                    const guild = event.guildId ? stores.guild(event.guildId) : undefined;
+                    const guild = event.guildId ? GuildStore.getGuild(event.guildId) : undefined;
                     const emojis: Array<{ id?: string; name?: string }> = Array.isArray(guild?.emojis) ? guild.emojis : [];
                     const toRemove = new Set<string>();
                     for (const em of emojis) {

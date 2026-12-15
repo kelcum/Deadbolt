@@ -1,7 +1,8 @@
-import { native } from "@api/Native";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { addProfileSection } from "@api/ProfileSections";
+import { ChannelStore, MessageStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const cleanups: (() => void)[] = [];
@@ -25,7 +26,7 @@ function snowflakeOrder(value: unknown): bigint {
 }
 
 function findMutualGroupDMs(userId: string): Record<string, any>[] {
-    return stores.channels()
+    return ChannelStore.getChannels()
         .filter(channel => channel.type === 3 && recipientIds(channel).includes(userId))
         .sort((a, b) => {
             const bi = snowflakeOrder(b.last_message_id ?? b.id);
@@ -35,15 +36,15 @@ function findMutualGroupDMs(userId: string): Record<string, any>[] {
 }
 
 function formatGroupDMLines(gdms: Record<string, any>[]): string[] {
-    const meId = stores.me()?.id ? String(stores.me()!.id) : "";
+    const meId = UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : "";
     return gdms.map(channel => {
         const ids = recipientIds(channel);
         const rawRecipients: Record<string, any>[] = Array.isArray(channel.recipients) ? channel.recipients : [];
         const names = ids
             .filter(id => id !== meId)
             .map(id => {
-                const user = stores.user(id) ?? rawRecipients.find(r => typeof r === "object" && String(r?.id) === id);
-                return stores.relationship(id)?.nickname || user?.global_name || user?.globalName || user?.username || id;
+                const user = UserStore.getUser(id) ?? rawRecipients.find(r => typeof r === "object" && String(r?.id) === id);
+                return RelationshipStore.getRelationship(id)?.nickname || user?.global_name || user?.globalName || user?.username || id;
             });
         const totalMembers = new Set([...ids, ...(meId ? [meId] : [])]).size;
         return `${channel.name || names.join(", ")} · ${totalMembers} Members`;
@@ -53,30 +54,30 @@ function formatGroupDMLines(gdms: Record<string, any>[]): string[] {
 function showMutualGroups(event: Equicord.UiClickEvent): void {
     const userId = event.userId
         || (event.channelId && event.messageId
-            ? String(stores.message(event.channelId, event.messageId)?.author?.id ?? "")
+            ? String(MessageStore.getMessage(event.channelId, event.messageId)?.author?.id ?? "")
             : "");
     if (!userId) {
-        native.showToast?.("MutualGroupDMs: no user selected.", "warning");
+        showToast?.("MutualGroupDMs: no user selected.", "warning");
         return;
     }
-    const user = stores.user(userId);
-    if (user?.bot || userId === String(stores.me()?.id ?? "")) {
-        native.showToast?.("Mutual Group DMs are not available for bots or your own profile.", "info");
+    const user = UserStore.getUser(userId);
+    if (user?.bot || userId === String(UserStore.getCurrentUser()?.id ?? "")) {
+        showToast?.("Mutual Group DMs are not available for bots or your own profile.", "info");
         return;
     }
     const label = String(user?.global_name || user?.globalName || user?.username || userId);
     const gdms = findMutualGroupDMs(userId);
     if (!gdms.length) {
-        native.showToast?.(`You don't have any group chats in common with ${label}.`, "info");
+        showToast?.(`You don't have any group chats in common with ${label}.`, "info");
         return;
     }
     const lines = formatGroupDMLines(gdms);
-    ui.modals.confirm({
+    confirmAction({
         title: `${gdms.length} Mutual Group${gdms.length !== 1 ? "s" : ""} with ${label}`,
         body: lines.join("\n"),
         confirmText: "Open Most Recent Group",
         onConfirm() {
-            native.openExternal?.(`discord://-/channels/@me/${gdms[0].id}`);
+            openExternal?.(`discord://-/channels/@me/${gdms[0].id}`);
         },
     });
 }
@@ -89,7 +90,7 @@ definePlugin({
 
     start() {
         cleanups.push(
-            ui.profileSections.add("mutual-group-dms", {
+            addProfileSection("mutual-group-dms", {
                 icon: "icons/Friends.svg",
                 label: "Mutual Group DMs",
                 tooltip: "View shared group conversations",

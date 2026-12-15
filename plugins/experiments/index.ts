@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -30,7 +30,7 @@ definePlugin({
         },
         USER_UPDATE(data: Record<string, any>) {
             if (!data || typeof data !== "object") return;
-            const me = stores.me();
+            const me = UserStore.getCurrentUser();
             if (me?.id && data.id && data.id !== me.id) return;
             const flags = Number(data.flags ?? 0);
             if ((flags & 1) === 0) {

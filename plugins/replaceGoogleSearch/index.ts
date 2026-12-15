@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs } from "@utils/constants";
+import { openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -28,7 +28,7 @@ async function search(event: Equicord.UiClickEvent, engine: string) {
     if (!src) return;
     const targetUrl = engine + encodeURIComponent(src);
     if (!/^https?:\/\//i.test(targetUrl) || !URL.canParse(targetUrl)) return;
-    native.openExternal?.(targetUrl);
+    openExternal?.(targetUrl);
 }
 
 function mountMenu() {
@@ -48,7 +48,7 @@ function mountMenu() {
 
     if (hasValidReplacementEngine) {
         const name = replacementEngine === "custom" ? customEngineName : replacementEngine;
-        removeMenu = ui.contextMenus.add("message", {
+        removeMenu = addContextMenuItem("message", {
             id: "vc-search-text",
             label: `Search with ${name}`,
             onClick: event => void search(event, Engines[name]),
@@ -56,7 +56,7 @@ function mountMenu() {
         return;
     }
 
-    removeMenu = ui.contextMenus.add("message", {
+    removeMenu = addContextMenuItem("message", {
         id: "vc-search-text",
         label: "Search Text",
         icon: "icons/MagnifyingGlass.svg",

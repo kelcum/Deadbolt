@@ -1,9 +1,7 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
-import { users } from "@api/Users";
+import { GuildStore, UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
+import { getCachedUser } from "@api/Users";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -46,8 +44,8 @@ function defaultAvatarIndex(userId: string): number {
 }
 
 function avatarUrlFor(userId: string, mentionObj?: Record<string, any>, guildId?: string): { name: string; url: string } {
-    const cached = stores.user(userId);
-    const nativeUser = users.get(userId);
+    const cached = UserStore.getUser(userId);
+    const nativeUser = getCachedUser(userId);
     const name = String(
         mentionObj?.member?.nick
         || mentionObj?.global_name
@@ -75,7 +73,7 @@ function avatarUrlFor(userId: string, mentionObj?: Record<string, any>, guildId?
 }
 
 function roleIconFor(roleId: string, guildId?: string): { name: string; url: string | null } {
-    const guild = guildId ? stores.guild(guildId) : undefined;
+    const guild = guildId ? GuildStore.getGuild(guildId) : undefined;
     const roles: Record<string, any>[] = Array.isArray(guild?.roles) ? guild.roles : [];
     const role = roles.find(r => String(r?.id) === roleId);
     const name = String(role?.name || roleId);
@@ -93,7 +91,7 @@ definePlugin({
     settings,
 
     start() {
-        removeStyle = styles.register(STYLE_ID, STYLE_CSS);
+        removeStyle = registerStyle(STYLE_ID, STYLE_CSS);
     },
 
     stop() {

@@ -1,9 +1,10 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
+import { sendBotMessage } from "@api/Commands";
+import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, MessageStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { setSilentTyping, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -132,9 +133,9 @@ function isGloballyEnabled(): boolean {
 
 function isImplicitlyAllowed(channelId?: string): 0 | 1 | 2 {
     if (!channelId) return 0;
-    const channel = stores.channel(channelId);
-    const me = stores.me()?.id;
-    if (settings.store.alwaysEnableInActiveVoiceChat && me && stores.voiceState(me)?.channel_id === channelId) {
+    const channel = ChannelStore.getChannel(channelId);
+    const me = UserStore.getCurrentUser()?.id;
+    if (settings.store.alwaysEnableInActiveVoiceChat && me && VoiceStateStore.getVoiceStateForUser(me)?.channel_id === channelId) {
         return 1;
     }
 
@@ -148,7 +149,7 @@ function isImplicitlyAllowed(channelId?: string): 0 | 1 | 2 {
         return 2;
     }
 
-    const recent = stores.messages(channelId, 50).some(message => {
+    const recent = MessageStore.getMessages(channelId, 50).some(message => {
         if (message.author?.id !== me) return false;
         const ts = typeof message.timestamp === "number" ? message.timestamp : Date.parse(message.timestamp);
         return Number.isFinite(ts) && Date.now() < ts + threshold * 1000;
@@ -158,7 +159,7 @@ function isImplicitlyAllowed(channelId?: string): 0 | 1 | 2 {
 
 function isExplicitlyDisallowed(channelId?: string): boolean {
     if (!isGloballyEnabled()) return false;
-    const channel = channelId ? stores.channel(channelId) : undefined;
+    const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
     const guildId = channel?.guild_id;
     const effective = getEffectiveList();
 
@@ -175,12 +176,12 @@ function typingHidden(channelId?: string): boolean {
 function blockTyping(channelId: string): boolean {
     lastChannelId = channelId;
     const hidden = typingHidden(channelId);
-    if (removeButton) ui.chatBox.update("silent-typing", buttonState());
+    if (removeButton) updateChatBarButton("silent-typing", buttonState());
     return hidden;
 }
 
 function buttonState() {
-    const channel = lastChannelId ? stores.channel(lastChannelId) : undefined;
+    const channel = lastChannelId ? ChannelStore.getChannel(lastChannelId) : undefined;
     const effective = getEffectiveList();
     const disallowed = isExplicitlyDisallowed(lastChannelId);
     const implicit = isImplicitlyAllowed(lastChannelId);
@@ -223,10 +224,10 @@ function refresh() {
         && !alwaysEnableInActiveVoiceChat
         && !temporaryEnableThresholdServers
         && !temporaryEnableThresholdDirectMessages;
-    native.setSilentTyping?.(hideAll, enabled && !hideAll);
-    if (removeButton) ui.chatBox.update("silent-typing", buttonState());
+    setSilentTyping?.(hideAll, enabled && !hideAll);
+    if (removeButton) updateChatBarButton("silent-typing", buttonState());
     if (removeMenus.length) {
-        ui.contextMenus.update("textarea-context", "silent-typing", {
+        updateContextMenuItem("textarea-context", "silent-typing", {
             subtext: isGloballyEnabled() ? "Enabled" : "Disabled",
         });
     }
@@ -261,19 +262,19 @@ function performAction(action: string, channelId?: string, guildId?: string) {
             else toggleGlobal();
             break;
         case "guild": {
-            const id = guildId ?? (channelId && stores.channel(channelId)?.guild_id);
+            const id = guildId ?? (channelId && ChannelStore.getChannel(channelId)?.guild_id);
             if (id) toggleLocation(id);
             break;
         }
         case "settings":
-            native.showToast?.("Open Equicord Settings > SilentTyping to edit plugin options.", "info");
+            showToast?.("Open Equicord Settings > SilentTyping to edit plugin options.", "info");
             break;
     }
 }
 
 function syncSlots() {
     if (settings.store.chatIcon && !removeButton) {
-        removeButton = ui.chatBox.add("silent-typing", {
+        removeButton = addChatBarButton("silent-typing", {
             ...buttonState(),
             onClick: ({ channelId, guildId }) => performAction(settings.store.chatIconLeftClickAction, channelId, guildId),
             onAuxClick: ({ channelId, guildId }) => performAction(settings.store.chatIconMiddleClickAction, channelId, guildId),
@@ -286,7 +287,7 @@ function syncSlots() {
 
     if (settings.store.chatContextMenu && !removeMenus.length) {
         for (const target of ["channel-context", "guild-context", "textarea-context"]) {
-            removeMenus.push(ui.contextMenus.add(target, {
+            removeMenus.push(addContextMenuItem(target, {
                 id: "silent-typing",
                 icon: "icons/Keyboard.svg",
                 label: "Toggle Silent Typing",
@@ -331,7 +332,7 @@ definePlugin({
         removeMenus = [];
         lastChannelId = undefined;
         lastSentByChannel.clear();
-        native.setSilentTyping?.(false);
+        setSilentTyping?.(false);
     },
     commands: [
         {
@@ -340,7 +341,7 @@ definePlugin({
             usage: "[global|channel|guild] [key=true|false]",
             execute(ctx) {
                 let updated = false;
-                const channel = stores.channel(ctx.channelId);
+                const channel = ChannelStore.getChannel(ctx.channelId);
 
                 for (let i = 0; i < ctx.args.length; i++) {
                     const token = ctx.args[i];
@@ -421,7 +422,7 @@ definePlugin({
                     }
                 }
 
-                messages.sendBotMessage(ctx.channelId, {
+                sendBotMessage(ctx.channelId, {
                     content: updated
                         ? "Silent typing settings updated."
                         : "No changes made to silent typing settings.",
@@ -452,10 +453,10 @@ definePlugin({
     gateway: {
         VOICE_STATE_UPDATE(state) {
             if (!settings.store.alwaysEnableInActiveVoiceChat) return;
-            if (state?.user_id === stores.me()?.id) refresh();
+            if (state?.user_id === UserStore.getCurrentUser()?.id) refresh();
         },
         MESSAGE_CREATE(message) {
-            if (message.author?.id !== stores.me()?.id) return;
+            if (message.author?.id !== UserStore.getCurrentUser()?.id) return;
             if (typeof message.channel_id === "string") {
                 const ts = typeof message.timestamp === "number"
                     ? message.timestamp

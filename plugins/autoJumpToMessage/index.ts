@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { openChannel } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -68,10 +68,10 @@ definePlugin({
         },
         "equicord:notification"({ channelId, focused }: Equicord.MessageNotification) {
             if (settings.store.onlyWhenUnfocused && focused) return;
-            const channel = stores.channel(channelId);
+            const channel = ChannelStore.getChannel(channelId);
             const guildId = channel?.guild_id ? String(channel.guild_id) : undefined;
             if (mutedChannels.has(channelId) || mutedChannels.has(String(channel?.parent_id)) || guildId && mutedGuilds.has(guildId)) return;
-            native.openChannel?.(channelId, guildId);
+            openChannel?.(channelId, guildId);
         },
     },
 });

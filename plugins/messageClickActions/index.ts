@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
+import * as Storage from "@api/Storage";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -121,14 +121,14 @@ const settings = definePluginSettings({
             return {
                 type: "input",
                 id: "mca-emoji",
-                value: storage.get<string>("reactEmoji", "💀"),
+                value: Storage.get<string>("reactEmoji", "💀"),
                 placeholder: "💀 or name:id",
                 action: "set-emoji",
             };
         },
         onAction(action: string, value?: string) {
             if (action === "set-emoji" && typeof value === "string") {
-                storage.set("reactEmoji", value.trim() || "💀");
+                Storage.set("reactEmoji", value.trim() || "💀");
             }
         },
     },
@@ -145,14 +145,14 @@ const settings = definePluginSettings({
             return {
                 type: "input",
                 id: "mca-extra",
-                value: storage.get<string>("additionalReactEmojis", ""),
+                value: Storage.get<string>("additionalReactEmojis", ""),
                 placeholder: `comma/newline separated, max ${MAX_ADDITIONAL_REACT_EMOJIS}`,
                 action: "set-extra",
             };
         },
         onAction(action: string, value?: string) {
             if (action === "set-extra" && typeof value === "string") {
-                storage.set("additionalReactEmojis", value);
+                Storage.set("additionalReactEmojis", value);
             }
         },
         hidden: (): boolean => !settings.store.addAdditionalReacts,

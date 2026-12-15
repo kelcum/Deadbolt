@@ -1,10 +1,10 @@
-import { native } from "@api/Native";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
+import * as Storage from "@api/Storage";
+import { UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STATUS_PRESETS_CSS = `
@@ -57,12 +57,12 @@ function parseEmojiInput(raw: string): { emojiName?: string; emojiId?: string } 
 }
 
 function loadPresets(): Record<string, StatusPreset> {
-    const raw = storage.get<unknown>(STORAGE_KEY, {});
+    const raw = Storage.get<unknown>(STORAGE_KEY, {});
     return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, StatusPreset>) : {};
 }
 
 function savePresets(map: Record<string, StatusPreset>): void {
-    storage.set(STORAGE_KEY, map as unknown as Equicord.Json);
+    Storage.set(STORAGE_KEY, map as unknown as Equicord.Json);
 }
 
 function computeExpiresAt(clearAfter?: StatusPreset["clearAfter"]): string | undefined {
@@ -82,9 +82,9 @@ function computeExpiresAt(clearAfter?: StatusPreset["clearAfter"]): string | und
 }
 
 function applyPreset(name: string, preset: StatusPreset): void {
-    const premiumType = Number(stores.me()?.premium_type ?? 0);
+    const premiumType = Number(UserStore.getCurrentUser()?.premium_type ?? 0);
     if (preset.emojiId && premiumType === 0) {
-        native.showToast?.(`Preset "${name}" uses a custom emoji that requires Nitro.`, "warning");
+        showToast?.(`Preset "${name}" uses a custom emoji that requires Nitro.`, "warning");
         return;
     }
 
@@ -104,8 +104,8 @@ function applyPreset(name: string, preset: StatusPreset): void {
         custom_status: customStatus,
     };
     RestAPI.patch({ url: "/users/@me/settings", body })
-        .then(() => native.showToast?.(`Applied status preset "${name}"`, "success"))
-        .catch(() => native.showToast?.(`Failed to apply status preset "${name}"`, "critical"));
+        .then(() => showToast?.(`Applied status preset "${name}"`, "success"))
+        .catch(() => showToast?.(`Failed to apply status preset "${name}"`, "critical"));
 }
 
 const settings = definePluginSettings({
@@ -209,7 +209,7 @@ const settings = definePluginSettings({
                 draftText = "";
                 draftEmoji = "";
                 draftClearAfter = "NEVER";
-                native.showToast?.("Successfully Saved Status", "success");
+                showToast?.("Successfully Saved Status", "success");
             } else if (action.startsWith("apply:")) {
                 const key = action.slice("apply:".length);
                 const preset = loadPresets()[key];
@@ -232,7 +232,7 @@ definePlugin({
     settings,
 
     start() {
-        disposeStyle = styles.register("status-presets", STATUS_PRESETS_CSS);
+        disposeStyle = registerStyle("status-presets", STATUS_PRESETS_CSS);
     },
 
     stop() {

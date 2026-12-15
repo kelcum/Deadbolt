@@ -1,9 +1,10 @@
-import { native } from "@api/Native";
+import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const MENU_VIEW_ID = "vc-ap-view-alternate-popout";
@@ -11,11 +12,11 @@ const MENU_PRIORITIZE_ID = "vc-ap-prioritize-server-profile";
 
 function syncUi(): void {
     const prioritize = settings.store.prioritizeServerProfile;
-    ui.contextMenus.update("account", MENU_VIEW_ID, {
+    updateContextMenuItem("account", MENU_VIEW_ID, {
         label: prioritize ? "View Account Profile" : "View Server Profile",
         icon: prioritize ? "icons/UserCircle.svg" : "icons/UserSquare.svg",
     });
-    ui.contextMenus.update("account", MENU_PRIORITIZE_ID, {
+    updateContextMenuItem("account", MENU_PRIORITIZE_ID, {
         label: `Prioritize Server Profile: ${prioritize ? "On" : "Off"}`,
         checked: prioritize,
     });
@@ -41,16 +42,16 @@ function openAccountProfile(me: Record<string, any>): void {
         me.bio ? `Bio: ${me.bio}` : null,
         `Prioritize Server Profile: ${settings.store.prioritizeServerProfile ? "On" : "Off"}`,
     ].filter((line): line is string => Boolean(line));
-    ui.modals.alert(`Account Profile — ${displayName}`, lines.join("\n"));
+    showAlert(`Account Profile — ${displayName}`, lines.join("\n"));
 }
 
 async function openServerProfile(event: Equicord.UiClickEvent): Promise<void> {
-    const me = stores.me();
-    const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined) || "";
-    const guild = guildId ? stores.guild(String(guildId)) : undefined;
+    const me = UserStore.getCurrentUser();
+    const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined) || "";
+    const guild = guildId ? GuildStore.getGuild(String(guildId)) : undefined;
 
     if (!me?.id) {
-        native.showToast?.("Account information is not loaded yet.", "warning");
+        showToast?.("Account information is not loaded yet.", "warning");
         return;
     }
 
@@ -90,7 +91,7 @@ async function openServerProfile(event: Equicord.UiClickEvent): Promise<void> {
         `Roles (${roleNames.length}): ${roleNames.length ? roleNames.join(", ") : "None"}`,
     ].filter((line): line is string => Boolean(line));
 
-    ui.modals.alert(`Server Profile — ${guild.name || guild.id}`, lines.join("\n"));
+    showAlert(`Server Profile — ${guild.name || guild.id}`, lines.join("\n"));
 }
 
 definePlugin({
@@ -103,15 +104,15 @@ definePlugin({
     start() {
         const prioritize = settings.store.prioritizeServerProfile;
         cleanups.push(
-            ui.contextMenus.add("account", {
+            addContextMenuItem("account", {
                 icon: prioritize ? "icons/UserCircle.svg" : "icons/UserSquare.svg",
                 id: MENU_VIEW_ID,
                 label: prioritize ? "View Account Profile" : "View Server Profile",
                 onClick(event) {
                     if (settings.store.prioritizeServerProfile) {
-                        const me = stores.me();
+                        const me = UserStore.getCurrentUser();
                         if (!me?.id) {
-                            native.showToast?.("Account information is not loaded yet.", "warning");
+                            showToast?.("Account information is not loaded yet.", "warning");
                             return;
                         }
                         openAccountProfile(me);
@@ -120,7 +121,7 @@ definePlugin({
                     }
                 },
             }),
-            ui.contextMenus.add("account", {
+            addContextMenuItem("account", {
                 icon: "icons/Settings.svg",
                 id: MENU_PRIORITIZE_ID,
                 label: `Prioritize Server Profile: ${prioritize ? "On" : "Off"}`,
@@ -128,7 +129,7 @@ definePlugin({
                 onClick() {
                     settings.store.prioritizeServerProfile = !settings.store.prioritizeServerProfile;
                     syncUi();
-                    native.showToast?.(
+                    showToast?.(
                         `Prioritize Server Profile ${settings.store.prioritizeServerProfile ? "enabled" : "disabled"}.`,
                         "info",
                     );

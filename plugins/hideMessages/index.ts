@@ -1,9 +1,10 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addMessagePopoverButton } from "@api/MessagePopover";
+import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -21,7 +22,7 @@ async function hideMessage(event: { channelId?: string; messageId?: string; }): 
     if (!active) return "HideMessages is disabled.";
     if (hiddenMessages.has(messageId)) return "This message is already hidden.";
     hiddenMessages.set(messageId, { channelId, original });
-    messages.updateMessage(channelId, messageId, {
+    updateMessage(channelId, messageId, {
         __equicordHidden: true,
         content: "[Hidden Message]",
         attachments: [],
@@ -35,7 +36,7 @@ async function hideMessage(event: { channelId?: string; messageId?: string; }): 
 
 function handleHideClick(event: Equicord.UiClickEvent) {
     void hideMessage(event).then(result => {
-        if (active) native.showToast?.(result, "info");
+        if (active) showToast?.(result, "info");
     });
 }
 
@@ -52,7 +53,7 @@ function syncPopoverButton() {
     removePopover?.();
     removePopover = null;
     if (!active || settings.store.hidePopoverButton) return;
-    removePopover = ui.messagePopover.add("hide-message", {
+    removePopover = addMessagePopoverButton("hide-message", {
         icon: "icons/EyeSlash.svg",
         tooltip: "Hide",
         label: "Hide",
@@ -71,7 +72,7 @@ const settings = definePluginSettings({
 
 function clearHiddenMessages() {
     for (const [messageId, { channelId, original }] of hiddenMessages) {
-        messages.updateMessage(channelId, messageId, { ...original, __equicordHidden: false });
+        updateMessage(channelId, messageId, { ...original, __equicordHidden: false });
     }
     hiddenMessages.clear();
     hiddenChannels.clear();
@@ -87,13 +88,13 @@ definePlugin({
     start() {
         active = true;
         cleanups.push(
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 icon: "icons/EyeSlash.svg",
                 id: "vc-hidemessages",
                 label: "Hide",
                 onClick: handleHideClick,
             }),
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 icon: "icons/EyeSlash.svg",
                 id: "vc-hidemessages-dm",
                 label: "Hide DM",
@@ -104,18 +105,18 @@ definePlugin({
                             && (candidate.recipient_ids?.includes(uid)
                                 || candidate.recipients?.some((user: { id: string; }) => String(user.id) === uid)),
                         );
-                    const channel = event.channelId ? stores.channel(event.channelId) : undefined;
+                    const channel = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
                     const dm = event.userId
                         ? (isUserDm(channel, event.userId)
                             ? channel
-                            : stores.channels().find(candidate => isUserDm(candidate, event.userId!)))
+                            : ChannelStore.getChannels().find(candidate => isUserDm(candidate, event.userId!)))
                         : (channel?.type === 1 ? channel : undefined);
                     if (!dm) {
-                        native.showToast?.("No direct message channel in context.", "warning");
+                        showToast?.("No direct message channel in context.", "warning");
                         return;
                     }
                     const isHidden = toggleDmChannel(String(dm.id));
-                    native.showToast?.(isHidden ? "Temporarily hid DM until restart." : "Unhid DM.", "info");
+                    showToast?.(isHidden ? "Temporarily hid DM until restart." : "Unhid DM.", "info");
                 },
             }),
         );

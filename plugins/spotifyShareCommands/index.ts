@@ -1,6 +1,5 @@
-import { commands } from "@api/Commands";
-import { messages } from "@api/Messages";
-import { stores } from "@api/Stores";
+import { findOption, OptionalMessageOption, sendBotMessage } from "@api/Commands";
+import { PresenceStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -41,7 +40,7 @@ function extractSpotify(activities: unknown): SpotifyTrackInfo | null {
 
 function getActiveTrack(): SpotifyTrackInfo | null {
     if (currentTrack) return currentTrack;
-    const fromStore = extractSpotify(stores.status()?.activities);
+    const fromStore = extractSpotify(PresenceStore.getStatus()?.activities);
     if (fromStore) currentTrack = fromStore;
     return fromStore;
 }
@@ -50,25 +49,25 @@ function makeCommand(name: string, formatUrl: (track: SpotifyTrackInfo & { syncI
     return {
         name,
         description: `Share your current Spotify ${name} in chat`,
-        options: [commands.OptionalMessageOption],
+        options: [OptionalMessageOption],
         execute(options, { channel }) {
             const track = getActiveTrack();
             if (!track) {
-                messages.sendBotMessage(channel.id, {
+                sendBotMessage(channel.id, {
                     content: "You're not listening to any music.",
                 });
                 return;
             }
 
             if (track.syncId == null) {
-                messages.sendBotMessage(channel.id, {
+                sendBotMessage(channel.id, {
                     content: "Failed to find the track on spotify.",
                 });
                 return;
             }
 
             const data = formatUrl(track as SpotifyTrackInfo & { syncId: string });
-            const message = commands.findOption<string>(options, "message");
+            const message = findOption<string>(options, "message");
             return { content: message ? `${message} ${data}` : data };
         },
     };
@@ -81,8 +80,8 @@ definePlugin({
     tags: ["Media", "Commands"],
 
     start() {
-        selfId = stores.me()?.id ?? null;
-        currentTrack = extractSpotify(stores.status()?.activities);
+        selfId = UserStore.getCurrentUser()?.id ?? null;
+        currentTrack = extractSpotify(PresenceStore.getStatus()?.activities);
     },
 
     stop() {
@@ -116,7 +115,7 @@ definePlugin({
             currentTrack = null;
         },
         PRESENCE_UPDATE(data: { user?: { id?: string }; activities?: unknown }) {
-            const me = selfId ?? stores.me()?.id ?? null;
+            const me = selfId ?? UserStore.getCurrentUser()?.id ?? null;
             if (me && data?.user?.id === me) {
                 currentTrack = extractSpotify(data.activities);
             }

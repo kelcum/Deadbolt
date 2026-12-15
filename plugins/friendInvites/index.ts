@@ -1,4 +1,4 @@
-import { messages } from "@api/Messages";
+import { sendBotMessage } from "@api/Commands";
 import { RestAPI } from "@api/RestAPI";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
@@ -19,11 +19,11 @@ function runCreateFriendInvite(channelId: string) {
     void RestAPI.post<FriendInvite>({ url: "/users/@me/invites", body: {} })
         .then(res => {
             const inv = res.body;
-            messages.sendBotMessage(channelId, {
+            sendBotMessage(channelId, {
                 content: `discord.gg/${inv?.code} · Expires: ${formatExpiry(inv?.expires_at)} · Max uses: \`${inv?.max_uses ?? "?"}\``,
             });
         })
-        .catch(err => messages.sendBotMessage(channelId, { content: `Failed to create friend invite: ${err?.message ?? err}` }));
+        .catch(err => sendBotMessage(channelId, { content: `Failed to create friend invite: ${err?.message ?? err}` }));
     return { cancel: true };
 }
 
@@ -34,18 +34,18 @@ function runViewFriendInvites(channelId: string) {
             const lines = list.map(i =>
                 `_discord.gg/${i.code}_ · Expires: ${formatExpiry(i.expires_at)} · Times used: \`${i.uses}/${i.max_uses}\``,
             );
-            messages.sendBotMessage(channelId, {
+            sendBotMessage(channelId, {
                 content: lines.join("\n") || "You have no active friend invites!",
             });
         })
-        .catch(err => messages.sendBotMessage(channelId, { content: `Failed to load friend invites: ${err?.message ?? err}` }));
+        .catch(err => sendBotMessage(channelId, { content: `Failed to load friend invites: ${err?.message ?? err}` }));
     return { cancel: true };
 }
 
 function runRevokeFriendInvites(channelId: string) {
     void RestAPI.del({ url: "/users/@me/invites" })
-        .then(() => messages.sendBotMessage(channelId, { content: "All friend invites have been revoked." }))
-        .catch(err => messages.sendBotMessage(channelId, { content: `Failed to revoke friend invites: ${err?.message ?? err}` }));
+        .then(() => sendBotMessage(channelId, { content: "All friend invites have been revoked." }))
+        .catch(err => sendBotMessage(channelId, { content: `Failed to revoke friend invites: ${err?.message ?? err}` }));
     return { cancel: true };
 }
 

@@ -1,6 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
-import { userSettings } from "@api/UserSettings";
+import { listThemes, registerStyle } from "@api/Styles";
+import { getUserSettings } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -20,7 +20,7 @@ function syncFadeStyle(enabled: boolean): void {
     removeFadeStyle?.();
     removeFadeStyle = null;
     if (!running || !enabled) return;
-    removeFadeStyle = styles.register("better-settings-no-fade", NO_FADE_CSS);
+    removeFadeStyle = registerStyle("better-settings-no-fade", NO_FADE_CSS);
 }
 
 const settings = definePluginSettings({
@@ -59,8 +59,8 @@ definePlugin({
         syncFadeStyle(settings.store.disableFade);
         if (settings.store.eagerLoad) {
             // Warm cached user settings and themes lists so opening settings is instant.
-            userSettings.getAll();
-            styles.listThemes();
+            getUserSettings();
+            listThemes();
         }
     },
 

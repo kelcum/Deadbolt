@@ -1,6 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
+import { ChannelStore } from "@api/Stores";
+import { registerStyle, unregisterStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -46,7 +46,7 @@ function shouldBlur(channel?: Record<string, any>): boolean {
     if (!channel) return false;
     const id = typeof channel.id === "string" ? channel.id : "";
     const parentId = typeof channel.parent_id === "string" ? channel.parent_id : "";
-    const isNsfw = Boolean(channel.nsfw || (parentId && stores.channel(parentId)?.nsfw));
+    const isNsfw = Boolean(channel.nsfw || (parentId && ChannelStore.getChannel(parentId)?.nsfw));
     if (!isNsfw && !settings.store.blurAllChannels) return false;
     const ignored = getIgnoredChannelIds();
     return (!id || !ignored.has(id)) && (!parentId || !ignored.has(parentId));
@@ -54,7 +54,7 @@ function shouldBlur(channel?: Record<string, any>): boolean {
 
 function applyStyle(): void {
     const px = getBlurPx();
-    styles.register(
+    registerStyle(
         STYLE_ID,
         `
         .vc-nsfw-img img,
@@ -82,7 +82,7 @@ function spoilerAttachments(msg: Record<string, any>) {
     if (getBlurPx() <= 0 || !msg || !Array.isArray(msg.attachments) || msg.attachments.length === 0) return;
     const channelId = typeof msg.channel_id === "string" ? msg.channel_id : "";
     if (!channelId) return;
-    const channel = stores.channel(channelId);
+    const channel = ChannelStore.getChannel(channelId);
     if (!shouldBlur(channel)) return;
 
     let changed = false;
@@ -112,7 +112,7 @@ definePlugin({
     },
 
     stop() {
-        styles.unregister(STYLE_ID);
+        unregisterStyle(STYLE_ID);
     },
 
     gatewayBefore: {

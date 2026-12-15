@@ -1,11 +1,11 @@
-import { dataStore } from "@api/DataStore";
-import { localSocket } from "@api/LocalSocket";
-import { native } from "@api/Native";
+import * as DataStore from "@api/DataStore";
+import { connectWs } from "@api/LocalSocket";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
+import * as Storage from "@api/Storage";
+import { PresenceStore } from "@api/Stores";
+import { registerStyle, setStyleEnabled } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { getSpotifyState, openExternal, setExternalMusicState, setMusicLyrics, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const CACHE_KEY = "lyricsCache";
@@ -180,22 +180,22 @@ const nullLyricCache = new Set<string>();
 
 async function clearLyricsCache(): Promise<void> {
     nullLyricCache.clear();
-    storage.set(CACHE_KEY, {});
-    await dataStore.set(DATASTORE_LYRICS_KEY, {});
+    Storage.set(CACHE_KEY, {});
+    await DataStore.set(DATASTORE_LYRICS_KEY, {});
 }
 
 async function removeTranslations(): Promise<void> {
-    const cache = (await dataStore.get<Record<string, LyricsData | null>>(DATASTORE_LYRICS_KEY)) ?? {};
+    const cache = (await DataStore.get<Record<string, LyricsData | null>>(DATASTORE_LYRICS_KEY)) ?? {};
     const next: Record<string, LyricsData | null> = {};
     for (const [trackId, data] of Object.entries(cache)) {
         if (!data) continue;
         const { Translated: _removed, ...rest } = data.lyricsVersions || {};
         next[trackId] = { lyricsVersions: rest, useLyric: "Lyrica" };
     }
-    await dataStore.set(DATASTORE_LYRICS_KEY, next);
+    await DataStore.set(DATASTORE_LYRICS_KEY, next);
 }
 
-let tidalWs: ReturnType<typeof localSocket.connectWs> | null = null;
+let tidalWs: ReturnType<typeof connectWs> | null = null;
 let tidalConnected = false;
 let tidalDestroyed = false;
 let tidalReconnectTimer: number | undefined;
@@ -216,7 +216,7 @@ function invalidateLoadedLyrics(triggerReload = true): void {
     loadedLyricsTrackId = null;
     loadedLyricsLines = null;
     fetchingLyricsTrackId = null;
-    native.setMusicLyrics?.(null);
+    setMusicLyrics?.(null);
     if (triggerReload && !tidalDestroyed && (settings.store.showSpotifyLyrics || settings.store.showTidalLyrics)) {
         tickLyricsSync();
     }
@@ -248,7 +248,7 @@ function connectTidalWs(): void {
     const url = (settings.store.websocketURL || "ws://localhost:24123").trim();
     if (!url) return;
     try {
-        tidalWs = localSocket.connectWs(url, {
+        tidalWs = connectWs(url, {
             onOpen() {
                 tidalConnected = true;
                 tidalReconnectDelay = 5000;
@@ -342,7 +342,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: false,
         onChange(v) {
-            styles.setEnabled(HOVER_STYLE_ID, Boolean(v));
+            setStyleEnabled(HOVER_STYLE_ID, Boolean(v));
         },
     },
     showMusicNoteOnNoLyrics: {
@@ -366,7 +366,7 @@ const settings = definePluginSettings({
             invalidateLoadedLyrics(false);
             void removeTranslations().then(() => {
                 invalidateLoadedLyrics();
-                native.showToast?.("Translations cleared", "success");
+                showToast?.("Translations cleared", "success");
             });
         },
     },
@@ -410,7 +410,7 @@ const settings = definePluginSettings({
             if (action === "purge") {
                 void clearLyricsCache().then(() => {
                     invalidateLoadedLyrics();
-                    native.showToast?.("Lyrics cache purged", "success");
+                    showToast?.("Lyrics cache purged", "success");
                 });
             }
         },
@@ -483,7 +483,7 @@ const settings = definePluginSettings({
 });
 
 function getPresenceTrack(): ActiveTrack | null {
-    const status = stores.status();
+    const status = PresenceStore.getStatus();
     const activities = Array.isArray(status?.activities) ? status.activities : [];
     const track = activities.find(
         a => Number(a?.type) === 2 || /spotify|tidal|music/i.test(String(a?.name ?? "")),
@@ -514,7 +514,7 @@ function getPresenceTrack(): ActiveTrack | null {
 
 function getNativeSpotifyTrack(): ActiveTrack | null {
     try {
-        const s = native.getSpotifyState?.();
+        const s = getSpotifyState?.();
         if (!s || !s.name) return null;
         return {
             service: "Spotify",
@@ -592,7 +592,7 @@ async function convertLyrics(lyrics: SyncedLyric[], targetLang: string, romanize
 }
 
 async function getTrackLyrics(track: ActiveTrack, forcedProvider?: ProviderKey | null): Promise<SyncedLyric[] | null> {
-    const cache = (await dataStore.get<Record<string, LyricsData | null>>(DATASTORE_LYRICS_KEY)) ?? {};
+    const cache = (await DataStore.get<Record<string, LyricsData | null>>(DATASTORE_LYRICS_KEY)) ?? {};
     if (tidalDestroyed) return null;
     let entry = cache[track.id] ?? null;
 
@@ -603,12 +603,12 @@ async function getTrackLyrics(track: ActiveTrack, forcedProvider?: ProviderKey |
         if (!base) {
             nullLyricCache.add(track.id);
             if (!settings.store.showFailedToasts) {
-                native.showToast?.(`No lyrics found for ${track.name}`, "warning");
+                showToast?.(`No lyrics found for ${track.name}`, "warning");
             }
             return null;
         }
         entry = { useLyric: "Lyrica", lyricsVersions: { Lyrica: base } };
-        await dataStore.set(DATASTORE_LYRICS_KEY, { ...cache, [track.id]: entry });
+        await DataStore.set(DATASTORE_LYRICS_KEY, { ...cache, [track.id]: entry });
     }
 
     const conversion = forcedProvider ?? overrideProvider ?? settings.store.lyricsConversion;
@@ -620,7 +620,7 @@ async function getTrackLyrics(track: ActiveTrack, forcedProvider?: ProviderKey |
             if (translated) {
                 entry.lyricsVersions.Translated = translated;
                 entry.useLyric = "Translated";
-                await dataStore.set(DATASTORE_LYRICS_KEY, { ...cache, [track.id]: entry });
+                await DataStore.set(DATASTORE_LYRICS_KEY, { ...cache, [track.id]: entry });
             }
         }
         return entry.lyricsVersions.Translated ?? baseLines;
@@ -632,7 +632,7 @@ async function getTrackLyrics(track: ActiveTrack, forcedProvider?: ProviderKey |
             if (romanized) {
                 entry.lyricsVersions.Romanized = romanized;
                 entry.useLyric = "Romanized";
-                await dataStore.set(DATASTORE_LYRICS_KEY, { ...cache, [track.id]: entry });
+                await DataStore.set(DATASTORE_LYRICS_KEY, { ...cache, [track.id]: entry });
             }
         }
         return entry.lyricsVersions.Romanized ?? baseLines;
@@ -653,7 +653,7 @@ function syncExternalPlayerState(): void {
     if (tidalDestroyed) return;
     const ext = tidalTrack ?? getPresenceTrack();
     if (ext) {
-        native.setExternalMusicState?.({
+        setExternalMusicState?.({
             service: ext.service,
             id: ext.id,
             name: ext.name,
@@ -667,7 +667,7 @@ function syncExternalPlayerState(): void {
             repeating: ext.service === "Tidal" ? tidalRepeat > 0 : false,
         });
     } else {
-        native.setExternalMusicState?.(null);
+        setExternalMusicState?.(null);
     }
 }
 
@@ -675,14 +675,14 @@ function tickLyricsSync(): void {
     if (tidalDestroyed) return;
     const wantLyrics = settings.store.showSpotifyLyrics || settings.store.showTidalLyrics;
     if (!wantLyrics) {
-        native.setMusicLyrics?.(null);
+        setMusicLyrics?.(null);
         return;
     }
     const track = getActiveTrack();
     if (!track) {
         loadedLyricsTrackId = null;
         loadedLyricsLines = null;
-        native.setMusicLyrics?.(null);
+        setMusicLyrics?.(null);
         return;
     }
     if (loadedLyricsTrackId !== track.id && fetchingLyricsTrackId !== track.id) {
@@ -690,7 +690,7 @@ function tickLyricsSync(): void {
         fetchingLyricsTrackId = track.id;
         loadedLyricsTrackId = track.id;
         loadedLyricsLines = null;
-        native.setMusicLyrics?.(null);
+        setMusicLyrics?.(null);
         void getTrackLyrics(track)
             .then(lines => {
                 if (tidalDestroyed || gen !== lyricsLoadGen || loadedLyricsTrackId !== track.id) return;
@@ -702,7 +702,7 @@ function tickLyricsSync(): void {
         return;
     }
     if (!loadedLyricsLines?.length) {
-        native.setMusicLyrics?.(null);
+        setMusicLyrics?.(null);
         return;
     }
     const posSec = currentLyricPositionSec(track);
@@ -712,7 +712,7 @@ function tickLyricsSync(): void {
         else break;
     }
     const line = activeIdx >= 0 ? (loadedLyricsLines[activeIdx]?.text ?? "") : "";
-    native.setMusicLyrics?.(line ? { trackId: track.id, line } : null);
+    setMusicLyrics?.(line ? { trackId: track.id, line } : null);
 }
 
 function syncLyricsLoop(): void {
@@ -725,7 +725,7 @@ function syncLyricsLoop(): void {
         tickLyricsSync();
         lyricsSyncTimer = setInterval(tickLyricsSync, 1000);
     } else {
-        native.setMusicLyrics?.(null);
+        setMusicLyrics?.(null);
     }
 }
 
@@ -738,9 +738,9 @@ definePlugin({
 
     async start() {
         tidalDestroyed = false;
-        removeHoverStyle = styles.register(HOVER_STYLE_ID, HOVER_ONLY_CSS);
-        styles.setEnabled(HOVER_STYLE_ID, Boolean(settings.store.hoverControls));
-        await dataStore.delMany(["SpotifyLyricsCache", "SpotifyLyricsCacheNew"]);
+        removeHoverStyle = registerStyle(HOVER_STYLE_ID, HOVER_ONLY_CSS);
+        setStyleEnabled(HOVER_STYLE_ID, Boolean(settings.store.hoverControls));
+        await DataStore.delMany(["SpotifyLyricsCache", "SpotifyLyricsCacheNew"]);
         if (tidalDestroyed) return;
         syncTidalConnection();
         syncLyricsLoop();
@@ -758,8 +758,8 @@ definePlugin({
         fetchingLyricsTrackId = null;
         lyricsLoadGen++;
         disconnectTidalWs();
-        native.setMusicLyrics?.(null);
-        native.setExternalMusicState?.(null);
+        setMusicLyrics?.(null);
+        setExternalMusicState?.(null);
         removeHoverStyle?.();
         removeHoverStyle = null;
         overrideProvider = null;
@@ -796,7 +796,7 @@ definePlugin({
                     sendTidalAction({ action: "seek", time: Math.round((tidalTrack.durationMs / 1000) * pct) });
                 }
             } else if (act === "open" && tidalTrack?.link) {
-                native.openExternal?.(tidalTrack.link.replace("http://www.tidal.com", "tidal://"));
+                openExternal?.(tidalTrack.link.replace("http://www.tidal.com", "tidal://"));
             }
         },
     },

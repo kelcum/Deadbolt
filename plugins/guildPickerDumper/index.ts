@@ -1,8 +1,8 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { downloadToDownloads } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const STICKER_EXT: Record<number, string> = {
@@ -69,7 +69,7 @@ function formatStickerAssets(stickers: any[]): DumpedAsset[] {
 }
 
 async function resolveGuildAssets(guildId: string, kind: "emojis" | "stickers" | "all", allowRest = true): Promise<DumpedAsset[]> {
-    const guild = stores.guild(guildId);
+    const guild = GuildStore.getGuild(guildId);
     const out: DumpedAsset[] = [];
 
     if (kind === "emojis" || kind === "all") {
@@ -113,22 +113,22 @@ definePlugin({
     start() {
         active = true;
         const dumpFromEvent = (kind: "emojis" | "stickers") => async (event: Equicord.UiClickEvent) => {
-            const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined) || "";
+            const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined) || "";
             if (!guildId) return;
             const assets = await resolveGuildAssets(guildId, kind, true);
             if (!active) return;
-            for (const asset of assets) native.downloadToDownloads?.(asset.url, asset.filename);
+            for (const asset of assets) downloadToDownloads?.(asset.url, asset.filename);
         };
 
         for (const navId of ["guild-context", "guild-header-popout"] as const) {
             cleanups.push(
-                ui.contextMenus.add(navId, {
+                addContextMenuItem(navId, {
                     icon: "icons/Download.svg",
                     id: "emoji.download",
                     label: "Download Emojis",
                     onClick: dumpFromEvent("emojis"),
                 }),
-                ui.contextMenus.add(navId, {
+                addContextMenuItem(navId, {
                     icon: "icons/Download.svg",
                     id: "sticker.download",
                     label: "Download Stickers",

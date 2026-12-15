@@ -1,7 +1,7 @@
-import { gateway } from "@api/Gateway";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { sendGatewayPayload } from "@api/Gateway";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -27,7 +27,7 @@ const settings = definePluginSettings({
 });
 
 function isFriend(userId: string): boolean {
-    const rel = stores.relationship(userId);
+    const rel = RelationshipStore.getRelationship(userId);
     return rel?.type === 1;
 }
 
@@ -39,14 +39,14 @@ definePlugin({
     settings,
 
     start() {
-        removeMenu = ui.contextMenus.add("user-context", {
+        removeMenu = addContextMenuItem("user-context", {
             icon: "icons/UserArrowDiagonalBottomRight.svg",
             id: "fvu-follow-user",
             label: "Follow User",
             separatorBefore: true,
             onClick(event) {
                 const userId = event.userId;
-                if (!userId || stores.me()?.id === userId || !isFriend(userId)) return;
+                if (!userId || UserStore.getCurrentUser()?.id === userId || !isFriend(userId)) return;
                 followed = followed?.userId === userId ? null : { userId, lastChannelId: null };
             },
         });
@@ -63,15 +63,15 @@ definePlugin({
             const uid = vs?.user_id !== undefined ? String(vs.user_id) : "";
             if (!followed || uid !== followed.userId) return;
             if (!isFriend(followed.userId)) return;
-            const me = stores.me();
-            const myState = me?.id ? stores.voiceState(me.id) : undefined;
+            const me = UserStore.getCurrentUser();
+            const myState = me?.id ? VoiceStateStore.getVoiceStateForUser(me.id) : undefined;
             if (settings.store.onlyWhenInVoice && !myState?.channel_id) return;
 
             if (vs.channel_id && vs.channel_id !== followed.lastChannelId) {
                 followed.lastChannelId = vs.channel_id;
                 if (vs.channel_id === myState?.channel_id) return;
                 try {
-                    gateway.send(4, {
+                    sendGatewayPayload(4, {
                         guild_id: vs.guild_id ?? null,
                         channel_id: vs.channel_id,
                         self_mute: Boolean(myState?.self_mute),
@@ -82,7 +82,7 @@ definePlugin({
                 followed.lastChannelId = null;
                 if (!settings.store.leaveWhenUserLeaves || !myState?.channel_id) return;
                 try {
-                    gateway.send(4, {
+                    sendGatewayPayload(4, {
                         guild_id: myState.guild_id ?? null,
                         channel_id: null,
                         self_mute: Boolean(myState.self_mute),

@@ -1,8 +1,8 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -26,7 +26,7 @@ function isChannelIgnored(channelId: string): boolean {
     const perm = permanent();
     if (temporary.has(channelId) || perm.has(channelId)) return true;
 
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (ch?.type === 1) {
         const recipientIds: string[] = [];
         if (Array.isArray(ch.recipient_ids)) {
@@ -45,7 +45,7 @@ function isChannelIgnored(channelId: string): boolean {
 }
 
 function intercept(call: Call) {
-    const selfId = self || (stores.me()?.id ? String(stores.me()?.id) : undefined);
+    const selfId = self || (UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()?.id) : undefined);
     const id = call?.channel_id ? String(call.channel_id) : "";
     if (!selfId || !id) return;
 
@@ -75,19 +75,19 @@ function dmChannelOrUser(event: Equicord.UiClickEvent, navId?: "user-context" | 
     if (isUserContext) {
         if (!event.userId) return undefined;
         if (event.channelId) {
-            const channel = stores.channel(event.channelId);
+            const channel = ChannelStore.getChannel(event.channelId);
             if (isUserDmChannel(channel, event.userId)) return event.channelId;
         }
-        const direct = stores.channels().find(channel => isUserDmChannel(channel, event.userId!));
+        const direct = ChannelStore.getChannels().find(channel => isUserDmChannel(channel, event.userId!));
         if (direct?.id) return String(direct.id);
         return String(event.userId);
     }
     if (event.channelId) {
-        const channel = stores.channel(event.channelId);
+        const channel = ChannelStore.getChannel(event.channelId);
         if (channel?.type === 1 || channel?.type === 3) return event.channelId;
     }
     if (event.userId) {
-        const direct = stores.channels().find(channel => isUserDmChannel(channel, event.userId!));
+        const direct = ChannelStore.getChannels().find(channel => isUserDmChannel(channel, event.userId!));
         if (direct?.id) return String(direct.id);
         return String(event.userId);
     }
@@ -102,21 +102,21 @@ definePlugin({
     settings,
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (me?.id) self = String(me.id);
         for (const navId of ["user-context", "gdm-context"] as const) {
             for (const item of [
                 { duration: "temporary" as const, id: "vc-ignore-calls-temp", label: "Temporarily Ignore Calls" },
                 { duration: "permanent" as const, id: "vc-ignore-calls-perm", label: "Permanently Ignore Calls" },
             ]) {
-                removers.push(ui.contextMenus.add(navId, {
+                removers.push(addContextMenuItem(navId, {
                     id: item.id,
                     label: item.label,
                     icon: "icons/HeadphonesSlash.svg",
                     onClick(event) {
                         const id = dmChannelOrUser(event, navId);
                         if (!id) {
-                            native.showToast?.("No DM or group DM channel found.", "warning");
+                            showToast?.("No DM or group DM channel found.", "warning");
                             return;
                         }
                         const list = item.duration === "permanent" ? permanent() : temporary;
@@ -125,7 +125,7 @@ definePlugin({
                         if (item.duration === "permanent") {
                             settings.store.permanentlyIgnoredUsers = [...list].join(", ");
                         }
-                        native.showToast?.(
+                        showToast?.(
                             ignored
                                 ? `${item.duration === "permanent" ? "Permanently" : "Temporarily"} ignoring calls for this channel.`
                                 : "Stopped ignoring calls for this channel.",

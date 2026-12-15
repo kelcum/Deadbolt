@@ -1,10 +1,11 @@
-import { native } from "@api/Native";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
+import { RelationshipStore, UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction, showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STYLE_CSS = `
@@ -25,10 +26,10 @@ let removeStyle: (() => void) | null = null;
 
 function findBlocked(search: string) {
     const needle = search.trim().toLowerCase();
-    return stores.blocked().flatMap(rel => {
+    return RelationshipStore.getBlocked().flatMap(rel => {
         const id = String(rel?.id ?? rel?.user_id ?? rel?.user?.id ?? "");
         if (!id) return [];
-        const user = stores.user(id) ?? rel.user;
+        const user = UserStore.getUser(id) ?? rel.user;
         const username = user?.username ?? "";
         const display = user?.global_name ?? user?.globalName ?? "";
         const matches = !needle
@@ -149,7 +150,7 @@ const settings = definePluginSettings({
                 if (!match) return;
                 void RestAPI.get<Record<string, any>>({ url: `/users/${id}/profile` })
                     .then(res => {
-                        const u = res.body?.user ?? stores.user(id);
+                        const u = res.body?.user ?? UserStore.getUser(id);
                         const profile = res.body?.user_profile;
                         const lines = [
                             `User: ${match.name}`,
@@ -158,35 +159,35 @@ const settings = definePluginSettings({
                             profile?.pronouns ? `Pronouns: ${profile.pronouns}` : null,
                             profile?.bio ? `Bio:\n${profile.bio}` : null,
                         ].filter(Boolean);
-                        ui.modals.alert(`User Profile — ${match.name}`, lines.join("\n"));
+                        showAlert(`User Profile — ${match.name}`, lines.join("\n"));
                     })
                     .catch(() => {
-                        const u = stores.user(id);
+                        const u = UserStore.getUser(id);
                         const lines = [
                             `User: ${match.name}`,
                             `ID: ${id}`,
                             u?.username ? `Username: @${u.username}` : null,
                         ].filter(Boolean);
-                        ui.modals.alert(`User Profile — ${match.name}`, lines.join("\n"));
+                        showAlert(`User Profile — ${match.name}`, lines.join("\n"));
                     });
             } else if (action.startsWith("copy:")) {
                 const id = action.slice(5);
                 if (findBlocked(query).some(user => user.id === id)) {
-                    native.copyToClipboard?.(id);
-                    native.showToast?.(`Copied user ID ${id}`, "success");
+                    copyToClipboard?.(id);
+                    showToast?.(`Copied user ID ${id}`, "success");
                 }
             } else if (action.startsWith("unblock:")) {
                 const id = action.slice(8);
                 const match = findBlocked(query).find(user => user.id === id);
                 if (!match) return;
-                ui.modals.confirm({
+                confirmAction({
                     title: "Unblock User",
                     body: `Unblock ${match.name} (${id})?`,
                     confirmText: "Unblock",
                     onConfirm() {
                         void RestAPI.del({ url: `/users/@me/relationships/${id}` }).then(
-                            () => native.showToast?.(`Unblocked ${match.name}`, "success"),
-                            err => native.showToast?.(`Failed to unblock: ${err?.message ?? err}`, "danger"),
+                            () => showToast?.(`Unblocked ${match.name}`, "success"),
+                            err => showToast?.(`Failed to unblock: ${err?.message ?? err}`, "danger"),
                         );
                     },
                 });
@@ -204,7 +205,7 @@ definePlugin({
     settings,
 
     start() {
-        removeStyle = styles.register("better-blocked-users", STYLE_CSS);
+        removeStyle = registerStyle("better-blocked-users", STYLE_CSS);
     },
 
     stop() {

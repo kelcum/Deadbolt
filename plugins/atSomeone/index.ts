@@ -1,4 +1,4 @@
-import { stores } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -48,7 +48,7 @@ function recordGuild(g: Record<string, any>): void {
 }
 
 function pickRandomUser(channelId: string): string | null {
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     const guildId = channelGuild.get(channelId) ?? (typeof ch?.guild_id === "string" ? ch.guild_id : undefined);
     const poolSet = new Set<string>();
 
@@ -57,7 +57,7 @@ function pickRandomUser(channelId: string): string | null {
         if (tracked) {
             for (const id of tracked) poolSet.add(id);
         }
-        const storeGuild = stores.guild(guildId);
+        const storeGuild = GuildStore.getGuild(guildId);
         if (Array.isArray(storeGuild?.members)) {
             for (const m of storeGuild.members) {
                 const uid = m?.user?.id ?? m?.user_id;
@@ -87,13 +87,13 @@ function pickRandomUser(channelId: string): string | null {
         if (speakers) {
             for (const id of speakers) poolSet.add(id);
         }
-        for (const msg of stores.messages(channelId, 50)) {
+        for (const msg of MessageStore.getMessages(channelId, 50)) {
             if (typeof msg?.author?.id === "string") poolSet.add(msg.author.id);
         }
     }
 
     if (poolSet.size === 0) {
-        const fallbackSelf = selfId ?? (typeof stores.me()?.id === "string" ? String(stores.me()?.id) : null);
+        const fallbackSelf = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? String(UserStore.getCurrentUser()?.id) : null);
         if (fallbackSelf) poolSet.add(fallbackSelf);
     }
 
@@ -110,10 +110,10 @@ definePlugin({
     tags: ["Chat", "Fun"],
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") selfId = me.id;
-        for (const g of stores.guilds()) recordGuild(g);
-        for (const ch of stores.channels()) recordChannel(ch);
+        for (const g of GuildStore.getGuilds()) recordGuild(g);
+        for (const ch of ChannelStore.getChannels()) recordChannel(ch);
     },
 
     stop() {

@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { EquicordDevs } from "@utils/constants";
+import { openExternal, showToast, spawnMpv } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -66,15 +66,15 @@ function extractMediaFromMessage(message: Record<string, any> | undefined): stri
 
 function launchInMpv(url: string): boolean {
     try {
-        if (native.spawnMpv?.(url)) return true;
+        if (spawnMpv?.(url)) return true;
     } catch {
         // Fall through to mpv-handler:// URL scheme.
     }
-    if (!native.openExternal) {
-        native.showToast?.("Failed to open mpv: neither mpv nor external URL launching is available.", "critical");
+    if (!openExternal) {
+        showToast?.("Failed to open mpv: neither mpv nor external URL launching is available.", "critical");
         return false;
     }
-    native.openExternal(`mpv-handler://play/${base64Url(url)}`);
+    openExternal(`mpv-handler://play/${base64Url(url)}`);
     return true;
 }
 
@@ -83,7 +83,7 @@ async function openMediaInMpv(event: Equicord.UiClickEvent) {
     const direct = isMediaUrl(event.value) ? discordMediaUrl(event.value) : undefined;
     const url = direct ?? extractMediaFromMessage(message);
     if (!url) {
-        native.showToast?.("Select a Discord video or audio attachment.", "warning");
+        showToast?.("Select a Discord video or audio attachment.", "warning");
         return;
     }
     launchInMpv(url);
@@ -98,13 +98,13 @@ definePlugin({
 
     start() {
         cleanups.push(
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 icon: "icons/Play.svg",
                 id: "vc-open-in-mpv",
                 label: "Open in mpv",
                 onClick: event => void openMediaInMpv(event),
             }),
-            ui.contextMenus.add("image-context", {
+            addContextMenuItem("image-context", {
                 icon: "icons/Play.svg",
                 id: "vc-open-media-mpv",
                 label: "Open in mpv",

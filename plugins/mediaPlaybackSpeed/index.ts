@@ -1,6 +1,6 @@
-import { audio } from "@api/Audio";
+import { AudioType } from "@api/AudioPlayer";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -59,7 +59,7 @@ definePlugin({
     settings,
 
     audioProcessor(data) {
-        if (data.type !== audio.AudioType.URL || data.speed !== 1) return;
+        if (data.type !== AudioType.URL || data.speed !== 1) return;
         const target = isVoiceMessageUrl(data.audio)
             ? settings.store.defaultVoiceMessageSpeed
             : isVideoUrl(data.audio)
@@ -70,7 +70,7 @@ definePlugin({
 
     start() {
         cleanups.push(
-            styles.register(STYLE_ID, STYLE_CSS),
+            registerStyle(STYLE_ID, STYLE_CSS),
         );
     },
 

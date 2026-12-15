@@ -1,7 +1,9 @@
-import { native } from "@api/Native";
+import { addMessagePopoverButton, updateMessagePopoverButton } from "@api/MessagePopover";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -14,7 +16,7 @@ function getTooltip(): string {
 }
 
 function syncUi(): void {
-    ui.messagePopover.update(POPOVER_ID, {
+    updateMessagePopoverButton(POPOVER_ID, {
         tooltip: getTooltip(),
         clickMethod: settings.store.clickMethod,
     });
@@ -58,22 +60,22 @@ async function runDecodeAction(event: Equicord.UiClickEvent, mode: "modal" | "co
     const content = msg?.message_snapshots?.[0]?.message?.content ?? msg?.content;
     const decoded = typeof content === "string" ? decodeBase64Matches(content) : [];
     if (decoded.length === 0) {
-        native.showToast?.("DecodeBase64: no base64 text found in message", "info");
+        showToast?.("DecodeBase64: no base64 text found in message", "info");
         return;
     }
     const joined = decoded.join("\n");
     if (mode === "copy") {
-        native.copyToClipboard?.(joined);
-        native.showToast?.("Decoded content copied to clipboard!", "success");
+        copyToClipboard?.(joined);
+        showToast?.("Decoded content copied to clipboard!", "success");
         return;
     }
-    ui.modals.confirm({
+    confirmAction({
         title: "Decoded Base64 Content",
         body: joined,
         confirmText: "Copy Decoded Content",
         onConfirm: () => {
-            if (native.copyToClipboard?.(joined)) {
-                native.showToast?.("Decoded content copied to clipboard!", "success");
+            if (copyToClipboard?.(joined)) {
+                showToast?.("Decoded content copied to clipboard!", "success");
             }
         },
     });
@@ -87,7 +89,7 @@ definePlugin({
     settings,
 
     start() {
-        removePopover = ui.messagePopover.add(POPOVER_ID, {
+        removePopover = addMessagePopoverButton(POPOVER_ID, {
             icon: "icons/AngleBrackets.svg",
             tooltip: getTooltip(),
             label: "Decode B64",

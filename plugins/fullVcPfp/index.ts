@@ -1,5 +1,5 @@
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
+import { ChannelStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { registerStyle, unregisterStyle } from "@api/Styles";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -20,7 +20,7 @@ div[data-selenium-video-tile] div[role="img"] > * {
 let started = false;
 
 function getUserAvatarUrl(userId: string, guildId?: string): string | null {
-    const user = stores.user(userId);
+    const user = UserStore.getUser(userId);
     const hash = typeof user?.avatar === "string" && user.avatar ? user.avatar : null;
     if (guildId && typeof user?.guild_avatar === "string" && user.guild_avatar) {
         const ext = user.guild_avatar.startsWith("a_") ? "gif" : "webp";
@@ -36,13 +36,13 @@ function getUserAvatarUrl(userId: string, guildId?: string): string | null {
 
 function syncVoiceStyles(): void {
     if (!started) return;
-    const me = stores.me();
-    const myVoice = me?.id ? stores.voiceState(String(me.id)) : undefined;
+    const me = UserStore.getCurrentUser();
+    const myVoice = me?.id ? VoiceStateStore.getVoiceStateForUser(String(me.id)) : undefined;
     const channelId = myVoice?.channel_id ? String(myVoice.channel_id) : "";
     const rules: string[] = [];
     if (channelId) {
-        const guildId = stores.channel(channelId)?.guild_id ? String(stores.channel(channelId)?.guild_id) : undefined;
-        for (const vs of stores.voiceChannelUsers(channelId)) {
+        const guildId = ChannelStore.getChannel(channelId)?.guild_id ? String(ChannelStore.getChannel(channelId)?.guild_id) : undefined;
+        for (const vs of VoiceStateStore.getVoiceStatesForChannel(channelId)) {
             const uid = vs?.user_id ? String(vs.user_id) : "";
             if (!uid) continue;
             const url = getUserAvatarUrl(uid, guildId);
@@ -51,7 +51,7 @@ function syncVoiceStyles(): void {
             }
         }
     }
-    styles.register(STYLE_ID, rules.length ? `${BASE_CSS}\n${rules.join("\n")}` : BASE_CSS);
+    registerStyle(STYLE_ID, rules.length ? `${BASE_CSS}\n${rules.join("\n")}` : BASE_CSS);
 }
 
 definePlugin({
@@ -67,7 +67,7 @@ definePlugin({
 
     stop() {
         started = false;
-        styles.unregister(STYLE_ID);
+        unregisterStyle(STYLE_ID);
     },
 
     gateway: {

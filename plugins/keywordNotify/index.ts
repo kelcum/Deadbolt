@@ -1,9 +1,9 @@
-import { native } from "@api/Native";
-import { notifications } from "@api/Notifications";
+import { showNotification } from "@api/Notifications";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
+import * as Storage from "@api/Storage";
+import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 type ListType = "BlackList" | "Whitelist";
@@ -41,7 +41,7 @@ const expanded = new Set<string>();
 let nextId = 1;
 
 function getSelfId(): string | null {
-    return selfId ?? (stores.me()?.id ? String(stores.me()!.id) : null);
+    return selfId ?? (UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : null);
 }
 
 function resolveGuildId(msg: Record<string, any>): string | undefined {
@@ -50,7 +50,7 @@ function resolveGuildId(msg: Record<string, any>): string | undefined {
     if (!channelId) return undefined;
     const mapped = channelGuilds.get(channelId);
     if (mapped) return mapped;
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (typeof ch?.guild_id === "string" && ch.guild_id) {
         channelGuilds.set(channelId, ch.guild_id);
         return ch.guild_id;
@@ -63,7 +63,7 @@ function makeId(): string {
 }
 
 function loadEntries(): KeywordEntry[] {
-    const raw = storage.get<unknown>(ENTRIES_KEY, []);
+    const raw = Storage.get<unknown>(ENTRIES_KEY, []);
     if (!Array.isArray(raw)) return [];
     let migrated = false;
     const entries = raw
@@ -91,16 +91,16 @@ function loadEntries(): KeywordEntry[] {
 }
 
 function saveEntries(entries: KeywordEntry[]): void {
-    storage.set(ENTRIES_KEY, entries as unknown as Equicord.Json);
+    Storage.set(ENTRIES_KEY, entries as unknown as Equicord.Json);
 }
 
 function loadLog(): LoggedMessage[] {
-    const raw = storage.get<unknown>(LOG_KEY, []);
+    const raw = Storage.get<unknown>(LOG_KEY, []);
     return Array.isArray(raw) ? (raw as LoggedMessage[]) : [];
 }
 
 function saveLog(entries: LoggedMessage[]): void {
-    storage.set(LOG_KEY, entries as unknown as Equicord.Json);
+    Storage.set(LOG_KEY, entries as unknown as Equicord.Json);
 }
 
 function safeMatchesRegex(str: unknown, regex: string, flags: string): boolean {
@@ -128,7 +128,7 @@ function matchesEntries(msg: Record<string, any>): boolean {
 
     const guildId = resolveGuildId(msg);
     const channelId: string = msg.channel_id ?? "";
-    const cached = (!msg.author && channelId && msg.id) ? stores.message(channelId, String(msg.id)) : undefined;
+    const cached = (!msg.author && channelId && msg.id) ? MessageStore.getMessage(channelId, String(msg.id)) : undefined;
     const author = msg.author ?? cached?.author;
     const authorId: string = author?.id ? String(author.id) : "";
     const isBot = Boolean(author?.bot);
@@ -185,7 +185,7 @@ function processIncomingMessage(data: Record<string, any>) {
         }
     }
     const cached = (!data.author && data.channel_id && data.id)
-        ? stores.message(String(data.channel_id), String(data.id))
+        ? MessageStore.getMessage(String(data.channel_id), String(data.id))
         : undefined;
     const authorObj = data.author ?? cached?.author;
     const authorId = authorObj?.id ? String(authorObj.id) : "";
@@ -206,7 +206,7 @@ function processIncomingMessage(data: Record<string, any>) {
             });
             if (logs.length > limit) logs.length = limit;
             saveLog(logs);
-            notifications.show({
+            showNotification({
                 title: `Keyword match from ${author}`,
                 body: content.slice(0, 180) || "(embed match)",
             });
@@ -440,8 +440,8 @@ function handleAction(action: string, value?: string): void {
         const id = action.slice("jumpLog:".length);
         const item = loadLog().find(l => l.id === id);
         if (item?.channelId) {
-            const guild = item.guildId || stores.channel(item.channelId)?.guild_id || "@me";
-            native.openExternal?.(`discord://-/channels/${guild}/${item.channelId}/${item.id}`);
+            const guild = item.guildId || ChannelStore.getChannel(item.channelId)?.guild_id || "@me";
+            openExternal?.(`discord://-/channels/${guild}/${item.channelId}/${item.id}`);
         }
         return;
     }
@@ -527,9 +527,9 @@ definePlugin({
     settings,
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (me?.id) selfId = String(me.id);
-        for (const ch of stores.channels()) {
+        for (const ch of ChannelStore.getChannels()) {
             if (typeof ch?.id === "string" && typeof ch?.guild_id === "string") {
                 channelGuilds.set(ch.id, ch.guild_id);
             }

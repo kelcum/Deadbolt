@@ -1,9 +1,9 @@
-import { notices } from "@api/Notices";
-import { notifications } from "@api/Notifications";
+import { showNotice } from "@api/Notices";
+import { showNotification } from "@api/Notifications";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { users } from "@api/Users";
+import * as Storage from "@api/Storage";
+import { getCachedUser } from "@api/Users";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import definePlugin, { OptionType } from "@utils/types";
@@ -73,14 +73,14 @@ const selfRemoved = new Set<string>();
 const selfRemovedTimers = new Map<string, number>();
 
 function notify(text: string, userId?: string, iconUrl?: string) {
-    const user = userId && users.get(userId);
+    const user = userId && getCachedUser(userId);
     const icon = iconUrl ?? (user && user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : undefined);
-    notifications.show({ title: "Relationship Notifier", body: text, icon });
-    if (settings.store.notices) notices.show({ message: text, color: "WARNING" });
+    showNotification({ title: "Relationship Notifier", body: text, icon });
+    if (settings.store.notices) showNotice({ message: text, color: "WARNING" });
 }
 
 function save() {
-    if (me) storage.set(me, lists);
+    if (me) Storage.set(me, lists);
 }
 
 function groupName(group: Group) {
@@ -88,7 +88,7 @@ function groupName(group: Group) {
 }
 
 function track({ id, type, user }: Relationship) {
-    const name = user?.username ?? lists.friends[id] ?? lists.requests[id] ?? users.get(id)?.username ?? id;
+    const name = user?.username ?? lists.friends[id] ?? lists.requests[id] ?? getCachedUser(id)?.username ?? id;
     delete lists.friends[id];
     delete lists.requests[id];
     if (type === 1) lists.friends[id] = name;
@@ -123,7 +123,7 @@ async function syncAndRunChecks() {
         );
         if (!active) return;
         me = user.body.id as string;
-        const old = storage.get<Lists | undefined>(me);
+        const old = Storage.get<Lists | undefined>(me);
         guildIcons.clear();
         groupIcons.clear();
         for (const g of guilds.body as Array<{ id: string; icon?: string | null; }>) {
@@ -261,7 +261,7 @@ definePlugin({
         RELATIONSHIP_REMOVE({ id, type }: Relationship) {
             const wasFriend = Object.hasOwn(lists.friends, id);
             const wasIncoming = Object.hasOwn(lists.requests, id);
-            const name = lists.friends[id] ?? lists.requests[id] ?? users.get(id)?.username;
+            const name = lists.friends[id] ?? lists.requests[id] ?? getCachedUser(id)?.username;
             delete lists.friends[id];
             delete lists.requests[id];
             save();

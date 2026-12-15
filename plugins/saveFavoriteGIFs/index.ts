@@ -1,9 +1,9 @@
-import { commands } from "@api/Commands";
-import { files } from "@api/Files";
-import { notifications } from "@api/Notifications";
+import { ApplicationCommandInputType } from "@api/Commands";
+import { saveJson } from "@api/Files";
+import { showNotification } from "@api/Notifications";
 import { definePluginSettings, Settings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { userSettings } from "@api/UserSettings";
+import * as Storage from "@api/Storage";
+import { getUserSettings, getUserSettingsProto, onUserSettingsChange } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -32,7 +32,7 @@ function extractGifUrlsFromProto(base64: unknown): string[] {
 }
 
 function loadGifs(): string[] {
-    const raw = storage.get<unknown>(STORAGE_KEY, []);
+    const raw = Storage.get<unknown>(STORAGE_KEY, []);
     return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
 }
 
@@ -45,14 +45,14 @@ function addGifs(urls: string[]): number {
             added++;
         }
     }
-    if (added > 0) storage.set(STORAGE_KEY, [...set]);
+    if (added > 0) Storage.set(STORAGE_KEY, [...set]);
     return added;
 }
 
 function harvestCurrentUserSettings(): void {
-    const proto = userSettings.getProto();
+    const proto = getUserSettingsProto();
     if (proto) addGifs(extractGifUrlsFromProto(proto));
-    const all = userSettings.getAll();
+    const all = getUserSettings();
     if (all) addGifs(extractGifUrlsFromText(JSON.stringify(all)));
 }
 
@@ -63,14 +63,14 @@ function getAllGifUrls(): string[] {
 
 async function saveContentToFile(content: string, filename: string): Promise<void> {
     try {
-        if (!await files.saveJson(filename, content)) return;
-        notifications.show({
+        if (!await saveJson(filename, content)) return;
+        showNotification({
             title: "Save Favorite GIFs",
             body: `Saved GIFs successfully as ${filename}`,
             color: "positive",
         });
     } catch {
-        notifications.show({
+        showNotification({
             title: "Save Favorite GIFs",
             body: "Failed to save GIFs",
             color: "danger",
@@ -83,7 +83,7 @@ async function saveAllGifs(): Promise<void> {
     const gifUrls = getAllGifUrls();
 
     if (gifUrls.length === 0) {
-        notifications.show({ title: "Save Favorite GIFs", body: "No favorite GIFs found..?" });
+        showNotification({ title: "Save Favorite GIFs", body: "No favorite GIFs found..?" });
         return;
     }
 
@@ -93,11 +93,11 @@ async function saveAllGifs(): Promise<void> {
 async function saveWorkingGifs(): Promise<void> {
     const gifUrls = getAllGifUrls();
     if (gifUrls.length === 0) {
-        notifications.show({ title: "Save Favorite GIFs", body: "No favorite GIFs found?" });
+        showNotification({ title: "Save Favorite GIFs", body: "No favorite GIFs found?" });
         return;
     }
 
-    notifications.show({
+    showNotification({
         title: "Save Favorite GIFs",
         body: `Testing ${gifUrls.length} GIFs.. This may take a moment...`,
     });
@@ -123,7 +123,7 @@ async function saveWorkingGifs(): Promise<void> {
     await Promise.all(workers);
 
     if (workingUrls.length === 0) {
-        notifications.show({
+        showNotification({
             title: "Save Favorite GIFs",
             body: "None of your saved GIFs appear to be working.",
         });
@@ -133,7 +133,7 @@ async function saveWorkingGifs(): Promise<void> {
     const filename = `working-gifs-${new Date().toISOString().split("T")[0]}.txt`;
     await saveContentToFile(workingUrls.join("\n"), filename);
 
-    notifications.show({
+    showNotification({
         title: "Save Favorite GIFs",
         body: `Filtered ${gifUrls.length - workingUrls.length} possibly broken GIFs. Saved ${workingUrls.length} working GIFs.`,
         color: "positive",
@@ -169,7 +169,7 @@ definePlugin({
 
     start() {
         harvestCurrentUserSettings();
-        removeSettingsWatch = userSettings.onChange(data => {
+        removeSettingsWatch = onUserSettingsChange(data => {
             if (typeof data?.settings === "string") {
                 addGifs(extractGifUrlsFromProto(data.settings));
             }
@@ -202,13 +202,13 @@ definePlugin({
         {
             name: "savegifs",
             description: "Save all favorite GIF urls to a text file",
-            inputType: commands.ApplicationCommandInputType.BUILT_IN,
+            inputType: ApplicationCommandInputType.BUILT_IN,
             execute: saveAllGifs,
         },
         {
             name: "saveworkinggifs",
             description: "Test all favorite GIFs and only save the ones that are still working",
-            inputType: commands.ApplicationCommandInputType.BUILT_IN,
+            inputType: ApplicationCommandInputType.BUILT_IN,
             execute: saveWorkingGifs,
         },
     ],

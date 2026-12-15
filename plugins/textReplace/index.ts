@@ -1,10 +1,10 @@
-import { files } from "@api/Files";
-import { native } from "@api/Native";
+import { pickJson, saveJson } from "@api/Files";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { MessageStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 type Scope = "myMessages" | "othersMessages" | "allMessages";
@@ -394,17 +394,17 @@ async function exportRules() {
     const regexRules = readRules("regexRules");
     const json = JSON.stringify({ stringRules, regexRules }, (key, value) => key === "id" ? undefined : value, 4);
     try {
-        const saved = await files.saveJson("textreplace-rules.json", json);
-        if (saved) native.showToast?.("Rules exported successfully.", "success");
+        const saved = await saveJson("textreplace-rules.json", json);
+        if (saved) showToast?.("Rules exported successfully.", "success");
     } catch (err) {
         log.error("Failed to export rules:", err);
-        native.showToast?.("Could not export rules.", "critical");
+        showToast?.("Could not export rules.", "critical");
     }
 }
 
 async function importRules() {
     try {
-        const text = await files.pickJson();
+        const text = await pickJson();
         if (text === null) return;
         const data = JSON.parse(text);
         for (const kind of ["stringRules", "regexRules"] as RuleKind[]) {
@@ -423,10 +423,10 @@ async function importRules() {
                 }));
             writeRules(kind, [...existing, ...incoming, makeEmptyRule()]);
         }
-        native.showToast?.("Rules imported successfully.", "success");
+        showToast?.("Rules imported successfully.", "success");
     } catch (err) {
         log.error("Failed to import rules:", err);
-        native.showToast?.("Could not import rules. Choose a valid TextReplace JSON file.", "critical");
+        showToast?.("Could not import rules. Choose a valid TextReplace JSON file.", "critical");
     }
 }
 
@@ -540,10 +540,10 @@ const settings = definePluginSettings({
 });
 
 function modifyIncoming(message: { id?: string; channel_id?: string; content?: string; author?: { id?: string; }; [key: string]: unknown; }) {
-    const currentUserId = selfId ?? stores.me()?.id;
+    const currentUserId = selfId ?? UserStore.getCurrentUser()?.id;
     const authorId = message.author?.id ?? (
         message.channel_id && message.id
-            ? stores.message(String(message.channel_id), String(message.id))?.author?.id
+            ? MessageStore.getMessage(String(message.channel_id), String(message.id))?.author?.id
             : undefined
     );
     if (!message.content || !currentUserId || !authorId || authorId === currentUserId) return;

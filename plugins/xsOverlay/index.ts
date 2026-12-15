@@ -1,6 +1,6 @@
-import { localSocket } from "@api/LocalSocket";
+import { connectWs, sendUdp } from "@api/LocalSocket";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, GuildStore, PresenceStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import definePlugin, { OptionType } from "@utils/types";
@@ -113,7 +113,7 @@ type OverlayPacket = {
 };
 
 type SocketState = {
-    handle?: ReturnType<typeof localSocket.connectWs>;
+    handle?: ReturnType<typeof connectWs>;
     ready: boolean;
     pending: OverlayPacket[];
     deadline?: number;
@@ -174,7 +174,7 @@ function forward(title: string, content: string, icon?: string) {
     };
     if (settings.store.preferUDP) {
         try {
-            localSocket.sendUdp(udpPort, { ...notif, messageType: notif.type });
+            sendUdp(udpPort, { ...notif, messageType: notif.type });
         } catch (error) {
             log.warn("Could not send XSOverlay UDP notification", error);
         }
@@ -200,7 +200,7 @@ function forward(title: string, content: string, icon?: string) {
     socket = state;
     const close = () => { if (socket === state) disconnect(); };
     try {
-        state.handle = localSocket.connectWs(`ws://127.0.0.1:${port}/?client=Equicord`, {
+        state.handle = connectWs(`ws://127.0.0.1:${port}/?client=Equicord`, {
             onOpen() {
                 if (socket !== state) return;
                 clearTimeout(state.deadline);
@@ -230,7 +230,7 @@ function color(value: string, fallback: string) {
 }
 
 function observeCall(call: { channel_id: string; ringing?: string[]; }) {
-    const me = stores.me()?.id;
+    const me = UserStore.getCurrentUser()?.id;
     if (!me || !call.ringing) return;
     if (!call.ringing.includes(me)) {
         ringing.delete(call.channel_id);
@@ -238,12 +238,12 @@ function observeCall(call: { channel_id: string; ringing?: string[]; }) {
     }
     if (!settings.store.callNotifications || ringing.has(call.channel_id)) return;
     ringing.add(call.channel_id);
-    const channel = stores.channel(call.channel_id);
+    const channel = ChannelStore.getChannel(call.channel_id);
     const firstRecipient = channel?.recipients?.[0];
     const caller =
         channel?.name
         || firstRecipient?.username
-        || stores.user(firstRecipient?.id ?? channel?.recipient_ids?.[0])?.username;
+        || UserStore.getUser(firstRecipient?.id ?? channel?.recipient_ids?.[0])?.username;
     forward(`${safeText(caller || "Someone")} is calling you...`, "Incoming call");
 }
 
@@ -252,12 +252,12 @@ function recordSettings(entry: DiscordNotificationSettings) {
 }
 
 function onMessage(msg: Record<string, any>) {
-    const me = stores.me()?.id;
+    const me = UserStore.getCurrentUser()?.id;
     const author = msg.author;
     if (!me || !author || author.id === me || (author.bot && !settings.store.botNotifications)) return;
-    if ((Number(msg.flags) & 4096) || [2, 5].includes(stores.relationship(author.id)?.type)) return;
-    if (stores.status().status === "dnd") return;
-    const channel = stores.channel(msg.channel_id);
+    if ((Number(msg.flags) & 4096) || [2, 5].includes(RelationshipStore.getRelationship(author.id)?.type)) return;
+    if (PresenceStore.getStatus().status === "dnd") return;
+    const channel = ChannelStore.getChannel(msg.channel_id);
     const guildId = msg.guild_id ?? channel?.guild_id;
     const group = channel?.type === 3;
     if (guildId ? !settings.store.serverNotifications : group ? !settings.store.groupDmNotifications : !settings.store.dmNotifications) return;
@@ -267,7 +267,7 @@ function onMessage(msg: Record<string, any>) {
     const parentConfig = config?.channel_overrides?.find(o => o.channel_id === channel?.parent_id);
     if (config?.muted || channelConfig?.muted || parentConfig?.muted) return;
     const roleIds: string[] = Array.isArray(msg.mention_roles) ? msg.mention_roles : [];
-    const guild = guildId ? stores.guild(guildId) : undefined;
+    const guild = guildId ? GuildStore.getGuild(guildId) : undefined;
     const ownRoles: string[] = guild?.members?.find((member: { user?: { id: string } }) => member.user?.id === me)?.roles ?? [];
     const mentioned = msg.mentions?.some((user: { id: string }) => user.id === me)
         || (msg.mention_everyone && !config?.suppress_everyone)
@@ -282,7 +282,7 @@ function onMessage(msg: Record<string, any>) {
         const names = Array.isArray(channel?.recipients)
             ? channel.recipients.map((user: { username?: string }) => user?.username).filter(Boolean).join(", ")
             : Array.isArray(channel?.recipient_ids)
-                ? channel.recipient_ids.map((id: string) => stores.user(id)?.username).filter(Boolean).join(", ")
+                ? channel.recipient_ids.map((id: string) => UserStore.getUser(id)?.username).filter(Boolean).join(", ")
                 : "";
         title += ` (${safeText(channel?.name || names || "Group DM")})`;
     }
@@ -292,7 +292,7 @@ function onMessage(msg: Record<string, any>) {
     const channelColor = color(settings.store.channelPingColor, "#8a2be2");
     let content = safeText(msg.content)
         .replace(/‹@!?(\d+)›/g, (_, id: string) => {
-            const user = msg.mentions?.find((user: { id: string }) => user.id === id) ?? stores.user(id);
+            const user = msg.mentions?.find((user: { id: string }) => user.id === id) ?? UserStore.getUser(id);
             return `<b><color=${pingColor}>@${safeText(user?.username || "unknown-user")}</color></b>`;
         })
         .replace(/‹@&(\d+)›/g, (_, id: string) => {
@@ -300,7 +300,7 @@ function onMessage(msg: Record<string, any>) {
             const roleColor = role?.color ? `#${role.color.toString(16).padStart(6, "0")}` : pingColor;
             return `<b><color=${roleColor}>@${safeText(role?.name || "unknown-role")}</color></b>`;
         })
-        .replace(/‹#(\d+)›/g, (_, id: string) => `<b><color=${channelColor}>#${safeText(stores.channel(id)?.name || "unknown-channel")}</color></b>`)
+        .replace(/‹#(\d+)›/g, (_, id: string) => `<b><color=${channelColor}>#${safeText(ChannelStore.getChannel(id)?.name || "unknown-channel")}</color></b>`)
         .replace(/‹a?:(\w+):\d+›/g, ":$1:");
     if (msg.embeds?.length) content += content ? " [embed]" : "sent message embed(s)";
     if (msg.sticker_items?.length) content += content ? " [sticker]" : "sent a sticker";

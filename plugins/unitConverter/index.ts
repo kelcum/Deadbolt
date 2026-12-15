@@ -1,5 +1,6 @@
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
+import { addMessagePopoverButton, updateMessagePopoverButton } from "@api/MessagePopover";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -18,7 +19,7 @@ const settings = definePluginSettings({
             { label: "Metric", value: "metric" },
         ],
         onChange(value) {
-            ui.messagePopover.update(POPOVER_ID, { myUnits: value });
+            updateMessagePopoverButton(POPOVER_ID, { myUnits: value });
         },
     },
 });
@@ -155,7 +156,7 @@ function attachConversionAccessory(messageId: string, targetUsed: string, inline
             accessoryDisposers.delete(oldest);
         }
     }
-    const dispose = ui.messageAccessories.add(
+    const dispose = addMessageAccessoryButton(
         `unit-converter-${messageId}`,
         {
             icon: "icons/ArrowsLeftRight.svg",
@@ -183,7 +184,7 @@ definePlugin({
 
     start() {
         running = true;
-        removePopover = ui.messagePopover.add(POPOVER_ID, {
+        removePopover = addMessagePopoverButton(POPOVER_ID, {
             icon: "icons/ArrowsLeftRight.svg",
             tooltip: "Convert Units",
             label: "Convert Units",

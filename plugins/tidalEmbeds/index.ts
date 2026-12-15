@@ -1,8 +1,8 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
+import { updateMessage } from "@api/MessageUpdater";
+import { MessageStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { openExternal } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const TIDAL_RE = /https?:\/\/(?:listen\.)?tidal\.com\/(?:browse\/)?(track|album|playlist|video)\/([a-zA-Z0-9-]+)/i;
@@ -77,7 +77,7 @@ function registerAccessory(messageId: string, info: TidalInfo): void {
             accessoryDisposers.delete(oldestKey);
         }
     }
-    const dispose = ui.messageAccessories.add(
+    const dispose = addMessageAccessoryButton(
         `tidal-embed-${messageId}`,
         {
             label: `Play on TIDAL: ${info.title}`,
@@ -85,7 +85,7 @@ function registerAccessory(messageId: string, info: TidalInfo): void {
             icon: info.kind === "album" ? "icons/MusicAlbum.svg" : "icons/Music.svg",
             color: "brand",
             onClick() {
-                native.openExternal?.(info.embedUrl);
+                openExternal?.(info.embedUrl);
             },
         },
         messageId,
@@ -94,11 +94,11 @@ function registerAccessory(messageId: string, info: TidalInfo): void {
 }
 
 function applyEmbedToMessage(channelId: string, messageId: string, info: TidalInfo): void {
-    const cachedMsg = stores.message(channelId, messageId);
+    const cachedMsg = MessageStore.getMessage(channelId, messageId);
     const existingEmbeds: Record<string, any>[] = Array.isArray(cachedMsg?.embeds) ? cachedMsg.embeds : [];
     const filtered = existingEmbeds.filter(e => !isTidalEmbed(e) && e?.url !== info.url);
     filtered.push(buildRichEmbed(info));
-    messages.updateMessage(channelId, messageId, { embeds: filtered });
+    updateMessage(channelId, messageId, { embeds: filtered });
     registerAccessory(messageId, info);
 }
 

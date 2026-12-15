@@ -1,12 +1,13 @@
-import { audio } from "@api/Audio";
-import { gateway } from "@api/Gateway";
-import { native } from "@api/Native";
+import { playAudio } from "@api/AudioPlayer";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const GUILD_KEY = "soundGuildId";
@@ -23,8 +24,8 @@ let disconnectTimer: number | null = null;
 let removeMenu: (() => void) | null = null;
 
 function playConfiguredExitSound(channelId: string): Promise<void> {
-    const soundId = storage.get<string>(SOUND_KEY, "").trim();
-    const guildId = storage.get<string>(GUILD_KEY, "").trim();
+    const soundId = Storage.get<string>(SOUND_KEY, "").trim();
+    const guildId = Storage.get<string>(GUILD_KEY, "").trim();
     if (!soundId || selfDeaf) return Promise.resolve();
 
     const now = Date.now();
@@ -41,15 +42,15 @@ function playConfiguredExitSound(channelId: string): Promise<void> {
     }).then(
         () => undefined,
         () => {
-            native.showToast?.("Oops! Something went wrong.", "critical");
+            showToast?.("Oops! Something went wrong.", "critical");
         },
     );
 }
 
 function previewExitSound(): void {
-    const id = storage.get<string>(SOUND_KEY, "").trim();
+    const id = Storage.get<string>(SOUND_KEY, "").trim();
     if (!id) return;
-    audio.playAudio(`https://cdn.discordapp.com/soundboard-sounds/${id}`, { volume: 50 });
+    playAudio(`https://cdn.discordapp.com/soundboard-sounds/${id}`, { volume: 50 });
 }
 
 const settings = definePluginSettings({
@@ -57,8 +58,8 @@ const settings = definePluginSettings({
         type: OptionType.COMPONENT,
         description: "Select the server containing the sound.",
         render: (): Equicord.UiNode => {
-            const currentGuildId = storage.get<string>(GUILD_KEY, "");
-            const guilds = stores.guilds();
+            const currentGuildId = Storage.get<string>(GUILD_KEY, "");
+            const guilds = GuildStore.getGuilds();
             const options = [
                 { label: "Select a server...", value: "" },
                 ...guilds
@@ -108,14 +109,14 @@ const settings = definePluginSettings({
             };
         },
         onAction: (action, value) => {
-            if (action === "setGuild") storage.set(GUILD_KEY, (value ?? "").trim());
+            if (action === "setGuild") Storage.set(GUILD_KEY, (value ?? "").trim());
         },
     },
     soundId: {
         type: OptionType.COMPONENT,
         description: "Enter the ID of the sound you want to play.",
         render: (): Equicord.UiNode => {
-            const currentSoundId = storage.get<string>(SOUND_KEY, "");
+            const currentSoundId = Storage.get<string>(SOUND_KEY, "");
             return {
                 type: "row",
                 gap: 8,
@@ -144,7 +145,7 @@ const settings = definePluginSettings({
         },
         onAction: (action, value) => {
             if (action === "setSound") {
-                storage.set(SOUND_KEY, (value ?? "").trim());
+                Storage.set(SOUND_KEY, (value ?? "").trim());
             } else if (action === "preview") {
                 previewExitSound();
             }
@@ -153,11 +154,11 @@ const settings = definePluginSettings({
 });
 
 function openExitSoundModal(initialGuildId: string): void {
-    let draftGuildId = initialGuildId || storage.get<string>(GUILD_KEY, "").trim();
-    let draftSoundId = storage.get<string>(SOUND_KEY, "").trim();
+    let draftGuildId = initialGuildId || Storage.get<string>(GUILD_KEY, "").trim();
+    let draftSoundId = Storage.get<string>(SOUND_KEY, "").trim();
 
     const buildBody = (): Equicord.UiNode => {
-        const guilds = stores.guilds();
+        const guilds = GuildStore.getGuilds();
         const options = [
             { label: "Default / None", value: "" },
             ...guilds
@@ -236,7 +237,7 @@ function openExitSoundModal(initialGuildId: string): void {
         };
     };
 
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: "Configure Global Exit Sound",
         size: "md",
         body: buildBody(),
@@ -258,7 +259,7 @@ function openExitSoundModal(initialGuildId: string): void {
             if (action === "preview") {
                 const id = draftSoundId.trim();
                 if (!id) return;
-                audio.playAudio(`https://cdn.discordapp.com/soundboard-sounds/${id}`, { volume: 50 });
+                playAudio(`https://cdn.discordapp.com/soundboard-sounds/${id}`, { volume: 50 });
                 return;
             }
             if (action === "cancel") {
@@ -268,13 +269,13 @@ function openExitSoundModal(initialGuildId: string): void {
             if (action === "save") {
                 const id = draftSoundId.trim();
                 if (!id) {
-                    native.showToast?.("ExitSounds: enter a soundboard sound ID to save.", "warning");
+                    showToast?.("ExitSounds: enter a soundboard sound ID to save.", "warning");
                     return;
                 }
-                storage.set(SOUND_KEY, id);
-                storage.set(GUILD_KEY, draftGuildId.trim());
+                Storage.set(SOUND_KEY, id);
+                Storage.set(GUILD_KEY, draftGuildId.trim());
                 modal.close();
-                native.showToast?.(`ExitSounds: set global exit sound to ${id}.`, "success");
+                showToast?.(`ExitSounds: set global exit sound to ${id}.`, "success");
             }
         },
     });
@@ -289,15 +290,15 @@ definePlugin({
 
     start() {
         running = true;
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") {
             selfId = me.id;
-            const vs = stores.voiceState(selfId);
+            const vs = VoiceStateStore.getVoiceStateForUser(selfId);
             currentVoiceChannel = typeof vs?.channel_id === "string" ? vs.channel_id : null;
             selfDeaf = Boolean(vs?.self_deaf || vs?.deaf);
         }
 
-        removeMenu = ui.contextMenus.add("sound-button-context", {
+        removeMenu = addContextMenuItem("sound-button-context", {
             icon: "icons/Soundboard.svg",
             id: "set-global-exit-sound",
             label: "Set as global exit sound",
@@ -308,9 +309,9 @@ definePlugin({
                     openExitSoundModal(guildId);
                     return;
                 }
-                storage.set(SOUND_KEY, soundId);
-                if (guildId) storage.set(GUILD_KEY, guildId);
-                native.showToast?.(`ExitSounds: set global exit sound to ${soundId}.`, "success");
+                Storage.set(SOUND_KEY, soundId);
+                if (guildId) Storage.set(GUILD_KEY, guildId);
+                showToast?.(`ExitSounds: set global exit sound to ${soundId}.`, "success");
             },
         });
     },
@@ -337,7 +338,7 @@ definePlugin({
             const leaving = data && data.channel_id == null;
             if (!leaving) return;
             if (disconnectInFlight) return false;
-            const soundId = storage.get<string>(SOUND_KEY, "").trim();
+            const soundId = Storage.get<string>(SOUND_KEY, "").trim();
             if (!soundId || !currentVoiceChannel || selfDeaf) {
                 return;
             }
@@ -358,7 +359,7 @@ definePlugin({
                     disconnectInFlight = false;
                     if (!running) return;
                     try {
-                        gateway.send(4, deferredPayload);
+                        sendGatewayPayload(4, deferredPayload);
                     } catch {}
                 }, 150);
             });
@@ -370,14 +371,14 @@ definePlugin({
         READY(data: { user?: { id?: string; }; }) {
             if (typeof data?.user?.id === "string") {
                 selfId = data.user.id;
-                const vs = stores.voiceState(selfId);
+                const vs = VoiceStateStore.getVoiceStateForUser(selfId);
                 currentVoiceChannel = typeof vs?.channel_id === "string" ? vs.channel_id : null;
                 selfDeaf = Boolean(vs?.self_deaf || vs?.deaf);
             }
         },
         VOICE_STATE_UPDATE(vs: { user_id?: string; channel_id?: string | null; self_deaf?: boolean; deaf?: boolean; }) {
             if (!selfId) {
-                const me = stores.me();
+                const me = UserStore.getCurrentUser();
                 if (typeof me?.id === "string") selfId = me.id;
             }
             if (!selfId || vs?.user_id !== selfId) return;

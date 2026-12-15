@@ -1,12 +1,12 @@
-import { audio } from "@api/Audio";
-import { gateway } from "@api/Gateway";
-import { native } from "@api/Native";
-import { notices } from "@api/Notices";
+import { playAudio } from "@api/AudioPlayer";
+import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
+import { sendGatewayPayload } from "@api/Gateway";
+import { dismissNotice, showNotice } from "@api/Notices";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const NOTIFICATION_AUDIO_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/waitForSlot/notification.mp3";
@@ -32,7 +32,7 @@ function isGuildVoiceChannel(ch: Record<string, any> | null | undefined): boolea
 }
 
 async function resolveChannel(channelId: string): Promise<Record<string, any> | undefined> {
-    const cached = stores.channel(channelId);
+    const cached = ChannelStore.getChannel(channelId);
     if (cached) return cached;
     try {
         const res = await RestAPI.get<Record<string, any>>({ url: `/channels/${channelId}` });
@@ -44,9 +44,9 @@ async function resolveChannel(channelId: string): Promise<Record<string, any> | 
 }
 
 function joinVoice(channel: Record<string, any>) {
-    const me = stores.me();
-    const current = me?.id ? stores.voiceState(me.id) : undefined;
-    gateway.send(4, {
+    const me = UserStore.getCurrentUser();
+    const current = me?.id ? VoiceStateStore.getVoiceStateForUser(me.id) : undefined;
+    sendGatewayPayload(4, {
         guild_id: channel.guild_id,
         channel_id: channel.id,
         self_mute: Boolean(current?.self_mute),
@@ -56,8 +56,8 @@ function joinVoice(channel: Record<string, any>) {
 
 function setWaitingChannel(channelId: string | null, meta?: Record<string, any> | null) {
     waitingChannelId = channelId;
-    waitingChannelMeta = channelId ? (meta ?? stores.channel(channelId) ?? waitingChannelMeta) : null;
-    ui.contextMenus.update("channel-context", "vc-wait-for-slot", {
+    waitingChannelMeta = channelId ? (meta ?? ChannelStore.getChannel(channelId) ?? waitingChannelMeta) : null;
+    updateContextMenuItem("channel-context", "vc-wait-for-slot", {
         label: channelId ? "Leave Queue" : "Join Queue",
         icon: "icons/Hourglass.svg",
     });
@@ -65,72 +65,72 @@ function setWaitingChannel(channelId: string | null, meta?: Record<string, any> 
 
 function checkWaitingChannel(): void {
     if (!waitingChannelId) return;
-    const me = stores.me();
-    if (me?.id && stores.voiceState(me.id)?.channel_id === waitingChannelId) {
+    const me = UserStore.getCurrentUser();
+    if (me?.id && VoiceStateStore.getVoiceStateForUser(me.id)?.channel_id === waitingChannelId) {
         setWaitingChannel(null);
         return;
     }
-    const ch = stores.channel(waitingChannelId) ?? waitingChannelMeta;
+    const ch = ChannelStore.getChannel(waitingChannelId) ?? waitingChannelMeta;
     if (!ch) {
         setWaitingChannel(null);
         return;
     }
     const limit = Number(ch.user_limit ?? 0);
-    const occupants = stores.voiceChannelUsers(waitingChannelId);
+    const occupants = VoiceStateStore.getVoiceStatesForChannel(waitingChannelId);
     if (limit > 0 && occupants.length >= limit) return;
 
     const targetId = waitingChannelId;
     setWaitingChannel(null);
     if (settings.store.notificationSound) {
         disposeNotifPlayer();
-        notifPlayer = audio.playAudio(NOTIFICATION_AUDIO_URL);
+        notifPlayer = playAudio(NOTIFICATION_AUDIO_URL);
     }
     if (settings.store.autoJoin) {
         joinVoice(ch);
-        native.showToast?.(`WaitForSlot: slot opened in #${ch.name || targetId}, joining!`, "success");
+        showToast?.(`WaitForSlot: slot opened in #${ch.name || targetId}, joining!`, "success");
     } else {
         if (activeNoticeId) {
-            notices.dismiss(activeNoticeId);
+            dismissNotice(activeNoticeId);
             activeNoticeId = null;
         }
-        const noticeId = notices.show({
+        const noticeId = showNotice({
             message: `Hey, someone just left #${ch.name || targetId} and there's a spot for you now!`,
             buttonText: "Join",
             callback() {
-                notices.dismiss(noticeId);
+                dismissNotice(noticeId);
                 if (activeNoticeId === noticeId) activeNoticeId = null;
                 joinVoice(ch);
-                native.showToast?.(`WaitForSlot: joining #${ch.name || targetId}!`, "success");
+                showToast?.(`WaitForSlot: joining #${ch.name || targetId}!`, "success");
             },
         });
         activeNoticeId = noticeId;
-        native.showToast?.(`WaitForSlot: a slot opened in #${ch.name || targetId}!`, "info");
+        showToast?.(`WaitForSlot: a slot opened in #${ch.name || targetId}!`, "info");
     }
 }
 
 function promptIfFull(channelId: string): void {
     if (!channelId || waitingChannelId === channelId) return;
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (!ch || Number(ch.type) !== 2 || !ch.guild_id) return;
     const limit = Number(ch.user_limit ?? 0);
     if (!limit) return;
-    const me = stores.me();
-    const occupants = stores.voiceChannelUsers(channelId);
+    const me = UserStore.getCurrentUser();
+    const occupants = VoiceStateStore.getVoiceStatesForChannel(channelId);
     if (me?.id && occupants.some(o => o?.user_id === me.id)) return;
     if (occupants.length < limit) return;
 
     if (activeNoticeId) {
-        notices.dismiss(activeNoticeId);
+        dismissNotice(activeNoticeId);
         activeNoticeId = null;
     }
-    const noticeId = notices.show({
+    const noticeId = showNotice({
         message: `Voice channel ${ch.name || channelId} is full. Wait for a slot?`,
         buttonText: "Wait",
         callback() {
-            notices.dismiss(noticeId);
+            dismissNotice(noticeId);
             if (activeNoticeId === noticeId) activeNoticeId = null;
             setWaitingChannel(channelId);
-            native.showToast?.(`WaitForSlot: queued for #${ch.name || channelId}.`, "success");
+            showToast?.(`WaitForSlot: queued for #${ch.name || channelId}.`, "success");
         },
     });
     activeNoticeId = noticeId;
@@ -158,41 +158,41 @@ definePlugin({
 
     start() {
         running = true;
-        removeMenu = ui.contextMenus.add("channel-context", {
+        removeMenu = addContextMenuItem("channel-context", {
             icon: "icons/Hourglass.svg",
             id: "vc-wait-for-slot",
             label: "Join Queue",
             onClick(event) {
                 const channelId = event.channelId;
                 if (!channelId) {
-                    native.showToast?.("Right-click a server voice channel to join its queue.", "warning");
+                    showToast?.("Right-click a server voice channel to join its queue.", "warning");
                     return;
                 }
                 const handleChannel = (ch: Record<string, any> | undefined) => {
                     if (!running) return;
                     if (!isGuildVoiceChannel(ch) || !ch) {
-                        native.showToast?.("Right-click a server voice channel to join its queue.", "warning");
+                        showToast?.("Right-click a server voice channel to join its queue.", "warning");
                         return;
                     }
                     const chName = ch.name || channelId;
                     if (waitingChannelId === channelId) {
                         setWaitingChannel(null);
-                        native.showToast?.(`WaitForSlot: left queue for #${chName}.`, "info");
+                        showToast?.(`WaitForSlot: left queue for #${chName}.`, "info");
                         return;
                     }
                     const limit = Number(ch.user_limit ?? 0);
-                    const occupants = stores.voiceChannelUsers(channelId);
+                    const occupants = VoiceStateStore.getVoiceStatesForChannel(channelId);
                     if (!limit || occupants.length < limit) {
-                        native.showToast?.(`There is already room in #${chName}.`, "info");
+                        showToast?.(`There is already room in #${chName}.`, "info");
                         return;
                     }
                     setWaitingChannel(channelId, ch);
-                    native.showToast?.(
+                    showToast?.(
                         `WaitForSlot: queued for #${chName} (${occupants.length}/${limit} users). Click again to cancel.`,
                         "success",
                     );
                 };
-                const cached = stores.channel(channelId);
+                const cached = ChannelStore.getChannel(channelId);
                 if (cached) {
                     handleChannel(cached);
                 } else {
@@ -206,7 +206,7 @@ definePlugin({
         running = false;
         disposeNotifPlayer();
         if (activeNoticeId) {
-            notices.dismiss(activeNoticeId);
+            dismissNotice(activeNoticeId);
             activeNoticeId = null;
         }
         removeMenu?.();

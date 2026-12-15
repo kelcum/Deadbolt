@@ -1,5 +1,5 @@
-import { gateway } from "@api/Gateway";
-import { stores } from "@api/Stores";
+import { sendGatewayPayload } from "@api/Gateway";
+import { PresenceStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -7,17 +7,17 @@ let trackedVoiceChannelId: string | null = null;
 let keepAliveTimer: number | null = null;
 
 function isInVoice(): boolean {
-    const me = stores.me();
-    if (me?.id && stores.voiceState(me.id)?.channel_id) return true;
+    const me = UserStore.getCurrentUser();
+    if (me?.id && VoiceStateStore.getVoiceStateForUser(me.id)?.channel_id) return true;
     return trackedVoiceChannelId !== null;
 }
 
 function sendActivePresenceKeepAlive(): void {
     if (!isInVoice()) return;
     try {
-        const st = stores.status();
+        const st = PresenceStore.getStatus();
         const curStatus = st?.status === "idle" ? "online" : (st?.status || "online");
-        gateway.send(3, {
+        sendGatewayPayload(3, {
             since: null,
             activities: Array.isArray(st?.activities) ? st.activities : [],
             status: curStatus,
@@ -35,8 +35,8 @@ definePlugin({
     authors: [Devs.Nuckyz],
 
     start() {
-        const me = stores.me();
-        trackedVoiceChannelId = me?.id ? (stores.voiceState(me.id)?.channel_id ?? null) : null;
+        const me = UserStore.getCurrentUser();
+        trackedVoiceChannelId = me?.id ? (VoiceStateStore.getVoiceStateForUser(me.id)?.channel_id ?? null) : null;
         if (keepAliveTimer !== null) clearInterval(keepAliveTimer);
         keepAliveTimer = setInterval(sendActivePresenceKeepAlive, 180_000);
     },
@@ -51,7 +51,7 @@ definePlugin({
 
     gateway: {
         VOICE_STATE_UPDATE(data: Record<string, any>) {
-            const me = stores.me();
+            const me = UserStore.getCurrentUser();
             if (me?.id && data?.user_id === me.id) {
                 trackedVoiceChannelId = typeof data.channel_id === "string" ? data.channel_id : null;
             }

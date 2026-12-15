@@ -1,8 +1,8 @@
-import { files } from "@api/Files";
-import { native } from "@api/Native";
+import { pickJson, saveJson } from "@api/Files";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
+import * as Storage from "@api/Storage";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 type PackKind = "sticker" | "emoji";
@@ -31,17 +31,17 @@ let busy = false;
 let running = false;
 
 function packs(): Pack[] {
-    const raw = storage.get<Pack[]>(packsKey, []);
+    const raw = Storage.get<Pack[]>(packsKey, []);
     return Array.isArray(raw) ? raw : [];
 }
 
 function recentStickers(): RecentSticker[] {
-    const raw = storage.get<RecentSticker[]>(recentKey, []);
+    const raw = Storage.get<RecentSticker[]>(recentKey, []);
     return Array.isArray(raw) ? raw : [];
 }
 
 function removeRecentByPack(packId: string): void {
-    storage.set(recentKey, recentStickers().filter(r => r.packId !== packId));
+    Storage.set(recentKey, recentStickers().filter(r => r.packId !== packId));
 }
 
 function parsePackSource(value: string): { id: string; kind: PackKind } | null {
@@ -109,7 +109,7 @@ async function install(value: string): Promise<void> {
     if (busy) return;
     const parsed = parsePackSource(value);
     if (!parsed) {
-        native.showToast?.("Enter a LINE sticker/emoji pack ID or store.line.me URL.", "warning");
+        showToast?.("Enter a LINE sticker/emoji pack ID or store.line.me URL.", "warning");
         return;
     }
     busy = true;
@@ -131,12 +131,12 @@ async function install(value: string): Promise<void> {
             author: extracted.author,
             stickers: extracted.stickers,
         };
-        storage.set(packsKey, [...packs().filter(p => p.id !== parsed.id), nextPack]);
+        Storage.set(packsKey, [...packs().filter(p => p.id !== parsed.id), nextPack]);
         selectedPack = parsed.id;
         packInput = "";
-        native.showToast?.(`Installed ${packName} (${extracted.stickers.length} stickers).`, "success");
+        showToast?.(`Installed ${packName} (${extracted.stickers.length} stickers).`, "success");
     } catch {
-        if (running) native.showToast?.("Could not load this LINE sticker pack.", "warning");
+        if (running) showToast?.("Could not load this LINE sticker pack.", "warning");
     } finally {
         busy = false;
     }
@@ -145,7 +145,7 @@ async function install(value: string): Promise<void> {
 function installFromHtml(rawHtml: string): void {
     const trimmed = rawHtml.trim();
     if (!trimmed) {
-        native.showToast?.("Paste LINE sticker/emoji page HTML first.", "warning");
+        showToast?.("Paste LINE sticker/emoji page HTML first.", "warning");
         return;
     }
     const kind: PackKind = trimmed.includes('data-test="emoji-name-title"') || trimmed.includes("data-test='emoji-name-title'")
@@ -153,7 +153,7 @@ function installFromHtml(rawHtml: string): void {
         : "sticker";
     const extracted = extractLineAssets(trimmed, kind);
     if (!extracted.stickers.length) {
-        native.showToast?.("No LINE stickers found in pasted HTML.", "warning");
+        showToast?.("No LINE stickers found in pasted HTML.", "warning");
         return;
     }
     const idMatch = /\/product\/([a-z0-9]+)/i.exec(trimmed);
@@ -166,10 +166,10 @@ function installFromHtml(rawHtml: string): void {
         author: extracted.author,
         stickers: extracted.stickers,
     };
-    storage.set(packsKey, [...packs().filter(p => p.id !== id), nextPack]);
+    Storage.set(packsKey, [...packs().filter(p => p.id !== id), nextPack]);
     selectedPack = id;
     htmlInput = "";
-    native.showToast?.(`Installed ${packName} (${extracted.stickers.length} stickers) from HTML.`, "success");
+    showToast?.(`Installed ${packName} (${extracted.stickers.length} stickers) from HTML.`, "success");
 }
 
 function normalizeImportedPack(raw: any): Pack | null {
@@ -198,29 +198,29 @@ function normalizeImportedPack(raw: any): Pack | null {
 
 async function importPacksFromFile(): Promise<void> {
     try {
-        const text = await files.pickJson();
+        const text = await pickJson();
         if (!text || !running) return;
         const parsed = JSON.parse(text);
         const list = Array.isArray(parsed) ? parsed : [parsed];
         const imported = list.map(normalizeImportedPack).filter((p): p is Pack => p !== null);
         if (!imported.length) {
-            native.showToast?.("No valid sticker packs found in JSON file.", "warning");
+            showToast?.("No valid sticker packs found in JSON file.", "warning");
             return;
         }
         const byId = new Map(packs().map(p => [p.id, p]));
         for (const p of imported) byId.set(p.id, p);
-        storage.set(packsKey, [...byId.values()]);
+        Storage.set(packsKey, [...byId.values()]);
         selectedPack = imported[imported.length - 1].id;
-        native.showToast?.(`Imported ${imported.length} sticker pack(s).`, "success");
+        showToast?.(`Imported ${imported.length} sticker pack(s).`, "success");
     } catch {
-        native.showToast?.("Failed to import sticker pack file.", "danger");
+        showToast?.("Failed to import sticker pack file.", "danger");
     }
 }
 
 async function exportPacksToFile(): Promise<void> {
     const installed = packs();
     if (!installed.length) {
-        native.showToast?.("No sticker packs to export.", "warning");
+        showToast?.("No sticker packs to export.", "warning");
         return;
     }
     const payload = installed.map(pack => ({
@@ -236,10 +236,10 @@ async function exportPacksToFile(): Promise<void> {
         })),
     }));
     try {
-        const saved = await files.saveJson("MoreStickers.stickerpacks.json", JSON.stringify(payload, null, 2));
-        if (saved) native.showToast?.(`Exported ${installed.length} sticker pack(s).`, "success");
+        const saved = await saveJson("MoreStickers.stickerpacks.json", JSON.stringify(payload, null, 2));
+        if (saved) showToast?.(`Exported ${installed.length} sticker pack(s).`, "success");
     } catch {
-        native.showToast?.("Failed to export sticker packs.", "danger");
+        showToast?.("Failed to export sticker packs.", "danger");
     }
 }
 
@@ -359,12 +359,12 @@ const settings = definePluginSettings({
             if (action.startsWith("remove:")) {
                 const removeId = action.slice(7);
                 const remaining = packs().filter(pack => pack.id !== removeId);
-                storage.set(packsKey, remaining);
+                Storage.set(packsKey, remaining);
                 removeRecentByPack(removeId);
                 if (selectedPack === removeId) {
                     selectedPack = remaining[0]?.id ?? "";
                 }
-                native.showToast?.("Removed LINE sticker pack.", "info");
+                showToast?.("Removed LINE sticker pack.", "info");
             }
         },
     },

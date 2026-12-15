@@ -1,4 +1,4 @@
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -11,7 +11,7 @@ definePlugin({
     authors: [Devs.Kyuuhachi],
 
     start() {
-        removeStyle = styles.register(
+        removeStyle = registerStyle(
             "vc-reply-timestamp",
             ".vc-reply-timestamp { margin-inline-end: 0.5rem; width: unset !important; }",
         );

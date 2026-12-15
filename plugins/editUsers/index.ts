@@ -1,10 +1,11 @@
-import { dataStore } from "@api/DataStore";
-import { files } from "@api/Files";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
+import { pickJson, saveJson } from "@api/Files";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "EditUsers_overrides";
@@ -97,7 +98,7 @@ function isEmptyOverride(ov: UserOverride): boolean {
 }
 
 function saveOverrides(): void {
-    void dataStore.set(STORE_KEY, overrides);
+    void DataStore.set(STORE_KEY, overrides);
 }
 
 function updateUserOverride(userId: string, updater: (ov: UserOverride) => void): void {
@@ -226,17 +227,17 @@ function applyToMessage(data: Record<string, any>): boolean {
 }
 
 async function exportOverridesBackup(): Promise<void> {
-    const ok = await files.saveJson("edit-users-overrides.json", JSON.stringify(overrides, null, 2));
-    if (ok) native.showToast?.(`Exported ${Object.keys(overrides).length} user override(s).`, "success");
+    const ok = await saveJson("edit-users-overrides.json", JSON.stringify(overrides, null, 2));
+    if (ok) showToast?.(`Exported ${Object.keys(overrides).length} user override(s).`, "success");
 }
 
 async function importOverridesBackup(): Promise<void> {
-    const raw = await files.pickJson();
+    const raw = await pickJson();
     if (!raw) return;
     try {
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            native.showToast?.("Backup must be a JSON object mapping user IDs to overrides.", "danger");
+            showToast?.("Backup must be a JSON object mapping user IDs to overrides.", "danger");
             return;
         }
         let count = 0;
@@ -246,9 +247,9 @@ async function importOverridesBackup(): Promise<void> {
             count++;
         }
         saveOverrides();
-        native.showToast?.(`Imported overrides for ${count} ${count === 1 ? "user" : "users"}.`, "success");
+        showToast?.(`Imported overrides for ${count} ${count === 1 ? "user" : "users"}.`, "success");
     } catch {
-        native.showToast?.("Failed to parse EditUsers backup JSON.", "danger");
+        showToast?.("Failed to parse EditUsers backup JSON.", "danger");
     }
 }
 
@@ -294,7 +295,7 @@ const settings = definePluginSettings({
                     options: [
                         { label: "Select an edited user...", value: "" },
                         ...entries.map(([id, ov]) => ({
-                            label: `${ov.username || stores.user(id)?.username || id} (${id})`,
+                            label: `${ov.username || UserStore.getUser(id)?.username || id} (${id})`,
                             value: id,
                         })),
                     ],
@@ -348,7 +349,7 @@ const settings = definePluginSettings({
             if (action === "reset-user") {
                 delete overrides[uid];
                 saveOverrides();
-                native.showToast?.(`Cleared overrides for ${uid}.`, "info");
+                showToast?.(`Cleared overrides for ${uid}.`, "info");
                 return;
             }
             if (action === "set-username") {
@@ -393,9 +394,9 @@ function handleEditUserClick(event: Equicord.UiClickEvent): void {
     if (!userId) return;
 
     editorUserId = userId;
-    const user = stores.user(userId);
+    const user = UserStore.getUser(userId);
     const editor = settings.def.userOverridesEditor;
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: `Edit User ${user?.global_name || user?.username || userId}`,
         size: "md",
         body: editor.render(),
@@ -416,7 +417,7 @@ definePlugin({
     async start() {
         active = true;
         const runId = ++currentRunId;
-        const saved = await dataStore.get<Record<string, UserOverride>>(STORE_KEY);
+        const saved = await DataStore.get<Record<string, UserOverride>>(STORE_KEY);
         if (!active || runId !== currentRunId) return;
         if (saved && typeof saved === "object") overrides = { ...saved };
 
@@ -427,8 +428,8 @@ definePlugin({
             onClick: handleEditUserClick,
         };
         cleanups.push(
-            ui.contextMenus.add("user-context", menuItem),
-            ui.contextMenus.add("user-profile-overflow-menu", menuItem),
+            addContextMenuItem("user-context", menuItem),
+            addContextMenuItem("user-profile-overflow-menu", menuItem),
         );
     },
 

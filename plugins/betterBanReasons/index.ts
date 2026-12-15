@@ -1,4 +1,4 @@
-import { dataStore } from "@api/DataStore";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -42,7 +42,7 @@ function normalizeReason(entry: unknown): BanReason | null {
 
 function saveReasons(next: BanReason[]): void {
     customReasons = next;
-    void dataStore.set(REASONS_KEY, customReasons);
+    void DataStore.set(REASONS_KEY, customReasons);
 }
 
 const settings = definePluginSettings({
@@ -168,7 +168,7 @@ definePlugin({
     async start() {
         active = true;
         const runId = ++currentRunId;
-        const saved = await dataStore.get<unknown[]>(REASONS_KEY);
+        const saved = await DataStore.get<unknown[]>(REASONS_KEY);
         if (!active || runId !== currentRunId) return;
         if (Array.isArray(saved)) {
             customReasons = saved

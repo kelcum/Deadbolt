@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { PresenceStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -29,7 +29,7 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action === "open-clips") {
-                native.showToast?.("Open Discord Settings -> Clips to adjust FPS and duration.", "info");
+                showToast?.("Open Discord Settings -> Clips to adjust FPS and duration.", "info");
             }
         },
     },
@@ -38,11 +38,11 @@ const settings = definePluginSettings({
 function getApplicationId(activityName: string): string | null {
     if (settings.store.richPresenceTagging === "never") return null;
 
-    const me = stores.me();
-    const presenceActivities = me?.id ? stores.presence(String(me.id))?.activities : undefined;
+    const me = UserStore.getCurrentUser();
+    const presenceActivities = me?.id ? PresenceStore.getPresence(String(me.id))?.activities : undefined;
     const rawActivities: any[] = Array.isArray(presenceActivities) && presenceActivities.length
         ? presenceActivities
-        : (stores.status()?.activities ?? []);
+        : (PresenceStore.getStatus()?.activities ?? []);
 
     const validActivities = rawActivities.filter(
         activity => activity && activity.type === 0 && activity.application_id != null,

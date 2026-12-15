@@ -1,9 +1,11 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { UserStore } from "@api/Stores";
+import { readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction, showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "FriendTags_tags";
@@ -28,7 +30,7 @@ function toggleUserInTag(tag: string, userId: string): boolean {
     if (removing) members.delete(userId);
     else members.add(userId);
     tagsMap[tag] = [...members];
-    void dataStore.set(STORE_KEY, tagsMap);
+    void DataStore.set(STORE_KEY, tagsMap);
     return !removing;
 }
 
@@ -37,29 +39,29 @@ function syncContextMenus(): void {
     if (!started) return;
 
     menuCleanups.push(
-        ui.contextMenus.add("user-context", {
+        addContextMenuItem("user-context", {
             icon: "icons/Tags.svg",
             id: "vc-friend-tags",
             label: "Manage Friend Tags",
             onClick(event) {
                 const userId = event.userId;
                 if (!userId) return;
-                const user = stores.user(userId);
+                const user = UserStore.getUser(userId);
                 const name = user?.global_name || user?.username || userId;
                 const names = Object.keys(tagsMap);
-                const requestedTag = normalizeTag(native.readClipboard?.() ?? "");
+                const requestedTag = normalizeTag(readClipboard?.() ?? "");
                 const tag = Object.hasOwn(tagsMap, requestedTag) ? requestedTag : names.length === 1 ? names[0] : "";
                 const assigned = Object.entries(tagsMap).filter(([, ids]) => ids.includes(userId)).map(([t]) => `&${t}`);
                 if (!tag) {
                     const available = names.map(t => `&${t}`).join(", ") || "None";
-                    ui.modals.alert(
+                    showAlert(
                         `Friend Tags — ${name}`,
                         `Assigned: ${assigned.join(", ") || "None"}\nAvailable: ${available}\n\nUse the per-tag items in the user menu.`,
                     );
                     return;
                 }
                 const remove = tagsMap[tag].includes(userId);
-                ui.modals.confirm({
+                confirmAction({
                     title: `Friend Tags — ${name}`,
                     body: remove ? `Remove &${tag} from ${name}?` : `Add &${tag} to ${name}?`,
                     confirmText: remove ? "Remove Tag" : "Add Tag",
@@ -73,17 +75,17 @@ function syncContextMenus(): void {
 
     for (const tag of Object.keys(tagsMap)) {
         menuCleanups.push(
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 icon: "icons/Tag.svg",
                 id: `vc-tag-${tag}`,
                 label: `Toggle Tag &${tag}`,
                 onClick(event) {
                     const userId = event.userId;
                     if (!userId) return;
-                    const user = stores.user(userId);
+                    const user = UserStore.getUser(userId);
                     const name = user?.global_name || user?.username || userId;
                     const added = toggleUserInTag(tag, userId);
-                    native.showToast?.(
+                    showToast?.(
                         added ? `Added ${name} to &${tag}` : `Removed ${name} from &${tag}`,
                         "success",
                     );
@@ -100,7 +102,7 @@ const settings = definePluginSettings({
         render(): Equicord.UiNode {
             const cards: Equicord.UiNode[] = Object.entries(tagsMap).map(([tag, ids]) => {
                 const userButtons: Equicord.UiNode[] = ids.map(uid => {
-                    const u = stores.user(uid);
+                    const u = UserStore.getUser(uid);
                     const label = u?.global_name || u?.username || uid;
                     return {
                         type: "button",
@@ -210,7 +212,7 @@ const settings = definePluginSettings({
                 if (!tag || Object.hasOwn(tagsMap, tag)) return;
                 tagsMap[tag] = [];
                 draftTag = "";
-                void dataStore.set(STORE_KEY, tagsMap);
+                void DataStore.set(STORE_KEY, tagsMap);
                 syncContextMenus();
             } else if (action.startsWith("draft-rename:")) {
                 const tag = action.slice("draft-rename:".length);
@@ -226,7 +228,7 @@ const settings = definePluginSettings({
                     draftUsersByTag[newTag] = draftUsersByTag[oldTag];
                     delete draftUsersByTag[oldTag];
                 }
-                void dataStore.set(STORE_KEY, tagsMap);
+                void DataStore.set(STORE_KEY, tagsMap);
                 syncContextMenus();
             } else if (action.startsWith("draft-users:")) {
                 const tag = action.slice("draft-users:".length);
@@ -241,7 +243,7 @@ const settings = definePluginSettings({
                 for (const id of ids) members.add(id);
                 tagsMap[tag] = [...members];
                 draftUsersByTag[tag] = "";
-                void dataStore.set(STORE_KEY, tagsMap);
+                void DataStore.set(STORE_KEY, tagsMap);
             } else if (action.startsWith("remove-user:")) {
                 const rest = action.slice("remove-user:".length);
                 const sep = rest.indexOf(":");
@@ -250,11 +252,11 @@ const settings = definePluginSettings({
                 const uid = rest.slice(sep + 1);
                 if (!Object.hasOwn(tagsMap, tag)) return;
                 tagsMap[tag] = tagsMap[tag].filter(id => id !== uid);
-                void dataStore.set(STORE_KEY, tagsMap);
+                void DataStore.set(STORE_KEY, tagsMap);
             } else if (action.startsWith("remove:")) {
                 const tag = action.slice(7);
                 if (!Object.hasOwn(tagsMap, tag)) return;
-                ui.modals.confirm({
+                confirmAction({
                     title: "Remove Tag",
                     body: `Remove &${tag} from all friends?`,
                     confirmText: "Remove Tag",
@@ -262,7 +264,7 @@ const settings = definePluginSettings({
                         delete tagsMap[tag];
                         delete draftUsersByTag[tag];
                         delete draftRenameByTag[tag];
-                        void dataStore.set(STORE_KEY, tagsMap);
+                        void DataStore.set(STORE_KEY, tagsMap);
                         syncContextMenus();
                     },
                 });
@@ -280,7 +282,7 @@ definePlugin({
 
     async start() {
         started = true;
-        const saved = await dataStore.get<Record<string, string[]>>(STORE_KEY);
+        const saved = await DataStore.get<Record<string, string[]>>(STORE_KEY);
         if (!started) return;
         if (saved && typeof saved === "object") tagsMap = { ...saved };
         syncContextMenus();

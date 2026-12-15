@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -77,7 +77,7 @@ definePlugin({
 
     start() {
         running = true;
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") selfId = me.id;
     },
 
@@ -118,7 +118,7 @@ definePlugin({
         MESSAGE_CREATE(msg: Record<string, any>) {
             const uid = msg?.author?.id;
             if (typeof uid !== "string" || msg.author?.bot || msg.author?.system || msg.type === AUTO_MODERATION_ACTION) return;
-            const currentSelfId = selfId ?? stores.me()?.id ?? null;
+            const currentSelfId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
             if (!settings.store.showSelf && uid === currentSelfId) return;
 
             const guildId = typeof msg.guild_id === "string" ? msg.guild_id : undefined;

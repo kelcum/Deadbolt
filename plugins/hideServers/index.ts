@@ -1,10 +1,12 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addServerListElement, updateServerListElement } from "@api/ServerList";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
-import { userSettings } from "@api/UserSettings";
+import * as Storage from "@api/Storage";
+import { ChannelStore, GuildStore } from "@api/Stores";
+import { getUserSetting } from "@api/UserSettings";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORAGE_KEY = "hiddenGuildIds";
@@ -23,12 +25,12 @@ const cleanups: (() => void)[] = [];
 const knownGuildNames = new Map<string, string>();
 
 function loadHidden(): string[] {
-    const raw = storage.get<unknown>(STORAGE_KEY, []);
+    const raw = Storage.get<unknown>(STORAGE_KEY, []);
     return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
 }
 
 function getGuildFolders(): GuildFolder[] {
-    const raw = userSettings.get<unknown>("guild_folders", []);
+    const raw = getUserSetting<unknown>("guild_folders", []);
     if (!Array.isArray(raw)) return [];
     const out: GuildFolder[] = [];
     for (const f of raw) {
@@ -68,33 +70,33 @@ function updateIndicator() {
     if (!active) return;
     if (settings.store.showIndicator) {
         if (!removeIndicator) {
-            removeIndicator = ui.serverList.add(INDICATOR_ID, {
+            removeIndicator = addServerListElement(INDICATOR_ID, {
                 ...indicatorMeta(),
                 onClick() {
                     const hidden = hiddenGuildOnlyIds(loadHidden());
                     if (!hidden.length) {
-                        native.showToast?.("No hidden servers.", "info");
+                        showToast?.("No hidden servers.", "info");
                         return;
                     }
                     const lines = hidden.map(id => {
-                        const name = knownGuildNames.get(id) || stores.guild(id)?.name;
+                        const name = knownGuildNames.get(id) || GuildStore.getGuild(id)?.name;
                         const folder = getFolderForGuild(id);
                         const suffix = folder ? ` [${folder.name}]` : "";
                         return name ? `• ${name} (${id})${suffix}` : `• ${id}${suffix}`;
                     });
-                    ui.modals.confirm({
+                    confirmAction({
                         title: `Hidden Servers (${hidden.length})`,
                         body: `${lines.join("\n")}\n\nUnhide individual servers in HideServers settings, or reset all below.`,
                         confirmText: "Reset Hidden Servers",
                         onConfirm() {
                             saveHidden([]);
-                            native.showToast?.("Cleared all hidden servers.", "success");
+                            showToast?.("Cleared all hidden servers.", "success");
                         },
                     });
                 },
             });
         } else {
-            ui.serverList.update(INDICATOR_ID, indicatorMeta());
+            updateServerListElement(INDICATOR_ID, indicatorMeta());
         }
     } else if (removeIndicator) {
         removeIndicator();
@@ -103,7 +105,7 @@ function updateIndicator() {
 }
 
 function saveHidden(ids: string[]): void {
-    storage.set(STORAGE_KEY, [...new Set(ids)]);
+    Storage.set(STORAGE_KEY, [...new Set(ids)]);
     updateIndicator();
 }
 
@@ -116,13 +118,13 @@ function restoreGuild(guildId: string): void {
 
 function toggleGuildHidden(guildId: string) {
     const hidden = loadHidden();
-    const name = knownGuildNames.get(guildId) || stores.guild(guildId)?.name || guildId;
+    const name = knownGuildNames.get(guildId) || GuildStore.getGuild(guildId)?.name || guildId;
     if (hidden.includes(guildId)) {
         restoreGuild(guildId);
-        native.showToast?.(`Unhid server ${name}.`, "info");
+        showToast?.(`Unhid server ${name}.`, "info");
     } else {
         saveHidden([...hidden, guildId]);
-        native.showToast?.(`Hid server ${name}. Takes effect on next READY/session refresh.`, "info");
+        showToast?.(`Hid server ${name}. Takes effect on next READY/session refresh.`, "info");
     }
 }
 
@@ -133,12 +135,12 @@ function toggleFolderHidden(folder: GuildFolder) {
         hidden.delete(`folder-${folder.id}`);
         for (const gid of folder.guildIds) hidden.delete(gid);
         saveHidden([...hidden]);
-        native.showToast?.(`Unhid folder ${folder.name} (${folder.guildIds.length} servers).`, "info");
+        showToast?.(`Unhid folder ${folder.name} (${folder.guildIds.length} servers).`, "info");
     } else {
         hidden.add(`folder-${folder.id}`);
         for (const gid of folder.guildIds) hidden.add(gid);
         saveHidden([...hidden]);
-        native.showToast?.(`Hid folder ${folder.name} (${folder.guildIds.length} servers). Takes effect on next READY/session refresh.`, "info");
+        showToast?.(`Hid folder ${folder.name} (${folder.guildIds.length} servers). Takes effect on next READY/session refresh.`, "info");
     }
 }
 
@@ -191,7 +193,7 @@ const settings = definePluginSettings({
                         ],
                     });
                     for (const id of guildIds) {
-                        const name = knownGuildNames.get(id) || stores.guild(id)?.name;
+                        const name = knownGuildNames.get(id) || GuildStore.getGuild(id)?.name;
                         const label = name ? `${name} (${id})` : id;
                         children.push({
                             type: "row",
@@ -206,7 +208,7 @@ const settings = definePluginSettings({
                 }
 
                 for (const id of ungrouped) {
-                    const name = knownGuildNames.get(id) || stores.guild(id)?.name;
+                    const name = knownGuildNames.get(id) || GuildStore.getGuild(id)?.name;
                     const label = name ? `${name} (${id})` : id;
                     children.push({
                         type: "row",
@@ -253,7 +255,7 @@ const settings = definePluginSettings({
         onAction: action => {
             if (action === "reset") {
                 saveHidden([]);
-                native.showToast?.("Cleared all hidden servers.");
+                showToast?.("Cleared all hidden servers.");
             }
         },
     },
@@ -268,22 +270,22 @@ definePlugin({
 
     start() {
         active = true;
-        for (const g of stores.guilds()) {
+        for (const g of GuildStore.getGuilds()) {
             if (typeof g?.id === "string" && typeof g?.name === "string") {
                 knownGuildNames.set(g.id, g.name);
             }
         }
         const onGuildMenu = (event: Equicord.UiClickEvent) => {
-            const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined) || "";
+            const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined) || "";
             if (!guildId) {
-                native.showToast?.("No server in context.", "warning");
+                showToast?.("No server in context.", "warning");
                 return;
             }
             toggleGuildHidden(guildId);
         };
         for (const navId of ["guild-context", "guild-header-popout"] as const) {
             cleanups.push(
-                ui.contextMenus.add(navId, {
+                addContextMenuItem(navId, {
                     id: "vc-hide-server",
                     label: "Hide / Unhide Server",
                     icon: "icons/EyeSlash.svg",
@@ -292,15 +294,15 @@ definePlugin({
             );
         }
         cleanups.push(
-            ui.contextMenus.add("guild-context", {
+            addContextMenuItem("guild-context", {
                 id: "vc-hide-folder",
                 label: "Hide / Unhide Folder",
                 icon: "icons/Folder.svg",
                 onClick(event) {
-                    const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined) || "";
+                    const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined) || "";
                     const folder = guildId ? getFolderForGuild(guildId) : undefined;
                     if (!folder) {
-                        native.showToast?.("This server is not inside a folder.", "info");
+                        showToast?.("This server is not inside a folder.", "info");
                         return;
                     }
                     toggleFolderHidden(folder);

@@ -1,9 +1,9 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { styles } from "@api/Styles";
-import { userSettings } from "@api/UserSettings";
+import * as Storage from "@api/Storage";
+import { registerStyle, unregisterStyle } from "@api/Styles";
+import { getUserSetting, updateUserSettings } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const COLOR_KEY = "color";
@@ -115,17 +115,17 @@ function generateNewColorVars(baseLightness: number): string {
 }
 
 function getStoredColor(): string {
-    return sanitizeHex(storage.get<string>(COLOR_KEY, DEFAULT_COLOR));
+    return sanitizeHex(Storage.get<string>(COLOR_KEY, DEFAULT_COLOR));
 }
 
 function applyThemeColor(hex: string): void {
     const clean = sanitizeHex(hex);
     const { hue, saturation, lightness } = hexToHSL(clean);
-    styles.register(
+    registerStyle(
         VARS_STYLE_ID,
         `:root {\n    --equicord-client-theme: #${clean};\n    --theme-h: ${hue};\n    --theme-s: ${saturation}%;\n    --theme-l: ${lightness}%;\n}`,
     );
-    styles.register(
+    registerStyle(
         OVERRIDES_STYLE_ID,
         [
             `.theme-light {\n${generateNewColorVars(NEUTRAL_LIGHTNESS_SCALE["--neutral-2-hsl"])}\n}`,
@@ -140,7 +140,7 @@ const settings = definePluginSettings({
         description: "Client theme base hex color",
         render(): Equicord.UiNode {
             const currentHex = getStoredColor();
-            const currentTheme = String(userSettings.get<string>("theme", "dark") || "dark");
+            const currentTheme = String(getUserSetting<string>("theme", "dark") || "dark");
             const isLightTheme = currentTheme === "light";
             const oppositeTheme = isLightTheme ? "Dark" : "Light";
             const oppositeValue = isLightTheme ? "dark" : "light";
@@ -209,11 +209,11 @@ const settings = definePluginSettings({
             if (action.startsWith("switch-theme:")) {
                 const nextTheme = action.slice(13);
                 if (nextTheme === "dark" || nextTheme === "light") {
-                    void userSettings.update({ theme: nextTheme }).then(() => {
-                        native.showToast?.(`Switched Discord theme to ${nextTheme} mode.`, "success");
+                    void updateUserSettings({ theme: nextTheme }).then(() => {
+                        showToast?.(`Switched Discord theme to ${nextTheme} mode.`, "success");
                     }).catch(err => {
                         const msg = err instanceof Error ? err.message : String(err);
-                        native.showToast?.(`Failed to switch theme: ${msg}`, "danger");
+                        showToast?.(`Failed to switch theme: ${msg}`, "danger");
                     });
                 }
                 return;
@@ -223,7 +223,7 @@ const settings = definePluginSettings({
             if (action === "set-color" && typeof value === "string") {
                 const raw = value.replace(/^#/, "").trim();
                 if (!/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(raw)) {
-                    native.showToast?.("Enter a valid 3 or 6 digit hex color (e.g. #313338).", "warning");
+                    showToast?.("Enter a valid 3 or 6 digit hex color (e.g. #313338).", "warning");
                     return;
                 }
                 next = sanitizeHex(raw);
@@ -231,7 +231,7 @@ const settings = definePluginSettings({
                 next = sanitizeHex(action.slice(7));
             }
             if (next) {
-                storage.set(COLOR_KEY, next);
+                Storage.set(COLOR_KEY, next);
                 applyThemeColor(next);
             }
         },
@@ -251,9 +251,9 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action === "reset-color") {
-                storage.set(COLOR_KEY, DEFAULT_COLOR);
+                Storage.set(COLOR_KEY, DEFAULT_COLOR);
                 applyThemeColor(DEFAULT_COLOR);
-                native.showToast?.("Reset client theme color to default (#313338).", "info");
+                showToast?.("Reset client theme color to default (#313338).", "info");
             }
         },
     },
@@ -271,7 +271,7 @@ definePlugin({
     },
 
     stop() {
-        styles.unregister(VARS_STYLE_ID);
-        styles.unregister(OVERRIDES_STYLE_ID);
+        unregisterStyle(VARS_STYLE_ID);
+        unregisterStyle(OVERRIDES_STYLE_ID);
     },
 });

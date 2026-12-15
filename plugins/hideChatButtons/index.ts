@@ -1,5 +1,6 @@
+import { addChatBarButton, listChatBarButtons, updateChatBarButton } from "@api/ChatButtons";
 import { definePluginSettings, migratePluginSetting } from "@api/Settings";
-import { ui } from "@api/UI";
+import { setUiExtensionHidden } from "@api/UI";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -41,12 +42,12 @@ function buttonState() {
 }
 
 function refreshButton() {
-    if (removeBtn) ui.chatButtons.update(BUTTON_ID, buttonState());
+    if (removeBtn) updateChatBarButton(BUTTON_ID, buttonState());
 }
 
 function restoreButtons() {
     for (const entry of hiddenByPlugin.values()) {
-        ui.setHidden(entry.slot, entry.id, false, entry.owner);
+        setUiExtensionHidden(entry.slot, entry.id, false, entry.owner);
     }
     hiddenByPlugin.clear();
 }
@@ -55,9 +56,9 @@ function applyVisibility() {
     if (buttonsVisible) {
         restoreButtons();
     } else {
-        for (const entry of ui.chatButtons.list() as (Equicord.UiExtensionEntry & { hidden?: boolean; })[]) {
+        for (const entry of listChatBarButtons() as (Equicord.UiExtensionEntry & { hidden?: boolean; })[]) {
             if (entry.id === BUTTON_ID || entry.hidden) continue;
-            if (ui.setHidden(entry.slot, entry.id, true, entry.owner)) {
+            if (setUiExtensionHidden(entry.slot, entry.id, true, entry.owner)) {
                 hiddenByPlugin.set(`${entry.owner}:${entry.id}`, entry);
             }
         }
@@ -77,7 +78,7 @@ definePlugin({
     start() {
         active = true;
         buttonsVisible = settings.store.open;
-        removeBtn = ui.chatButtons.add(BUTTON_ID, {
+        removeBtn = addChatBarButton(BUTTON_ID, {
             ...buttonState(),
             onClick() {
                 buttonsVisible = !buttonsVisible;

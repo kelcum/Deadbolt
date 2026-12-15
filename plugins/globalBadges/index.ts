@@ -1,8 +1,8 @@
-import { badges } from "@api/Badges";
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import { BadgePosition } from "@api/Badges";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const CACHE_KEY = "global-badges-cache";
@@ -97,7 +97,7 @@ async function loadBadges(notify = false): Promise<boolean> {
     const rawUrl = (settings.store.apiUrl || "https://badges.equicord.org/").trim();
     if (!rawUrl || !rawUrl.startsWith("https://") || !URL.canParse(rawUrl)) {
         if (notify && active) {
-            native.showToast?.("GlobalBadges API URL must be a valid https:// URL.", "danger");
+            showToast?.("GlobalBadges API URL must be a valid https:// URL.", "danger");
         }
         return false;
     }
@@ -118,14 +118,14 @@ async function loadBadges(notify = false): Promise<boolean> {
         }
         loadedFromRemote = true;
         rebuildRegisteredBadges(true);
-        await dataStore.set(CACHE_KEY, Object.fromEntries(badgeCache));
+        await DataStore.set(CACHE_KEY, Object.fromEntries(badgeCache));
         if (notify && active && generation === fetchGeneration) {
-            native.showToast?.("Successfully refetched global badges!", "success");
+            showToast?.("Successfully refetched global badges!", "success");
         }
         return true;
     } catch {
         if (notify && active && generation === fetchGeneration) {
-            native.showToast?.("Failed to fetch global badges.", "danger");
+            showToast?.("Failed to fetch global badges.", "danger");
         }
         return false;
     }
@@ -154,7 +154,7 @@ const settings = definePluginSettings({
             };
         },
         onAction(action: string) {
-            if (action === "invite") native.openExternal?.(`https://discord.gg/${INVITE_LINK}`);
+            if (action === "invite") openExternal?.(`https://discord.gg/${INVITE_LINK}`);
         },
     },
     showClientMods: {
@@ -212,12 +212,12 @@ definePlugin({
 
     userProfileBadges: [{
         id: "global_badges",
-        position: badges.BadgePosition.START,
+        position: BadgePosition.START,
         getBadges: ({ userId }) => (badgeCache.get(userId) ?? []).map((b, idx) => ({
             id: `global_badges_badge_${idx}`,
             iconSrc: b.badge,
             description: b.tooltip,
-            position: badges.BadgePosition.START,
+            position: BadgePosition.START,
             infoLabel: b.source,
             rarity: b.rarity,
         })),
@@ -233,7 +233,7 @@ definePlugin({
         active = true;
         loadedFromRemote = false;
 
-        const saved = await dataStore.get<Record<string, RemoteBadge[]>>(CACHE_KEY);
+        const saved = await DataStore.get<Record<string, RemoteBadge[]>>(CACHE_KEY);
         if (!active) return;
         if (saved && typeof saved === "object") {
             rawUsers.clear();

@@ -1,4 +1,4 @@
-import { stores } from "@api/Stores";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -6,7 +6,7 @@ let selfId: string | null = null;
 
 function currentSelfId(): string | null {
     if (selfId) return selfId;
-    const id = stores.me()?.id;
+    const id = UserStore.getCurrentUser()?.id;
     return typeof id === "string" ? id : null;
 }
 
@@ -94,7 +94,7 @@ definePlugin({
     tags: ["Appearance"],
 
     start() {
-        const id = stores.me()?.id;
+        const id = UserStore.getCurrentUser()?.id;
         selfId = typeof id === "string" ? id : null;
     },
 

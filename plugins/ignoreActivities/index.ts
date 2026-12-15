@@ -1,10 +1,12 @@
-import { gateway } from "@api/Gateway";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { sendGatewayPayload } from "@api/Gateway";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { PresenceStore } from "@api/Stores";
+import { readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const FilterMode = {
@@ -28,7 +30,7 @@ let active = false;
 let removeMenu: (() => void) | null = null;
 
 function getIdsRaw(): string {
-    const stored = storage.get<string>(IDS_KEY, "");
+    const stored = Storage.get<string>(IDS_KEY, "");
     return typeof stored === "string" ? stored : "";
 }
 
@@ -41,7 +43,7 @@ function pushIdToList(id: string): boolean {
     const alreadyAdded = currentIds.has(id);
     if (!alreadyAdded) {
         currentIds.add(id);
-        storage.set(IDS_KEY, Array.from(currentIds).join(", "));
+        Storage.set(IDS_KEY, Array.from(currentIds).join(", "));
         recalculateActivities();
     }
     return alreadyAdded;
@@ -106,11 +108,11 @@ function isActivityIgnored(act: Record<string, any>): boolean {
 
 function recalculateActivities(): void {
     if (!active) return;
-    const st = stores.status();
+    const st = PresenceStore.getStatus();
     const status = st?.status || "online";
     const filtered = (Array.isArray(st?.activities) ? st.activities : []).filter(a => !isActivityIgnored(a));
     try {
-        gateway.send(3, {
+        sendGatewayPayload(3, {
             status,
             since: status === "idle" ? Date.now() : null,
             activities: filtered,
@@ -123,7 +125,7 @@ function recalculateActivities(): void {
 
 function collectActivityCandidates(): IgnoredActivity[] {
     const map = new Map<string, IgnoredActivity>();
-    const live = stores.status()?.activities;
+    const live = PresenceStore.getStatus()?.activities;
     if (Array.isArray(live)) {
         for (const act of live) {
             if (!act || act.type === 4) continue;
@@ -200,7 +202,7 @@ function openActivityPickerModal(): void {
         };
     };
 
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: "Enable / Ignore Activity",
         size: "md",
         body: buildBody(),
@@ -210,14 +212,14 @@ function openActivityPickerModal(): void {
             const found = collectActivityCandidates().find(a => a.id === targetId);
             if (!found) return;
             const ignored = toggleIgnoredActivity(found);
-            native.showToast?.(ignored ? `Ignored activity ${found.name}.` : `Enabled activity ${found.name}.`, "info");
+            showToast?.(ignored ? `Ignored activity ${found.name}.` : `Enabled activity ${found.name}.`, "info");
             modal.update({ body: buildBody() });
         },
     });
 }
 
 function findCustomRpcCandidateId(): string | null {
-    const activities = stores.status()?.activities;
+    const activities = PresenceStore.getStatus()?.activities;
     if (Array.isArray(activities)) {
         for (const act of activities) {
             if (typeof act?.application_id === "string" && /^\d{17,20}$/.test(act.application_id)) {
@@ -225,7 +227,7 @@ function findCustomRpcCandidateId(): string | null {
             }
         }
     }
-    const clip = (native.readClipboard?.() ?? "").trim();
+    const clip = (readClipboard?.() ?? "").trim();
     if (/^\d{17,20}$/.test(clip)) return clip;
     return null;
 }
@@ -254,14 +256,14 @@ const settings = definePluginSettings({
             if (action === "import") {
                 const id = findCustomRpcCandidateId();
                 if (!id) {
-                    native.showToast?.("CustomRPC application ID is not active or copied to clipboard.", "critical");
+                    showToast?.("CustomRPC application ID is not active or copied to clipboard.", "critical");
                     return;
                 }
                 const isAlreadyAdded = pushIdToList(id);
                 if (isAlreadyAdded) {
-                    native.showToast?.("CustomRPC application ID is already added.", "critical");
+                    showToast?.("CustomRPC application ID is already added.", "critical");
                 } else {
-                    native.showToast?.(`Imported activity ID ${id} to filter list.`, "success");
+                    showToast?.(`Imported activity ID ${id} to filter list.`, "success");
                 }
             }
         },
@@ -313,7 +315,7 @@ const settings = definePluginSettings({
         onAction(action: string, value?: string) {
             if (action === "set-ids" && typeof value === "string") {
                 const ids = Array.from(new Set(value.split(",").map(id => id.trim()).filter(Boolean)));
-                storage.set(IDS_KEY, ids.join(", "));
+                Storage.set(IDS_KEY, ids.join(", "));
                 recalculateActivities();
             } else if (action.startsWith("unignore:")) {
                 const targetId = action.slice("unignore:".length);
@@ -369,7 +371,7 @@ definePlugin({
 
     start() {
         active = true;
-        removeMenu = ui.contextMenus.add("registered-game-overflow-menu", {
+        removeMenu = addContextMenuItem("registered-game-overflow-menu", {
             id: "ignore-activities-toggle-activity",
             label: "Enable / Ignore Activity",
             icon: "icons/GameController.svg",
@@ -380,18 +382,18 @@ definePlugin({
                     const match = candidates.find(a => a.id === rawVal || a.name === rawVal);
                     const target: IgnoredActivity = match ?? { id: rawVal, name: rawVal, type: ActivitiesTypes.Game };
                     const ignored = toggleIgnoredActivity(target);
-                    native.showToast?.(ignored ? `Ignored activity ${target.name}.` : `Enabled activity ${target.name}.`, "info");
+                    showToast?.(ignored ? `Ignored activity ${target.name}.` : `Enabled activity ${target.name}.`, "info");
                     return;
                 }
                 const candidates = collectActivityCandidates();
                 if (candidates.length === 0) {
-                    native.showToast?.("No active or ignored activities found.", "warning");
+                    showToast?.("No active or ignored activities found.", "warning");
                     return;
                 }
                 if (candidates.length === 1) {
                     const only = candidates[0];
                     const ignored = toggleIgnoredActivity(only);
-                    native.showToast?.(ignored ? `Ignored activity ${only.name}.` : `Enabled activity ${only.name}.`, "info");
+                    showToast?.(ignored ? `Ignored activity ${only.name}.` : `Enabled activity ${only.name}.`, "info");
                     return;
                 }
                 openActivityPickerModal();

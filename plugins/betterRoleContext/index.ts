@@ -1,9 +1,11 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction, openModal, showAlert } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -31,14 +33,14 @@ function withRoleTarget(
     actionTitle: string,
     onRole: (target: RoleTarget) => void | Promise<void>,
 ): void {
-    const guildId = event.guildId || (event.channelId && stores.channel(event.channelId)?.guild_id);
+    const guildId = event.guildId || (event.channelId && ChannelStore.getChannel(event.channelId)?.guild_id);
     if (!guildId) {
-        native.showToast?.("Open a server first to select a role.", "info");
+        showToast?.("Open a server first to select a role.", "info");
         return;
     }
-    const guild = stores.guild(String(guildId));
+    const guild = GuildStore.getGuild(String(guildId));
     if (!guild) {
-        native.showToast?.("Could not load server roles.", "warning");
+        showToast?.("Could not load server roles.", "warning");
         return;
     }
     const roles: Record<string, any>[] = Array.isArray(guild.roles)
@@ -49,7 +51,7 @@ function withRoleTarget(
     if (event.value && /^\d+$/.test(event.value)) {
         const role = roles.find(item => String(item.id) === event.value);
         if (!role) {
-            native.showToast?.("Could not find the selected role.", "warning");
+            showToast?.("Could not find the selected role.", "warning");
             return;
         }
         void onRole({ guild, guildId: String(guildId), role });
@@ -57,7 +59,7 @@ function withRoleTarget(
     }
 
     if (!roles.length) {
-        native.showToast?.("No roles cached for this server.", "warning");
+        showToast?.("No roles cached for this server.", "warning");
         return;
     }
 
@@ -88,7 +90,7 @@ function withRoleTarget(
         ],
     });
 
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: actionTitle,
         size: "sm",
         body: renderBody(),
@@ -132,17 +134,17 @@ definePlugin({
 
     start() {
         cleanups.push(
-            ui.contextMenus.add("dev-context", {
+            addContextMenuItem("dev-context", {
                 icon: "icons/Pencil.svg",
                 id: "vc-edit-role",
                 label: "Edit Role",
                 onClick(event) {
                     withRoleTarget(event, "Edit Role", target => {
-                        native.openExternal?.(`discord://-/guilds/${target.guildId}/roles/${target.role.id}`);
+                        openExternal?.(`discord://-/guilds/${target.guildId}/roles/${target.role.id}`);
                     });
                 },
             }),
-            ui.contextMenus.add("dev-context", {
+            addContextMenuItem("dev-context", {
                 icon: "icons/PaintPalette.svg",
                 id: "vc-copy-role-color",
                 label: "Copy Role Color",
@@ -151,16 +153,16 @@ definePlugin({
                         const { role } = target;
                         const hex = formatRoleColor(role);
                         if (!hex) {
-                            native.showToast?.("This role has no custom color.", "info");
+                            showToast?.("This role has no custom color.", "info");
                             return;
                         }
-                        if (native.copyToClipboard?.(hex)) {
-                            native.showToast?.(`Copied role color ${hex} (${role.name}).`, "success");
+                        if (copyToClipboard?.(hex)) {
+                            showToast?.(`Copied role color ${hex} (${role.name}).`, "success");
                         }
                     });
                 },
             }),
-            ui.contextMenus.add("dev-context", {
+            addContextMenuItem("dev-context", {
                 icon: "icons/Image.svg",
                 id: "vc-view-role-icon",
                 label: "View Role Icon",
@@ -168,25 +170,25 @@ definePlugin({
                     withRoleTarget(event, "View Role Icon", target => {
                         const { role: withIcon } = target;
                         if (!withIcon.icon) {
-                            native.showToast?.("This role has no icon.", "info");
+                            showToast?.("This role has no icon.", "info");
                             return;
                         }
                         const fmt = settings.store.roleIconFileFormat || "png";
                         const iconUrl = `https://cdn.discordapp.com/role-icons/${withIcon.id}/${withIcon.icon}.${fmt}?size=512`;
-                        native.copyToClipboard?.(iconUrl);
-                        native.showToast?.(`Copied icon URL for role ${withIcon.name || withIcon.id}.`, "success");
-                        ui.modals.confirm({
+                        copyToClipboard?.(iconUrl);
+                        showToast?.(`Copied icon URL for role ${withIcon.name || withIcon.id}.`, "success");
+                        confirmAction({
                             title: `Role Icon — ${withIcon.name || withIcon.id}`,
                             body: `Role icon URL (${fmt}) copied to clipboard:\n${iconUrl}`,
                             confirmText: "Open in Browser",
                             onConfirm() {
-                                native.openExternal?.(iconUrl);
+                                openExternal?.(iconUrl);
                             },
                         });
                     });
                 },
             }),
-            ui.contextMenus.add("dev-context", {
+            addContextMenuItem("dev-context", {
                 icon: "icons/User.svg",
                 id: "vc-view-role-members",
                 label: "View Role Members",
@@ -211,7 +213,7 @@ definePlugin({
                                 for (const rawId of res.body) {
                                     const uid = String(rawId);
                                     if (!cachedById.has(uid)) {
-                                        const u = stores.user(uid);
+                                        const u = UserStore.getUser(uid);
                                         cachedById.set(uid, u?.global_name || u?.username || uid);
                                     }
                                 }
@@ -223,7 +225,7 @@ definePlugin({
                         const names = [...cachedById.values()].sort((a, b) => a.localeCompare(b));
                         const shown = names.slice(0, 100);
                         const suffix = names.length > 100 ? `\n...and ${names.length - 100} more` : "";
-                        ui.modals.alert(
+                        showAlert(
                             `Role Members — ${target.role.name} (${names.length})`,
                             shown.length ? `${shown.join("\n")}${suffix}` : "No members found for this role.",
                         );

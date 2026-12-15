@@ -1,10 +1,11 @@
-import { gateway } from "@api/Gateway";
-import { native } from "@api/Native";
+import { sendGatewayPayload } from "@api/Gateway";
+import { addMemberListItem, updateMemberListItem } from "@api/MemberList";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -42,7 +43,7 @@ const settings = definePluginSettings({
             { label: "Right", value: "right" },
         ],
         onChange(value) {
-            if (removeSlot) ui.memberList.update("voice-buttons", { buttonPosition: value });
+            if (removeSlot) updateMemberListItem("voice-buttons", { buttonPosition: value });
         },
     },
 });
@@ -68,7 +69,7 @@ definePlugin({
             buttons.push({ type: "button", id: "deafen", label: "Deafen", tooltip: "Deafen / Undeafen", icon: "icons/HeadphonesSlash.svg", variant: "secondary", size: "small", action: "deafen" });
         }
         if (!buttons.length) return;
-        removeSlot = ui.memberList.add("voice-buttons", {
+        removeSlot = addMemberListItem("voice-buttons", {
             header: true,
             icon: "icons/Microphone.svg",
             label: "Voice Actions",
@@ -76,15 +77,15 @@ definePlugin({
             buttonPosition: settings.store.buttonPosition,
             node: { type: "row", gap: 4, wrap: true, children: buttons },
             async onClick(event) {
-                const me = stores.me();
+                const me = UserStore.getCurrentUser();
                 const targetId = event.userId;
                 if (!targetId) {
-                    native.showToast?.("Select a voice participant first.", "info");
+                    showToast?.("Select a voice participant first.", "info");
                     return;
                 }
                 const self = targetId === me?.id;
                 if (self && settings.store.showButtonsSelf !== "display") return;
-                const user = stores.user(targetId);
+                const user = UserStore.getUser(targetId);
                 const globalName = user?.global_name;
                 const username = user?.username;
                 const handle = username ? `@${username}` : targetId;
@@ -96,7 +97,7 @@ definePlugin({
 
                 if (event.action === "chat") {
                     if (self) {
-                        native.openExternal?.("https://discord.com/channels/@me");
+                        openExternal?.("https://discord.com/channels/@me");
                         return;
                     }
                     try {
@@ -104,21 +105,21 @@ definePlugin({
                             url: "/users/@me/channels",
                             body: { recipient_id: targetId },
                         });
-                        if (body?.id) native.openExternal?.(`https://discord.com/channels/@me/${body.id}`);
+                        if (body?.id) openExternal?.(`https://discord.com/channels/@me/${body.id}`);
                     } catch {
-                        native.showToast?.(`Could not open a DM with ${displayName}.`, "danger");
+                        showToast?.(`Could not open a DM with ${displayName}.`, "danger");
                     }
                     return;
                 }
                 if (event.action !== "mute" && event.action !== "deafen") return;
-                const state = stores.voiceState(targetId);
+                const state = VoiceStateStore.getVoiceStateForUser(targetId);
                 if (!state?.channel_id) {
-                    native.showToast?.(`${displayName} is not in a tracked voice channel.`, "info");
+                    showToast?.(`${displayName} is not in a tracked voice channel.`, "info");
                     return;
                 }
 
                 const deafen = event.action === "deafen";
-                const guildId = state.guild_id || stores.channel(state.channel_id)?.guild_id;
+                const guildId = state.guild_id || ChannelStore.getChannel(state.channel_id)?.guild_id;
                 const canUseServer = Boolean(guildId && settings.store.useServer && (!self || settings.store.serverSelf));
                 if (self && !canUseServer) {
                     const nextDeaf = deafen
@@ -127,7 +128,7 @@ definePlugin({
                     const nextMute = deafen
                         ? nextDeaf
                         : !state.self_mute;
-                    gateway.send(4, {
+                    sendGatewayPayload(4, {
                         guild_id: state.guild_id ?? null,
                         channel_id: state.channel_id,
                         self_mute: nextMute,
@@ -137,12 +138,12 @@ definePlugin({
                 }
 
                 if (!canUseServer || !guildId) {
-                    native.showToast?.("Local participant audio controls are available in Discord's voice menu.", "info");
+                    showToast?.("Local participant audio controls are available in Discord's voice menu.", "info");
                     return;
                 }
                 const next = !(deafen ? state.deaf : state.mute);
                 const verb = deafen ? (next ? "Deafen" : "Undeafen") : (next ? "Mute" : "Unmute");
-                ui.modals.confirm({
+                confirmAction({
                     title: `Server ${verb}`,
                     body: displayName,
                     confirmText: verb,
@@ -150,7 +151,7 @@ definePlugin({
                         void RestAPI.patch({
                             url: `/guilds/${guildId}/members/${targetId}`,
                             body: deafen ? { deaf: next } : { mute: next },
-                        }).catch(() => native.showToast?.(`Could not update voice state for ${displayName}.`, "danger"));
+                        }).catch(() => showToast?.(`Could not update voice state for ${displayName}.`, "danger"));
                     },
                 });
             },

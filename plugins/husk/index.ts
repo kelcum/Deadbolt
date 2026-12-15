@@ -1,7 +1,7 @@
+import { addMessagePopoverButton } from "@api/MessagePopover";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -28,8 +28,8 @@ function resolveHuskEmoji(channelId: string): { name: string; id: string; } {
     const wantedName = (settings.store.emojiName || "husk").trim();
     const fallbackId = String(settings.store.emojiID ?? "1026532993923293184").trim();
     if (settings.store.findInServer) {
-        const guildId = stores.channel(channelId)?.guild_id;
-        const guild = guildId ? stores.guild(guildId) : undefined;
+        const guildId = ChannelStore.getChannel(channelId)?.guild_id;
+        const guild = guildId ? GuildStore.getGuild(guildId) : undefined;
         const emojis: any[] = Array.isArray(guild?.emojis) ? guild.emojis : [];
         const exact = emojis.findLast(e => e?.name === wantedName && e.id);
         if (exact) return { name: String(exact.name), id: String(exact.id) };
@@ -53,7 +53,7 @@ definePlugin({
 
     start() {
         active = true;
-        removePopover = ui.messagePopover.add("husk-react", {
+        removePopover = addMessagePopoverButton("husk-react", {
             icon: "icons/EmojiFaceWithCrossedOutEyes.svg",
             tooltip: "Husk",
             label: "Husk",

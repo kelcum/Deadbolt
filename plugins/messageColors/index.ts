@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -77,7 +77,7 @@ definePlugin({
     settings,
 
     start() {
-        removeStyle = styles.register(STYLE_ID, STYLE_CSS);
+        removeStyle = registerStyle(STYLE_ID, STYLE_CSS);
     },
 
     stop() {

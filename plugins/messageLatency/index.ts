@@ -1,7 +1,5 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 import { timestampFromSnowflake } from "../shared/snowflake";
@@ -58,7 +56,7 @@ function computeLatency(msg: Record<string, any>): LatencyRecord | null {
     if (!msg || msg.nonce == null) return null;
     if (msg.author?.bot) return null;
 
-    const meId = selfId ?? (typeof stores.me()?.id === "string" ? stores.me()!.id : null);
+    const meId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? UserStore.getCurrentUser()!.id : null);
     if (settings.store.ignoreSelf && meId && msg.author?.id === meId) return null;
 
     const idMs = snowflakeToMs(msg.id);
@@ -147,7 +145,7 @@ definePlugin({
     settings,
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         selfId = typeof me?.id === "string" ? me.id : null;
     },
 

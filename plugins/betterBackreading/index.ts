@@ -1,10 +1,10 @@
-import { native } from "@api/Native";
+import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const HISTORY_KEY = "savedPositions";
@@ -38,14 +38,14 @@ function isValidSnowflake(value: unknown): value is string {
 }
 
 function historyStorageKey(): string {
-    const uid = stores.me()?.id;
+    const uid = UserStore.getCurrentUser()?.id;
     return isValidSnowflake(uid) ? `${HISTORY_KEY}:${uid}` : HISTORY_KEY;
 }
 
 function readHistory(): Record<string, SavedEntry> {
     const key = historyStorageKey();
-    const raw = storage.get<Record<string, string | SavedEntry>>(key)
-        ?? (key !== HISTORY_KEY ? storage.get<Record<string, string | SavedEntry>>(HISTORY_KEY, {}) : {});
+    const raw = Storage.get<Record<string, string | SavedEntry>>(key)
+        ?? (key !== HISTORY_KEY ? Storage.get<Record<string, string | SavedEntry>>(HISTORY_KEY, {}) : {});
     const now = Date.now();
     const out: Record<string, SavedEntry> = {};
     for (const [cid, val] of Object.entries(raw ?? {})) {
@@ -71,7 +71,7 @@ function openingPosition(): string {
 function updateButtonState(): void {
     if (!removeBtn) return;
     const active = settings.store.channelOpenScrollMode !== "default";
-    ui.chatButtons.update(BUTTON_ID, {
+    updateChatBarButton(BUTTON_ID, {
         tooltip: openingPosition(),
         active,
         color: active ? "brand" : "default",
@@ -89,7 +89,7 @@ function syncButton(): void {
         return;
     }
     const active = settings.store.channelOpenScrollMode !== "default";
-    removeBtn = ui.chatButtons.add(BUTTON_ID, {
+    removeBtn = addChatBarButton(BUTTON_ID, {
         chat: "any",
         icon: "icons/Clock.svg",
         tooltip: openingPosition(),
@@ -102,7 +102,7 @@ function syncButton(): void {
             const next = SCROLL_MODES[(idx + 1) % SCROLL_MODES.length];
             settings.store.channelOpenScrollMode = next.value;
             updateButtonState();
-            native.showToast?.(`Channel opening position: ${next.label}`, "info");
+            showToast?.(`Channel opening position: ${next.label}`, "info");
         },
     });
 }
@@ -187,9 +187,9 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action === "clear") {
-                storage.set(historyStorageKey(), {});
-                if (historyStorageKey() !== HISTORY_KEY) storage.delete(HISTORY_KEY);
-                native.showToast?.("Cleared saved backreading history.", "success");
+                Storage.set(historyStorageKey(), {});
+                if (historyStorageKey() !== HISTORY_KEY) Storage.delete(HISTORY_KEY);
+                showToast?.("Cleared saved backreading history.", "success");
             }
         },
     },
@@ -204,7 +204,7 @@ definePlugin({
 
     start() {
         running = true;
-        removeStyle = styles.register(STYLE_ID, TOOLTIP_CSS);
+        removeStyle = registerStyle(STYLE_ID, TOOLTIP_CSS);
         syncButton();
     },
 

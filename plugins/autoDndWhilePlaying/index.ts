@@ -1,6 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { userSettings } from "@api/UserSettings";
+import { PresenceStore, UserStore } from "@api/Stores";
+import { getUserSetting, onUserSettingsChange, updateUserSettings } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -45,9 +45,9 @@ function collectSessionActivities(sessions: unknown): unknown[] {
 }
 
 function getCurrentStatus(): string {
-    const fromSettings = userSettings.get<string>("status");
+    const fromSettings = getUserSetting<string>("status");
     if (typeof fromSettings === "string" && fromSettings) return fromSettings;
-    const fromStore = stores.status()?.status;
+    const fromStore = PresenceStore.getStatus()?.status;
     if (typeof fromStore === "string" && fromStore) return fromStore;
     return lastStatus || "online";
 }
@@ -62,7 +62,7 @@ function handleUserSettingsChange(nextStatus: string | undefined): void {
 
 function setStatus(next: string): void {
     lastStatus = next;
-    userSettings.update({ status: next }).catch(() => {});
+    updateUserSettings({ status: next }).catch(() => {});
 }
 
 function handleActivities(activities: unknown): void {
@@ -93,14 +93,14 @@ definePlugin({
     settings,
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") selfId = me.id;
         lastStatus = getCurrentStatus();
-        const initial = stores.status();
+        const initial = PresenceStore.getStatus();
         if (Array.isArray(initial?.activities)) {
             handleActivities(initial.activities);
         }
-        removeSettingsListener = userSettings.onChange(data => {
+        removeSettingsListener = onUserSettingsChange(data => {
             if (typeof data?.status === "string") {
                 handleUserSettingsChange(data.status);
             }
@@ -137,7 +137,7 @@ definePlugin({
             handleActivities(collectSessionActivities(sessions));
         },
         PRESENCE_UPDATE(data: { user?: { id?: string; }; status?: string; activities?: unknown; }) {
-            const myId = selfId ?? (typeof stores.me()?.id === "string" ? String(stores.me()?.id) : null);
+            const myId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? String(UserStore.getCurrentUser()?.id) : null);
             if (!myId || data?.user?.id !== myId) return;
             if (Array.isArray(data.activities)) handleActivities(data.activities);
         },

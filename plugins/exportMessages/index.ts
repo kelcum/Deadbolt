@@ -1,10 +1,12 @@
-import { files } from "@api/Files";
-import { native } from "@api/Native";
-import { notifications } from "@api/Notifications";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { saveJson } from "@api/Files";
+import { addHeaderBarButton } from "@api/HeaderBar";
+import { showNotification } from "@api/Notifications";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { RelationshipStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -60,14 +62,14 @@ async function exportSingleMessage(message: Record<string, any>): Promise<void> 
     const content = formatMessage(message);
 
     try {
-        const saved = await files.saveJson(filename, content);
+        const saved = await saveJson(filename, content);
         if (!saved) return;
-        notifications.show({
+        showNotification({
             title: "Export Messages",
             body: `Message exported successfully as ${filename}`,
         });
     } catch {
-        notifications.show({
+        showNotification({
             title: "Export Messages",
             body: "Failed to export message",
         });
@@ -98,19 +100,19 @@ function copyContactsToClipboard(): void {
         hydrateContactsFromStores();
     }
     if (contacts.size === 0) {
-        native.showToast?.("Contact list is empty. Wait for relationships to load before exporting.", "critical");
+        showToast?.("Contact list is empty. Wait for relationships to load before exporting.", "critical");
         return;
     }
     const payload = buildContactsPayload();
-    native.copyToClipboard?.(JSON.stringify(payload));
-    native.showToast?.("Contacts copied to clipboard successfully.", "success");
+    copyToClipboard?.(JSON.stringify(payload));
+    showToast?.("Contacts copied to clipboard successfully.", "success");
 }
 
 function hydrateContactsFromStores(): void {
     const recordRel = (rel: Record<string, any>, fallbackType: number) => {
         const id = typeof rel?.id === "string" ? rel.id : typeof rel?.user?.id === "string" ? rel.user.id : "";
         if (!id) return;
-        const user = rel.user ?? stores.user(id);
+        const user = rel.user ?? UserStore.getUser(id);
         contacts.set(id, {
             id,
             type: Number(rel.type ?? fallbackType),
@@ -118,8 +120,8 @@ function hydrateContactsFromStores(): void {
             discriminator: String(user?.discriminator ?? "0"),
         });
     };
-    for (const f of stores.friends()) recordRel(f, 1);
-    for (const b of stores.blocked()) recordRel(b, 2);
+    for (const f of RelationshipStore.getFriends()) recordRel(f, 1);
+    for (const b of RelationshipStore.getBlocked()) recordRel(b, 2);
 }
 
 function syncExportContactsButton(enabled: boolean): void {
@@ -127,7 +129,7 @@ function syncExportContactsButton(enabled: boolean): void {
     removeContactsBtn = null;
     if (!enabled) return;
 
-    removeContactsBtn = ui.headerBar.add("export-contacts", {
+    removeContactsBtn = addHeaderBarButton("export-contacts", {
         location: "channeltoolbar",
         icon: "icons/Contacts.svg",
         label: "Export Contacts",
@@ -162,14 +164,14 @@ definePlugin({
     start() {
         hydrateContactsFromStores();
         syncExportContactsButton(Boolean(settings.store.exportContacts));
-        removeMessageMenu = ui.contextMenus.add("message", {
+        removeMessageMenu = addContextMenuItem("message", {
             icon: "icons/File.svg",
             id: "export-message",
             label: "Export Message",
             async onClick(event) {
                 const msg = await getContextMessage(event);
                 if (!msg) {
-                    native.showToast?.("ExportMessages: could not load message.", "warning");
+                    showToast?.("ExportMessages: could not load message.", "warning");
                     return;
                 }
                 await exportSingleMessage(msg);
@@ -211,7 +213,7 @@ definePlugin({
         },
         RELATIONSHIP_ADD(r: Record<string, any>) {
             if (typeof r?.id !== "string" || typeof r?.type !== "number") return;
-            const u = r.user ?? stores.user(r.id);
+            const u = r.user ?? UserStore.getUser(r.id);
             contacts.set(r.id, {
                 id: r.id,
                 type: r.type,
@@ -222,7 +224,7 @@ definePlugin({
         RELATIONSHIP_UPDATE(r: Record<string, any>) {
             if (typeof r?.id !== "string" || typeof r?.type !== "number") return;
             const existing = contacts.get(r.id);
-            const u = r.user ?? stores.user(r.id);
+            const u = r.user ?? UserStore.getUser(r.id);
             contacts.set(r.id, {
                 id: r.id,
                 type: r.type,

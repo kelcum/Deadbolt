@@ -1,8 +1,8 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
-import { notices } from "@api/Notices";
-import { stores } from "@api/Stores";
+import * as DataStore from "@api/DataStore";
+import { dismissNotice, showNotice } from "@api/Notices";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const STORE_KEY = "KeepCurrentChannel_previousData";
@@ -22,22 +22,22 @@ let restoredThisSession = false;
 function showRestoreNotice(): void {
     if (!lastLocation?.channelId || restoredThisSession) return;
     const target = lastLocation;
-    const ch = stores.channel(target.channelId);
+    const ch = ChannelStore.getChannel(target.channelId);
     if (!ch && target.guildId !== "@favorites") return;
     restoredThisSession = true;
     const label = ch?.name ? `#${ch.name}` : (target.guildId === "@favorites" ? "Favorites" : target.channelId);
     const jumpUrl = ch
         ? `discord://-/channels/${target.guildId || "@me"}/${target.channelId}`
         : `discord://-/channels/@favorites`;
-    native.showToast?.(`KeepCurrentChannel: last channel was ${label}`);
-    if (activeNoticeId) notices.dismiss(activeNoticeId);
-    activeNoticeId = notices.show({
+    showToast?.(`KeepCurrentChannel: last channel was ${label}`);
+    if (activeNoticeId) dismissNotice(activeNoticeId);
+    activeNoticeId = showNotice({
         message: `KeepCurrentChannel: return to your previous channel (${label})`,
         buttonText: "Jump",
         callback() {
-            native.openExternal?.(jumpUrl);
+            openExternal?.(jumpUrl);
             if (activeNoticeId) {
-                notices.dismiss(activeNoticeId);
+                dismissNotice(activeNoticeId);
                 activeNoticeId = null;
             }
         },
@@ -47,13 +47,13 @@ function showRestoreNotice(): void {
 function rememberLocation(channelId: string): void {
     if (!channelId) return;
     if (lastLocation?.channelId === channelId) return;
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     lastLocation = {
         guildId: ch?.guild_id ?? null,
         channelId,
         savedAt: Date.now(),
     };
-    void dataStore.set(STORE_KEY, lastLocation);
+    void DataStore.set(STORE_KEY, lastLocation);
 }
 
 definePlugin({
@@ -64,18 +64,18 @@ definePlugin({
 
     start() {
         restoredThisSession = false;
-        loadPromise = dataStore.get<SavedLocation>(STORE_KEY).then(saved => {
+        loadPromise = DataStore.get<SavedLocation>(STORE_KEY).then(saved => {
             if (saved && typeof saved.channelId === "string" && !lastLocation) {
                 lastLocation = saved;
             }
-            if (stores.me()?.id) showRestoreNotice();
+            if (UserStore.getCurrentUser()?.id) showRestoreNotice();
         });
         return loadPromise;
     },
 
     stop() {
         if (activeNoticeId) {
-            notices.dismiss(activeNoticeId);
+            dismissNotice(activeNoticeId);
             activeNoticeId = null;
         }
         lastLocation = null;
@@ -100,7 +100,7 @@ definePlugin({
             showRestoreNotice();
         },
         MESSAGE_CREATE(data: Record<string, any>) {
-            const me = stores.me();
+            const me = UserStore.getCurrentUser();
             if (me?.id && data?.author?.id === me.id && typeof data?.channel_id === "string") {
                 rememberLocation(data.channel_id);
             }
@@ -108,13 +108,13 @@ definePlugin({
         CHANNEL_DELETE(data: Record<string, any>) {
             if (data?.id && lastLocation?.channelId === String(data.id)) {
                 lastLocation = null;
-                void dataStore.del(STORE_KEY);
+                void DataStore.del(STORE_KEY);
             }
         },
         GUILD_DELETE(data: Record<string, any>) {
             if (data?.id && !data?.unavailable && lastLocation?.guildId === String(data.id)) {
                 lastLocation = null;
-                void dataStore.del(STORE_KEY);
+                void DataStore.del(STORE_KEY);
             }
         },
     },

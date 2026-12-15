@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const SMALL_CAPS: Record<string, string> = {
@@ -31,14 +31,14 @@ function getIgnored(): Set<string> {
 
 function toggleIgnoredChannel(channelId: string | undefined): void {
     if (!channelId) {
-        native.showToast?.("Select a channel or thread first.", "warning");
+        showToast?.("Select a channel or thread first.", "warning");
         return;
     }
     const list = Array.from(getIgnored());
     const isIgnored = list.includes(channelId);
     const next = isIgnored ? list.filter(id => id !== channelId) : [...list, channelId];
     settings.store.ignoredChannels = next.join(",");
-    native.showToast?.(
+    showToast?.(
         isIgnored
             ? "Channel will be cleaned by CleanChannelName."
             : "Channel added to CleanChannelName ignore list (Keep Original Name).",
@@ -88,7 +88,7 @@ definePlugin({
 
     start() {
         cleanups.push(
-            ui.contextMenus.add("channel-context", {
+            addContextMenuItem("channel-context", {
                 id: "vc-clean-channel-name-ignore",
                 label: "Keep Original Name",
                 icon: "icons/Pencil.svg",
@@ -96,7 +96,7 @@ definePlugin({
                     toggleIgnoredChannel(event.channelId);
                 },
             }),
-            ui.contextMenus.add("thread-context", {
+            addContextMenuItem("thread-context", {
                 id: "vc-clean-channel-name-ignore",
                 label: "Keep Original Name",
                 icon: "icons/Pencil.svg",

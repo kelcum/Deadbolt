@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -138,7 +138,7 @@ function formatHyperlink(name: string, url: string, useHyperlink: boolean): stri
 
 function rewriteEmojis(channelId: string, content: string): string {
     if (!settings.store.enableEmojiBypass) return content;
-    const guildId = channelToGuild.get(channelId) ?? stores.channel(channelId)?.guild_id;
+    const guildId = channelToGuild.get(channelId) ?? ChannelStore.getChannel(channelId)?.guild_id;
     const localEmojis = guildId ? guildEmojis.get(guildId) : undefined;
     const size = Number(settings.store.emojiSize) || DEFAULT_EMOJI_SIZE;
 
@@ -371,15 +371,15 @@ definePlugin({
             realPremiumType = originalPremiumType;
             capturedRealPremium = true;
         } else if (!capturedRealPremium && !didSpoofPremium) {
-            const me = stores.me();
+            const me = UserStore.getCurrentUser();
             if (me && typeof me.premium_type === "number") {
                 originalPremiumType = me.premium_type;
                 realPremiumType = me.premium_type;
                 capturedRealPremium = true;
             }
         }
-        for (const g of stores.guilds()) recordGuild(g);
-        for (const ch of stores.channels()) {
+        for (const g of GuildStore.getGuilds()) recordGuild(g);
+        for (const ch of ChannelStore.getChannels()) {
             if (typeof ch?.id === "string" && typeof ch?.guild_id === "string") {
                 channelToGuild.set(ch.id, ch.guild_id);
             }
@@ -456,7 +456,7 @@ definePlugin({
         },
         USER_UPDATE(data: Record<string, any>) {
             if (!data || typeof data !== "object") return;
-            const me = stores.me();
+            const me = UserStore.getCurrentUser();
             if (me?.id && data.id && data.id !== me.id) return;
             if (typeof data.premium_type === "number") {
                 originalPremiumType = data.premium_type;
@@ -517,7 +517,7 @@ definePlugin({
         if (!Array.isArray(ids) || ids.length === 0) return;
 
         const channelId = chMatch[1];
-        const currentGuildId = channelToGuild.get(channelId) ?? stores.channel(channelId)?.guild_id;
+        const currentGuildId = channelToGuild.get(channelId) ?? ChannelStore.getChannel(channelId)?.guild_id;
         const size = Number(settings.store.stickerSize) || DEFAULT_STICKER_SIZE;
 
         const keptIds: string[] = [];

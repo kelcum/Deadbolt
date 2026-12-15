@@ -1,8 +1,8 @@
-import { native } from "@api/Native";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const sedRegex =
@@ -27,7 +27,7 @@ const lastOwnByChannel = new Map<string, LastOwnMessage>();
 
 function getSelfId(): string | null {
     if (selfId) return selfId;
-    const me = stores.me();
+    const me = UserStore.getCurrentUser();
     if (typeof me?.id === "string") {
         selfId = me.id;
         return selfId;
@@ -46,7 +46,7 @@ function getLastOwnMessage(channelId: string): LastOwnMessage | undefined {
     const meId = getSelfId();
     if (!meId) return undefined;
 
-    const recent = stores.messages(channelId, 50);
+    const recent = MessageStore.getMessages(channelId, 50);
     for (let i = recent.length - 1; i >= 0; i--) {
         const msg = recent[i];
         if (msg?.author?.id === meId && typeof msg.id === "string" && isEditableMessageType(msg.type)) {
@@ -159,7 +159,7 @@ definePlugin({
                     }
                 })
                 .catch(() => {
-                    native.showToast?.("SedEnhanced: failed to delete message.", "danger");
+                    showToast?.("SedEnhanced: failed to delete message.", "danger");
                 });
         } else if (replaced !== toEdit.content) {
             RestAPI.patch({ url: `/channels/${channelId}/messages/${toEdit.id}`, body: { content: replaced } })
@@ -167,7 +167,7 @@ definePlugin({
                     toEdit.content = replaced;
                 })
                 .catch(() => {
-                    native.showToast?.("SedEnhanced: failed to edit message.", "danger");
+                    showToast?.("SedEnhanced: failed to edit message.", "danger");
                 });
         }
 

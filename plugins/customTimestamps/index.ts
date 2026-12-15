@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
+import * as Storage from "@api/Storage";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { getDebugInfo } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const FORMATS_KEY = "formats";
@@ -56,8 +56,8 @@ const MONTHS_FULL = ["January", "February", "March", "April", "May", "June", "Ju
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function getFormats(): TimestampFormats {
-    const saved = storage.get<Partial<TimestampFormats> | null>(FORMATS_KEY, null);
-    const legacy = storage.get<string | null>(LEGACY_FORMAT_KEY, null);
+    const saved = Storage.get<Partial<TimestampFormats> | null>(FORMATS_KEY, null);
+    const legacy = Storage.get<string | null>(LEGACY_FORMAT_KEY, null);
     return {
         ...DEFAULT_FORMATS,
         ...(legacy && !saved?.cozyFormat ? { cozyFormat: legacy } : {}),
@@ -66,8 +66,8 @@ function getFormats(): TimestampFormats {
 }
 
 function saveFormats(next: TimestampFormats): void {
-    storage.set(FORMATS_KEY, next as unknown as Equicord.Json);
-    storage.set(LEGACY_FORMAT_KEY, next.cozyFormat);
+    Storage.set(FORMATS_KEY, next as unknown as Equicord.Json);
+    Storage.set(LEGACY_FORMAT_KEY, next.cozyFormat);
 }
 
 function pad2(n: number): string {
@@ -76,7 +76,7 @@ function pad2(n: number): string {
 
 function shouldFloorRelative(): boolean {
     try {
-        return Boolean(native.getDebugInfo?.()?.enabledPlugins?.includes("DontRoundMyTimestamps"));
+        return Boolean(getDebugInfo?.()?.enabledPlugins?.includes("DontRoundMyTimestamps"));
     } catch {
         return false;
     }

@@ -1,4 +1,4 @@
-import { storage } from "@api/Storage";
+import * as Storage from "@api/Storage";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import definePlugin from "@utils/types";
@@ -99,7 +99,7 @@ definePlugin({
     tags: ["Privacy", "Utility"],
     async start() {
         const myRun = ++runId;
-        const cached = storage.get<string | undefined>("rules");
+        const cached = Storage.get<string | undefined>("rules");
         if (cached) {
             try {
                 createRules(JSON.parse(cached));
@@ -113,7 +113,7 @@ definePlugin({
             const text = await res.text();
             if (myRun !== runId) return;
             createRules(JSON.parse(text));
-            storage.set("rules", text);
+            Storage.set("rules", text);
         } catch (e) {
             log.warn(`rules could not be updated: ${e instanceof Error ? e.message : e}`);
         }

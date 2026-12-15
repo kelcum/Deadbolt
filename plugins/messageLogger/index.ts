@@ -1,10 +1,11 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
+import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { getDebugInfo, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const EPHEMERAL = 64;
@@ -428,7 +429,7 @@ const disabledDiffMessages = new Set<string>();
 
 function applyDeleteStyle(): void {
     removeStyle?.();
-    removeStyle = styles.register(
+    removeStyle = registerStyle(
         "ml-delete-style",
         settings.store.deleteStyle === "overlay" ? OVERLAY_DELETE_CSS : TEXT_DELETE_CSS,
     );
@@ -540,7 +541,7 @@ function hasId(list: string, id: string | undefined): boolean {
 }
 
 function getSelfId(): string | null {
-    return selfId ?? (typeof stores.me()?.id === "string" ? stores.me()!.id : null);
+    return selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? UserStore.getCurrentUser()!.id : null);
 }
 
 function toBigInt(val: unknown): bigint {
@@ -570,12 +571,12 @@ function recordGuildSelfRoles(g: Record<string, any>, myId?: string | null, merg
 }
 
 function canManageMessagesInChannel(channelId: string, myId: string): boolean {
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (ch?.type === 1 || ch?.type === 3) return false;
     const guildId = typeof ch?.guild_id === "string" ? ch.guild_id : getChannelMeta(channelId).guildId;
     if (!guildId) return false;
 
-    const guild = stores.guild(guildId);
+    const guild = GuildStore.getGuild(guildId);
     if (!guild) return true;
     if (String(guild.owner_id ?? "") === myId) return true;
 
@@ -630,7 +631,7 @@ function canManageMessagesInChannel(channelId: string, myId: string): boolean {
 }
 
 function isMleEnabled(): boolean {
-    const enabled = native.getDebugInfo?.()?.enabledPlugins;
+    const enabled = getDebugInfo?.()?.enabledPlugins;
     return Array.isArray(enabled) && enabled.includes("MessageLoggerEnhanced");
 }
 
@@ -645,7 +646,7 @@ function recordChannel(ch: Record<string, any>, guildId?: string): void {
 function getChannelMeta(channelId: string): ChannelMeta {
     const cached = channels.get(channelId);
     if (cached) return cached;
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     return {
         guildId: typeof ch?.guild_id === "string" ? ch.guild_id : undefined,
         parentId: typeof ch?.parent_id === "string" ? ch.parent_id : undefined,
@@ -672,7 +673,7 @@ function parseTimestampMs(raw: unknown): number {
 function getOrHydrateCached(channelId: string, messageId: string, guildId?: string): CachedMessage {
     const existing = cache.get(messageId);
     if (existing) return existing;
-    const fromStore = stores.message(channelId, messageId);
+    const fromStore = MessageStore.getMessage(channelId, messageId);
     const ts = parseTimestampMs(fromStore?.timestamp);
     const firstEditTs = fromStore?.edited_timestamp ? parseTimestampMs(fromStore.edited_timestamp) : ts;
     const entry: CachedMessage = {
@@ -769,12 +770,12 @@ function buildStructuredEditLines(entry: CachedMessage): StructuredEditLine[] {
 function syncRowVisuals(entry: CachedMessage): void {
     const hasHistory = doesHaveHistory(entry);
     if (!hasHistory) {
-        messages.updateMessage(entry.channelId, entry.id, {
+        updateMessage(entry.channelId, entry.id, {
             __equicordClearMessageLogger: true,
         });
         return;
     }
-    messages.updateMessage(entry.channelId, entry.id, {
+    updateMessage(entry.channelId, entry.id, {
         __equicordMessageLogger: {
             deleted: entry.deleted,
             deleteStyle: settings.store.deleteStyle,
@@ -799,13 +800,13 @@ function clearMessageHistory(entry: CachedMessage): void {
 
     if (wasDeleted) {
         // Completely remove the deleted message from Phoenix's UI (matching Stable's mlDeleted dispatch).
-        messages.updateMessage(entry.channelId, entry.id, {
+        updateMessage(entry.channelId, entry.id, {
             __equicordHidden: true,
             __equicordClearMessageLogger: true,
         });
         cache.delete(entry.id);
     } else {
-        messages.updateMessage(entry.channelId, entry.id, {
+        updateMessage(entry.channelId, entry.id, {
             __equicordClearMessageLogger: true,
             attachments: entry.attachments,
         });
@@ -827,7 +828,7 @@ function formatShortTime(ms: number): string {
 
 function openHistoryModal(entry: CachedMessage): void {
     if (entry.history.length === 0) {
-        native.showToast?.("This message has no logged edit history.", "info");
+        showToast?.("This message has no logged edit history.", "info");
         return;
     }
 
@@ -911,7 +912,7 @@ function openHistoryModal(entry: CachedMessage): void {
     };
 
     const initial = buildView();
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: "Message Edit History",
         size: "lg",
         body: initial.body,
@@ -960,9 +961,9 @@ definePlugin({
         channels.clear();
         selfRolesByGuild.clear();
         disabledDiffMessages.clear();
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         selfId = typeof me?.id === "string" ? me.id : null;
-        for (const g of stores.guilds()) recordGuildSelfRoles(g, selfId);
+        for (const g of GuildStore.getGuilds()) recordGuildSelfRoles(g, selfId);
         applyDeleteStyle();
 
         const onClearChannel = (event: Equicord.UiClickEvent, forceUserContext = false) => {
@@ -970,7 +971,7 @@ definePlugin({
             if (isUserContext) {
                 if (!event.userId) return;
                 const dmChannelIds = new Set<string>();
-                for (const ch of stores.channels()) {
+                for (const ch of ChannelStore.getChannels()) {
                     if (
                         ch?.type === 1
                         && ch?.id
@@ -988,7 +989,7 @@ definePlugin({
                         cleared++;
                     }
                 }
-                native.showToast?.(
+                showToast?.(
                     cleared > 0 ? `Cleared message log for ${cleared} message(s).` : "No logged message history for this user.",
                     "info",
                 );
@@ -1004,7 +1005,7 @@ definePlugin({
                     cleared++;
                 }
             }
-            native.showToast?.(
+            showToast?.(
                 cleared > 0 ? `Cleared message log for ${cleared} message(s).` : "No logged message history in this channel.",
                 "info",
             );
@@ -1013,7 +1014,7 @@ definePlugin({
         const removeLabel = isMleEnabled() ? "Remove Message (Temporary)" : "Clear Message History";
 
         cleanups.push(
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 id: "ml-toggle-style",
                 label: "Toggle Deleted Highlight",
                 requires: "message-deleted",
@@ -1025,7 +1026,7 @@ definePlugin({
                     syncRowVisuals(entry);
                 },
             }),
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 id: "ml-toggle-diff",
                 label: "Disable Diff View",
                 labelWhenDiffDisabled: "Enable Diff View",
@@ -1043,7 +1044,7 @@ definePlugin({
                     syncRowVisuals(entry);
                 },
             }),
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 id: "ml-remove-history",
                 label: removeLabel,
                 nativeIcon: "history",
@@ -1056,7 +1057,7 @@ definePlugin({
                     clearMessageHistory(entry);
                 },
             }),
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 id: "ml-view-history",
                 label: "View Edit History",
                 requires: "message-edits",
@@ -1067,21 +1068,21 @@ definePlugin({
                     openHistoryModal(entry);
                 },
             }),
-            ui.contextMenus.add("channel-context", {
+            addContextMenuItem("channel-context", {
                 id: "vc-ml-clear-channel",
                 label: "Clear Message Log",
                 danger: true,
                 after: ["Mark as Read", "Mark As Read"],
                 onClick: onClearChannel,
             }),
-            ui.contextMenus.add("thread-context", {
+            addContextMenuItem("thread-context", {
                 id: "vc-ml-clear-thread",
                 label: "Clear Message Log",
                 danger: true,
                 after: ["Mark as Read", "Mark As Read"],
                 onClick: onClearChannel,
             }),
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 id: "vc-ml-clear-user",
                 label: "Clear Message Log",
                 danger: true,
@@ -1090,7 +1091,7 @@ definePlugin({
                     onClearChannel(event, true);
                 },
             }),
-            ui.contextMenus.add("gdm-context", {
+            addContextMenuItem("gdm-context", {
                 id: "vc-ml-clear-gdm",
                 label: "Clear Message Log",
                 danger: true,
@@ -1106,7 +1107,7 @@ definePlugin({
         while (cleanups.length) cleanups.pop()?.();
         for (const entry of cache.values()) {
             if (doesHaveHistory(entry)) {
-                messages.updateMessage(entry.channelId, entry.id, { __equicordClearMessageLogger: true });
+                updateMessage(entry.channelId, entry.id, { __equicordClearMessageLogger: true });
             }
         }
         cache.clear();
@@ -1131,7 +1132,7 @@ definePlugin({
                 }
             }
             // Refresh remove-history label once all plugins are loaded so MLE detection is accurate.
-            ui.contextMenus.update("message", "ml-remove-history", {
+            updateContextMenuItem("message", "ml-remove-history", {
                 label: isMleEnabled() ? "Remove Message (Temporary)" : "Clear Message History",
             });
         },
@@ -1208,7 +1209,7 @@ definePlugin({
             if (!data || typeof data.id !== "string") return;
             let prev = cache.get(data.id);
             if (!prev && typeof data.channel_id === "string") {
-                const fromStore = stores.message(data.channel_id, data.id);
+                const fromStore = MessageStore.getMessage(data.channel_id, data.id);
                 if (fromStore) {
                     prev = getOrHydrateCached(data.channel_id, data.id, data.guild_id);
                 }

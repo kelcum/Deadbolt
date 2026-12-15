@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
+import * as Storage from "@api/Storage";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -26,7 +26,7 @@ type TagConfigMap = Record<TagName, TagConfig>;
 const TAG_CONFIG_KEY = "MoreUserTags_tagSettings";
 
 function getTagConfigs(): TagConfigMap {
-    const saved = storage.get<Partial<Record<TagName, Partial<TagConfig>>>>(TAG_CONFIG_KEY, {}) ?? {};
+    const saved = Storage.get<Partial<Record<TagName, Partial<TagConfig>>>>(TAG_CONFIG_KEY, {}) ?? {};
     const out = {} as TagConfigMap;
     for (const def of TAG_DEFS) {
         const cur = saved[def.name];
@@ -42,7 +42,7 @@ function getTagConfigs(): TagConfigMap {
 function updateTagConfig(name: TagName, patch: Partial<TagConfig>): void {
     const current = getTagConfigs();
     current[name] = { ...current[name], ...patch };
-    storage.set(TAG_CONFIG_KEY, current as unknown as Equicord.Json);
+    Storage.set(TAG_CONFIG_KEY, current as unknown as Equicord.Json);
 }
 
 const settings = definePluginSettings({

@@ -1,8 +1,9 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const cleanups: (() => void)[] = [];
@@ -51,7 +52,7 @@ async function duplicateCategory(categoryId: string, copyPermissions: boolean, r
 }
 
 function getCategory(id?: string): Record<string, any> | undefined {
-    const channel = id && stores.channel(id);
+    const channel = id && ChannelStore.getChannel(id);
     return channel && Number(channel.type) === 4 && channel.guild_id ? channel : undefined;
 }
 
@@ -77,7 +78,7 @@ function handleContextMenuClick(event: Equicord.UiClickEvent): void {
         { id: "create", label: "Create Category", variant: "primary", disabled: saving || !name.trim(), action: "create" },
     ];
 
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: "Create Category",
         size: "md",
         body: buildBody(),
@@ -96,7 +97,7 @@ function handleContextMenuClick(event: Equicord.UiClickEvent): void {
                     .then(() => {
                         saving = false;
                         modal.close();
-                        native.showToast?.("Category created.", "success");
+                        showToast?.("Category created.", "success");
                     })
                     .catch(err => {
                         saving = false;
@@ -126,8 +127,8 @@ definePlugin({
             onClick: handleContextMenuClick,
         };
         cleanups.push(
-            ui.contextMenus.add("channel-context", menuItem),
-            ui.contextMenus.add("channel-category-context", menuItem),
+            addContextMenuItem("channel-context", menuItem),
+            addContextMenuItem("channel-category-context", menuItem),
         );
     },
 

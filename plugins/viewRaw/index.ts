@@ -1,9 +1,12 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addMessagePopoverButton, updateMessagePopoverButton } from "@api/MessagePopover";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "./messageContext";
 
@@ -32,7 +35,7 @@ function syncMessageContextMenu(): void {
     if (!running) return;
     if (settings.store.messageContextMenu) {
         if (!removeMessageContext) {
-            removeMessageContext = ui.contextMenus.add("message", {
+            removeMessageContext = addContextMenuItem("message", {
                 icon: "icons/AngleBrackets.svg",
                 id: "vc-view-message-raw",
                 label: "View Raw",
@@ -55,7 +58,7 @@ const settings = definePluginSettings({
         ],
         onChange() {
             if (!running) return;
-            ui.messagePopover.update("view-raw", {
+            updateMessagePopoverButton("view-raw", {
                 tooltip: getPopoverTooltip(),
                 clickMethod: settings.store.clickMethod,
             });
@@ -110,7 +113,7 @@ function cleanMessage(msg: Record<string, any>): Record<string, any> {
 }
 
 function findRoleInGuild(guildId?: string, roleId?: string): any {
-    const guild = guildId ? stores.guild(guildId) : undefined;
+    const guild = guildId ? GuildStore.getGuild(guildId) : undefined;
     if (!guild) return undefined;
     const roles: any[] = Array.isArray(guild.roles)
         ? guild.roles
@@ -129,11 +132,11 @@ function handleViewRaw(kind: "message" | "guild" | "channel" | "role" | "user" |
         if (kind === "message") {
             data = await getContextMessage(event);
         } else if (kind === "guild") {
-            data = event.guildId ? stores.guild(event.guildId) : undefined;
+            data = event.guildId ? GuildStore.getGuild(event.guildId) : undefined;
         } else if (kind === "channel") {
-            data = event.channelId ? stores.channel(event.channelId) : undefined;
+            data = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
         } else if (kind === "role") {
-            const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined);
+            const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined);
             const roleId = typeof event.value === "string" && /^\d+$/.test(event.value) ? event.value : undefined;
             data = findRoleInGuild(guildId, roleId);
         } else if (kind === "profile") {
@@ -145,11 +148,11 @@ function handleViewRaw(kind: "message" | "guild" | "channel" | "role" | "user" |
                     });
                     data = res.body;
                 } catch {
-                    data = stores.user(event.userId);
+                    data = UserStore.getUser(event.userId);
                 }
             }
         } else {
-            data = event.userId ? stores.user(event.userId) : undefined;
+            data = event.userId ? UserStore.getUser(event.userId) : undefined;
         }
 
         if (!data) return;
@@ -161,10 +164,10 @@ function handleViewRaw(kind: "message" | "guild" | "channel" | "role" | "user" |
         if (kind === "message" && wantsCopy) {
             const content = data.message_snapshots?.[0]?.message?.content ?? data.content;
             if (typeof content !== "string" || !content) {
-                native.showToast?.("Can't copy empty message.", "critical");
+                showToast?.("Can't copy empty message.", "critical");
                 return;
             }
-            if (native.copyToClipboard?.(content)) native.showToast?.("Copied to clipboard!", "success");
+            if (copyToClipboard?.(content)) showToast?.("Copied to clipboard!", "success");
             return;
         }
 
@@ -218,19 +221,19 @@ function handleViewRaw(kind: "message" | "guild" | "channel" | "role" | "user" |
             });
         }
 
-        ui.modals.open({
+        openModal({
             title: `Raw ${typeLabel} Data`,
             size: "xl",
             body: { type: "stack", gap: 8, children },
             footer,
             onAction(action) {
                 if (action === "copy-content" && typeof rawContent === "string") {
-                    if (native.copyToClipboard?.(rawContent)) {
-                        native.showToast?.("Content copied to clipboard!", "success");
+                    if (copyToClipboard?.(rawContent)) {
+                        showToast?.("Content copied to clipboard!", "success");
                     }
                 } else if (action === "copy-json") {
-                    if (native.copyToClipboard?.(formatted)) {
-                        native.showToast?.(`${typeLabel} data copied to clipboard!`, "success");
+                    if (copyToClipboard?.(formatted)) {
+                        showToast?.(`${typeLabel} data copied to clipboard!`, "success");
                     }
                 }
             },
@@ -249,7 +252,7 @@ definePlugin({
     start() {
         running = true;
         cleanups.push(
-            ui.messagePopover.add("view-raw", {
+            addMessagePopoverButton("view-raw", {
                 icon: "icons/AngleBrackets.svg",
                 tooltip: getPopoverTooltip(),
                 label: "View Raw",
@@ -257,14 +260,14 @@ definePlugin({
                 onClick: handleViewRaw("message", "left"),
                 onContextMenu: handleViewRaw("message", "right"),
             }),
-            ui.contextMenus.add("guild-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-guild-raw", label: "View Raw", onClick: handleViewRaw("guild") }),
-            ui.contextMenus.add("guild-settings-role-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-role-raw", label: "View Raw", onClick: handleViewRaw("role") }),
-            ui.contextMenus.add("dev-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-role-raw", label: "View Raw", onClick: handleViewRaw("role") }),
-            ui.contextMenus.add("channel-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-channel-raw", label: "View Raw", onClick: handleViewRaw("channel") }),
-            ui.contextMenus.add("thread-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-thread-raw", label: "View Raw", onClick: handleViewRaw("channel") }),
-            ui.contextMenus.add("gdm-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-gdm-raw", label: "View Raw", onClick: handleViewRaw("channel") }),
-            ui.contextMenus.add("user-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-user-raw", label: "View Raw", onClick: handleViewRaw("user") }),
-            ui.contextMenus.add("user-profile-overflow-menu", { icon: "icons/AngleBrackets.svg", id: "vc-view-profile-raw", label: "View Raw", onClick: handleViewRaw("profile") }),
+            addContextMenuItem("guild-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-guild-raw", label: "View Raw", onClick: handleViewRaw("guild") }),
+            addContextMenuItem("guild-settings-role-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-role-raw", label: "View Raw", onClick: handleViewRaw("role") }),
+            addContextMenuItem("dev-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-role-raw", label: "View Raw", onClick: handleViewRaw("role") }),
+            addContextMenuItem("channel-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-channel-raw", label: "View Raw", onClick: handleViewRaw("channel") }),
+            addContextMenuItem("thread-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-thread-raw", label: "View Raw", onClick: handleViewRaw("channel") }),
+            addContextMenuItem("gdm-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-gdm-raw", label: "View Raw", onClick: handleViewRaw("channel") }),
+            addContextMenuItem("user-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-user-raw", label: "View Raw", onClick: handleViewRaw("user") }),
+            addContextMenuItem("user-profile-overflow-menu", { icon: "icons/AngleBrackets.svg", id: "vc-view-profile-raw", label: "View Raw", onClick: handleViewRaw("profile") }),
         );
         syncMessageContextMenu();
     },

@@ -1,7 +1,8 @@
-import { native } from "@api/Native";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
+import { ChannelStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { confirmAction, showAlert } from "@utils/modal";
+import { getDebugInfo, openExternal } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const GUILD_ID = "1173279886065029291";
@@ -46,7 +47,7 @@ function extractPluginLinks(msg: Record<string, any>): { name: string; url: stri
 }
 
 function registerMessageAccessory(messageId: string, id: string, meta: Equicord.UiSlotMeta): void {
-    const cleanup = ui.messageAccessories.add(id, meta, messageId);
+    const cleanup = addMessageAccessoryButton(id, meta, messageId);
     accessoryCleanups.push(cleanup);
     while (accessoryCleanups.length > MAX_ACCESSORIES) {
         accessoryCleanups.shift()?.();
@@ -68,10 +69,10 @@ definePlugin({
     gateway: {
         MESSAGE_CREATE(msg: Record<string, any>) {
             if (!msg?.id || !msg?.channel_id) return;
-            const guildId = msg.guild_id || stores.channel(msg.channel_id)?.guild_id;
+            const guildId = msg.guild_id || ChannelStore.getChannel(msg.channel_id)?.guild_id;
             if (guildId !== GUILD_ID) return;
 
-            const debug = native.getDebugInfo?.();
+            const debug = getDebugInfo?.();
             const enabledSet = new Set((debug?.enabledPlugins ?? []).map(p => p.toLowerCase()));
 
             // Upstream PluginButtons: messages in Equicord guild starting with "enable"/"disable" mentioning `PluginName`
@@ -98,7 +99,7 @@ definePlugin({
                         color: !actionable ? "muted" : (isEnabled ? "danger" : "positive"),
                         onClick() {
                             if (!actionable) return;
-                            ui.modals.alert(
+                            showAlert(
                                 label,
                                 `Open Equicord Settings → Plugins and toggle "${actualName}" to ${isEnabled ? "disable" : "enable"} it.`,
                             );
@@ -118,7 +119,7 @@ definePlugin({
                     tooltip: plugin.description || `Open ${plugin.name} on docs`,
                     color: isEnabled ? "positive" : "brand",
                     onClick() {
-                        ui.modals.confirm({
+                        confirmAction({
                             title: `Plugin — ${plugin.name}`,
                             body: [
                                 plugin.description || "Equicord plugin reference.",
@@ -127,7 +128,7 @@ definePlugin({
                             ].filter(Boolean).join("\n\n"),
                             confirmText: "Open Plugin Page",
                             onConfirm() {
-                                native.openExternal?.(plugin.url);
+                                openExternal?.(plugin.url);
                             },
                         });
                     },
@@ -139,12 +140,12 @@ definePlugin({
     onBeforeMessageSend(channelId) {
         if (!dismissedVcWarning && VC_SUPPORT_CHANNEL_IDS.has(channelId)) {
             dismissedVcWarning = true;
-            ui.modals.confirm({
+            confirmAction({
                 title: "Vencord Support Channel Warning",
                 body: "Before asking for help. Check updates and if this issue is actually caused by Equicord!",
                 confirmText: "Equicord Support",
                 onConfirm() {
-                    native.openExternal?.(`https://discord.com/channels/${GUILD_ID}/${SUPPORT_CHANNEL_ID}`);
+                    openExternal?.(`https://discord.com/channels/${GUILD_ID}/${SUPPORT_CHANNEL_ID}`);
                 },
             });
         }

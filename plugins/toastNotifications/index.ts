@@ -1,8 +1,8 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { userSettings } from "@api/UserSettings";
+import { ChannelStore, GuildStore, PresenceStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
+import { getUserSetting } from "@api/UserSettings";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const ID_REGEX = /^\d{17,20}$/;
@@ -106,7 +106,7 @@ const settings = definePluginSettings({
         }),
         onAction: (action) => {
             if (action === "example") {
-                native.showToast?.("Example Notification: This is an example toast notification!");
+                showToast?.("Example Notification: This is an example toast notification!");
             }
         },
     },
@@ -184,7 +184,7 @@ function recordGuildSettings(entry: Record<string, any>): void {
 
 function isFriend(userId: string): boolean {
     if (friends.has(userId)) return true;
-    return stores.relationship(userId)?.type === 1;
+    return RelationshipStore.getRelationship(userId)?.type === 1;
 }
 
 function shouldNotifyForGuildMessage(msg: Record<string, any>, ch: ChannelInfo, currentSelfId: string): boolean {
@@ -216,17 +216,17 @@ definePlugin({
     start() {
         ignoredUsers = parseIdList(settings.store.ignoreUsers);
         notifyFor = parseIdList(settings.store.notifyFor);
-        streamerModeEnabled = Boolean(userSettings.get("streamer_mode", false));
+        streamerModeEnabled = Boolean(getUserSetting("streamer_mode", false));
         activeToastExpiries = [];
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") selfId = me.id;
-        const st = stores.status();
+        const st = PresenceStore.getStatus();
         if (typeof st?.status === "string" && st.status) selfStatus = st.status;
-        for (const f of stores.friends()) {
+        for (const f of RelationshipStore.getFriends()) {
             const id = f?.id ?? f?.user?.id;
             if (typeof id === "string") friends.add(id);
         }
-        for (const ch of stores.channels()) {
+        for (const ch of ChannelStore.getChannels()) {
             recordChannel(ch);
         }
     },
@@ -316,16 +316,16 @@ definePlugin({
             recordGuildSettings(entry);
         },
         MESSAGE_CREATE(msg: Record<string, any>) {
-            const currentSelfId = selfId ?? (typeof stores.me()?.id === "string" ? stores.me()!.id : null);
+            const currentSelfId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? UserStore.getCurrentUser()!.id : null);
             if (!currentSelfId || !msg?.channel_id || !msg?.author?.id) return;
             if (msg.author.id === currentSelfId) return;
-            if (msg.channel_id === stores.activeChannelId()) return;
+            if (msg.channel_id === SelectedChannelStore.getChannelId()) return;
             if (ignoredUsers.includes(msg.author.id)) return;
-            const currentStatus = selfStatus || stores.status()?.status || "online";
+            const currentStatus = selfStatus || PresenceStore.getStatus()?.status || "online";
             if (settings.store.respectDoNotDisturb && currentStatus === "dnd") return;
-            if (settings.store.disableInStreamerMode && (streamerModeEnabled || Boolean(userSettings.get("streamer_mode", false)))) return;
+            if (settings.store.disableInStreamerMode && (streamerModeEnabled || Boolean(getUserSetting("streamer_mode", false)))) return;
 
-            const cachedStoreCh = stores.channel(msg.channel_id);
+            const cachedStoreCh = ChannelStore.getChannel(msg.channel_id);
             const ch: ChannelInfo = channels.get(msg.channel_id) ?? (cachedStoreCh
                 ? {
                     id: msg.channel_id,
@@ -364,7 +364,7 @@ definePlugin({
             const author = msg.author.global_name || msg.author.username || "Unknown";
             let place = "";
             if (ch.guildId) {
-                const guildName = stores.guild(ch.guildId)?.name;
+                const guildName = GuildStore.getGuild(ch.guildId)?.name;
                 if (guildName && ch.name) place = ` in ${guildName} › #${ch.name}`;
                 else if (ch.name) place = ` in #${ch.name}`;
                 else if (guildName) place = ` in ${guildName}`;
@@ -382,7 +382,7 @@ definePlugin({
                 else if (Array.isArray(msg.sticker_items) && msg.sticker_items.length > 0) body = "[Sticker]";
                 else if (Array.isArray(msg.embeds) && msg.embeds.length > 0) body = "[Embed]";
             }
-            native.showToast?.(`${author}${place}: ${body}`);
+            showToast?.(`${author}${place}: ${body}`);
         },
     },
 });

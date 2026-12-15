@@ -1,8 +1,7 @@
-import { commands } from "@api/Commands";
-import { messages } from "@api/Messages";
+import { listCommands, sendBotMessage } from "@api/Commands";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -35,17 +34,17 @@ definePlugin({
             execute(ctx) {
                 const rawArg = ctx.rawArgs.trim();
                 const userId = rawArg ? parseUserId(rawArg) : null;
-                const channel = stores.channel(ctx.channelId);
+                const channel = ChannelStore.getChannel(ctx.channelId);
                 const guildId = channel?.guild_id ? String(channel.guild_id) : undefined;
 
                 if (rawArg && !userId) {
                     const filter = rawArg.toLowerCase();
-                    const all = commands.list();
+                    const all = listCommands();
                     const matched = all.filter(
                         c => c.plugin.toLowerCase().includes(filter) || c.name.toLowerCase().includes(filter),
                     );
                     const names = matched.map(c => `/${c.name}`).join(", ");
-                    messages.sendBotMessage(
+                    sendBotMessage(
                         ctx.channelId,
                         matched.length > 0
                             ? `Refreshed ${matched.length} local command(s): ${names}`
@@ -54,7 +53,7 @@ definePlugin({
                     return { cancel: true };
                 }
 
-                messages.sendBotMessage(ctx.channelId, { content: "Refreshing application commands..." });
+                sendBotMessage(ctx.channelId, { content: "Refreshing application commands..." });
 
                 void (async () => {
                     try {
@@ -100,7 +99,7 @@ definePlugin({
 
                         let target: Record<string, any> | undefined;
                         if (userId) {
-                            target = stores.user(userId);
+                            target = UserStore.getUser(userId);
                             if (!target) {
                                 try {
                                     const userRes = await RestAPI.get<Record<string, any>>({
@@ -121,7 +120,7 @@ definePlugin({
 
                         const results = await Promise.allSettled(requests);
                         const ok = results.some(r => r.status === "fulfilled");
-                        const localCount = commands.list().length;
+                        const localCount = listCommands().length;
                         if (ok) {
                             if (userId && target?.bot) {
                                 const matchingAppIds = new Set<string>([userId, ...(botToAppIds.get(userId) ?? [])]);
@@ -136,19 +135,19 @@ definePlugin({
                                         : `bot ${botLabel} (0 in current channel/guild/user index; direct /applications/{id}/commands is unavailable on user accounts)`,
                                 );
                             }
-                            messages.sendBotMessage(ctx.channelId, {
+                            sendBotMessage(ctx.channelId, {
                                 content: `Commands refreshed successfully! (${refreshed.join(", ")}; ${localCount} local Equicord command(s))`,
                             });
                         } else {
                             const firstErr = results.find((r): r is PromiseRejectedResult => r.status === "rejected")?.reason;
                             console.error("[Refresh Command] Error refreshing commands:", firstErr);
-                            messages.sendBotMessage(ctx.channelId, {
+                            sendBotMessage(ctx.channelId, {
                                 content: "Failed to refresh commands. Check the console for details.",
                             });
                         }
                     } catch (err) {
                         console.error("[Refresh Command] Error refreshing commands:", err);
-                        messages.sendBotMessage(ctx.channelId, {
+                        sendBotMessage(ctx.channelId, {
                             content: "Failed to refresh commands. Check the console for details.",
                         });
                     }

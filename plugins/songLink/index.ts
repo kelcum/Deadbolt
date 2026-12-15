@@ -1,10 +1,9 @@
-import { commands } from "@api/Commands";
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const PROVIDERS: Record<string, { name: string; native?: boolean }> = {
@@ -243,14 +242,14 @@ function attachAccessory(messageId: string, results: SongLinkResult[]) {
         ? cards[0]
         : { type: "stack", gap: 6, children: cards };
 
-    const dispose = ui.messageAccessories.add(`songlink-${messageId}`, {
+    const dispose = addMessageAccessoryButton(`songlink-${messageId}`, {
         icon: "icons/Headphones.svg",
         label: primaryTitle,
         tooltip: "Open on other streaming platforms",
         node,
         onClick(ev) {
             const target = ev.action ? urlMap.get(ev.action) : first.pageUrl;
-            if (target) native.openExternal?.(target);
+            if (target) openExternal?.(target);
         },
     }, messageId);
     accessoryDisposers.set(messageId, dispose);
@@ -258,28 +257,28 @@ function attachAccessory(messageId: string, results: SongLinkResult[]) {
 
 function handleResolveCommand(channelId: string, url: string) {
     if (!url) {
-        messages.sendBotMessage(channelId, { content: "Please provide a music link." });
+        sendBotMessage(channelId, { content: "Please provide a music link." });
         return;
     }
 
-    messages.sendBotMessage(channelId, { content: "This will take a moment..." });
+    sendBotMessage(channelId, { content: "This will take a moment..." });
 
     fetchSongLink(url)
         .then(info => {
             if (!running) return;
             if (!info) {
-                messages.sendBotMessage(channelId, { content: "No alternative platforms found for this link." });
+                sendBotMessage(channelId, { content: "No alternative platforms found for this link." });
                 return;
             }
             const formatted = formatMessage(info);
             if (!formatted) {
-                messages.sendBotMessage(channelId, { content: "No alternative platforms found for this link." });
+                sendBotMessage(channelId, { content: "No alternative platforms found for this link." });
                 return;
             }
             return RestAPI.post({ url: `/channels/${channelId}/messages`, body: { content: formatted } });
         })
         .catch(() => {
-            if (running) messages.sendBotMessage(channelId, { content: "Failed to resolve music link" });
+            if (running) sendBotMessage(channelId, { content: "Failed to resolve music link" });
         });
 }
 
@@ -378,17 +377,17 @@ definePlugin({
         {
             name: "musiclink",
             description: "Convert a music link to other streaming platforms.",
-            inputType: commands.ApplicationCommandInputType.BUILT_IN,
+            inputType: ApplicationCommandInputType.BUILT_IN,
             options: [
                 {
                     name: "url",
                     description: "Music link (Spotify, Deezer, YouTube, Tidal, Apple Music, SoundCloud)",
-                    type: commands.ApplicationCommandOptionType.STRING,
+                    type: ApplicationCommandOptionType.STRING,
                     required: true,
                 },
             ],
             execute(args, ctx) {
-                handleResolveCommand(ctx.channel.id, commands.findOption<string>(args, "url", ""));
+                handleResolveCommand(ctx.channel.id, findOption<string>(args, "url", ""));
             },
         },
     ],

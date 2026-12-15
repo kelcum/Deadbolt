@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -44,7 +44,7 @@ function applyStyle(inlineVideo?: boolean): void {
     if (!running) return;
     const useInlineVideo = typeof inlineVideo === "boolean" ? inlineVideo : Boolean(settings.store.inlineVideo);
     const css = useInlineVideo ? `${BASE_CSS}\n${INLINE_VIDEO_CSS}` : BASE_CSS;
-    removeStyle = styles.register(STYLE_ID, css);
+    removeStyle = registerStyle(STYLE_ID, css);
 }
 
 const settings = definePluginSettings({

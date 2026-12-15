@@ -1,10 +1,11 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
-import { notifications } from "@api/Notifications";
+import * as DataStore from "@api/DataStore";
+import { showNotification } from "@api/Notifications";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const TOKEN_KEY = "ThemeLibrary_uniqueToken";
@@ -13,19 +14,19 @@ const REMOVAL_URL =
     "https://github.com/Faf4a/plugins/issues/new?labels=removal&projects=&template=request_removal.yml&title=Theme+Removal";
 
 async function copyToken(): Promise<void> {
-    const token = await dataStore.get<string>(TOKEN_KEY);
+    const token = await DataStore.get<string>(TOKEN_KEY);
     if (!token) {
-        native.showToast?.("No token to copy, try authorizing first!", "critical");
+        showToast?.("No token to copy, try authorizing first!", "critical");
         return;
     }
-    native.copyToClipboard?.(String(token));
-    native.showToast?.("Copied to Clipboard!", "success");
+    copyToClipboard?.(String(token));
+    showToast?.("Copied to Clipboard!", "success");
 }
 
 async function deauthorizeUser(): Promise<void> {
-    const token = await dataStore.get<string>(TOKEN_KEY);
+    const token = await DataStore.get<string>(TOKEN_KEY);
     if (!token) {
-        native.showToast?.("No uniqueToken present, try authorizing first!", "critical");
+        showToast?.("No uniqueToken present, try authorizing first!", "critical");
         return;
     }
     const res = await fetch(API_URL + "/user/revoke", {
@@ -34,21 +35,21 @@ async function deauthorizeUser(): Promise<void> {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ userId: stores.me()?.id }),
+        body: JSON.stringify({ userId: UserStore.getCurrentUser()?.id }),
     });
     if (res.ok) {
-        await dataStore.del(TOKEN_KEY);
-        notifications.show({
+        await DataStore.del(TOKEN_KEY);
+        showNotification({
             title: "ThemeLibrary",
             body: "Successfully deauthorized from ThemeLibrary!",
         });
         return;
     }
     try {
-        await dataStore.del(TOKEN_KEY);
+        await DataStore.del(TOKEN_KEY);
     } catch (e) {
         log.error("Failed to delete token", e);
-        notifications.show({
+        showNotification({
             title: "ThemeLibrary",
             body: "Failed to deauthorize, check console",
         });
@@ -89,7 +90,7 @@ const settings = definePluginSettings({
         onAction(action: string) {
             if (action === "copy-token") void copyToken();
             else if (action === "deauth") void deauthorizeUser().catch(e => log.error("Failed to deauthorize", e));
-            else if (action === "request-removal") native.openExternal?.(REMOVAL_URL);
+            else if (action === "request-removal") openExternal?.(REMOVAL_URL);
         },
     },
 });

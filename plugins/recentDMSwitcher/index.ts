@@ -1,8 +1,8 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORAGE_KEY = "RDMSwitch_history";
@@ -69,8 +69,8 @@ const settings = definePluginSettings({
             if (action === "clear") {
                 recentDmIds = [];
                 cycleIndex = -1;
-                void dataStore.set(STORAGE_KEY, []);
-                native.showToast?.("Cleared RDMS history", "success");
+                void DataStore.set(STORAGE_KEY, []);
+                showToast?.("Cleared RDMS history", "success");
             }
         },
     },
@@ -96,10 +96,10 @@ function sanitizeIds(ids: string[]): string[] {
 }
 
 function touchDm(channelId: string): void {
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (!isDmChannel(ch)) return;
     recentDmIds = sanitizeIds([channelId, ...recentDmIds.filter(id => id !== channelId)]);
-    void dataStore.set(STORAGE_KEY, recentDmIds);
+    void DataStore.set(STORAGE_KEY, recentDmIds);
 }
 
 definePlugin({
@@ -111,7 +111,7 @@ definePlugin({
 
     async start() {
         running = true;
-        const saved = (await dataStore.get<string[]>(STORAGE_KEY)) ?? (await dataStore.get<string[]>(LEGACY_STORAGE_KEY));
+        const saved = (await DataStore.get<string[]>(STORAGE_KEY)) ?? (await DataStore.get<string[]>(LEGACY_STORAGE_KEY));
         if (!running) return;
         if (Array.isArray(saved)) {
             const cleaned = saved.filter((x): x is string => typeof x === "string");
@@ -142,7 +142,7 @@ definePlugin({
             if (next.length !== recentDmIds.length) {
                 recentDmIds = next;
                 if (cycleIndex >= recentDmIds.length) cycleIndex = -1;
-                void dataStore.set(STORAGE_KEY, recentDmIds);
+                void DataStore.set(STORAGE_KEY, recentDmIds);
             }
         },
     },

@@ -1,9 +1,9 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { addMessagePopoverButton } from "@api/MessagePopover";
+import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -15,12 +15,12 @@ function syncButtons(override?: { noShiftPin?: boolean; }): void {
     const noShiftPin = override?.noShiftPin ?? settings.store.noShiftPin;
 
     if (noShiftPin && !removePinBtn) {
-        removePinBtn = ui.messagePopover.add("show-all-message-buttons-pin", {
+        removePinBtn = addMessagePopoverButton("show-all-message-buttons-pin", {
             icon: "icons/Pin.svg",
             tooltip: "Pin / Unpin Message (No Shift)",
             async onClick(event) {
                 if (!event.channelId || !event.messageId) {
-                    native.showToast?.("ShowAllMessageButtons: select a message first.", "warning");
+                    showToast?.("ShowAllMessageButtons: select a message first.", "warning");
                     return;
                 }
                 const msg = await getContextMessage(event);
@@ -30,10 +30,10 @@ function syncButtons(override?: { noShiftPin?: boolean; }): void {
                     : RestAPI.put(`/channels/${event.channelId}/pins/${event.messageId}`);
                 void req
                     .then(() => {
-                        messages.updateMessage(event.channelId!, event.messageId!, { pinned: !isPinned });
-                        native.showToast?.(isPinned ? "Message unpinned." : "Message pinned.", "success");
+                        updateMessage(event.channelId!, event.messageId!, { pinned: !isPinned });
+                        showToast?.(isPinned ? "Message unpinned." : "Message pinned.", "success");
                     })
-                    .catch(() => native.showToast?.("ShowAllMessageButtons: failed to update pin status.", "danger"));
+                    .catch(() => showToast?.("ShowAllMessageButtons: failed to update pin status.", "danger"));
             },
         });
     } else if (!noShiftPin && removePinBtn) {

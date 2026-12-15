@@ -1,7 +1,7 @@
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { userSettings } from "@api/UserSettings";
+import { PresenceStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { getUserSetting } from "@api/UserSettings";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -24,7 +24,7 @@ let savedStatus: string | null = null;
 let inVoice = false;
 
 function getSelfId(): string | null {
-    return selfId ?? stores.me()?.id ?? null;
+    return selfId ?? UserStore.getCurrentUser()?.id ?? null;
 }
 
 function applyStatus(next: string): void {
@@ -56,11 +56,11 @@ definePlugin({
     settings,
 
     start() {
-        selfId = stores.me()?.id ?? null;
-        const storedStatus = userSettings.get<string>("status") || stores.status()?.status;
+        selfId = UserStore.getCurrentUser()?.id ?? null;
+        const storedStatus = getUserSetting<string>("status") || PresenceStore.getStatus()?.status;
         if (typeof storedStatus === "string" && storedStatus) currentStatus = storedStatus;
         if (selfId) {
-            inVoice = Boolean(stores.voiceState(selfId)?.channel_id);
+            inVoice = Boolean(VoiceStateStore.getVoiceStateForUser(selfId)?.channel_id);
         }
     },
 
@@ -108,7 +108,7 @@ definePlugin({
         VOICE_CHANNEL_STATUS_UPDATE() {
             const me = getSelfId();
             if (!me) return;
-            syncVoiceStatus(Boolean(stores.voiceState(me)?.channel_id));
+            syncVoiceStatus(Boolean(VoiceStateStore.getVoiceStateForUser(me)?.channel_id));
         },
     },
 });

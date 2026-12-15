@@ -1,11 +1,13 @@
-import { dataStore } from "@api/DataStore";
-import { files } from "@api/Files";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
+import { pickJson, saveJson } from "@api/Files";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { MessageStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DATA_COLLECTION_NAME = "gif-collections-collections";
@@ -147,7 +149,7 @@ function sortedCollections(): GifCollection[] {
 }
 
 function saveCollections(): void {
-    void dataStore.set(DATA_COLLECTION_NAME, collections);
+    void DataStore.set(DATA_COLLECTION_NAME, collections);
 }
 
 function isCdnUrlExpired(url: string): boolean {
@@ -216,7 +218,7 @@ async function refreshExpiredUrls(): Promise<number> {
 
 async function extractGifFromEvent(event: Equicord.UiClickEvent): Promise<GifEntry | null> {
     const msg = event.channelId && event.messageId
-        ? (stores.message(event.channelId, event.messageId) ?? await RestAPI.get<Record<string, any>[]>({
+        ? (MessageStore.getMessage(event.channelId, event.messageId) ?? await RestAPI.get<Record<string, any>[]>({
             url: `/channels/${event.channelId}/messages`,
             query: { around: event.messageId, limit: 1 },
         }).then(res => res.body?.find(m => m.id === event.messageId)).catch(() => undefined))
@@ -297,7 +299,7 @@ async function extractGifFromEvent(event: Equicord.UiClickEvent): Promise<GifEnt
 
 function addGifToTargetCollection(target: GifCollection, gif: GifEntry): boolean {
     if (settings.store.preventDuplicates && target.gifs.some(g => g.url === gif.url)) {
-        native.showToast?.("This GIF is already in the collection", "danger");
+        showToast?.("This GIF is already in the collection", "danger");
         return false;
     }
     target.gifs.push(gif);
@@ -305,26 +307,26 @@ function addGifToTargetCollection(target: GifCollection, gif: GifEntry): boolean
     target.format = getFormat(gif.src);
     target.lastUpdated = Date.now();
     saveCollections();
-    native.showToast?.(`Added GIF to "${stripPrefix(target.name)}"`, "success");
+    showToast?.(`Added GIF to "${stripPrefix(target.name)}"`, "success");
     return true;
 }
 
 function doImportCollections(): void {
-    void files.pickJson().then(raw => {
+    void pickJson().then(raw => {
         if (!raw) return;
         try {
             const parsed = JSON.parse(raw);
             const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.collections) ? parsed.collections : null;
             if (!list) {
-                native.showToast?.("Failed to import collections: Invalid collections format", "danger");
+                showToast?.("Failed to import collections: Invalid collections format", "danger");
                 return;
             }
             collections = normalizeCollections(list);
             saveCollections();
             syncContextMenus();
-            native.showToast?.("Collections imported successfully.", "success");
+            showToast?.("Collections imported successfully.", "success");
         } catch (err) {
-            native.showToast?.(`Failed to import collections: ${String(err)}`, "danger");
+            showToast?.(`Failed to import collections: ${String(err)}`, "danger");
         }
     });
 }
@@ -336,7 +338,7 @@ function syncContextMenus(): void {
     const addDefaultHandler = async (event: Equicord.UiClickEvent) => {
         const gif = await extractGifFromEvent(event);
         if (!gif) {
-            native.showToast?.("GifCollections: no GIF or image found on this message", "info");
+            showToast?.("GifCollections: no GIF or image found on this message", "info");
             return;
         }
         const sorted = sortedCollections();
@@ -362,16 +364,16 @@ function syncContextMenus(): void {
     const copyLinkHandler = async (event: Equicord.UiClickEvent) => {
         const gif = await extractGifFromEvent(event);
         if (!gif) {
-            native.showToast?.("GifCollections: no image link on this message", "info");
+            showToast?.("GifCollections: no image link on this message", "info");
             return;
         }
-        native.copyToClipboard?.(gif.url);
-        native.showToast?.("Image link copied to clipboard", "success");
+        copyToClipboard?.(gif.url);
+        showToast?.("Image link copied to clipboard", "success");
     };
 
     if (settings.store.showCopyImageLink) {
         menuCleanups.push(
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 icon: "icons/Link.svg",
                 id: "copy-image-link",
                 label: "Copy Image Link",
@@ -379,7 +381,7 @@ function syncContextMenus(): void {
                     void copyLinkHandler(event);
                 },
             }),
-            ui.contextMenus.add("gif-picker", {
+            addContextMenuItem("gif-picker", {
                 icon: "icons/Link.svg",
                 id: "copy-image-link",
                 label: "Copy Image Link",
@@ -391,7 +393,7 @@ function syncContextMenus(): void {
     }
 
     menuCleanups.push(
-        ui.contextMenus.add("message", {
+        addContextMenuItem("message", {
             icon: "icons/FolderPlus.svg",
             id: "add-to-collection",
             label: "Add To Collection",
@@ -399,7 +401,7 @@ function syncContextMenus(): void {
                 void addDefaultHandler(event);
             },
         }),
-        ui.contextMenus.add("gif-picker", {
+        addContextMenuItem("gif-picker", {
             icon: "icons/FolderPlus.svg",
             id: "add-to-collection",
             label: "Add To Collection",
@@ -415,7 +417,7 @@ function syncContextMenus(): void {
         const addSpecificHandler = async (event: Equicord.UiClickEvent) => {
             const gif = await extractGifFromEvent(event);
             if (!gif) {
-                native.showToast?.("GifCollections: no GIF or image found", "info");
+                showToast?.("GifCollections: no GIF or image found", "info");
                 return;
             }
             const target = collections.find(c => c.name === colName);
@@ -423,7 +425,7 @@ function syncContextMenus(): void {
             addGifToTargetCollection(target, gif);
         };
         menuCleanups.push(
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 icon: "icons/Folder.svg",
                 id: `add-to-col-${displayName}`,
                 label: `Add to ${displayName}`,
@@ -431,7 +433,7 @@ function syncContextMenus(): void {
                     void addSpecificHandler(event);
                 },
             }),
-            ui.contextMenus.add("gif-picker", {
+            addContextMenuItem("gif-picker", {
                 icon: "icons/Folder.svg",
                 id: `add-to-col-${displayName}`,
                 label: `Add to ${displayName}`,
@@ -566,7 +568,7 @@ const settings = definePluginSettings({
         onAction(action: string) {
             if (action !== "import") return;
             if (collections.length > 0) {
-                ui.modals.confirm({
+                confirmAction({
                     title: "Are you sure?",
                     body: "Importing collections will overwrite your current collections.",
                     confirmText: "Import",
@@ -592,7 +594,7 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action === "export") {
-                void files.saveJson("gif-collections.json", JSON.stringify({ collections }, null, 4));
+                void saveJson("gif-collections.json", JSON.stringify({ collections }, null, 4));
             }
         },
     },
@@ -611,7 +613,7 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action !== "reset") return;
-            ui.modals.confirm({
+            confirmAction({
                 title: "Are you sure?",
                 body: "Resetting collections will remove all your collections.",
                 confirmText: "Reset",
@@ -619,7 +621,7 @@ const settings = definePluginSettings({
                     collections = [];
                     saveCollections();
                     syncContextMenus();
-                    native.showToast?.("GifCollections: reset all collections", "success");
+                    showToast?.("GifCollections: reset all collections", "success");
                 },
             });
         },
@@ -635,7 +637,7 @@ definePlugin({
 
     async start() {
         started = true;
-        const saved = await dataStore.get<unknown>(DATA_COLLECTION_NAME);
+        const saved = await DataStore.get<unknown>(DATA_COLLECTION_NAME);
         if (!started) return;
         collections = normalizeCollections(saved);
         syncContextMenus();

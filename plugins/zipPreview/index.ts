@@ -1,6 +1,8 @@
-import { native } from "@api/Native";
-import { ui } from "@api/UI";
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const MAX_ZIP_BYTES = 50 * 1024 * 1024;
@@ -99,7 +101,7 @@ function syncMessageAccessory(msg: Record<string, any> | undefined): void {
         ? `ZIP: ${firstName} (${firstSize})`
         : `ZIP: ${firstName} +${archives.length - 1} more`;
 
-    const dispose = ui.messageAccessories.add(
+    const dispose = addMessageAccessoryButton(
         `zip-preview-${msg.id}`,
         {
             icon: "icons/Folder.svg",
@@ -128,7 +130,7 @@ function openZipModal(archives: Record<string, any>[]): void {
     const firstUrl = String(archives[0]?.url || archives[0]?.proxy_url || "");
     const safeUrl = isSafeHttpsUrl(firstUrl) ? firstUrl : "";
     const firstName = String(archives[0]?.filename || "archive.zip");
-    ui.modals.confirm({
+    confirmAction({
         title: `ZIP Preview (${archives.length})`,
         body: [
             ...lines,
@@ -141,12 +143,12 @@ function openZipModal(archives: Record<string, any>[]): void {
         confirmText: safeUrl ? "Open & Copy Link" : "Copy Details",
         onConfirm() {
             if (safeUrl) {
-                native.copyToClipboard?.(safeUrl);
-                native.openExternal?.(safeUrl);
-                native.showToast?.(`ZipPreview: opened & copied ${firstName} link.`, "success");
+                copyToClipboard?.(safeUrl);
+                openExternal?.(safeUrl);
+                showToast?.(`ZipPreview: opened & copied ${firstName} link.`, "success");
             } else {
-                native.copyToClipboard?.(lines.join("\n"));
-                native.showToast?.("ZipPreview: copied attachment details.", "success");
+                copyToClipboard?.(lines.join("\n"));
+                showToast?.("ZipPreview: copied attachment details.", "success");
             }
         },
     });

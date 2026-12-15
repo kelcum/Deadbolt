@@ -1,6 +1,6 @@
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { MessageStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import definePlugin, { OptionType } from "@utils/types";
@@ -50,7 +50,7 @@ const ownMessages = new Set<string>();
 
 function getSelfUser(): GatewayUser | null {
     if (selfUser?.id) return selfUser;
-    const me = stores.me();
+    const me = UserStore.getCurrentUser();
     if (me?.id) {
         selfUser = me as GatewayUser;
         return selfUser;
@@ -125,7 +125,7 @@ definePlugin({
                 if (ownMessages.has(refMessageId)) {
                     isReplyToSelf = true;
                 } else if (refChannelId) {
-                    const cachedRef = stores.message(refChannelId, refMessageId);
+                    const cachedRef = MessageStore.getMessage(refChannelId, refMessageId);
                     isReplyToSelf = cachedRef?.author?.id === me.id;
                 }
             }

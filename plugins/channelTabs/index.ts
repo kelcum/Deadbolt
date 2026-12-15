@@ -1,10 +1,10 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const PERSISTED_TABS_KEY = "ChannelTabs_openChannels_v2";
@@ -105,24 +105,24 @@ function isBookmarkFolder(item: BookmarkItem): item is BookmarkFolderEntry {
 }
 
 function accountKey(): string {
-    return String(stores.me()?.id ?? "default");
+    return String(UserStore.getCurrentUser()?.id ?? "default");
 }
 
 function resolveChannelName(channelId: string): string {
     if (SPECIAL_PAGES[channelId]) return SPECIAL_PAGES[channelId].name;
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (ch?.name) return String(ch.name);
     if (Array.isArray(ch?.recipients) && ch.recipients.length > 0) {
         const first = ch.recipients[0];
         const uid = typeof first === "string" ? first : first?.id;
-        const user = uid ? stores.user(uid) : undefined;
+        const user = uid ? UserStore.getUser(uid) : undefined;
         return user?.global_name || user?.username || first?.global_name || first?.username || channelId;
     }
     return channelId;
 }
 
 function resolveDmChannelForUser(userId: string): string | undefined {
-    for (const ch of stores.channels()) {
+    for (const ch of ChannelStore.getChannels()) {
         if (ch?.type === 1 && Array.isArray(ch.recipients)) {
             const matches = ch.recipients.some((r: any) => String(typeof r === "string" ? r : r?.id ?? "") === userId);
             if (matches && typeof ch.id === "string") return ch.id;
@@ -181,7 +181,7 @@ function persistUnreadFallbacks(): void {
     }
     if (!changed) return;
     unreadFallbacks[key] = next;
-    void dataStore.set(UNREAD_FALLBACKS_KEY, unreadFallbacks).catch(() => {});
+    void DataStore.set(UNREAD_FALLBACKS_KEY, unreadFallbacks).catch(() => {});
 }
 
 function selectTabById(id: number): void {
@@ -199,7 +199,7 @@ function persistTabs(): void {
         openTabs: openTabs.map(tab => ({ ...tab })),
         openTabIndex: Math.max(0, openTabs.findIndex(t => t.id === selectedTabId)),
     };
-    void dataStore.update<Record<string, PersistedAccountTabs>>(PERSISTED_TABS_KEY, old => ({
+    void DataStore.update<Record<string, PersistedAccountTabs>>(PERSISTED_TABS_KEY, old => ({
         ...(old ?? {}),
         [key]: snapshot,
     })).catch(error => log.warn("Could not save channel tabs", error));
@@ -209,10 +209,10 @@ function savePresetTabs(): void {
     const key = accountKey();
     const snapshot = openTabs.map(tab => ({ ...tab }));
     presetTabsByAccount = { ...presetTabsByAccount, [key]: snapshot };
-    void dataStore.set(PRESET_TABS_KEY, presetTabsByAccount).catch(error => {
+    void DataStore.set(PRESET_TABS_KEY, presetTabsByAccount).catch(error => {
         log.warn("Could not save preset tabs", error);
     });
-    native.showToast?.(`Saved ${snapshot.length} startup preset tab(s).`, "success");
+    showToast?.(`Saved ${snapshot.length} startup preset tab(s).`, "success");
 }
 
 function openChannelTab(
@@ -225,7 +225,7 @@ function openChannelTab(
         save?: boolean;
     },
 ): { entry: TabEntry; added: boolean; } {
-    const ch = stores.channel(cid);
+    const ch = ChannelStore.getChannel(cid);
     const guildId = ch?.guild_id ? String(ch.guild_id) : null;
     const name = resolveChannelName(cid);
     const save = opts?.save !== false;
@@ -282,17 +282,17 @@ function openChannelTab(
 }
 
 function visitTab(tab: TabEntry | BookmarkEntry, updateSelection = true, isBookmark = false): void {
-    if (!native.openExternal) {
-        native.showToast?.("Opening a Discord link is unavailable on this build.", "warning");
+    if (!openExternal) {
+        showToast?.("Opening a Discord link is unavailable on this build.", "warning");
         return;
     }
 
     const special = SPECIAL_PAGES[tab.channelId];
     if (special) {
-        native.openExternal(`discord://-${special.route}`);
+        openExternal(`discord://-${special.route}`);
     } else {
         const msgSuffix = "messageId" in tab && tab.messageId ? `/${tab.messageId}` : "";
-        native.openExternal(`discord://-/channels/${tab.guildId ?? "@me"}/${tab.channelId}${msgSuffix}`);
+        openExternal(`discord://-/channels/${tab.guildId ?? "@me"}/${tab.channelId}${msgSuffix}`);
         if ("messageId" in tab && tab.messageId) delete tab.messageId;
     }
 
@@ -600,7 +600,7 @@ function handleKeybindAction(action: string, value?: string): void {
         const conflict = Object.entries(allKeybinds).find(([k, v]) => k !== settingKey && v === cleaned);
         if (conflict) {
             keybindError = `This keybind is already used by: ${conflict[0]}`;
-            native.showToast?.(keybindError, "warning");
+            showToast?.(keybindError, "warning");
             return;
         }
 
@@ -782,12 +782,12 @@ function handleTabAction(action: string, valueOrChannelId?: string): void {
 
 function openFromContext(event: Equicord.UiClickEvent): void {
     let cid = event.channelId || "";
-    if (event.userId && (!cid || stores.channel(cid)?.guild_id)) {
+    if (event.userId && (!cid || ChannelStore.getChannel(cid)?.guild_id)) {
         const dmId = resolveDmChannelForUser(event.userId);
         if (dmId) cid = dmId;
     }
     if (!cid) {
-        native.showToast?.("Select a channel to open in a new tab.", "warning");
+        showToast?.("Select a channel to open in a new tab.", "warning");
         return;
     }
     const { entry, added } = openChannelTab(cid, {
@@ -798,7 +798,7 @@ function openFromContext(event: Equicord.UiClickEvent): void {
     if (settings.store.openInNewTabAutoSwitch) {
         visitTab(entry, true, false);
     }
-    native.showToast?.(
+    showToast?.(
         added
             ? `Opened tab for #${entry.name} (${openTabs.length} open).`
             : `Tab #${entry.name} is already open (${openTabs.length} open).`,
@@ -822,20 +822,20 @@ async function hydrateFromStorage(expectedRun: number): Promise<void> {
     const key = accountKey();
 
     // Migrate legacy DataStore bookmarks if settings.store.bookmarks is empty
-    const legacyBookmarks = await dataStore.get<Record<string, BookmarkItem[]>>(LEGACY_BOOKMARKS_KEY).catch(() => undefined);
+    const legacyBookmarks = await DataStore.get<Record<string, BookmarkItem[]>>(LEGACY_BOOKMARKS_KEY).catch(() => undefined);
     if (expectedRun !== runId) return;
     if (legacyBookmarks && typeof legacyBookmarks === "object" && Object.keys(settings.store.bookmarks ?? {}).length === 0) {
         settings.store.bookmarks = legacyBookmarks;
     }
 
-    const savedPresets = await dataStore.get<Record<string, TabEntry[]>>(PRESET_TABS_KEY).catch(() => undefined);
+    const savedPresets = await DataStore.get<Record<string, TabEntry[]>>(PRESET_TABS_KEY).catch(() => undefined);
     if (expectedRun !== runId) return;
     if (savedPresets && typeof savedPresets === "object") {
         presetTabsByAccount = savedPresets;
     }
 
     if (settings.store.persistUnreadCountFallback) {
-        const savedFallbacks = await dataStore.get<Record<string, Record<string, number>>>(UNREAD_FALLBACKS_KEY).catch(() => undefined);
+        const savedFallbacks = await DataStore.get<Record<string, Record<string, number>>>(UNREAD_FALLBACKS_KEY).catch(() => undefined);
         if (expectedRun !== runId) return;
         if (savedFallbacks && typeof savedFallbacks === "object") {
             unreadFallbacks = savedFallbacks;
@@ -852,7 +852,7 @@ async function hydrateFromStorage(expectedRun: number): Promise<void> {
             selectedTabId = openTabs[0]?.id;
         }
     } else if (settings.store.onStartup === "remember") {
-        const persisted = await dataStore.get<Record<string, PersistedAccountTabs>>(PERSISTED_TABS_KEY).catch(() => undefined);
+        const persisted = await DataStore.get<Record<string, PersistedAccountTabs>>(PERSISTED_TABS_KEY).catch(() => undefined);
         if (expectedRun !== runId) return;
         const accountData = persisted?.[key];
         if (accountData && Array.isArray(accountData.openTabs)) {
@@ -860,7 +860,7 @@ async function hydrateFromStorage(expectedRun: number): Promise<void> {
             const idx = Math.max(0, Math.min(openTabs.length - 1, Number(accountData.openTabIndex) || 0));
             selectedTabId = openTabs[idx]?.id;
         } else {
-            const legacy = await dataStore.get<any[]>(LEGACY_TABS_KEY).catch(() => undefined);
+            const legacy = await DataStore.get<any[]>(LEGACY_TABS_KEY).catch(() => undefined);
             if (expectedRun !== runId) return;
             if (Array.isArray(legacy)) {
                 openTabs = legacy.map(hydrateTabEntry).filter((t): t is TabEntry => t !== null);
@@ -884,7 +884,7 @@ definePlugin({
         const menuTargets = ["channel-context", "channel-mention-context", "gdm-context", "user-context"] as const;
         cleanups.push(
             ...menuTargets.map(navId =>
-                ui.contextMenus.add(navId, {
+                addContextMenuItem(navId, {
                     icon: "icons/ChannelListPlus.svg",
                     id: "open-link-in-tab",
                     label: "Open in New Tab",
@@ -930,7 +930,7 @@ definePlugin({
         MESSAGE_CREATE(msg: Record<string, any>) {
             const cid = typeof msg?.channel_id === "string" ? msg.channel_id : "";
             if (!cid) return;
-            const myId = stores.me()?.id;
+            const myId = UserStore.getCurrentUser()?.id;
             if (myId && msg?.author?.id === myId) return;
 
             const isTracked = openTabs.some(t => t.channelId === cid) || Boolean(findBookmarkByChannelId(cid));

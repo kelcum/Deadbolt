@@ -1,11 +1,11 @@
-import { stores } from "@api/Stores";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
 let selfId: string | null = null;
 
 function getSelfId(): string | null {
-    return selfId ?? (typeof stores.me()?.id === "string" ? stores.me()!.id : null);
+    return selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? UserStore.getCurrentUser()!.id : null);
 }
 
 function disableVideoInState(state: any): boolean {
@@ -26,7 +26,7 @@ definePlugin({
     authors: [Devs.Joona],
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         selfId = typeof me?.id === "string" ? me.id : null;
     },
 

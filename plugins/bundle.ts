@@ -14,11 +14,12 @@ const names = entries.filter(entry => entry.isDirectory() && existsSync(join(roo
 function metadata(dir: string, code: string): Equicord.Manifest {
     let found: Equicord.Manifest | undefined;
     const noop = () => noop;
+    const deep: any = new Proxy(noop, { get: (_, key) => typeof key === "symbol" || key === "then" ? undefined : deep, apply: () => deep });
     const stub = new Proxy({
         OptionType: { STRING: "string", NUMBER: "number", BIGINT: "bigint", BOOLEAN: "boolean", SELECT: "select", SLIDER: "slider", CUSTOM: "custom", COMPONENT: "component" },
         definePlugin: (plugin: Equicord.Manifest) => found = plugin,
         definePluginSettings: (def: object) => ({ def, store: {} }),
-    }, { get: (target, key) => key in target ? target[key as keyof typeof target] : new Proxy(noop, { get: () => noop }) });
+    }, { get: (target, key) => key in target ? target[key as keyof typeof target] : deep });
     runInNewContext(code, {
         equicord: stub, console: stub.log, setTimeout: noop, setInterval: noop, clearTimeout: noop, clearInterval: noop, fetch: noop,
         URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa,

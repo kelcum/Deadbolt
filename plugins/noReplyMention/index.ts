@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -97,7 +97,7 @@ definePlugin({
     settings,
 
     start() {
-        for (const g of stores.guilds()) {
+        for (const g of GuildStore.getGuilds()) {
             recordGuildMembers(g?.id, g?.members);
         }
     },
@@ -183,18 +183,18 @@ definePlugin({
         const refGuildId = typeof ref.guild_id === "string" && ref.guild_id ? ref.guild_id : undefined;
         let target = msgAuthors.get(refId);
         if (!target) {
-            const cached = stores.message(refChannelId, refId) ?? (refChannelId !== channelId ? stores.message(channelId, refId) : undefined);
+            const cached = MessageStore.getMessage(refChannelId, refId) ?? (refChannelId !== channelId ? MessageStore.getMessage(channelId, refId) : undefined);
             const authorId = cached?.author?.id;
             if (typeof authorId === "string") {
                 const guildId = typeof cached?.guild_id === "string"
                     ? cached.guild_id
-                    : (refGuildId ?? (typeof stores.channel(refChannelId)?.guild_id === "string"
-                        ? (stores.channel(refChannelId)!.guild_id as string)
+                    : (refGuildId ?? (typeof ChannelStore.getChannel(refChannelId)?.guild_id === "string"
+                        ? (ChannelStore.getChannel(refChannelId)!.guild_id as string)
                         : undefined));
                 target = { authorId, guildId };
             }
         } else if (!target.guildId) {
-            const chGuild = refGuildId ?? stores.channel(refChannelId)?.guild_id;
+            const chGuild = refGuildId ?? ChannelStore.getChannel(refChannelId)?.guild_id;
             if (typeof chGuild === "string") {
                 target = { authorId: target.authorId, guildId: chGuild };
             }

@@ -1,5 +1,5 @@
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
+import * as Storage from "@api/Storage";
+import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -16,7 +16,7 @@ let saveTimer: number | null = null;
 
 function loadTotals(): void {
     totals.clear();
-    const raw = storage.get<unknown>(STORAGE_KEY, {});
+    const raw = Storage.get<unknown>(STORAGE_KEY, {});
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
     for (const [uid, secs] of Object.entries(raw as Record<string, unknown>)) {
         if (typeof secs === "number" && Number.isFinite(secs)) totals.set(uid, secs);
@@ -26,7 +26,7 @@ function loadTotals(): void {
 function persistTotals(): void {
     const out: Record<string, number> = {};
     for (const [uid, secs] of totals) out[uid] = secs;
-    storage.set(STORAGE_KEY, out as unknown as Equicord.Json);
+    Storage.set(STORAGE_KEY, out as unknown as Equicord.Json);
 }
 
 function flushActive(): void {
@@ -44,7 +44,7 @@ function startTracking(channelId: string): void {
     trackedChannelId = channelId;
     const now = Date.now();
     const occupants = new Set<string>(channelOccupants.get(channelId) ?? []);
-    for (const st of stores.voiceChannelUsers(channelId)) {
+    for (const st of VoiceStateStore.getVoiceStatesForChannel(channelId)) {
         if (typeof st?.user_id === "string") occupants.add(st.user_id);
     }
     for (const uid of occupants) {
@@ -96,9 +96,9 @@ definePlugin({
 
     start() {
         loadTotals();
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") selfId = me.id;
-        for (const g of stores.guilds()) {
+        for (const g of GuildStore.getGuilds()) {
             if (Array.isArray(g?.voice_states)) {
                 for (const vs of g.voice_states) {
                     if (typeof vs?.user_id === "string") {
@@ -107,15 +107,15 @@ definePlugin({
                 }
             }
         }
-        for (const ch of stores.channels()) {
+        for (const ch of ChannelStore.getChannels()) {
             if (typeof ch?.id === "string" && (ch.type === 2 || ch.type === 13)) {
-                for (const vs of stores.voiceChannelUsers(ch.id)) {
+                for (const vs of VoiceStateStore.getVoiceStatesForChannel(ch.id)) {
                     if (typeof vs?.user_id === "string") updateOccupant(vs.user_id, ch.id);
                 }
             }
         }
         if (selfId) {
-            const myCh = userChannel.get(selfId) ?? stores.voiceState(selfId)?.channel_id;
+            const myCh = userChannel.get(selfId) ?? VoiceStateStore.getVoiceStateForUser(selfId)?.channel_id;
             if (typeof myCh === "string") startTracking(myCh);
         }
     },
@@ -159,7 +159,7 @@ definePlugin({
             const newCh = typeof vs.channel_id === "string" ? vs.channel_id : null;
             updateOccupant(uid, newCh);
 
-            const meId = selfId ?? stores.me()?.id ?? null;
+            const meId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
             if (meId && uid === meId) {
                 selfId = meId;
                 if (!oldCh && newCh) startTracking(newCh);

@@ -1,6 +1,7 @@
-import { native } from "@api/Native";
-import { ui } from "@api/UI";
+import { addMessagePopoverButton, updateMessagePopoverButton } from "@api/MessagePopover";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -42,7 +43,7 @@ function flashCopiedFeedback(): void {
         clearTimeout(resetTimer);
         resetTimer = undefined;
     }
-    ui.messagePopover.update(POPOVER_ID, {
+    updateMessagePopoverButton(POPOVER_ID, {
         icon: "icons/CheckmarkSmall.svg",
         tooltip: "Copied!",
         color: "positive",
@@ -50,7 +51,7 @@ function flashCopiedFeedback(): void {
     resetTimer = setTimeout(() => {
         resetTimer = undefined;
         if (!active) return;
-        ui.messagePopover.update(POPOVER_ID, {
+        updateMessagePopoverButton(POPOVER_ID, {
             icon: "icons/Copy.svg",
             tooltip: "Copy File Contents",
             color: "default",
@@ -66,7 +67,7 @@ definePlugin({
 
     start() {
         active = true;
-        removePopover = ui.messagePopover.add(POPOVER_ID, {
+        removePopover = addMessagePopoverButton(POPOVER_ID, {
             icon: "icons/Copy.svg",
             tooltip: "Copy File Contents",
             async onClick(event) {
@@ -75,11 +76,11 @@ definePlugin({
                 const att = findTextAttachment(msg);
                 const url = resolveAttachmentUrl(att);
                 if (!url) {
-                    native.showToast?.("CopyFileContents: no text attachment on message", "info");
+                    showToast?.("CopyFileContents: no text attachment on message", "info");
                     return;
                 }
                 if (typeof att.size === "number" && att.size > MAX_COPY_BYTES) {
-                    native.showToast?.("File too large to copy", "warning");
+                    showToast?.("File too large to copy", "warning");
                     return;
                 }
                 void fetch(url)
@@ -89,12 +90,12 @@ definePlugin({
                     })
                     .then(text => {
                         if (!active) return;
-                        if (!native.copyToClipboard?.(text)) throw new Error("Clipboard unavailable");
+                        if (!copyToClipboard?.(text)) throw new Error("Clipboard unavailable");
                         flashCopiedFeedback();
-                        native.showToast?.(`Copied ${text.length} chars from ${att.filename || "file"}`, "success");
+                        showToast?.(`Copied ${text.length} chars from ${att.filename || "file"}`, "success");
                     })
                     .catch(() => {
-                        if (active) native.showToast?.("CopyFileContents: fetch failed", "danger");
+                        if (active) showToast?.("CopyFileContents: fetch failed", "danger");
                     });
             },
         });

@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import definePlugin, { OptionType } from "@utils/types";
@@ -76,7 +76,7 @@ function toBigInt(val: unknown): bigint {
 function getSelfId(override?: string): string {
     if (override) return override;
     if (cachedSelfId) return cachedSelfId;
-    const id = stores.me()?.id;
+    const id = UserStore.getCurrentUser()?.id;
     return typeof id === "string" ? id : "";
 }
 
@@ -124,7 +124,7 @@ function channelAccess(
 ): Access {
     const myId = getSelfId(selfId);
     const gId = String(guild?.id ?? ch.guild_id ?? "");
-    const gObj = guild ?? (gId ? stores.guild(gId) : undefined);
+    const gObj = guild ?? (gId ? GuildStore.getGuild(gId) : undefined);
     if (!myId || !gId || !gObj) return Access.Unknown;
 
     const ownerId = String(gObj.owner_id ?? gObj.properties?.owner_id ?? "");
@@ -199,7 +199,7 @@ function passesChannelFilter(ch: Record<string, any>, occupiedChannels?: Set<str
         const chId = String(ch.id ?? "");
         return occupiedChannels
             ? occupiedChannels.has(chId)
-            : stores.voiceChannelUsers(chId).length > 0;
+            : VoiceStateStore.getVoiceStatesForChannel(chId).length > 0;
     }
     return true;
 }
@@ -218,7 +218,7 @@ function revealChannel(
     }
 
     const gId = String(guildId ?? guild?.id ?? ch.guild_id ?? "");
-    const gObj = guild ?? (gId ? stores.guild(gId) : undefined);
+    const gObj = guild ?? (gId ? GuildStore.getGuild(gId) : undefined);
 
     const hasViewDeny = ch.permission_overwrites.some((ow: any) => ow && (toBigInt(ow.deny) & VIEW_CHANNEL) !== 0n);
     const guildRoles: any[] = Array.isArray(gObj?.roles) ? gObj.roles : [];

@@ -1,6 +1,6 @@
-import { audio } from "@api/Audio";
+import { playAudio } from "@api/AudioPlayer";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { SelectedChannelStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -121,7 +121,7 @@ definePlugin({
         MESSAGE_CREATE(data: Record<string, any>) {
             const channelId = typeof data?.channel_id === "string" ? data.channel_id : "";
             const currentChannelId =
-                (stores as { activeChannelId?: () => string | null | undefined }).activeChannelId?.() || activeChannelId;
+                SelectedChannelStore.getChannelId() || activeChannelId;
             if (!channelId || !currentChannelId || channelId !== currentChannelId) return;
 
             const content = typeof data?.content === "string" ? data.content : "";
@@ -133,7 +133,7 @@ definePlugin({
             if (content.length > maxLength) return;
 
             const processOwn = settings.store.processOwnMessages ?? true;
-            const me = stores.me()?.id;
+            const me = UserStore.getCurrentUser()?.id;
             if (!processOwn && me && String(data?.author?.id ?? "") === String(me)) return;
 
             const rawVolume = Number(settings.store.volume);
@@ -152,7 +152,7 @@ definePlugin({
             const isQuestion = content.trim().endsWith("?");
 
             clearPendingPlayback();
-            audio.playAudio(`${BASE_URL}/${quality}/${sounds[0]}.wav`, { volume: volume * 100 });
+            playAudio(`${BASE_URL}/${quality}/${sounds[0]}.wav`, { volume: volume * 100 });
 
             let elapsedMs = 0;
             for (let i = 1; i < sounds.length; i++) {
@@ -161,7 +161,7 @@ definePlugin({
                 elapsedMs += step;
                 const timer = setTimeout(() => {
                     pendingTimers.delete(timer);
-                    audio.playAudio(`${BASE_URL}/${quality}/${sound}.wav`, { volume: volume * 100 });
+                    playAudio(`${BASE_URL}/${quality}/${sound}.wav`, { volume: volume * 100 });
                 }, elapsedMs);
                 pendingTimers.add(timer);
             }

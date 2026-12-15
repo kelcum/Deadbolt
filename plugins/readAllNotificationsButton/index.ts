@@ -1,7 +1,7 @@
 import { RestAPI } from "@api/RestAPI";
+import { addServerListElement } from "@api/ServerList";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -24,7 +24,7 @@ function mountButton(compact: boolean): void {
     removeBtn?.();
     removeBtn = undefined;
     if (!running) return;
-    removeBtn = ui.serverList.add("read-all", {
+    removeBtn = addServerListElement("read-all", {
         ...buildButtonMeta(compact),
         onClick: readAll,
     });
@@ -79,8 +79,8 @@ function rememberChannel(channel: Record<string, any>, guildId?: string): void {
 async function readAll(): Promise<void> {
     if (pending) return;
     if (!hydratedFromReady) return;
-    for (const channel of stores.channels()) {
-        if (channel.guild_id && stores.guild(channel.guild_id)) rememberChannel(channel, channel.guild_id);
+    for (const channel of ChannelStore.getChannels()) {
+        if (channel.guild_id && GuildStore.getGuild(channel.guild_id)) rememberChannel(channel, channel.guild_id);
     }
 
     const unread: ReadState[] = [];
@@ -157,7 +157,7 @@ definePlugin({
         },
         GUILD_DELETE(guild) {
             if (!guild?.id || guild.unavailable) return;
-            for (const channel of stores.channels(guild.id)) forgetChannel(channel.id);
+            for (const channel of ChannelStore.getChannels(guild.id)) forgetChannel(channel.id);
             for (const [channelId, guildId] of joinedThreads) {
                 if (guildId === guild.id) forgetChannel(channelId);
             }
@@ -179,11 +179,11 @@ definePlugin({
             if (thread?.guild_id) rememberChannel(thread, thread.guild_id);
         },
         MESSAGE_CREATE(message) {
-            const channel = stores.channel(message?.channel_id);
+            const channel = ChannelStore.getChannel(message?.channel_id);
             if (channel?.guild_id) rememberChannel(channel, channel.guild_id);
             if (guildChannels.has(message?.channel_id) || joinedThreads.has(message?.channel_id)) {
                 rememberLatest(message.channel_id, message.id);
-                if (message.author?.id === stores.me()?.id) rememberAck(message.channel_id, message.id);
+                if (message.author?.id === UserStore.getCurrentUser()?.id) rememberAck(message.channel_id, message.id);
             }
         },
         MESSAGE_ACK(data) {

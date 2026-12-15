@@ -1,9 +1,10 @@
-import { native } from "@api/Native";
+import { addProfileSection, updateProfileSection } from "@api/ProfileSections";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getLanguageColor } from "./colors";
 import { fetchOrgRepos, fetchReposByUserId, fetchReposByUsername, fetchUserInfo, fetchUserOrgs } from "./githubApi";
@@ -25,7 +26,7 @@ const cleanups: (() => void)[] = [];
 
 function syncSectionMeta() {
     if (!active) return;
-    ui.profileSections.update("github-repos", {
+    updateProfileSection("github-repos", {
         showStars: settings.store.showStars,
         showLanguage: settings.store.showLanguage,
     });
@@ -118,22 +119,22 @@ async function openUserReposModal(userId: string, guildId?: string) {
         const conn = await resolveGithubConnection(userId, guildId);
         if (!active) return;
         if (!conn) {
-            native.showToast?.("This profile has no public GitHub connection.", "info");
+            showToast?.("This profile has no public GitHub connection.", "info");
             return;
         }
         const loaded = await loadProfileRepos(conn);
         if (!active) return;
         syncSectionMeta();
-        ui.modals.confirm({
+        confirmAction({
             title: `${loaded.username}'s GitHub Repositories (${loaded.totalRepos})`,
             body: formatProfileSummary(loaded, "count"),
             confirmText: "View on GitHub",
             onConfirm() {
-                native.openExternal?.(`https://github.com/${encodeURIComponent(loaded.username)}?tab=repositories`);
+                openExternal?.(`https://github.com/${encodeURIComponent(loaded.username)}?tab=repositories`);
             },
         });
     } catch {
-        if (active) native.showToast?.("Could not load the public GitHub repositories.", "danger");
+        if (active) showToast?.("Could not load the public GitHub repositories.", "danger");
     }
 }
 
@@ -147,14 +148,14 @@ definePlugin({
     start() {
         active = true;
         cleanups.push(
-            ui.profileSections.add("github-repos", {
+            addProfileSection("github-repos", {
                 icon: "icons/AngleBrackets.svg",
                 label: "GitHub Repositories",
                 tooltip: "View public GitHub repositories",
                 showStars: settings.store.showStars,
                 showLanguage: settings.store.showLanguage,
                 onClick(event) {
-                    const userId = event.userId || stores.me()?.id || "";
+                    const userId = event.userId || UserStore.getCurrentUser()?.id || "";
                     void openUserReposModal(userId, event.guildId);
                 },
             }),

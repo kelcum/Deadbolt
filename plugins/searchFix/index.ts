@@ -1,5 +1,5 @@
-import { native } from "@api/Native";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 let guardedCount = 0;
@@ -23,7 +23,7 @@ definePlugin({
             const offset = Number(m[1]);
             if (Number.isFinite(offset) && offset > 5000) {
                 guardedCount++;
-                native.showToast?.(
+                showToast?.(
                     "SearchFix: blocked offset > 5000 to avoid Discord's magnifying-glass error. Flip sort order (Old/New) to browse older results.",
                     "info",
                 );

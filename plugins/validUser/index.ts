@@ -1,7 +1,7 @@
-import { messages } from "@api/Messages";
+import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
-import { users } from "@api/Users";
+import { MessageStore, UserStore } from "@api/Stores";
+import { getCachedUser } from "@api/Users";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -29,9 +29,9 @@ function cacheUser(user: Record<string, any>): void {
 function resolveCachedUser(id: string): Record<string, any> | undefined {
     const cached = userCache.get(id);
     if (cached) return cached;
-    const fromStore = stores.user(id);
+    const fromStore = UserStore.getUser(id);
     if (fromStore) return fromStore;
-    const nativeUser = users.get(id);
+    const nativeUser = getCachedUser(id);
     if (nativeUser) {
         return {
             id: nativeUser.id,
@@ -66,11 +66,11 @@ function fetchUser(id: string, channelId?: string, messageId?: string): void {
                 const pending = waiters.get(id);
                 if (pending) {
                     for (const w of pending) {
-                        const existingMsg = stores.message(w.channelId, w.messageId);
+                        const existingMsg = MessageStore.getMessage(w.channelId, w.messageId);
                         const existingMentions = Array.isArray(existingMsg?.mentions) ? [...existingMsg.mentions] : [];
                         if (!existingMentions.some((u: any) => u?.id === id)) {
                             existingMentions.push(res.body);
-                            messages.updateMessage(w.channelId, w.messageId, { mentions: existingMentions });
+                            updateMessage(w.channelId, w.messageId, { mentions: existingMentions });
                         }
                     }
                 }

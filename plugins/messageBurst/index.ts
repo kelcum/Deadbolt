@@ -1,8 +1,8 @@
-import { native } from "@api/Native";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -52,7 +52,7 @@ function recordChannel(ch: Record<string, any>): void {
 function getChannelMeta(channelId: string): ChannelMeta | undefined {
     const cached = channelMeta.get(channelId);
     if (cached) return cached;
-    const storeCh = stores.channel(channelId);
+    const storeCh = ChannelStore.getChannel(channelId);
     if (!storeCh) return undefined;
     return {
         isGroupDM: storeCh.type === 3,
@@ -63,7 +63,7 @@ function getChannelMeta(channelId: string): ChannelMeta | undefined {
 function getLastMessage(channelId: string): LastMessage | undefined {
     const cached = lastByChannel.get(channelId);
     if (cached) return cached;
-    const list = stores.messages(channelId);
+    const list = MessageStore.getMessages(channelId);
     if (!Array.isArray(list) || list.length === 0) return undefined;
     let latest: Record<string, any> | undefined;
     let latestTs = -Infinity;
@@ -99,7 +99,7 @@ definePlugin({
     start() {
         lastByChannel.clear();
         channelMeta.clear();
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         selfId = typeof me?.id === "string" ? me.id : null;
     },
 
@@ -160,7 +160,7 @@ definePlugin({
 
     onBeforeMessageSend(channelId, message) {
         if (message.content.trim().startsWith("/")) return;
-        const meId = selfId ?? (typeof stores.me()?.id === "string" ? stores.me()!.id : null);
+        const meId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? UserStore.getCurrentUser()!.id : null);
         if (!meId || !message.content) return;
         if ((message as Record<string, any>).message_reference) return;
         const last = getLastMessage(channelId);
@@ -176,7 +176,7 @@ definePlugin({
 
         const separator = settings.store.useSpace ? " " : "\n";
         const newContent = last.content + separator + message.content;
-        const maxLength = stores.me()?.premium_type === 2 ? 4000 : 2000;
+        const maxLength = UserStore.getCurrentUser()?.premium_type === 2 ? 4000 : 2000;
         if (newContent.length > maxLength) return;
 
         const prevContent = last.content;
@@ -189,7 +189,7 @@ definePlugin({
             if (lastByChannel.get(channelId)?.id === last.id) {
                 last.content = prevContent;
             }
-            native.showToast?.("MessageBurst: failed to edit previous message.", "warning");
+            showToast?.("MessageBurst: failed to edit previous message.", "warning");
         });
 
         return { cancel: true };

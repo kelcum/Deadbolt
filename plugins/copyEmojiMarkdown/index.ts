@@ -1,8 +1,9 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { GuildStore, MessageStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -68,7 +69,7 @@ function formatEmojiMarkdown(name: string, id?: string, animated?: boolean): str
 
 function findGuildEmoji(query: string): { name: string; id: string; animated: boolean; } | null {
     const needle = query.replace(/^:|:$/g, "").toLowerCase();
-    for (const guild of stores.guilds()) {
+    for (const guild of GuildStore.getGuilds()) {
         const emojis: any[] = Array.isArray(guild?.emojis) ? guild.emojis : [];
         for (const e of emojis) {
             if (!e?.id || !e?.name) continue;
@@ -132,16 +133,16 @@ function extractReactionEmoji(message: Record<string, any> | undefined): string 
 
 function copySelectedEmoji(event: Equicord.UiClickEvent) {
     const message = event.channelId && event.messageId
-        ? stores.message(event.channelId, event.messageId)
+        ? MessageStore.getMessage(event.channelId, event.messageId)
         : undefined;
     const raw = event.value?.trim() || String(message?.content ?? "").trim();
     const formatted = extractEmojiMarkdown(raw) ?? extractReactionEmoji(message);
     if (!formatted) {
-        native.showToast?.("Select a custom emoji or a message containing one.", "info");
+        showToast?.("Select a custom emoji or a message containing one.", "info");
         return;
     }
-    if (native.copyToClipboard?.(formatted)) {
-        native.showToast?.("Success! Copied emoji markdown.", "success");
+    if (copyToClipboard?.(formatted)) {
+        showToast?.("Success! Copied emoji markdown.", "success");
     }
 }
 
@@ -153,7 +154,7 @@ definePlugin({
     settings,
 
     start() {
-        cleanups.push(ui.contextMenus.add("expression-picker", {
+        cleanups.push(addContextMenuItem("expression-picker", {
             icon: "icons/Copy.svg",
             id: "vc-copy-emoji-markdown",
             label: "Copy Emoji Markdown",

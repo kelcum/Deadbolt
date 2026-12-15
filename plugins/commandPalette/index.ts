@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
+import * as Storage from "@api/Storage";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -7,7 +7,7 @@ const HOTKEY_KEY = "hotkey";
 const DEFAULT_HOTKEY = "Ctrl+Shift+P";
 
 function currentHotkey(): string {
-    return storage.get<string>(HOTKEY_KEY, DEFAULT_HOTKEY) || DEFAULT_HOTKEY;
+    return Storage.get<string>(HOTKEY_KEY, DEFAULT_HOTKEY) || DEFAULT_HOTKEY;
 }
 
 const settings = definePluginSettings({
@@ -34,7 +34,7 @@ const settings = definePluginSettings({
         onAction(action: string, value?: string) {
             if (action === "set-hotkey" && typeof value === "string") {
                 const next = value.trim() || DEFAULT_HOTKEY;
-                storage.set(HOTKEY_KEY, next);
+                Storage.set(HOTKEY_KEY, next);
             }
         },
     },

@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { userSettings } from "@api/UserSettings";
+import { getUserSetting, onUserSettingsChange } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
+import { openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const SteamStatus = {
@@ -81,7 +81,7 @@ function mapDiscordStatus(discordStatus: string): SteamStatusValue | "" {
 
 function syncToSteam(discordStatus: string, showCurrentGame?: boolean): void {
     const activityHidden = showCurrentGame === false
-        || (showCurrentGame === undefined && userSettings.get<boolean>("show_current_game", true) === false);
+        || (showCurrentGame === undefined && getUserSetting<boolean>("show_current_game", true) === false);
 
     let target: SteamStatusValue | "";
     if (settings.store.goInvisibleIfActivityIsHidden && activityHidden) {
@@ -92,7 +92,7 @@ function syncToSteam(discordStatus: string, showCurrentGame?: boolean): void {
 
     if (!target || target === SteamStatus.None || target === lastSynced) return;
     lastSynced = target;
-    native.openExternal?.(`steam://friends/status/${target}`);
+    openExternal?.(`steam://friends/status/${target}`);
 }
 
 definePlugin({
@@ -103,9 +103,9 @@ definePlugin({
     settings,
 
     start() {
-        stopSettingsListener = userSettings.onChange(data => {
+        stopSettingsListener = onUserSettingsChange(data => {
             if (!data || typeof data !== "object") return;
-            const status = typeof data.status === "string" ? data.status : userSettings.get<string>("status", "");
+            const status = typeof data.status === "string" ? data.status : getUserSetting<string>("status", "");
             const showGame = typeof data.show_current_game === "boolean" ? data.show_current_game : undefined;
             if (status || showGame !== undefined) {
                 syncToSteam(status, showGame);

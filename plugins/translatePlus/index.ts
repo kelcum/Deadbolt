@@ -1,7 +1,9 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
+import { addMessagePopoverButton } from "@api/MessagePopover";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { GoogleLanguages } from "../translate/languages";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -256,7 +258,7 @@ function attachTranslationAccessory(messageId: string, label: string, output: st
             accessoryDisposers.delete(oldest);
         }
     }
-    const dispose = ui.messageAccessories.add(
+    const dispose = addMessageAccessoryButton(
         `translate-plus-${messageId}`,
         {
             icon: "icons/Language.svg",
@@ -277,14 +279,14 @@ async function handleTranslateClick(event: Equicord.UiClickEvent): Promise<void>
     const msg = await getContextMessage(event);
     const text = String(msg?.content || "").trim();
     if (!text) {
-        native.showToast?.("Translate+: no message text to translate.", "warning");
+        showToast?.("Translate+: no message text to translate.", "warning");
         return;
     }
     void translateText(text)
         .then(({ label, output }) => {
             if (!running) return;
             if (!output) {
-                native.showToast?.("Translate+: empty translation response.", "warning");
+                showToast?.("Translate+: empty translation response.", "warning");
                 return;
             }
             if (event.messageId) {
@@ -293,7 +295,7 @@ async function handleTranslateClick(event: Equicord.UiClickEvent): Promise<void>
         })
         .catch(() => {
             if (!running) return;
-            native.showToast?.("Translate+: translation request failed.", "danger");
+            showToast?.("Translate+: translation request failed.", "danger");
         });
 }
 
@@ -310,8 +312,8 @@ definePlugin({
     start() {
         running = true;
         cleanups.push(
-            ui.contextMenus.add("message", { icon: "icons/Language.svg", id: "ec-trans", label: "Translate", after: "Copy Text", onClick: handleTranslateClick }),
-            ui.messagePopover.add("translate-plus", { icon: "icons/Language.svg", tooltip: "Translate+", label: "Translate+", onClick: handleTranslateClick }),
+            addContextMenuItem("message", { icon: "icons/Language.svg", id: "ec-trans", label: "Translate", after: "Copy Text", onClick: handleTranslateClick }),
+            addMessagePopoverButton("translate-plus", { icon: "icons/Language.svg", tooltip: "Translate+", label: "Translate+", onClick: handleTranslateClick }),
         );
     },
 

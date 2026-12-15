@@ -1,10 +1,10 @@
-import { dataStore } from "@api/DataStore";
-import { gateway } from "@api/Gateway";
-import { localSocket } from "@api/LocalSocket";
-import { native } from "@api/Native";
-import { Settings, definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import * as DataStore from "@api/DataStore";
+import { sendGatewayPayload } from "@api/Gateway";
+import { connectWs } from "@api/LocalSocket";
+import { definePluginSettings, Settings } from "@api/Settings";
+import { ChannelStore, GuildStore, MessageStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface SoundboardSoundPayload {
@@ -17,7 +17,7 @@ interface SoundboardSoundPayload {
     available: boolean;
 }
 
-let ws: ReturnType<typeof localSocket.connectWs> | null = null;
+let ws: ReturnType<typeof connectWs> | null = null;
 let wsOpen = false;
 let stopped = false;
 let retryTimer: number | null = null;
@@ -73,7 +73,7 @@ function sendSoundboardUpdate(): void {
 
 function hydrateChannelMembers(channelId: string | null, states?: Record<string, any>[]): void {
     if (!channelId) return;
-    const list = states ?? stores.voiceChannelUsers(channelId);
+    const list = states ?? VoiceStateStore.getVoiceStatesForChannel(channelId);
     for (const s of list) {
         const uid = s?.user_id ?? s?.userId;
         if (uid) userChannels.set(String(uid), channelId);
@@ -91,7 +91,7 @@ function sendOrbolay(payload: Record<string, any>) {
 
 function openConfig() {
     if (!ws || !wsOpen) {
-        native.showToast?.("Not connected to Orbolay", "critical");
+        showToast?.("Not connected to Orbolay", "critical");
         return;
     }
     sendOrbolay({ cmd: "OPEN_CONFIG" });
@@ -127,27 +127,27 @@ function smynInVoice(): boolean {
 
 async function customNameFor(guildId: string | null, userId: string): Promise<string | undefined> {
     if (!guildId || !smynInVoice() || Settings.plugins.ShowMeYourName.customNameOnlyInDirectMessages) return;
-    return (await dataStore.get<Record<string, string>>("SMYNCustomNicknames"))?.[userId];
+    return (await DataStore.get<Record<string, string>>("SMYNCustomNicknames"))?.[userId];
 }
 
 function resolveUsername(guildId: string | null, userId: string): string | undefined {
-    const rel = stores.relationship(userId);
+    const rel = RelationshipStore.getRelationship(userId);
     const showFriendName = !guildId || smynInVoice() && !Settings.plugins.ShowMeYourName.friendNameOnlyInDirectMessages;
     if (showFriendName && typeof rel?.nickname === "string" && rel.nickname) return rel.nickname;
     if (guildId) {
-        const guild = stores.guild(guildId);
+        const guild = GuildStore.getGuild(guildId);
         const member = Array.isArray(guild?.members)
             ? guild.members.find((m: any) => m?.user?.id === userId || m?.user_id === userId)
             : undefined;
         if (typeof member?.nick === "string" && member.nick) return member.nick;
     }
-    const user = stores.user(userId);
+    const user = UserStore.getUser(userId);
     return user?.global_name || user?.globalName || user?.username;
 }
 
 async function stateToPayload(guildId: string | null, state: Record<string, any>) {
     const userId = String(state.user_id ?? state.userId ?? "");
-    const user = stores.user(userId);
+    const user = UserStore.getUser(userId);
     return {
         userId,
         username: await customNameFor(guildId, userId) || resolveUsername(guildId, userId) || userId,
@@ -161,9 +161,9 @@ async function stateToPayload(guildId: string | null, state: Record<string, any>
 }
 
 function hydrateSelfVoice() {
-    const me = stores.me()?.id;
+    const me = UserStore.getCurrentUser()?.id;
     if (!me) return;
-    const vs = stores.voiceState(String(me));
+    const vs = VoiceStateStore.getVoiceStateForUser(String(me));
     if (!vs) return;
     currentGuildId = vs.guild_id ? String(vs.guild_id) : null;
     currentChannelId = vs.channel_id ? String(vs.channel_id) : null;
@@ -187,28 +187,28 @@ function handleIncoming(msg: Record<string, any>) {
         case "TOGGLE_MUTE":
             if (!currentChannelId) return;
             selfMute = !selfMute;
-            gateway.send(4, { guild_id: currentGuildId, channel_id: currentChannelId, self_mute: selfMute, self_deaf: selfDeaf });
+            sendGatewayPayload(4, { guild_id: currentGuildId, channel_id: currentChannelId, self_mute: selfMute, self_deaf: selfDeaf });
             break;
         case "TOGGLE_DEAF":
             if (!currentChannelId) return;
             selfDeaf = !selfDeaf;
-            gateway.send(4, { guild_id: currentGuildId, channel_id: currentChannelId, self_mute: selfMute, self_deaf: selfDeaf });
+            sendGatewayPayload(4, { guild_id: currentGuildId, channel_id: currentChannelId, self_mute: selfMute, self_deaf: selfDeaf });
             break;
         case "DISCONNECT":
-            gateway.send(4, { guild_id: currentGuildId, channel_id: null, self_mute: selfMute, self_deaf: selfDeaf });
+            sendGatewayPayload(4, { guild_id: currentGuildId, channel_id: null, self_mute: selfMute, self_deaf: selfDeaf });
             break;
         case "STOP_STREAM": {
-            const me = stores.me()?.id;
+            const me = UserStore.getCurrentUser()?.id;
             if (!me || !currentChannelId) return;
             const streamKey = currentGuildId
                 ? `guild:${currentGuildId}:${currentChannelId}:${me}`
                 : `call:${currentChannelId}:${me}`;
-            gateway.send(19, { stream_key: streamKey });
+            sendGatewayPayload(19, { stream_key: streamKey });
             break;
         }
         case "NAVIGATE": {
             if (!msg.guild_id || !msg.channel_id || !msg.message_id) break;
-            native.openChannel?.(String(msg.channel_id), String(msg.guild_id), String(msg.message_id));
+            openChannel?.(String(msg.channel_id), String(msg.guild_id), String(msg.message_id));
             break;
         }
         case "SET_VOICE_CHANNEL_CHAT":
@@ -227,19 +227,19 @@ function connectWebsocket() {
     }
     const port = Math.max(1, Math.min(65535, Number(settings.store.port) || 6888));
     try {
-        let socket: ReturnType<typeof localSocket.connectWs> | null = null;
-        socket = localSocket.connectWs(`ws://127.0.0.1:${port}/`, {
+        let socket: ReturnType<typeof connectWs> | null = null;
+        socket = connectWs(`ws://127.0.0.1:${port}/`, {
             async onOpen() {
                 if (stopped || ws !== socket) return;
                 wsOpen = true;
-                const userId = stores.me()?.id;
+                const userId = UserStore.getCurrentUser()?.id;
                 if (userId) sendOrbolay({ cmd: "REGISTER_CONFIG", userId: String(userId) });
                 sendOrbolay({ cmd: "STREAMER_MODE", enabled: false });
-                native.showToast?.("Connected to Orbolay server", "success");
+                showToast?.("Connected to Orbolay server", "success");
 
                 hydrateSelfVoice();
                 if (currentChannelId) {
-                    const states = stores.voiceChannelUsers(currentChannelId);
+                    const states = VoiceStateStore.getVoiceStatesForChannel(currentChannelId);
                     hydrateChannelMembers(currentChannelId, states);
                     sendOrbolay({
                         cmd: "CHANNEL_JOINED",
@@ -333,7 +333,7 @@ definePlugin({
                 }
             }
             hydrateSelfVoice();
-            const userId = stores.me()?.id;
+            const userId = UserStore.getCurrentUser()?.id;
             if (userId) sendOrbolay({ cmd: "REGISTER_CONFIG", userId: String(userId) });
         },
         GUILD_CREATE(g: Record<string, any>) {
@@ -391,7 +391,7 @@ definePlugin({
             if (currentChannelId) sendSoundboardUpdate();
         },
         async VOICE_STATE_UPDATE(data: Record<string, any>) {
-            const me = stores.me()?.id ? String(stores.me()!.id) : null;
+            const me = UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : null;
             const uid = String(data?.user_id ?? "");
             if (!uid) return;
 
@@ -408,7 +408,7 @@ definePlugin({
                 selfDeaf = Boolean(data.self_deaf);
 
                 if (channelId && channelId !== prevChannel) {
-                    const states = stores.voiceChannelUsers(channelId);
+                    const states = VoiceStateStore.getVoiceStatesForChannel(channelId);
                     const hasSelf = states.some(s => String(s?.user_id ?? "") === uid);
                     const allStates = hasSelf ? states : [...states, data];
                     hydrateChannelMembers(channelId, allStates);
@@ -433,9 +433,9 @@ definePlugin({
             }
         },
         "equicord:notification"({ channelId, messageId }: Equicord.MessageNotification) {
-            const message = stores.message(channelId, messageId);
+            const message = MessageStore.getMessage(channelId, messageId);
             if (!message?.author?.id) return;
-            const guildId = message.guild_id ?? stores.channel(channelId)?.guild_id ?? null;
+            const guildId = message.guild_id ?? ChannelStore.getChannel(channelId)?.guild_id ?? null;
             const authorId = String(message.author.id);
             sendOrbolay({
                 cmd: "MESSAGE_NOTIFICATION",
@@ -457,15 +457,15 @@ definePlugin({
             const author = data.author;
             if (!author?.id) return;
             const guildId = String(data.guild_id);
-            const rel = stores.relationship(String(author.id));
+            const rel = RelationshipStore.getRelationship(String(author.id));
             const blocked = rel?.type === 2 || Boolean(rel?.user_ignored);
             const nick = await customNameFor(guildId, String(author.id)) || resolveUsername(guildId, String(author.id)) || null;
 
             sendOrbolay({
                 cmd: "VOICE_CHANNEL_MESSAGE",
                 channel_id: channelId,
-                channel_name: stores.channel(channelId)?.name ?? null,
-                guild_name: stores.guild(guildId)?.name ?? null,
+                channel_name: ChannelStore.getChannel(channelId)?.name ?? null,
+                guild_name: GuildStore.getGuild(guildId)?.name ?? null,
                 message: {
                     id: String(data.id ?? ""),
                     type: Number(data.type ?? 0),

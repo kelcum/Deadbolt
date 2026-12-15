@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { MessageStore, RelationshipStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -90,7 +90,7 @@ function isUserSuppressed(userId: string | undefined): boolean {
     if (!userId) return false;
     if (blockedUsers.has(userId)) return true;
     if (settings.store.alsoHideIgnoredUsers && ignoredUsers.has(userId)) return true;
-    const rel = stores.relationship(userId);
+    const rel = RelationshipStore.getRelationship(userId);
     if (rel) {
         if (rel.type === 2) return true;
         if (settings.store.alsoHideIgnoredUsers && Boolean(rel.user_ignored)) return true;
@@ -104,7 +104,7 @@ function resolveAuthorId(msg: Record<string, any>): string | undefined {
         const cached = messageAuthors.get(msg.id);
         if (cached) return cached;
         if (typeof msg.channel_id === "string") {
-            const stored = stores.message(msg.channel_id, msg.id);
+            const stored = MessageStore.getMessage(msg.channel_id, msg.id);
             if (typeof stored?.author?.id === "string") return stored.author.id;
         }
     }
@@ -121,7 +121,7 @@ function resolveReferenceAuthorId(msg: Record<string, any>): string | undefined 
         if (cached) return cached;
         const refChan = typeof ref.channel_id === "string" ? ref.channel_id : msg.channel_id;
         if (typeof refChan === "string") {
-            const stored = stores.message(refChan, ref.message_id);
+            const stored = MessageStore.getMessage(refChan, ref.message_id);
             if (typeof stored?.author?.id === "string") return stored.author.id;
         }
     }
@@ -158,7 +158,7 @@ function shouldHideMessage(msg: Record<string, any>, isNewMessage: boolean): boo
     if (msg.type === 21) {
         const starter = msg.referenced_message
             ?? (msg.message_reference?.message_id
-                ? stores.message(
+                ? MessageStore.getMessage(
                     String(msg.message_reference.channel_id ?? msg.channel_id ?? ""),
                     String(msg.message_reference.message_id),
                 )
@@ -203,7 +203,7 @@ definePlugin({
         blockedUsers.clear();
         ignoredUsers.clear();
         messageAuthors.clear();
-        for (const rel of stores.blocked()) {
+        for (const rel of RelationshipStore.getBlocked()) {
             recordRelationship(rel);
         }
     },

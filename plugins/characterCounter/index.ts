@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle, unregisterStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -36,10 +36,10 @@ definePlugin({
     settings,
 
     start() {
-        styles.register(STYLE_ID, CHAR_COUNTER_CSS);
+        registerStyle(STYLE_ID, CHAR_COUNTER_CSS);
     },
 
     stop() {
-        styles.unregister(STYLE_ID);
+        unregisterStyle(STYLE_ID);
     },
 });

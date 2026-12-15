@@ -1,8 +1,9 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addMessagePopoverButton } from "@api/MessagePopover";
 import { RestAPI } from "@api/RestAPI";
 import { migratePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -74,21 +75,21 @@ definePlugin({
             const target = await getContextMessage(event);
             const body = target ? buildRepeatPayload(channelId, target, asReply) : null;
             if (!body) {
-                native.showToast?.("RepeatMessages: nothing repeatable on this message", "warning");
+                showToast?.("RepeatMessages: nothing repeatable on this message", "warning");
                 return;
             }
             void RestAPI.post({ url: `/channels/${channelId}/messages`, body })
-                .catch(() => native.showToast?.("RepeatMessages: failed to send", "danger"));
+                .catch(() => showToast?.("RepeatMessages: failed to send", "danger"));
         };
         cleanups.push(
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 icon: "icons/Retry.svg",
                 id: "vc-repeat",
                 label: "Repeat",
                 after: "Reply",
                 onClick: repeatTarget(false),
             }),
-            ui.messagePopover.add("repeat-message", {
+            addMessagePopoverButton("repeat-message", {
                 icon: "icons/Retry.svg",
                 tooltip: "Repeat Message",
                 label: "Repeat",

@@ -1,1 +1,1 @@
-export const { users } = equicord;
+export const getCachedUser = equicord.users.get.bind(equicord.users);

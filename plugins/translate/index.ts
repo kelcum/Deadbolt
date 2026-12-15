@@ -1,10 +1,13 @@
-import { native } from "@api/Native";
+import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs } from "@utils/constants";
+import { confirmAction, openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
-import { DeeplLanguages, GoogleLanguages, KagiLanguages, deeplLanguageToGoogleLanguage } from "./languages";
+import { DeeplLanguages, deeplLanguageToGoogleLanguage, GoogleLanguages, KagiLanguages } from "./languages";
 import { getContextMessage } from "../viewRaw/messageContext";
 
 const BUTTON_ID = "translate";
@@ -60,7 +63,7 @@ async function translateTextWithMeta(text: string, from: string, to: string): Pr
         if (!key) {
             settings.store.service = "google";
             resetLanguageDefaults();
-            native.showToast?.("DeepL API key is not set. Resetting to Google Translate.", "warning");
+            showToast?.("DeepL API key is not set. Resetting to Google Translate.", "warning");
             return googleTranslateWithMeta(text, deeplLanguageToGoogleLanguage(from), deeplLanguageToGoogleLanguage(to));
         }
         const host = service === "deepl-pro" ? "api.deepl.com" : "api-free.deepl.com";
@@ -78,7 +81,7 @@ async function translateTextWithMeta(text: string, from: string, to: string): Pr
         if (res.status === 456) {
             if (!shownDeeplQuotaToast) {
                 shownDeeplQuotaToast = true;
-                native.showToast?.("DeepL API quota exceeded. Falling back to Google Translate.", "warning");
+                showToast?.("DeepL API quota exceeded. Falling back to Google Translate.", "warning");
             }
             return googleTranslateWithMeta(text, deeplLanguageToGoogleLanguage(from), deeplLanguageToGoogleLanguage(to));
         }
@@ -243,7 +246,7 @@ function openTranslateModal() {
             { type: "switch", id: "tr-auto", label: "Auto Translate", description: settings.def.autoTranslate.description, value: settings.store.autoTranslate, action: "autoTranslate" },
         ],
     });
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: "Translate",
         body: body(),
         onAction(action, value) {
@@ -263,7 +266,7 @@ function buttonState() {
 }
 
 function refreshButton() {
-    ui.chatButtons.update(BUTTON_ID, buttonState());
+    updateChatBarButton(BUTTON_ID, buttonState());
 }
 
 function setAutoTranslate(active: boolean) {
@@ -271,7 +274,7 @@ function setAutoTranslate(active: boolean) {
     refreshButton();
     if (active && !settings.store.dismissedAutoTranslateAlert) {
         settings.store.dismissedAutoTranslateAlert = true;
-        ui.modals.confirm({
+        confirmAction({
             title: "Auto-Translate Enabled",
             body: "You just enabled Auto Translate! Any message will automatically be translated before being sent.",
             confirmText: "Disable Auto-Translate",
@@ -281,7 +284,7 @@ function setAutoTranslate(active: boolean) {
 }
 
 function showTranslationError(error: unknown) {
-    native.showToast?.(`Translate failed: ${error instanceof Error ? error.message : String(error)}`, "danger");
+    showToast?.(`Translate failed: ${error instanceof Error ? error.message : String(error)}`, "danger");
 }
 
 async function translateMessage(event: Equicord.UiClickEvent) {
@@ -307,7 +310,7 @@ async function translateMessage(event: Equicord.UiClickEvent) {
                 translationAccessories.delete(oldest);
             }
         }
-        const dispose = ui.messageAccessories.add(
+        const dispose = addMessageAccessoryButton(
             `translation-${messageId}`,
             {
                 icon: ICON,
@@ -353,13 +356,13 @@ definePlugin({
         running = true;
         shownDeeplQuotaToast = false;
         removeSlots.push(
-            ui.chatButtons.add(BUTTON_ID, {
+            addChatBarButton(BUTTON_ID, {
                 chat: "main",
                 ...buttonState(),
                 onClick: openTranslateModal,
                 onContextMenu: () => setAutoTranslate(!settings.store.autoTranslate),
             }),
-            ui.contextMenus.add("message", { id: BUTTON_ID, icon: ICON, label: "Translate", after: "Copy Text", requires: "message", onClick: translateMessage }),
+            addContextMenuItem("message", { id: BUTTON_ID, icon: ICON, label: "Translate", after: "Copy Text", requires: "message", onClick: translateMessage }),
         );
     },
 
@@ -401,7 +404,7 @@ definePlugin({
     onBeforeMessageSend(channelId, message) {
         if (!settings.store.autoTranslate || !message.content.trim() || message.content.startsWith("/")) return;
         if (settings.store.showAutoTranslateTooltip) {
-            ui.chatButtons.update(BUTTON_ID, { tooltip: "Auto Translate Enabled" });
+            updateChatBarButton(BUTTON_ID, { tooltip: "Auto Translate Enabled" });
             clearTimeout(tooltipTimer);
             tooltipTimer = setTimeout(refreshButton, 2000);
         }

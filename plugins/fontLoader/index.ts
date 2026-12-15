@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle, unregisterStyle } from "@api/Styles";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STYLE_ID = "font-loader-google";
@@ -29,11 +29,11 @@ function fontImport(family: string, weights: string): string {
 function applyFont(family: string): void {
     const clean = sanitizeFamily(family);
     if (!clean) {
-        styles.unregister(STYLE_ID);
+        unregisterStyle(STYLE_ID);
         return;
     }
     const codeCss = settings.store.applyOnCodeBlocks ? `--font-code: '${clean}', monospace !important;` : "";
-    styles.register(
+    registerStyle(
         STYLE_ID,
         `${fontImport(clean, "300;400;500;600;700")}\n* { --font-primary: '${clean}', sans-serif !important; --font-display: '${clean}', sans-serif !important; --font-headline: '${clean}', sans-serif !important; ${codeCss} }`,
     );
@@ -204,7 +204,7 @@ const settings = definePluginSettings({
                 searchQuery = clean;
                 settings.store.selectedFont = clean;
                 applyFont(clean);
-                native.showToast?.(`FontLoader: applied "${clean}"`, "success");
+                showToast?.(`FontLoader: applied "${clean}"`, "success");
             } else if (action === "search-google") {
                 const q = (value ?? searchQuery).trim();
                 searchQuery = q;
@@ -218,7 +218,7 @@ const settings = definePluginSettings({
                     if (!active || seq !== searchSeq) return;
                     searchResults = results;
                     searching = false;
-                    if (!results.length) native.showToast?.(`FontLoader: no Google Fonts found for "${q}"`, "info");
+                    if (!results.length) showToast?.(`FontLoader: no Google Fonts found for "${q}"`, "info");
                 });
             } else if (action.startsWith("select-font:")) {
                 const family = sanitizeFamily(action.slice("select-font:".length));
@@ -226,7 +226,7 @@ const settings = definePluginSettings({
                 searchQuery = family;
                 settings.store.selectedFont = family;
                 applyFont(family);
-                native.showToast?.(`FontLoader: applied "${family}"`, "success");
+                showToast?.(`FontLoader: applied "${family}"`, "success");
             } else if (action === "clear-font") {
                 searchQuery = "";
                 searchResults = [];
@@ -260,7 +260,7 @@ definePlugin({
     stop() {
         active = false;
         searchSeq++;
-        styles.unregister(STYLE_ID);
+        unregisterStyle(STYLE_ID);
         searchQuery = "";
         searchResults = [];
         searching = false;

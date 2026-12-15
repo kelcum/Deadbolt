@@ -1,8 +1,9 @@
-import { memberListDecorators } from "@api/MemberListDecorators";
+import { refreshMemberListDecorators } from "@api/MemberListDecorators";
+import { addMessageDecoration } from "@api/MessageDecorations";
+import { addProfileSection, updateProfileSection } from "@api/ProfileSections";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
+import { PresenceStore, UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -98,7 +99,7 @@ function syncAuthorProfileIndicator(userId: string): void {
         removeProfileIndicatorFor(userId);
         return;
     }
-    const user = stores.user(userId);
+    const user = UserStore.getUser(userId);
     if (!settings.store.showBots && user?.bot) {
         removeProfileIndicatorFor(userId);
         return;
@@ -128,7 +129,7 @@ function syncAuthorProfileIndicator(userId: string): void {
     };
     const existing = profileIndicatorCleanups.get(userId);
     if (existing) {
-        ui.profileSections.update(id, iconMeta, userId);
+        updateProfileSection(id, iconMeta, userId);
         profileIndicatorCleanups.delete(userId);
         profileIndicatorCleanups.set(userId, existing);
         return;
@@ -137,7 +138,7 @@ function syncAuthorProfileIndicator(userId: string): void {
         const oldest = profileIndicatorCleanups.keys().next().value;
         if (oldest !== undefined) removeProfileIndicatorFor(oldest);
     }
-    const remove = ui.profileSections.add(id, iconMeta, userId);
+    const remove = addProfileSection(id, iconMeta, userId);
     profileIndicatorCleanups.set(userId, remove);
 }
 
@@ -157,7 +158,7 @@ function registerMessageDecoration(
     }
     const primary = keys[0];
     const id = `platform-indicators-msg-${messageId}`;
-    const remove = ui.messageDecorations.add(
+    const remove = addMessageDecoration(
         id,
         {
             icon: PLATFORM_ICONS[primary] ?? "icons/UserPlatform.svg",
@@ -200,7 +201,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show indicators in the member list",
         default: true,
-        onChange: () => memberListDecorators.refresh(),
+        onChange: () => refreshMemberListDecorators(),
     },
     profiles: {
         type: OptionType.BOOLEAN,
@@ -228,7 +229,7 @@ const settings = definePluginSettings({
         restartNeeded: false,
         onChange() {
             syncSlots();
-            memberListDecorators.refresh();
+            refreshMemberListDecorators();
         },
     },
     ConsoleIcon: {
@@ -257,7 +258,7 @@ function recordClientStatus(userId: unknown, cs: Record<string, unknown> | undef
 }
 
 function recordOwnSessions(sessions: unknown, selfId?: string): void {
-    const uid = selfId ?? stores.me()?.id;
+    const uid = selfId ?? UserStore.getCurrentUser()?.id;
     if (typeof uid !== "string" || !Array.isArray(sessions)) return;
     const sorted = [...sessions].sort((a: any, b: any) => {
         const pa = STATUS_PRIORITY[String(a?.status ?? "")] ?? 0;
@@ -278,7 +279,7 @@ function recordOwnSessions(sessions: unknown, selfId?: string): void {
 function getClientStatus(userId: string): Record<string, string> | undefined {
     const cached = platforms.get(userId);
     if (cached && Object.keys(cached).length > 0) return cached;
-    const storePresence = stores.presence(userId);
+    const storePresence = PresenceStore.getPresence(userId);
     if (storePresence?.client_status && typeof storePresence.client_status === "object") {
         recordClientStatus(userId, storePresence.client_status);
         return platforms.get(userId);
@@ -317,7 +318,7 @@ definePlugin({
 
     start() {
         running = true;
-        removeStyle = styles.register(STYLE_ID, STYLE_CSS);
+        removeStyle = registerStyle(STYLE_ID, STYLE_CSS);
         syncSlots();
     },
 

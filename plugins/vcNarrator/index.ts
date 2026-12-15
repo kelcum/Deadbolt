@@ -1,8 +1,8 @@
-import { native } from "@api/Native";
 import { definePluginSettings, migrateSettingsFromPlugin } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
+import * as Storage from "@api/Storage";
+import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { speak } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const VOICE_KEY = "selectedVoice";
@@ -52,12 +52,12 @@ function formatTemplate(
 
 function narrate(text: string): void {
     if (!text) return;
-    const voice = storage.get<string>(VOICE_KEY, "");
+    const voice = Storage.get<string>(VOICE_KEY, "");
     const rawRate = Number(settings.store.rate);
     const rawVolume = Number(settings.store.volume);
     const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1;
     const volume = Number.isFinite(rawVolume) && rawVolume >= 0 ? rawVolume : 1;
-    native.speak?.(text, rate, volume, voice);
+    speak?.(text, rate, volume, voice);
 }
 
 const SAMPLE_TYPES = ["join", "leave", "move", "mute", "unmute", "deafen", "undeafen"] as const;
@@ -84,17 +84,17 @@ const settings = definePluginSettings({
                     })),
                 },
                 { type: "heading", title: "Voice" },
-                { type: "input", id: "vcn-voice", value: storage.get<string>(VOICE_KEY, ""), placeholder: "Select a voice", action: "setVoice" },
+                { type: "input", id: "vcn-voice", value: Storage.get<string>(VOICE_KEY, ""), placeholder: "Select a voice", action: "setVoice" },
             ],
         }),
         onAction: (action, value) => {
             if (action === "setVoice") {
-                storage.set(VOICE_KEY, (value ?? "").trim());
+                Storage.set(VOICE_KEY, (value ?? "").trim());
             } else if (action.startsWith("sample:")) {
                 const key = `${action.slice("sample:".length)}Message` as keyof typeof settings.store;
                 const tmpl = settings.store[key];
                 if (typeof tmpl === "string") {
-                    const me = stores.me();
+                    const me = UserStore.getCurrentUser();
                     const uname = me?.username || "Equicord";
                     narrate(formatTemplate(tmpl, uname, "general", me?.global_name || uname, uname));
                 }
@@ -183,15 +183,15 @@ function recordVoiceState(vs: Record<string, any>): void {
 }
 
 function hydrateVoiceStates(): void {
-    const allVoiceStates = (stores as { voiceStates?: () => Record<string, any>[] }).voiceStates?.();
+    const allVoiceStates = (VoiceStateStore as { voiceStates?: () => Record<string, any>[] }).voiceStates?.();
     if (Array.isArray(allVoiceStates)) {
         for (const vs of allVoiceStates) recordVoiceState(vs);
     }
-    for (const ch of stores.channels()) {
+    for (const ch of ChannelStore.getChannels()) {
         if (typeof ch?.id !== "string") continue;
         const t = Number(ch.type);
         if (t !== 2 && t !== 13) continue;
-        for (const vs of stores.voiceChannelUsers(ch.id)) {
+        for (const vs of VoiceStateStore.getVoiceStatesForChannel(ch.id)) {
             recordVoiceState(vs);
         }
     }
@@ -216,12 +216,12 @@ function recordGuild(g: Record<string, any>): void {
 }
 
 function getChannelName(channelId: string): string {
-    return channelNames.get(channelId) ?? stores.channel(channelId)?.name ?? "voice";
+    return channelNames.get(channelId) ?? ChannelStore.getChannel(channelId)?.name ?? "voice";
 }
 
 function isStageChannel(channelId: string | null): boolean {
     if (!channelId) return false;
-    const t = channelTypes.get(channelId) ?? stores.channel(channelId)?.type;
+    const t = channelTypes.get(channelId) ?? ChannelStore.getChannel(channelId)?.type;
     return t === STAGE_CHANNEL_TYPE;
 }
 
@@ -235,19 +235,19 @@ definePlugin({
     settings,
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") {
             selfId = me.id;
             recordUser(me.id, me.username, me.global_name);
-            const myVs = stores.voiceState(me.id);
+            const myVs = VoiceStateStore.getVoiceStateForUser(me.id);
             if (typeof myVs?.channel_id === "string") {
                 userChannels.set(me.id, myVs.channel_id);
                 userMute.set(me.id, Boolean(myVs.self_mute || myVs.mute));
                 userDeaf.set(me.id, Boolean(myVs.self_deaf || myVs.deaf));
             }
         }
-        for (const g of stores.guilds()) recordGuild(g);
-        for (const ch of stores.channels()) recordChannel(ch);
+        for (const g of GuildStore.getGuilds()) recordGuild(g);
+        for (const ch of ChannelStore.getChannels()) recordChannel(ch);
         hydrateVoiceStates();
     },
 
@@ -300,7 +300,7 @@ definePlugin({
         VOICE_STATE_UPDATE(vs: Record<string, any>) {
             const uid = vs?.user_id;
             if (typeof uid !== "string") return;
-            const currentSelfId = selfId ?? stores.me()?.id ?? null;
+            const currentSelfId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
             const isSelf = uid === currentSelfId;
             if (isSelf && sessionId && typeof vs.session_id === "string" && vs.session_id !== sessionId) return;
             if (vs.member?.user) {
@@ -321,7 +321,7 @@ definePlugin({
             const myCh = currentSelfId ? (userChannels.get(currentSelfId) ?? null) : null;
             if (isStageChannel(myCh)) return;
 
-            const storedUser = stores.user(uid);
+            const storedUser = UserStore.getUser(uid);
             const ident = userIdentities.get(uid) ?? {
                 username: storedUser?.username || "Someone",
                 displayName: storedUser?.global_name || storedUser?.username || "Someone",

@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const MAX_HISTORY = 50;
@@ -13,8 +13,8 @@ const PLUS_UNICODE_RE = /^(\++)((?:[\p{Regional_Indicator}]{2}|[#*0-9]\uFE0F?\u2
 
 function resolveShortcodeEmoji(channelId: string, name: string): string | null {
     const needle = name.toLowerCase();
-    const currentGuildId = stores.channel(channelId)?.guild_id ? String(stores.channel(channelId)?.guild_id) : null;
-    const guilds = stores.guilds();
+    const currentGuildId = ChannelStore.getChannel(channelId)?.guild_id ? String(ChannelStore.getChannel(channelId)?.guild_id) : null;
+    const guilds = GuildStore.getGuilds();
     const ordered = currentGuildId
         ? [
             ...guilds.filter(g => String(g?.id) === currentGuildId),
@@ -42,7 +42,7 @@ function getOrderedChannelMessageIds(channelId: string): string[] {
     if (tracked) {
         for (const id of tracked) seen.add(id);
     }
-    const cached = stores.messages(channelId, MAX_HISTORY);
+    const cached = MessageStore.getMessages(channelId, MAX_HISTORY);
     if (Array.isArray(cached)) {
         for (const m of cached) {
             if (typeof m?.id === "string") seen.add(m.id);
@@ -118,14 +118,14 @@ definePlugin({
 
         const list = getOrderedChannelMessageIds(channelId);
         if (list.length < count) {
-            native.showToast?.("BetterPlusReacts: not enough cached messages in this channel.", "warning");
+            showToast?.("BetterPlusReacts: not enough cached messages in this channel.", "warning");
             return { cancel: true };
         }
         const targetId = list[list.length - count];
         void RestAPI.put({
             url: `/channels/${channelId}/messages/${targetId}/reactions/${encodedEmoji}/@me`,
         }).catch(err => {
-            native.showToast?.(`BetterPlusReacts: failed to add reaction (${err?.status ?? "error"}).`, "warning");
+            showToast?.(`BetterPlusReacts: failed to add reaction (${err?.status ?? "error"}).`, "warning");
         });
         return { cancel: true };
     },

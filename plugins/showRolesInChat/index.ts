@@ -1,7 +1,8 @@
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addMessageDecoration } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { ChannelStore, GuildStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -35,11 +36,11 @@ const settings = definePluginSettings({
 
 function getHiddenRoleIds(): string[] {
     const fromSetting = Array.isArray(settings.store.excludedRoles) ? settings.store.excludedRoles.map(String) : [];
-    const fromLegacy = storage.get<string[]>(HIDDEN_ROLES_KEY, []);
+    const fromLegacy = Storage.get<string[]>(HIDDEN_ROLES_KEY, []);
     const legacyList = Array.isArray(fromLegacy) ? fromLegacy.map(String) : [];
     if (legacyList.length && !fromSetting.length) {
         settings.store.excludedRoles = legacyList;
-        storage.delete(HIDDEN_ROLES_KEY);
+        Storage.delete(HIDDEN_ROLES_KEY);
         return legacyList;
     }
     return fromSetting;
@@ -107,7 +108,7 @@ function renderMessageRole(
 
     const roleName = String(highest.name || highest.id);
     const color = settings.store.useRoleColor ? (roleColorHex(highest.color) ?? "default") : "default";
-    const remove = ui.messageDecorations.add(
+    const remove = addMessageDecoration(
         `show-roles-in-chat-${messageId}`,
         {
             icon: "icons/Shield.svg",
@@ -164,7 +165,7 @@ function getGuildMemberRoles(
     guildId?: string,
     fallbackMember?: Record<string, any>,
 ): { guild?: Record<string, any>; roles: any[]; } {
-    const guild = guildId ? stores.guild(guildId) : undefined;
+    const guild = guildId ? GuildStore.getGuild(guildId) : undefined;
     if (!guild) return { roles: [] };
     const members: any[] = Array.isArray(guild.members) ? guild.members : [];
     const member = members.find(m => String(m?.user?.id ?? m?.user_id ?? "") === userId) ?? fallbackMember;
@@ -176,8 +177,8 @@ function getGuildMemberRoles(
 }
 
 function handleToggleRoleMenuClick(event: Equicord.UiClickEvent): void {
-    const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined);
-    const guild = guildId ? stores.guild(String(guildId)) : undefined;
+    const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined);
+    const guild = guildId ? GuildStore.getGuild(String(guildId)) : undefined;
     const roleId = event.target && /^\d{17,20}$/.test(event.target) ? event.target : "";
     if (!roleId || !Array.isArray(guild?.roles) || !guild.roles.some((r: any) => String(r?.id) === roleId)) return;
     toggleRole(roleId);
@@ -193,13 +194,13 @@ definePlugin({
     start() {
         running = true;
         cleanups.push(
-            ui.contextMenus.add("dev-context", {
+            addContextMenuItem("dev-context", {
                 icon: "icons/EyeSlash.svg",
                 id: "vc-toggle-role-chat",
                 label: "Hide Role in Chat",
                 onClick: handleToggleRoleMenuClick,
             }),
-            ui.contextMenus.add("guild-settings-role-context", {
+            addContextMenuItem("guild-settings-role-context", {
                 icon: "icons/EyeSlash.svg",
                 id: "vc-toggle-role-chat-settings",
                 label: "Hide Role in Chat",
@@ -220,7 +221,7 @@ definePlugin({
             const authorId = typeof msg?.author?.id === "string" ? msg.author.id : "";
             const guildId = typeof msg?.guild_id === "string"
                 ? msg.guild_id
-                : (typeof msg?.channel_id === "string" ? stores.channel(msg.channel_id)?.guild_id : undefined);
+                : (typeof msg?.channel_id === "string" ? ChannelStore.getChannel(msg.channel_id)?.guild_id : undefined);
             if (!messageId || !authorId || !guildId) return;
             renderMessageRole(messageId, String(guildId), authorId, Boolean(msg?.author?.bot), msg?.member);
         },

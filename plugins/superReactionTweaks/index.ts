@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -33,7 +33,7 @@ function shouldPlayBurstReaction(playingCount: number): boolean {
 }
 
 function shouldSuperReactByDefault(): boolean {
-    const me = stores.me();
+    const me = UserStore.getCurrentUser();
     return settings.store.superReactByDefault && (me?.premium_type != null && Number(me.premium_type) > 0);
 }
 

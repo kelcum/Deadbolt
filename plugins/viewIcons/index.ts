@@ -1,9 +1,11 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -51,35 +53,35 @@ function userAvatar(userId: string, user: Record<string, any>): string {
 
 function showAsset(title: string, url?: string) {
     if (!url) {
-        native.showToast?.(`${title} is unavailable.`, "info");
+        showToast?.(`${title} is unavailable.`, "info");
         return;
     }
-    const copied = native.copyToClipboard?.(url);
-    ui.modals.confirm({
+    const copied = copyToClipboard?.(url);
+    confirmAction({
         title,
         body: copied ? `${url}\n\nCopied to clipboard.` : url,
         confirmText: "Open Image",
-        onConfirm: () => native.openExternal?.(url),
+        onConfirm: () => openExternal?.(url),
     });
 }
 
 function getGuildId(event: Equicord.UiClickEvent): string | undefined {
-    return event.guildId || (event.channelId && stores.channel(event.channelId)?.guild_id);
+    return event.guildId || (event.channelId && ChannelStore.getChannel(event.channelId)?.guild_id);
 }
 
 async function fetchUserAsset(event: Equicord.UiClickEvent, kind: "avatar" | "banner" | "decoration" | "member") {
     const id = event.userId;
     if (!id) {
-        native.showToast?.("No user selected.", "info");
+        showToast?.("No user selected.", "info");
         return;
     }
     const guildId = kind === "member" || kind === "banner" ? getGuildId(event) : undefined;
     if (kind === "member" && !guildId) {
-        native.showToast?.("No server selected.", "info");
+        showToast?.("No server selected.", "info");
         return;
     }
-    let user = stores.user(id);
-    let member = guildId && stores.guild(guildId)?.members?.find((item: any) => item?.user?.id === id || item?.user_id === id);
+    let user = UserStore.getUser(id);
+    let member = guildId && GuildStore.getGuild(guildId)?.members?.find((item: any) => item?.user?.id === id || item?.user_id === id);
     let profileBanner: string | undefined;
     let memberBanner: string | undefined;
     try {
@@ -128,21 +130,21 @@ async function fetchUserAsset(event: Equicord.UiClickEvent, kind: "avatar" | "ba
 
 async function showGroupIcon(event: Equicord.UiClickEvent) {
     if (!event.channelId) return;
-    let channel = stores.channel(event.channelId);
+    let channel = ChannelStore.getChannel(event.channelId);
     if (channel && Number(channel.type) !== 3) {
-        native.showToast?.("This channel is not a Group DM.", "info");
+        showToast?.("This channel is not a Group DM.", "info");
         return;
     }
     if (!channel?.icon) {
         try {
             channel = (await RestAPI.get(`/channels/${event.channelId}`)).body;
         } catch {
-            native.showToast?.("Could not fetch the group DM icon.", "warning");
+            showToast?.("Could not fetch the group DM icon.", "warning");
             return;
         }
     }
     if (Number(channel?.type) !== 3) {
-        native.showToast?.("This channel is not a Group DM.", "info");
+        showToast?.("This channel is not a Group DM.", "info");
         return;
     }
     showAsset("Group DM Icon", channel?.icon ? assetUrl(`channel-icons/${event.channelId}`, channel.icon) : undefined);
@@ -159,25 +161,25 @@ definePlugin({
     start() {
         for (const nav of ["user-context", "avatar-edit-context"]) {
             cleanups.push(
-                ui.contextMenus.add(nav, {
+                addContextMenuItem(nav, {
                     icon: "icons/Image.svg",
                     id: "vc-view-avatar",
                     label: "View Avatar",
                     onClick: event => fetchUserAsset(event, "avatar"),
                 }),
-                ui.contextMenus.add(nav, {
+                addContextMenuItem(nav, {
                     icon: "icons/Image.svg",
                     id: "vc-view-banner",
                     label: "View Banner",
                     onClick: event => fetchUserAsset(event, "banner"),
                 }),
-                ui.contextMenus.add(nav, {
+                addContextMenuItem(nav, {
                     icon: "icons/Image.svg",
                     id: "vc-view-server-avatar",
                     label: "View Server Avatar",
                     onClick: event => fetchUserAsset(event, "member"),
                 }),
-                ui.contextMenus.add(nav, {
+                addContextMenuItem(nav, {
                     icon: "icons/Image.svg",
                     id: "vc-view-avatar-decoration",
                     label: "View Avatar Decoration",
@@ -186,32 +188,32 @@ definePlugin({
             );
         }
         cleanups.push(
-            ui.contextMenus.add("guild-context", {
+            addContextMenuItem("guild-context", {
                 icon: "icons/Image.svg",
                 id: "vc-view-guild-icon",
                 label: "View Server Icon",
                 async onClick(event) {
                     const guildId = getGuildId(event);
                     if (!guildId) return;
-                    const guild = stores.guild(guildId) ?? await RestAPI.get(`/guilds/${guildId}`).then(res => res.body).catch(() => undefined);
+                    const guild = GuildStore.getGuild(guildId) ?? await RestAPI.get(`/guilds/${guildId}`).then(res => res.body).catch(() => undefined);
                     showAsset("Server Icon", guild?.icon ? assetUrl(`icons/${guildId}`, guild.icon) : undefined);
                 },
             }),
-            ui.contextMenus.add("guild-context", {
+            addContextMenuItem("guild-context", {
                 icon: "icons/Image.svg",
                 id: "vc-view-guild-banner",
                 label: "View Server Banner",
                 async onClick(event) {
                     const guildId = getGuildId(event);
                     if (!guildId) return;
-                    const cached = stores.guild(guildId);
+                    const cached = GuildStore.getGuild(guildId);
                     const guild = cached?.banner ? cached : await RestAPI.get(`/guilds/${guildId}`).then(res => res.body).catch(() => cached);
                     showAsset("Server Banner", guild?.banner ? assetUrl(`banners/${guildId}`, guild.banner) : undefined);
                 },
             }),
         );
         for (const nav of ["gdm-context", "channel-context"]) {
-            cleanups.push(ui.contextMenus.add(nav, {
+            cleanups.push(addContextMenuItem(nav, {
                 icon: "icons/Image.svg",
                 id: "vc-view-gdm-icon",
                 label: "View Group DM Icon",

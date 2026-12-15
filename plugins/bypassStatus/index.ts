@@ -1,10 +1,10 @@
-import { audio } from "@api/Audio";
-import { native } from "@api/Native";
-import { notifications } from "@api/Notifications";
+import { playAudio } from "@api/AudioPlayer";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { showNotification } from "@api/Notifications";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, PresenceStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openChannel } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const SILENT_PING_FLAG = 1 << 12;
@@ -117,18 +117,18 @@ function recordChannel(ch: Record<string, any>): void {
 }
 
 function hydrateFromStores(): void {
-    const me = stores.me();
+    const me = UserStore.getCurrentUser();
     if (typeof me?.id === "string") selfId = me.id;
-    const st = stores.status();
+    const st = PresenceStore.getStatus();
     if (typeof st?.status === "string" && st.status) selfStatus = st.status;
-    for (const ch of stores.channels()) {
+    for (const ch of ChannelStore.getChannels()) {
         recordChannel(ch);
     }
 }
 
 function formatBody(content: string, mentions: any[] | undefined): string {
     let text = content.replace(/<#(\d{17,20})>/g, (_m, id: string) => {
-        const ch = channelMeta.get(id) ?? stores.channel(id);
+        const ch = channelMeta.get(id) ?? ChannelStore.getChannel(id);
         return ch?.name ? `#${ch.name}` : `<#${id}>`;
     });
     if (Array.isArray(mentions)) {
@@ -141,7 +141,7 @@ function formatBody(content: string, mentions: any[] | undefined): string {
     text = text.replace(/<@!?(\d{17,20})>/g, (_m, id: string) => {
         const cached = userNames.get(id);
         if (cached) return `@${cached}`;
-        const user = stores.user(id);
+        const user = UserStore.getUser(id);
         const name = user?.global_name || user?.username;
         return name ? `@${name}` : `<@${id}>`;
     });
@@ -158,7 +158,7 @@ function getAvatarUrl(author: Record<string, any>): string | undefined {
 
 function toggleBypass(kind: "guild" | "channel" | "user", id: string | undefined): void {
     if (!id) return;
-    const myId = selfId ?? stores.me()?.id ?? null;
+    const myId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
     if (kind === "user" && myId && id === myId) return;
 
     const key = `${kind}s` as "guilds" | "channels" | "users";
@@ -183,7 +183,7 @@ definePlugin({
         hydrateFromStores();
 
         cleanups.push(
-            ui.contextMenus.add("guild-context", {
+            addContextMenuItem("guild-context", {
                 id: "status-guild-bypass",
                 label: "Toggle Status Bypass",
                 icon: "icons/Bell.svg",
@@ -191,7 +191,7 @@ definePlugin({
                     toggleBypass("guild", event.guildId);
                 },
             }),
-            ui.contextMenus.add("channel-context", {
+            addContextMenuItem("channel-context", {
                 id: "status-channel-bypass",
                 label: "Toggle Status Bypass",
                 icon: "icons/Bell.svg",
@@ -199,7 +199,7 @@ definePlugin({
                     toggleBypass("channel", event.channelId);
                 },
             }),
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 id: "status-user-bypass",
                 label: "Toggle Status Bypass",
                 icon: "icons/Bell.svg",
@@ -255,7 +255,7 @@ definePlugin({
             }
         },
         PRESENCE_UPDATE(data: { user?: { id?: string; }; status?: string; }) {
-            const myId = selfId ?? stores.me()?.id ?? null;
+            const myId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
             if (myId && data?.user?.id === myId && typeof data.status === "string") {
                 selfStatus = data.status;
             }
@@ -272,24 +272,24 @@ definePlugin({
             }
         },
         MESSAGE_CREATE(msg: Record<string, any>) {
-            const myId = selfId ?? stores.me()?.id ?? null;
+            const myId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
             if (!myId || !msg || !msg.content || !msg.author?.id) return;
             if (msg.author.id === myId) return;
 
-            const currentStatus = selfStatus || stores.status()?.status;
+            const currentStatus = selfStatus || PresenceStore.getStatus()?.status;
             if (currentStatus !== settings.store.statusToUse) return;
             if (settings.store.respectSilentPings && (Number(msg.flags) & SILENT_PING_FLAG)) return;
 
             const channelId: string = msg.channel_id;
             const chCached = channelMeta.get(channelId);
-            const chStore = stores.channel(channelId);
+            const chStore = ChannelStore.getChannel(channelId);
             const guildId: string | undefined = typeof msg.guild_id === "string"
                 ? msg.guild_id
                 : (typeof chStore?.guild_id === "string" ? chStore.guild_id : undefined);
 
             let roleMentioned = false;
             if (guildId && Array.isArray(msg.mention_roles) && msg.mention_roles.length > 0) {
-                const guild = stores.guild(guildId);
+                const guild = GuildStore.getGuild(guildId);
                 const members = Array.isArray(guild?.members) ? guild.members : [];
                 const myMember = members.find((m: any) => String(m?.user?.id ?? m?.user_id ?? "") === myId);
                 if (Array.isArray(myMember?.roles)) {
@@ -324,20 +324,20 @@ definePlugin({
             const authorName = msg.author.global_name || msg.author.username || "Unknown";
             const chName = chCached?.name ?? chStore?.name;
             const parentId = chCached?.parentId ?? chStore?.parent_id;
-            const parentName = parentId ? (channelMeta.get(parentId)?.name ?? stores.channel(parentId)?.name) : undefined;
+            const parentName = parentId ? (channelMeta.get(parentId)?.name ?? ChannelStore.getChannel(parentId)?.name) : undefined;
             const suffix = guildId
                 ? ` (#${chName ?? "channel"}${parentName ? `, ${parentName}` : ""})`
                 : "";
 
-            notifications.show({
+            showNotification({
                 title: `${authorName}${suffix}`,
                 body: formatBody(msg.content, msg.mentions),
                 icon: getAvatarUrl(msg.author),
-                onClick: () => native.openChannel?.(msg.channel_id, guildId ?? null, msg.id),
+                onClick: () => openChannel?.(msg.channel_id, guildId ?? null, msg.id),
             });
 
             if (settings.store.notificationSound) {
-                audio.playAudio("message1");
+                playAudio("message1");
             }
         },
     },

@@ -1,6 +1,6 @@
-import { native } from "@api/Native";
-import { stores } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore, PresenceStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { getDebugInfo, toggleDevTools } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const installedKeys: string[] = [];
@@ -9,20 +9,20 @@ let lastGuildId: string | undefined;
 
 function buildShortcuts(): Record<string, { value?: any; getter?: () => any; }> {
     return {
-        me: { getter: () => stores.me() },
-        meId: { getter: () => stores.me()?.id },
+        me: { getter: () => UserStore.getCurrentUser() },
+        meId: { getter: () => UserStore.getCurrentUser()?.id },
         channelId: { getter: () => lastChannelId },
-        channel: { getter: () => (lastChannelId ? stores.channel(lastChannelId) : undefined) },
+        channel: { getter: () => (lastChannelId ? ChannelStore.getChannel(lastChannelId) : undefined) },
         guildId: { getter: () => lastGuildId },
-        guild: { getter: () => (lastGuildId ? stores.guild(lastGuildId) : undefined) },
-        messages: { getter: () => (lastChannelId ? stores.messages(lastChannelId) : []) },
-        guilds: { getter: () => stores.guilds() },
-        channels: { getter: () => stores.channels(lastGuildId) },
-        friends: { getter: () => stores.friends() },
-        blocked: { getter: () => stores.blocked() },
-        status: { getter: () => stores.status() },
+        guild: { getter: () => (lastGuildId ? GuildStore.getGuild(lastGuildId) : undefined) },
+        messages: { getter: () => (lastChannelId ? MessageStore.getMessages(lastChannelId) : []) },
+        guilds: { getter: () => GuildStore.getGuilds() },
+        channels: { getter: () => ChannelStore.getChannels(lastGuildId) },
+        friends: { getter: () => RelationshipStore.getFriends() },
+        blocked: { getter: () => RelationshipStore.getBlocked() },
+        status: { getter: () => PresenceStore.getStatus() },
         openModal: { value: equicord.ui.modals.open },
-        Stores: { value: stores },
+        Stores: { value: equicord.stores },
         RestAPI: { value: equicord.RestAPI },
         Api: { value: equicord },
         UI: { value: equicord.ui },
@@ -43,9 +43,9 @@ function buildShortcuts(): Record<string, { value?: any; getter?: () => any; }> 
         Users: { value: equicord.users },
         Files: { value: equicord.files },
         UserSettings: { value: equicord.userSettings },
-        Native: { value: native },
-        debugInfo: { getter: () => native.getDebugInfo?.() },
-        toggleDevTools: { value: () => native.toggleDevTools?.() },
+        Native: { value: equicord.native },
+        debugInfo: { getter: () => getDebugInfo?.() },
+        toggleDevTools: { value: () => toggleDevTools?.() },
     };
 }
 
@@ -123,7 +123,7 @@ definePlugin({
     onBeforeMessageSend(channelId) {
         if (channelId) {
             lastChannelId = channelId;
-            const ch = stores.channel(channelId);
+            const ch = ChannelStore.getChannel(channelId);
             if (typeof ch?.guild_id === "string") lastGuildId = ch.guild_id;
         }
     },

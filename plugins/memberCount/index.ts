@@ -1,6 +1,6 @@
+import { addMemberListItem, updateMemberListItem } from "@api/MemberList";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, SelectedChannelStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -34,9 +34,9 @@ let hasMemberListSlot = false;
 let activeGuildId: string | undefined;
 
 function resolveActiveGuildId(): string | undefined {
-    const chId = (stores as { activeChannelId?: () => string | null | undefined }).activeChannelId?.();
+    const chId = SelectedChannelStore.getChannelId();
     if (chId) {
-        const gid = stores.channel(chId)?.guild_id;
+        const gid = ChannelStore.getChannel(chId)?.guild_id;
         if (typeof gid === "string" && gid) {
             activeGuildId = gid;
             return gid;
@@ -57,14 +57,14 @@ function formatCount(value?: number): string {
 }
 
 function getCounts(guildId: string) {
-    const guild = stores.guild(guildId);
+    const guild = GuildStore.getGuild(guildId);
     const live = counts.get(guildId);
     const total: number | undefined = live?.total ?? guild?.member_count ?? undefined;
     const online = live?.online ?? (typeof guild?.approximate_presence_count === "number" ? guild.approximate_presence_count : undefined);
     const voice = settings.store.voiceActivity
-        ? stores.channels(guildId)
+        ? ChannelStore.getChannels(guildId)
             .filter(channel => channel.type === 2 || channel.type === 13)
-            .reduce((sum, channel) => sum + stores.voiceChannelUsers(channel.id).length, 0)
+            .reduce((sum, channel) => sum + VoiceStateStore.getVoiceStatesForChannel(channel.id).length, 0)
         : 0;
     return { total, online, voice };
 }
@@ -103,9 +103,9 @@ function syncGuildSlot(guildId: string): void {
     const slotId = `member-count-${guildId}`;
     const meta = buildGuildMemberListMeta(guildId);
     if (guildSlotCleanups.has(guildId)) {
-        ui.memberList.update(slotId, meta, guildId);
+        updateMemberListItem(slotId, meta, guildId);
     } else {
-        const remove = ui.memberList.add(
+        const remove = addMemberListItem(
             slotId,
             meta,
             guildId,
@@ -117,7 +117,7 @@ function syncGuildSlot(guildId: string): void {
 function removeGuildSlot(guildId: string): void {
     const slotId = `member-count-${guildId}`;
     if (guildSlotCleanups.has(guildId)) {
-        ui.memberList.update(slotId, { label: "Member Count", tooltip: "" }, guildId);
+        updateMemberListItem(slotId, { label: "Member Count", tooltip: "" }, guildId);
         guildSlotCleanups.get(guildId)?.();
         guildSlotCleanups.delete(guildId);
     }
@@ -152,7 +152,7 @@ definePlugin({
     start() {
         if (settings.store.memberList) {
             hasMemberListSlot = true;
-            for (const g of stores.guilds()) {
+            for (const g of GuildStore.getGuilds()) {
                 if (typeof g?.id !== "string" || !g.id) continue;
                 const total = typeof g.member_count === "number" ? g.member_count : undefined;
                 const online = typeof g.approximate_presence_count === "number" ? g.approximate_presence_count : undefined;

@@ -1,9 +1,9 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { GuildStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const OPT_IN_CHANNELS_OFF = 1 << 13;
@@ -70,7 +70,7 @@ let selfId: string | null = null;
 let running = false;
 
 function isOptInGuild(guildId: string, providedFeatures?: unknown[]): boolean {
-    const guild = stores.guild(guildId);
+    const guild = GuildStore.getGuild(guildId);
     const features: unknown[] = Array.isArray(providedFeatures)
         ? providedFeatures
         : Array.isArray(guild?.features)
@@ -103,13 +103,13 @@ function applyDefaultSettings(guildId: string | null | undefined, notify = false
     void RestAPI.patch({ url: `/users/@me/guilds/${guildId}/settings`, body })
         .then(() => {
             if (notify && running) {
-                const name = stores.guild(guildId)?.name || guildId;
-                native.showToast?.(`Applied NewGuildSettings to ${name}.`, "success");
+                const name = GuildStore.getGuild(guildId)?.name || guildId;
+                showToast?.(`Applied NewGuildSettings to ${name}.`, "success");
             }
         })
         .catch(() => {
             if (notify && running) {
-                native.showToast?.("Failed to apply NewGuildSettings.", "danger");
+                showToast?.("Failed to apply NewGuildSettings.", "danger");
             }
         });
 }
@@ -131,8 +131,8 @@ definePlugin({
         running = true;
         knownGuilds.clear();
         guildFlags.clear();
-        const me = stores.me();
-        const existingGuilds = stores.guilds();
+        const me = UserStore.getCurrentUser();
+        const existingGuilds = GuildStore.getGuilds();
         if (me?.id || existingGuilds.length > 0) {
             readyReceived = true;
             selfId = typeof me?.id === "string" ? me.id : null;
@@ -146,20 +146,20 @@ definePlugin({
 
         const handleMenuClick = ({ guildId }: Equicord.UiClickEvent) => {
             if (!guildId) {
-                native.showToast?.("NewGuildSettings: no server selected.", "warning");
+                showToast?.("NewGuildSettings: no server selected.", "warning");
                 return;
             }
             applyDefaultSettings(guildId, true);
         };
 
         cleanups.push(
-            ui.contextMenus.add("guild-context", {
+            addContextMenuItem("guild-context", {
                 id: "vc-newguildsettings-apply",
                 label: "Apply NewGuildSettings",
                 icon: "icons/Settings.svg",
                 onClick: handleMenuClick,
             }),
-            ui.contextMenus.add("guild-header-popout", {
+            addContextMenuItem("guild-header-popout", {
                 id: "vc-newguildsettings-apply",
                 label: "Apply NewGuildSettings",
                 icon: "icons/Settings.svg",
@@ -214,7 +214,7 @@ definePlugin({
             }
         },
         GUILD_JOIN_REQUEST_UPDATE(data: { guild_id?: string; status?: string; request?: { user_id?: string } }) {
-            const uid = selfId || (stores.me()?.id ? String(stores.me()!.id) : null);
+            const uid = selfId || (UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : null);
             if (
                 data?.status === "APPROVED" &&
                 typeof data.guild_id === "string" &&

@@ -1,10 +1,13 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addHeaderBarButton } from "@api/HeaderBar";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { ChannelStore, GuildStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { setUiExtensionHidden } from "@api/UI";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface VoiceLogEntry {
@@ -48,35 +51,35 @@ let unregHeaderBar: (() => void) | null = null;
 let unregContextMenu: (() => void) | null = null;
 
 function getEntries(): VoiceLogEntry[] {
-    const raw = storage.get<unknown>(STORAGE_KEY, []);
+    const raw = Storage.get<unknown>(STORAGE_KEY, []);
     return Array.isArray(raw) ? (raw as VoiceLogEntry[]) : [];
 }
 
 function appendLog(entry: VoiceLogEntry): void {
     const list = getEntries().slice(-(MAX_ENTRIES - 1));
     list.push(entry);
-    storage.set(STORAGE_KEY, list as unknown as Equicord.Json);
+    Storage.set(STORAGE_KEY, list as unknown as Equicord.Json);
 }
 
 function clearLogs(channelId?: string): void {
     if (!channelId) {
-        storage.set(STORAGE_KEY, []);
+        Storage.set(STORAGE_KEY, []);
         return;
     }
     const remaining = getEntries().filter(e => e.channelId !== channelId);
-    storage.set(STORAGE_KEY, remaining as unknown as Equicord.Json);
+    Storage.set(STORAGE_KEY, remaining as unknown as Equicord.Json);
 }
 
 function isBlocked(userId: string): boolean {
     if (!settings.store.ignoreBlockedUsers) return false;
     if (blockedUsers.has(userId)) return true;
-    return stores.relationship(userId)?.type === 2;
+    return RelationshipStore.getRelationship(userId)?.type === 2;
 }
 
 function resolveUserName(userId: string): string {
     const cached = userNames.get(userId);
     if (cached) return cached;
-    const u = stores.user(userId);
+    const u = UserStore.getUser(userId);
     if (u) {
         const name = String(u.global_name || u.globalName || u.username || userId);
         userNames.set(userId, name);
@@ -88,7 +91,7 @@ function resolveUserName(userId: string): string {
 function resolveChannelName(channelId: string): string {
     const cached = channelNames.get(channelId);
     if (cached) return cached;
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (ch?.name) {
         const name = String(ch.name);
         channelNames.set(channelId, name);
@@ -110,7 +113,7 @@ function formatElapsedTime(startMs: number | null, eventMs: number): string | nu
 }
 
 function openVoiceChannelLogModal(channelId?: string): void {
-    const selfState = selfId ? (prevStates.get(selfId) ?? stores.voiceState(selfId)) : undefined;
+    const selfState = selfId ? (prevStates.get(selfId) ?? VoiceStateStore.getVoiceStateForUser(selfId)) : undefined;
     const targetChannelId = channelId || (selfState && "channelId" in selfState ? selfState.channelId : (selfState as any)?.channel_id) || undefined;
     const title = targetChannelId ? `${resolveChannelName(targetChannelId)} logs` : "Voice Channel Logs";
 
@@ -204,7 +207,7 @@ function openVoiceChannelLogModal(channelId?: string): void {
     };
 
     const initial = buildView();
-    const modal = ui.modals.open({
+    const modal = openModal({
         title,
         size: "lg",
         body: initial.body,
@@ -212,7 +215,7 @@ function openVoiceChannelLogModal(channelId?: string): void {
         onAction(action) {
             if (action === "clear") {
                 clearLogs(targetChannelId);
-                native.showToast?.(`Cleared ${title}.`, "info");
+                showToast?.(`Cleared ${title}.`, "info");
                 modal.update(buildView());
             }
         },
@@ -328,20 +331,20 @@ definePlugin({
 
     toolboxActions: {
         "Voice Channel Logs"() {
-            const channelId = selfId ? stores.voiceState(selfId)?.channel_id : undefined;
+            const channelId = selfId ? VoiceStateStore.getVoiceStateForUser(selfId)?.channel_id : undefined;
             if (channelId) openVoiceChannelLogModal(String(channelId));
         },
     },
 
     start() {
         active = true;
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") {
             selfId = me.id;
-            const myVs = stores.voiceState(me.id);
+            const myVs = VoiceStateStore.getVoiceStateForUser(me.id);
             if (myVs?.channel_id) {
                 callStartTime = Date.now();
-                for (const vs of stores.voiceChannelUsers(myVs.channel_id)) {
+                for (const vs of VoiceStateStore.getVoiceStatesForChannel(myVs.channel_id)) {
                     if (typeof vs?.user_id === "string") {
                         prevStates.set(vs.user_id, {
                             channelId: myVs.channel_id,
@@ -354,14 +357,14 @@ definePlugin({
                 }
             }
         }
-        for (const rel of stores.blocked()) {
+        for (const rel of RelationshipStore.getBlocked()) {
             if (typeof rel?.id === "string") blockedUsers.add(rel.id);
         }
-        for (const g of stores.guilds()) {
+        for (const g of GuildStore.getGuilds()) {
             recordGuild(g);
         }
 
-        unregHeaderBar = ui.headerBar.add("voice-channel-logs", {
+        unregHeaderBar = addHeaderBarButton("voice-channel-logs", {
             icon: "icons/Transcript.svg",
             tooltip: "Voice Channel Logs",
             color: "default",
@@ -369,9 +372,9 @@ definePlugin({
                 openVoiceChannelLogModal();
             },
         });
-        ui.setHidden("header_bar", "voice-channel-logs", !callStartTime);
+        setUiExtensionHidden("header_bar", "voice-channel-logs", !callStartTime);
 
-        unregContextMenu = ui.contextMenus.add("channel-context", {
+        unregContextMenu = addContextMenuItem("channel-context", {
             id: "vc-view-voice-channel-logs",
             label: "View Voice Channel Logs",
             icon: "icons/Transcript.svg",
@@ -424,7 +427,7 @@ definePlugin({
         VOICE_STATE_UPDATE(vs: Record<string, any>) {
             const uid = vs?.user_id;
             if (typeof uid !== "string") return;
-            if (uid === selfId) ui.setHidden("header_bar", "voice-channel-logs", typeof vs.channel_id !== "string");
+            if (uid === selfId) setUiExtensionHidden("header_bar", "voice-channel-logs", typeof vs.channel_id !== "string");
             if (isBlocked(uid)) return;
             if (vs.member?.user) {
                 userNames.set(uid, vs.member.nick || vs.member.user.global_name || vs.member.user.username || uid);

@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, RelationshipStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -65,7 +65,7 @@ function parseIds(raw: string): string[] {
 
 function hydrateBlocked(): void {
     discordBlocked.clear();
-    for (const rel of stores.blocked()) {
+    for (const rel of RelationshipStore.getBlocked()) {
         const id = rel?.id ?? rel?.user_id ?? rel?.user?.id;
         if (typeof id === "string") discordBlocked.add(id);
     }
@@ -87,7 +87,7 @@ function isExplicitlyBlocked(userId?: string): boolean {
 
 function isDiscordBlocked(userId?: string): boolean {
     if (!userId) return false;
-    return discordBlocked.has(userId) || stores.relationship(userId)?.type === 2;
+    return discordBlocked.has(userId) || RelationshipStore.getRelationship(userId)?.type === 2;
 }
 
 function isLocallyBlocked(userId?: string, guildId?: string): boolean {
@@ -110,7 +110,7 @@ function shouldHideMessageFrom(userId?: string, guildId?: string): boolean {
 function resolveGuildId(data: Record<string, any> | undefined): string | undefined {
     if (typeof data?.guild_id === "string") return data.guild_id;
     if (typeof data?.channel_id === "string") {
-        const ch = stores.channel(data.channel_id);
+        const ch = ChannelStore.getChannel(data.channel_id);
         if (typeof ch?.guild_id === "string") return ch.guild_id;
     }
     return undefined;

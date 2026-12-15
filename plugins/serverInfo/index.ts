@@ -1,8 +1,9 @@
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openModal, showAlert } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 import { timestampFromSnowflake } from "../shared/snowflake";
 
@@ -33,7 +34,7 @@ function syncRelationship(rel: Record<string, any>) {
 function getIgnoredRelationships(): Record<string, any>[] {
     const result: Record<string, any>[] = [];
     for (const id of ignoredUserIds) {
-        const rel = stores.relationship(id);
+        const rel = RelationshipStore.getRelationship(id);
         if (rel) result.push(rel);
         else result.push({ id });
     }
@@ -65,10 +66,10 @@ function formatUserName(user: Record<string, any>): string {
 }
 
 async function openGuildInfoModal(guildId: string): Promise<void> {
-    const cachedGuild = stores.guild(guildId);
+    const cachedGuild = GuildStore.getGuild(guildId);
     const isSnowflake = /^\d{17,20}$/.test(guildId);
     if (!cachedGuild && !/^\d+$/.test(guildId)) {
-        ui.modals.alert("Server Info", `Invalid server ID: ${guildId}`);
+        showAlert("Server Info", `Invalid server ID: ${guildId}`);
         return;
     }
 
@@ -77,13 +78,13 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
         : undefined;
     const guild = result?.body ?? cachedGuild;
     if (!guild) {
-        ui.modals.alert("Server Info", `Could not load server ${guildId}.`);
+        showAlert("Server Info", `Could not load server ${guildId}.`);
         return;
     }
 
     const name = String(guild.name || guildId);
     const ownerId = guild.owner_id ? String(guild.owner_id) : "";
-    let owner = ownerId ? stores.user(ownerId) : undefined;
+    let owner = ownerId ? UserStore.getUser(ownerId) : undefined;
     if (!owner && ownerId && /^\d+$/.test(ownerId)) {
         const ownerRes = await RestAPI.get({ url: `/users/${ownerId}/profile` }).catch(() => undefined);
         owner = ownerRes?.body?.user ?? ownerRes?.body;
@@ -100,7 +101,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
     const verificationLevel = VERIFICATION_LEVELS[guild.verification_level ?? cachedGuild?.verification_level] ?? "?";
     const boostCount = guild.premium_subscription_count ?? cachedGuild?.premium_subscription_count ?? 0;
     const boostTier = guild.premium_tier ?? cachedGuild?.premium_tier ?? 0;
-    const channels = stores.channels(guildId);
+    const channels = ChannelStore.getChannels(guildId);
     const roles: Record<string, any>[] = guild.roles ?? cachedGuild?.roles ?? [];
 
     const members: Record<string, any>[] = Array.isArray(cachedGuild?.members) ? cachedGuild.members : [];
@@ -110,15 +111,15 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
         sortUsers(
             rels
                 .filter(rel => memberIds.has(String(rel.id)))
-                .map(rel => stores.user(String(rel.id)) ?? rel.user ?? rel),
+                .map(rel => UserStore.getUser(String(rel.id)) ?? rel.user ?? rel),
         );
 
-    const friendsList = matchRelationships(stores.friends());
-    const blockedList = matchRelationships(stores.blocked());
+    const friendsList = matchRelationships(RelationshipStore.getFriends());
+    const blockedList = matchRelationships(RelationshipStore.getBlocked());
     const ignoredList = matchRelationships(getIgnoredRelationships());
 
-    const meId = stores.me()?.id ? String(stores.me()!.id) : "";
-    const allGuilds = stores.guilds();
+    const meId = UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : "";
+    const allGuilds = GuildStore.getGuilds();
     const mutualMembers: Array<{ user: Record<string, any>; count: number; }> = [];
     for (const uid of memberIds) {
         if (!uid || uid === meId) continue;
@@ -128,7 +129,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
             if (gMembers.some(m => identifyMember(m) === uid)) mutualCount++;
         }
         if (mutualCount > 1) {
-            mutualMembers.push({ user: stores.user(uid) ?? { id: uid }, count: mutualCount });
+            mutualMembers.push({ user: UserStore.getUser(uid) ?? { id: uid }, count: mutualCount });
         }
     }
     mutualMembers.sort((a, b) => b.count - a.count);
@@ -290,7 +291,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
         };
     };
 
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: name,
         size: "lg",
         body: buildBody(),
@@ -316,17 +317,17 @@ definePlugin({
     start() {
         const openForEvent = async (event: Equicord.UiClickEvent) => {
             const guildId = event.guildId
-                || (event.channelId && stores.channel(event.channelId)?.guild_id)
+                || (event.channelId && ChannelStore.getChannel(event.channelId)?.guild_id)
                 || "";
             if (!guildId) {
-                ui.modals.alert("Server Info", "No server selected.");
+                showAlert("Server Info", "No server selected.");
                 return;
             }
             await openGuildInfoModal(guildId);
         };
         for (const navId of ["guild-context", "guild-header-popout"] as const) {
             cleanups.push(
-                ui.contextMenus.add(navId, {
+                addContextMenuItem(navId, {
                     id: "vc-server-info",
                     label: "Server Info",
                     after: ["Privacy Settings", "Edit Server Profile", "Notification Settings"],

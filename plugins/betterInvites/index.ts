@@ -1,7 +1,7 @@
-import { messages } from "@api/Messages";
+import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
+import { MessageStore, UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -66,7 +66,7 @@ function parseInviteBody(d: any): InviteInfo | null {
 }
 
 function buildInviteEmbed(info: InviteInfo): Record<string, any> {
-    const meId = stores.me()?.id ? String(stores.me()?.id) : undefined;
+    const meId = UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()?.id) : undefined;
     const details: string[] = [];
     if (info.inviterName) {
         if (meId && info.inviterId === meId) {
@@ -127,12 +127,12 @@ function fetchInvite(code: string): Promise<InviteInfo | null> {
             if (waiters) {
                 pendingMessages.delete(code);
                 for (const { channelId, messageId } of waiters) {
-                    const cachedMsg = stores.message(channelId, messageId);
+                    const cachedMsg = MessageStore.getMessage(channelId, messageId);
                     if (!cachedMsg) continue;
                     const embeds = Array.isArray(cachedMsg.embeds) ? [...cachedMsg.embeds] : [];
                     if (hasInviteEmbed(embeds, info.code)) continue;
                     embeds.push(buildInviteEmbed(info));
-                    messages.updateMessage(channelId, messageId, { embeds });
+                    updateMessage(channelId, messageId, { embeds });
                 }
             }
             return info;
@@ -203,7 +203,7 @@ definePlugin({
 
     start() {
         cleanups.push(
-            styles.register("better-invites", STYLE_CSS),
+            registerStyle("better-invites", STYLE_CSS),
         );
     },
 

@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STYLE_ID = "limitless-screenshare";
@@ -133,12 +133,12 @@ function handlePresetAction(isResolution: boolean, action: string, value?: strin
         const raw = isResolution ? pendingResInput : pendingFpsInput;
         const parsed = parseInt(raw, 10);
         if (!Number.isFinite(parsed) || parsed < min) {
-            native.showToast?.(`Value must be >= ${min}${suffix}`, "warning");
+            showToast?.(`Value must be >= ${min}${suffix}`, "warning");
             return;
         }
         const list = getPresets(isResolution);
         if (list.some(p => p.value === parsed)) {
-            native.showToast?.(`Preset ${parsed}${suffix} already exists.`, "info");
+            showToast?.(`Preset ${parsed}${suffix} already exists.`, "info");
             return;
         }
         setPresets(isResolution, [...list, { label: `${parsed}${suffix}`, value: parsed }]);
@@ -192,7 +192,7 @@ const settings = definePluginSettings({
         onChange(enabled: boolean) {
             if (enabled && settings.store.maxResolution % 10 !== 0) {
                 settings.store.maxResolution = Math.max(10, Math.round(settings.store.maxResolution / 10) * 10);
-                native.showToast?.("Rounded Max Resolution to the nearest 10p", "info");
+                showToast?.("Rounded Max Resolution to the nearest 10p", "info");
             }
         },
     },
@@ -217,7 +217,7 @@ definePlugin({
     authors: [EquicordDevs.KawaiianPizza],
     settings,
     start() {
-        removeStyle = styles.register(STYLE_ID, STYLE_CSS);
+        removeStyle = registerStyle(STYLE_ID, STYLE_CSS);
     },
     stop() {
         removeStyle?.();

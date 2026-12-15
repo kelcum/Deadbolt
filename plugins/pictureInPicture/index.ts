@@ -1,8 +1,9 @@
-import { native } from "@api/Native";
+import { addMessagePopoverButton, updateMessagePopoverButton } from "@api/MessagePopover";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
+import { registerStyle } from "@api/Styles";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -25,7 +26,7 @@ const settings = definePluginSettings({
         default: true,
         restartNeeded: false,
         onChange(value) {
-            ui.messagePopover.update("picture-in-picture", { loop: value });
+            updateMessagePopoverButton("picture-in-picture", { loop: value });
         },
     },
 });
@@ -66,23 +67,23 @@ async function findVideoUrl(event: Equicord.UiClickEvent): Promise<string> {
 async function openVideoPiP(event: Equicord.UiClickEvent): Promise<void> {
     const videoUrl = await findVideoUrl(event);
     if (!videoUrl) {
-        native.showToast?.("This message has no video.", "info");
+        showToast?.("This message has no video.", "info");
         return;
     }
     const safeUrl = validateHttpUrl(videoUrl);
-    if (!safeUrl || !native.openExternal) {
-        native.showToast?.("PictureInPicture: invalid or unsupported video URL.", "warning");
+    if (!safeUrl || !openExternal) {
+        showToast?.("PictureInPicture: invalid or unsupported video URL.", "warning");
         return;
     }
     try {
-        native.openExternal(safeUrl);
-        native.copyToClipboard?.(safeUrl);
-        native.showToast?.(
+        openExternal(safeUrl);
+        copyToClipboard?.(safeUrl);
+        showToast?.(
             `Opened video in your browser (loop: ${settings.store.loop ? "on" : "off"}).`,
             "info",
         );
     } catch {
-        native.showToast?.("PictureInPicture: failed to open video externally.", "danger");
+        showToast?.("PictureInPicture: failed to open video externally.", "danger");
     }
 }
 
@@ -98,8 +99,8 @@ definePlugin({
     start() {
         cleanups.splice(0).forEach(fn => fn());
         cleanups.push(
-            styles.register(STYLE_ID, STYLE_CSS),
-            ui.messagePopover.add("picture-in-picture", {
+            registerStyle(STYLE_ID, STYLE_CSS),
+            addMessagePopoverButton("picture-in-picture", {
                 icon: "icons/WindowTop.svg",
                 tooltip: "Toggle Picture in Picture",
                 label: "Picture in Picture",

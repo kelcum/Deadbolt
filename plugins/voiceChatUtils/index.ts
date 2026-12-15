@@ -1,7 +1,7 @@
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -46,12 +46,12 @@ function recordGuildVoiceStates(g: Record<string, any>): void {
 }
 
 function getChannelVoiceContext(preferredChannelId?: string, preferredGuildId?: string): { guildId: string; channelId: string; userIds: string[] } | null {
-    const meId = selfId ?? stores.me()?.id ?? null;
+    const meId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
     const selfState = meId ? userVoice.get(meId) : undefined;
-    const channelId = preferredChannelId || selfState?.channelId || (meId ? stores.voiceState(meId)?.channel_id : undefined);
+    const channelId = preferredChannelId || selfState?.channelId || (meId ? VoiceStateStore.getVoiceStateForUser(meId)?.channel_id : undefined);
     if (!channelId) return null;
 
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     const guildId = preferredGuildId || ch?.guild_id || (selfState && selfState.channelId === channelId ? selfState.guildId : undefined);
     if (!guildId) return null;
 
@@ -59,7 +59,7 @@ function getChannelVoiceContext(preferredChannelId?: string, preferredGuildId?: 
     for (const [uid, st] of userVoice) {
         if (st.guildId === guildId && st.channelId === channelId) ids.add(uid);
     }
-    for (const st of stores.voiceChannelUsers(channelId)) {
+    for (const st of VoiceStateStore.getVoiceStatesForChannel(channelId)) {
         if (typeof st?.user_id === "string") ids.add(st.user_id);
     }
     return { guildId, channelId, userIds: Array.from(ids) };
@@ -71,7 +71,7 @@ async function runBulkPatch(
     body: Record<string, Equicord.Json>,
     bypassSelf = false,
 ): Promise<void> {
-    const meId = selfId ?? stores.me()?.id ?? null;
+    const meId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
     const targets = bypassSelf ? userIds : userIds.filter(uid => uid !== meId);
     if (targets.length === 0) return;
 
@@ -98,9 +98,9 @@ definePlugin({
     settings,
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") selfId = me.id;
-        for (const g of stores.guilds()) recordGuildVoiceStates(g);
+        for (const g of GuildStore.getGuilds()) recordGuildVoiceStates(g);
 
         const patchAll = (body: Record<string, Equicord.Json>) => (ev: Equicord.UiClickEvent) => {
             const ctx = getChannelVoiceContext(ev.channelId, ev.guildId);
@@ -108,7 +108,7 @@ definePlugin({
         };
 
         menuCleanups.push(
-            ui.contextMenus.add("channel-context", {
+            addContextMenuItem("channel-context", {
                 id: "voice-tools",
                 label: "Voice Tools",
                 children: [

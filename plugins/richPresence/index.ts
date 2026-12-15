@@ -1,10 +1,10 @@
-import { gateway } from "@api/Gateway";
-import { localSocket } from "@api/LocalSocket";
-import { native } from "@api/Native";
+import { sendGatewayPayload } from "@api/Gateway";
+import { connectWs } from "@api/LocalSocket";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { PresenceStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { md5Hex } from "./md5";
 
@@ -39,7 +39,7 @@ let ndCurrentTrackId: string | undefined;
 let ndStartTs: number | undefined;
 let ndPauseTs: number | undefined;
 
-let tosuSocket: ReturnType<typeof localSocket.connectWs> | null = null;
+let tosuSocket: ReturnType<typeof connectWs> | null = null;
 let tosuReconnectTimer: number | null = null;
 let tosuThrottleTimer: number | null = null;
 let tosuIdleTimer: number | null = null;
@@ -68,13 +68,13 @@ function normalizeUrl(raw: string): string | null {
 }
 
 function sendPresenceActivity(activity: Record<string, any> | null): void {
-    const status = stores.status()?.status || "online";
+    const status = PresenceStore.getStatus()?.status || "online";
     if (!activity) {
-        gateway.send(3, { since: null, activities: [], status, afk: false });
+        sendGatewayPayload(3, { since: null, activities: [], status, afk: false });
         lastActivitySummary = "";
         return;
     }
-    gateway.send(3, {
+    sendGatewayPayload(3, {
         since: null,
         activities: [activity],
         status,
@@ -121,7 +121,7 @@ async function pollStatsFm(): Promise<Record<string, any> | null> {
     const username = settings.store.sfm_username.trim();
     if (!username) return null;
     const appId = "1325126169179197500";
-    const currentActivities = stores.status()?.activities ?? [];
+    const currentActivities = PresenceStore.getStatus()?.activities ?? [];
     if (settings.store.sfm_hideWithExternalRPC && currentActivities.some((a: any) => a?.application_id && a.application_id !== appId)) {
         return null;
     }
@@ -677,7 +677,7 @@ function startTosu(): void {
     const host = (settings.store.tosu_serverUrl || "127.0.0.1:24050").trim().replace(/^ws:\/\//i, "").replace(/\/$/, "");
     const url = `ws://${host}/websocket/v2`;
     try {
-        tosuSocket = localSocket.connectWs(url, {
+        tosuSocket = connectWs(url, {
             onMessage(data) {
                 if (tosuInThrottle) return;
                 tosuInThrottle = true;
@@ -765,7 +765,7 @@ async function pollActiveService(notify: boolean): Promise<void> {
             if (!running || !settings.store.servicesEnabled) return;
             if (activity) {
                 sendPresenceActivity(activity);
-                if (notify) native.showToast?.(`RPC: ${lastActivitySummary}`, "success");
+                if (notify) showToast?.(`RPC: ${lastActivitySummary}`, "success");
                 return;
             }
         } catch {
@@ -775,12 +775,12 @@ async function pollActiveService(notify: boolean): Promise<void> {
 
     if (settings.store.tosu_enabled && tosuLatestActivity) {
         sendPresenceActivity(tosuLatestActivity);
-        if (notify) native.showToast?.(`RPC: ${lastActivitySummary}`, "success");
+        if (notify) showToast?.(`RPC: ${lastActivitySummary}`, "success");
         return;
     }
 
     if (lastActivitySummary) clearPresence();
-    if (notify) native.showToast?.("RichPresence: no active track from enabled services", "info");
+    if (notify) showToast?.("RichPresence: no active track from enabled services", "info");
 }
 
 function renderTabFields(tab: ServiceKey): Equicord.UiNode[] {

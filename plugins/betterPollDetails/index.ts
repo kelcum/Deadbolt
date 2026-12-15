@@ -1,5 +1,5 @@
-import { messages } from "@api/Messages";
-import { stores } from "@api/Stores";
+import { updateMessage } from "@api/MessageUpdater";
+import { MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -50,14 +50,14 @@ function enrichPoll(msg: Record<string, any>): boolean {
 
 function handlePollVoteDelta(data: { channel_id?: string; message_id?: string; answer_id?: number; user_id?: string; }, delta: 1 | -1): void {
     if (typeof data?.channel_id !== "string" || typeof data?.message_id !== "string" || typeof data?.answer_id !== "number") return;
-    const msg = stores.message(data.channel_id, data.message_id);
+    const msg = MessageStore.getMessage(data.channel_id, data.message_id);
     if (!msg?.poll || !Array.isArray(msg.poll.answers)) return;
 
     const poll = JSON.parse(JSON.stringify(msg.poll));
     if (!poll.results) poll.results = { is_finalized: false, answer_counts: [] };
     if (!Array.isArray(poll.results.answer_counts)) poll.results.answer_counts = [];
 
-    const isMe = typeof data.user_id === "string" && String(stores.me()?.id ?? "") === data.user_id;
+    const isMe = typeof data.user_id === "string" && String(UserStore.getCurrentUser()?.id ?? "") === data.user_id;
     const existing = poll.results.answer_counts.find((c: any) => c?.id === data.answer_id);
     if (existing) {
         existing.count = Math.max(0, Number(existing.count ?? 0) + delta);
@@ -67,7 +67,7 @@ function handlePollVoteDelta(data: { channel_id?: string; message_id?: string; a
     }
 
     if (enrichPoll({ poll })) {
-        messages.updateMessage(data.channel_id, data.message_id, { poll });
+        updateMessage(data.channel_id, data.message_id, { poll });
     }
 }
 

@@ -1,10 +1,14 @@
-import { native } from "@api/Native";
+import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
+import { addHeaderBarButton, updateHeaderBarButton } from "@api/HeaderBar";
+import { addMessageAccessoryButton, updateMessageAccessoryButton } from "@api/MessageAccessories";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { confirmAction, openModal, showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { DISCORD_EPOCH } from "../shared/snowflake";
 
@@ -34,7 +38,7 @@ function createNonce(): string {
 }
 
 function loadQueue(): ScheduledItem[] {
-    const raw = storage.get<unknown>(STORAGE_KEY, []);
+    const raw = Storage.get<unknown>(STORAGE_KEY, []);
     if (!Array.isArray(raw)) return [];
     return raw.filter(
         (x): x is ScheduledItem =>
@@ -44,7 +48,7 @@ function loadQueue(): ScheduledItem[] {
 
 function saveQueue(items: ScheduledItem[]): void {
     items.sort((a, b) => a.sendAt - b.sendAt);
-    storage.set(STORAGE_KEY, items as unknown as Equicord.Json);
+    Storage.set(STORAGE_KEY, items as unknown as Equicord.Json);
 }
 
 function safeFormatDateTime(ms: number): string {
@@ -79,11 +83,11 @@ function formatRemaining(sendAt: number): string {
 }
 
 function getChannelLabel(channelId: string): string {
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (!ch) return `#${channelId}`;
     if (ch.type === 1) {
         const recip = Array.isArray(ch.recipients) ? ch.recipients[0] : undefined;
-        const user = typeof recip === "string" ? stores.user(recip) : recip;
+        const user = typeof recip === "string" ? UserStore.getUser(recip) : recip;
         return String(user?.global_name || user?.username || "DM");
     }
     if (ch.type === 3) {
@@ -109,7 +113,7 @@ function syncPhantomAccessory(): void {
     const nextLabel = next
         ? `Scheduled (${queue.length}) · Next: ${safeFormatTime(next.sendAt)}${formatRemaining(next.sendAt)}`
         : "";
-    ui.headerBar.update("scheduled-messages-view", {
+    updateHeaderBarButton("scheduled-messages-view", {
         label: queue.length ? `Scheduled (${queue.length})` : "View Scheduled Messages",
         tooltip: nextLabel || "View Scheduled Messages",
         active: queue.length > 0,
@@ -119,7 +123,7 @@ function syncPhantomAccessory(): void {
         clearPhantomAccessory();
         return;
     }
-    const recent = stores.messages(next.channelId, 1);
+    const recent = MessageStore.getMessages(next.channelId, 1);
     const latestMsg = recent[recent.length - 1];
     const latestId = typeof latestMsg?.id === "string" ? latestMsg.id : "";
     if (!latestId) {
@@ -127,7 +131,7 @@ function syncPhantomAccessory(): void {
         return;
     }
     if (removeAccessory && activeAccessoryMsgId === latestId) {
-        ui.messageAccessories.update(
+        updateMessageAccessoryButton(
             `scheduled-messages-phantom-${latestId}`,
             {
                 icon: "icons/PaperClock.svg",
@@ -141,7 +145,7 @@ function syncPhantomAccessory(): void {
     }
     clearPhantomAccessory();
     activeAccessoryMsgId = latestId;
-    removeAccessory = ui.messageAccessories.add(
+    removeAccessory = addMessageAccessoryButton(
         `scheduled-messages-phantom-${latestId}`,
         {
             icon: "icons/PaperClock.svg",
@@ -185,7 +189,7 @@ async function sendItem(item: ScheduledItem): Promise<boolean> {
             body: { content: item.content, nonce: createNonce() },
         });
         if (settings.store.showNotifications) {
-            native.showToast?.(
+            showToast?.(
                 `Scheduled message sent to ${getChannelLabel(item.channelId)}: ${item.content.slice(0, 60)}`,
                 "success",
             );
@@ -193,7 +197,7 @@ async function sendItem(item: ScheduledItem): Promise<boolean> {
         return true;
     } catch {
         if (settings.store.showNotifications) {
-            native.showToast?.(`Failed to send scheduled message to ${getChannelLabel(item.channelId)}`, "danger");
+            showToast?.(`Failed to send scheduled message to ${getChannelLabel(item.channelId)}`, "danger");
         }
         return false;
     }
@@ -260,7 +264,7 @@ function restartScheduler(): void {
 function openViewScheduledModal(): void {
     const queue = loadQueue();
     if (!queue.length) {
-        ui.modals.alert(
+        showAlert(
             "Scheduled Messages",
             "No scheduled messages pending.",
         );
@@ -269,20 +273,20 @@ function openViewScheduledModal(): void {
     const lines = queue.map(item =>
         `• [${item.id}] ${getChannelLabel(item.channelId)} @ ${safeFormatDateTime(item.sendAt)}${formatRemaining(item.sendAt)}\n  ${item.content.slice(0, 120)}`,
     );
-    ui.modals.confirm({
+    confirmAction({
         title: `Scheduled Messages (${queue.length})`,
         body: lines.join("\n\n"),
         confirmText: "Clear All",
         onConfirm() {
             saveQueue([]);
             syncPhantomAccessory();
-            native.showToast?.("Cleared all scheduled messages.", "info");
+            showToast?.("Cleared all scheduled messages.", "info");
         },
     });
 }
 
 function updateChatButton() {
-    ui.chatButtons.update("scheduled-messages-toggle", {
+    updateChatBarButton("scheduled-messages-toggle", {
         active: scheduleMode,
         color: scheduleMode ? "brand" : "default",
         tooltip: scheduleMode
@@ -331,8 +335,8 @@ function openScheduleModal(channelId: string, content: string): void {
     let scheduled = false;
     const keepText = () => {
         if (scheduled) return;
-        native.copyToClipboard?.(content);
-        native.showToast?.("Not scheduled, the message was copied to your clipboard.", "info");
+        copyToClipboard?.(content);
+        showToast?.("Not scheduled, the message was copied to your clipboard.", "info");
     };
     const buildBody = (): Equicord.UiNode => ({
         type: "stack",
@@ -354,7 +358,7 @@ function openScheduleModal(channelId: string, content: string): void {
                 : { type: "input", id: "schedule-time", value: time, placeholder: "HH:MM", action: "time" },
         ],
     });
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: "Schedule Message",
         size: "sm",
         body: buildBody(),
@@ -370,17 +374,17 @@ function openScheduleModal(channelId: string, content: string): void {
             if (action === "schedule") {
                 const sendAt = parseScheduleTime(type === "delay" ? `${delay}m` : time);
                 if (!sendAt) {
-                    native.showToast?.("Enter a valid time.", "warning");
+                    showToast?.("Enter a valid time.", "warning");
                     return;
                 }
                 const res = scheduleMessage(channelId, content, sendAt);
                 if (!res.ok) {
-                    native.showToast?.(res.error || "Could not schedule message.", "danger");
+                    showToast?.(res.error || "Could not schedule message.", "danger");
                     return;
                 }
                 scheduled = true;
                 modal.close();
-                if (settings.store.showNotifications) native.showToast?.(`Message scheduled for ${safeFormatTime(sendAt)}.`, "success");
+                if (settings.store.showNotifications) showToast?.(`Message scheduled for ${safeFormatTime(sendAt)}.`, "success");
                 return;
             }
             if (action === "type") type = value ?? "delay";
@@ -430,7 +434,7 @@ definePlugin({
     start() {
         running = true;
         cleanups.push(
-            ui.chatButtons.add("scheduled-messages-toggle", {
+            addChatBarButton("scheduled-messages-toggle", {
                 chat: "main",
                 icon: "icons/Calendar.svg",
                 label: "Schedule Message",
@@ -442,7 +446,7 @@ definePlugin({
                 onClick() {
                     scheduleMode = !scheduleMode;
                     updateChatButton();
-                    native.showToast?.(
+                    showToast?.(
                         scheduleMode
                             ? "Schedule Mode ON: send a message to schedule it."
                             : "Schedule Mode OFF.",
@@ -451,7 +455,7 @@ definePlugin({
                 },
                 onContextMenu: openViewScheduledModal,
             }),
-            ui.headerBar.add("scheduled-messages-view", {
+            addHeaderBarButton("scheduled-messages-view", {
                 location: "channeltoolbar",
                 icon: "icons/PaperClock.svg",
                 label: "View Scheduled Messages",

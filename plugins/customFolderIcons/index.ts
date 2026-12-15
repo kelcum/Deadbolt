@@ -1,10 +1,12 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
-import { userSettings } from "@api/UserSettings";
+import { registerStyle } from "@api/Styles";
+import { getUserSetting } from "@api/UserSettings";
+import { readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction, showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface FolderIconEntry {
@@ -57,11 +59,11 @@ function syncFolderStyles(): void {
         );
     }
     removeStyle?.();
-    removeStyle = styles.register("custom-folder-icons", rules.join("\n"));
+    removeStyle = registerStyle("custom-folder-icons", rules.join("\n"));
 }
 
 function persistIcons(): void {
-    void dataStore.set(STORE_KEY, folderIconMap);
+    void DataStore.set(STORE_KEY, folderIconMap);
     syncFolderStyles();
 }
 
@@ -88,7 +90,7 @@ const settings = definePluginSettings({
 
 function resolveFolderKey(event: Equicord.UiClickEvent): string {
     if (event.guildId) {
-        const folders = userSettings.get<any[]>("guild_folders", []);
+        const folders = getUserSetting<any[]>("guild_folders", []);
         if (Array.isArray(folders)) {
             const match = folders.find(
                 f => f?.id != null && Array.isArray(f.guild_ids) && f.guild_ids.map(String).includes(String(event.guildId)),
@@ -109,23 +111,23 @@ definePlugin({
 
     async start() {
         started = true;
-        removeMenu = ui.contextMenus.add("guild-context", {
+        removeMenu = addContextMenuItem("guild-context", {
             icon: "icons/Folder.svg",
             id: "custom-folder-icons",
             label: "Change Icon",
             onClick(event) {
                 const folderKey = resolveFolderKey(event);
                 if (!folderKey) {
-                    native.showToast?.("Select a server in a folder.", "info");
+                    showToast?.("Select a server in a folder.", "info");
                     return;
                 }
-                const clip = (native.readClipboard?.() ?? "").trim();
+                const clip = (readClipboard?.() ?? "").trim();
                 const isUrl = /^https?:\/\/\S+$/i.test(clip);
 
                 if (isUrl) {
                     const existing = folderIconMap[folderKey];
                     const nextSize = existing?.size ?? DEFAULT_SIZE;
-                    ui.modals.confirm({
+                    confirmAction({
                         title: "Set a New Icon.",
                         body: `Set custom icon for folder ${folderKey} (size: ${nextSize}%)?\n\nNew URL: ${clip}${existing ? `\nCurrent URL: ${existing.url}` : ""}`,
                         confirmText: "Save",
@@ -133,7 +135,7 @@ definePlugin({
                             if (!started) return;
                             folderIconMap[folderKey] = { url: clip, size: nextSize };
                             persistIcons();
-                            native.showToast?.(`Saved custom folder icon for ${folderKey}.`, "success");
+                            showToast?.(`Saved custom folder icon for ${folderKey}.`, "success");
                         },
                     });
                     return;
@@ -141,7 +143,7 @@ definePlugin({
 
                 if (folderIconMap[folderKey]) {
                     const current = folderIconMap[folderKey];
-                    ui.modals.confirm({
+                    confirmAction({
                         title: "Set a New Icon.",
                         body: `Current icon for folder ${folderKey} (${current.size}%):\n${current.url}\n\nCopy a new https:// image URL to clipboard to replace it, or confirm to unset.`,
                         confirmText: "Unset",
@@ -149,7 +151,7 @@ definePlugin({
                             if (!started) return;
                             delete folderIconMap[folderKey];
                             persistIcons();
-                            native.showToast?.(`Cleared custom folder icon for ${folderKey}.`, "info");
+                            showToast?.(`Cleared custom folder icon for ${folderKey}.`, "info");
                         },
                     });
                     return;
@@ -159,14 +161,14 @@ definePlugin({
                 const list = savedEntries.length
                     ? `\n\nSaved icons (${savedEntries.length}):\n${savedEntries.slice(0, 10).map(([k, v]) => `• ${k} (${v.size}%): ${v.url}`).join("\n")}`
                     : "";
-                ui.modals.alert(
+                showAlert(
                     "Set a New Icon.",
                     `Copy an https:// PNG/image URL to your clipboard and click "Change Icon" again.${list}`,
                 );
             },
         });
 
-        const saved = await dataStore.get<unknown>(STORE_KEY);
+        const saved = await DataStore.get<unknown>(STORE_KEY);
         if (!started) return;
         folderIconMap = { ...normalizeStore(saved), ...folderIconMap };
         syncFolderStyles();

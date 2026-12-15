@@ -1,9 +1,10 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
+import { addExpressionPickerButton, updateExpressionPickerButton } from "@api/ExpressionPicker";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -96,7 +97,7 @@ function filenameFromUrl(url: string): string {
 }
 
 function persistFavorites(): void {
-    void dataStore.set(STORE_KEY, favorites);
+    void DataStore.set(STORE_KEY, favorites);
     publishFavorites();
 }
 
@@ -172,7 +173,7 @@ async function toggleMessageFavorites(event: Equicord.UiClickEvent): Promise<voi
         if (allSaved) {
             favorites = favorites.filter(f => !ids.has(entryKey(f)));
             persistFavorites();
-            native.showToast?.(`Removed ${ids.size} favourite(s).`, "info");
+            showToast?.(`Removed ${ids.size} favourite(s).`, "info");
         } else {
             let added = 0;
             for (const item of items) {
@@ -182,12 +183,12 @@ async function toggleMessageFavorites(event: Equicord.UiClickEvent): Promise<voi
                 }
             }
             persistFavorites();
-            native.showToast?.(`Saved ${added} favourite(s).`, "success");
+            showToast?.(`Saved ${added} favourite(s).`, "success");
         }
         return;
     }
 
-    native.showToast?.("No saveable expressions or media in this message.", "info");
+    showToast?.("No saveable expressions or media in this message.", "info");
 }
 
 function entryKey(entry: FavoriteEntry): string {
@@ -215,7 +216,7 @@ function previewSource(entry: FavoriteEntry): string | undefined {
 }
 
 function publishFavorites(): void {
-    ui.expressionPicker.update(PICKER_ID, {
+    updateExpressionPickerButton(PICKER_ID, {
         items: favorites.map(entry => ({
             id: entryKey(entry),
             kind: entryKind(entry),
@@ -249,7 +250,7 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
         try {
             await sendFavorite(event.channelId, target);
         } catch {
-            native.showToast?.(`Could not send ${target.filename}.`, "critical");
+            showToast?.(`Could not send ${target.filename}.`, "critical");
         }
     }
 }
@@ -276,7 +277,7 @@ definePlugin({
     async start() {
         active = true;
         const runId = ++currentRunId;
-        const saved = await dataStore.get<unknown[]>(STORE_KEY);
+        const saved = await DataStore.get<unknown[]>(STORE_KEY);
         if (!active || runId !== currentRunId) return;
         if (Array.isArray(saved)) {
             favorites = saved
@@ -302,13 +303,13 @@ definePlugin({
         }
 
         cleanups.push(
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 icon: "icons/Star.svg",
                 id: "vc-favorite-anything",
                 label: "Favorite Attachment",
                 onClick: toggleMessageFavorites,
             }),
-            ui.expressionPicker.add(PICKER_ID, {
+            addExpressionPickerButton(PICKER_ID, {
                 label: "Favourite Anything",
                 onAction: onPickerAction,
             }),

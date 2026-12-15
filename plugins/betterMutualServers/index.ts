@@ -1,4 +1,4 @@
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -35,7 +35,7 @@ definePlugin({
 
     start() {
         cleanups.push(
-            styles.register("better-mutual-servers", STYLE_CSS),
+            registerStyle("better-mutual-servers", STYLE_CSS),
         );
     },
 

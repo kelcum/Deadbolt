@@ -1,9 +1,10 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addHeaderBarButton, updateHeaderBarButton } from "@api/HeaderBar";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, MessageStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -56,7 +57,7 @@ let sidebarMessages: Record<string, any>[] = [];
 let request = 0;
 
 function canOpenChannel(channelId: string): boolean {
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (!ch) return true;
     return ch.type !== 4 && ch.type !== 14;
 }
@@ -71,20 +72,20 @@ function togglePopoutChannel(channelId: string): void {
     if (openPopoutChannelIds.has(channelId)) {
         openPopoutChannelIds.delete(channelId);
         syncPersistedPopoutWindows();
-        native.showToast?.(`Closed popout chat for ${getChannelTitle(channelId)}.`, "info");
+        showToast?.(`Closed popout chat for ${getChannelTitle(channelId)}.`, "info");
         renderPanel();
         return;
     }
     openPopoutChannelIds.add(channelId);
     syncPersistedPopoutWindows();
-    const guild = stores.channel(channelId)?.guild_id ?? "@me";
-    native.openExternal?.(`discord://-/channels/${guild}/${channelId}`);
-    native.showToast?.(`Opened popout chat for ${getChannelTitle(channelId)}.`, "info");
+    const guild = ChannelStore.getChannel(channelId)?.guild_id ?? "@me";
+    openExternal?.(`discord://-/channels/${guild}/${channelId}`);
+    showToast?.(`Opened popout chat for ${getChannelTitle(channelId)}.`, "info");
     renderPanel();
 }
 
 async function resolveDmChannelId(userId: string): Promise<string | null> {
-    const existing = stores.channels().find(ch => {
+    const existing = ChannelStore.getChannels().find(ch => {
         if (ch?.type !== 1) return false;
         const recipients: any[] = Array.isArray(ch.recipients) ? ch.recipients : [];
         const recipientIds: string[] = Array.isArray(ch.recipient_ids) ? ch.recipient_ids.map(String) : [];
@@ -103,15 +104,15 @@ async function resolveDmChannelId(userId: string): Promise<string | null> {
 }
 
 function getChannelTitle(channelId: string): string {
-    const channel = stores.channel(channelId);
+    const channel = ChannelStore.getChannel(channelId);
     if (!channel) return "Chat";
     if (channel.type === 1 || channel.type === 3) {
         if (channel.name) return String(channel.name);
         const recipients: any[] = Array.isArray(channel.recipients) ? channel.recipients : [];
         const firstId = String(recipients[0]?.id ?? channel.recipient_ids?.[0] ?? "");
         if (firstId) {
-            const rel = stores.relationship(firstId);
-            const user = stores.user(firstId) ?? recipients[0];
+            const rel = RelationshipStore.getRelationship(firstId);
+            const user = UserStore.getUser(firstId) ?? recipients[0];
             return rel?.nickname || user?.global_name || user?.username || "DM";
         }
         return "DM";
@@ -173,7 +174,7 @@ function panel(): Equicord.UiNode | undefined {
 
 function renderPanel() {
     const active = Boolean(activeChannelId);
-    ui.headerBar.update(BUTTON_ID, {
+    updateHeaderBarButton(BUTTON_ID, {
         icon: active ? "icons/PanelClosed.svg" : "icons/PanelOpen.svg",
         tooltip: active ? `Sidebar Chat: ${getChannelTitle(activeChannelId)}` : "Open Sidebar Chat",
         active,
@@ -190,7 +191,7 @@ async function openSidebar(channelId: string) {
     }
     activeChannelId = channelId;
     if (settings.store.persistSidebar) settings.store.sidebarChannelId = channelId;
-    sidebarMessages = stores.messages(channelId, 8).slice().reverse();
+    sidebarMessages = MessageStore.getMessages(channelId, 8).slice().reverse();
     renderPanel();
     try {
         const response = await RestAPI.get<Record<string, any>[]>({ url: `/channels/${channelId}/messages`, query: { limit: 8 } });
@@ -198,7 +199,7 @@ async function openSidebar(channelId: string) {
         sidebarMessages = Array.isArray(response.body) ? response.body.slice().reverse() : [];
         renderPanel();
     } catch (error) {
-        if (running && id === request && !sidebarMessages.length) native.showToast?.(`Could not load sidebar chat: ${String(error)}`, "warning");
+        if (running && id === request && !sidebarMessages.length) showToast?.(`Could not load sidebar chat: ${String(error)}`, "warning");
     }
 }
 
@@ -209,7 +210,7 @@ async function openSidebarForUser(userId: string) {
         await openSidebar(channelId);
         return;
     }
-    native.showToast?.("SidebarChat: could not open DM channel for user.", "warning");
+    showToast?.("SidebarChat: could not open DM channel for user.", "warning");
 }
 
 async function togglePopoutForUser(userId: string) {
@@ -219,7 +220,7 @@ async function togglePopoutForUser(userId: string) {
         togglePopoutChannel(channelId);
         return;
     }
-    native.showToast?.("SidebarChat: could not open DM channel for popout.", "warning");
+    showToast?.("SidebarChat: could not open DM channel for popout.", "warning");
 }
 
 function closeSidebar() {
@@ -246,7 +247,7 @@ definePlugin({
             }
         }
         cleanups.push(
-            ui.headerBar.add(BUTTON_ID, {
+            addHeaderBarButton(BUTTON_ID, {
                 icon: "icons/PanelOpen.svg",
                 tooltip: "Open Sidebar Chat",
                 active: false,
@@ -265,26 +266,26 @@ definePlugin({
                     }
                 },
             }),
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 id: `${BUTTON_ID}-user`,
                 icon: "icons/PanelOpen.svg",
                 label: "Open Sidebar Chat",
                 onClick({ userId }) {
-                    const meId = stores.me()?.id;
+                    const meId = UserStore.getCurrentUser()?.id;
                     if (userId && userId !== meId) void openSidebarForUser(userId);
                 },
             }),
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 id: `${BUTTON_ID}-popout-user`,
                 icon: "icons/WindowLaunch.svg",
                 label: "Popout chat",
                 onClick({ userId }) {
-                    const meId = stores.me()?.id;
+                    const meId = UserStore.getCurrentUser()?.id;
                     if (userId && userId !== meId) void togglePopoutForUser(userId);
                 },
             }),
             ...(["channel-context", "thread-context", "gdm-context"] as const).flatMap(navId => [
-                ui.contextMenus.add(navId, {
+                addContextMenuItem(navId, {
                     id: `${BUTTON_ID}-${navId}`,
                     icon: "icons/PanelOpen.svg",
                     label: "Open Sidebar Chat",
@@ -292,7 +293,7 @@ definePlugin({
                         if (channelId) void openSidebar(channelId);
                     },
                 }),
-                ui.contextMenus.add(navId, {
+                addContextMenuItem(navId, {
                     id: `${BUTTON_ID}-popout-${navId}`,
                     icon: "icons/WindowLaunch.svg",
                     label: "Popout chat",

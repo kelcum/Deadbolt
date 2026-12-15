@@ -1,8 +1,11 @@
-import { native } from "@api/Native";
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
+import { addMessagePopoverButton } from "@api/MessagePopover";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { confirmAction, showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -35,7 +38,7 @@ function clearAccessoryCleanups(): void {
 }
 
 function getCache(): Record<string, string> {
-    const raw = storage.get<unknown>(CACHE_KEY, {});
+    const raw = Storage.get<unknown>(CACHE_KEY, {});
     return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, string>) : {};
 }
 
@@ -67,7 +70,7 @@ function attachEmbeddedAccessory(messageId: string, text: string): void {
         accessoryCleanups.delete(oldest);
     }
     const preview = text.length > 200 ? `${text.slice(0, 197)}...` : text;
-    const cleanup = ui.messageAccessories.add(
+    const cleanup = addMessageAccessoryButton(
         `vmt-transcript-${messageId}`,
         {
             icon: "icons/Transcript.svg",
@@ -75,8 +78,8 @@ function attachEmbeddedAccessory(messageId: string, text: string): void {
             tooltip: "Click to copy transcription",
             color: "muted",
             onClick() {
-                if (native.copyToClipboard?.(text)) {
-                    native.showToast?.("Copied transcription to clipboard.", "success");
+                if (copyToClipboard?.(text)) {
+                    showToast?.("Copied transcription to clipboard.", "success");
                 }
             },
         },
@@ -171,9 +174,9 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action === "clear") {
-                storage.set(CACHE_KEY, {});
+                Storage.set(CACHE_KEY, {});
                 clearAccessoryCleanups();
-                native.showToast?.("Cleared cached Whisper transcription files.", "success");
+                showToast?.("Cleared cached Whisper transcription files.", "success");
             }
         },
     },
@@ -184,7 +187,7 @@ async function handleTranscribeClick(event: Equicord.UiClickEvent): Promise<void
     if (!running) return;
     const att = findVoiceAttachment(msg);
     if (!att?.url) {
-        native.showToast?.("VoiceMessageTranscriber: no voice message attachment on this message.", "info");
+        showToast?.("VoiceMessageTranscriber: no voice message attachment on this message.", "info");
         return;
     }
     const cache = getCache();
@@ -192,22 +195,22 @@ async function handleTranscribeClick(event: Equicord.UiClickEvent): Promise<void
     if (cached) {
         if (settings.store.embed && msg?.id) {
             attachEmbeddedAccessory(String(msg.id), cached);
-            native.showToast?.("Displayed embedded voice transcription.", "info");
+            showToast?.("Displayed embedded voice transcription.", "info");
             return;
         }
-        ui.modals.confirm({
+        confirmAction({
             title: "Voice Message Transcription",
             body: cached,
             confirmText: "Copy Text",
             onConfirm() {
-                if (native.copyToClipboard?.(cached)) {
-                    native.showToast?.("Copied transcription to clipboard.", "success");
+                if (copyToClipboard?.(cached)) {
+                    showToast?.("Copied transcription to clipboard.", "success");
                 }
             },
         });
         return;
     }
-    ui.modals.alert(
+    showAlert(
         "Voice Message Transcriber",
         [
             `Configured Whisper model: ${currentModelSummary()}`,
@@ -232,7 +235,7 @@ definePlugin({
             settings.store.selectedModel = migrated as typeof settings.store.selectedModel;
         }
 
-        unregPopover = ui.messagePopover.add("voice-message-transcribe", {
+        unregPopover = addMessagePopoverButton("voice-message-transcribe", {
             icon: "icons/Transcript.svg",
             tooltip: "Transcribe Voice Message",
             color: "default",

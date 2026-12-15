@@ -1,9 +1,11 @@
-import { native } from "@api/Native";
+import { addMessagePopoverButton, updateMessagePopoverButton } from "@api/MessagePopover";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, MessageStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction, showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -26,7 +28,7 @@ const settings = definePluginSettings({
         default: true,
         restartNeeded: true,
         onChange(value) {
-            ui.messagePopover.update("find-reply", { hideButtonIfNoReply: value });
+            updateMessagePopoverButton("find-reply", { hideButtonIfNoReply: value });
         },
     },
 });
@@ -81,8 +83,8 @@ function findRepliesInList(allInput: Record<string, any>[], targetId: string, ta
     return found;
 }
 
-function findReplies(channelId: string, targetId: string, target = stores.message(channelId, targetId)): Record<string, any>[] {
-    return findRepliesInList(stores.messages(channelId, 200), targetId, target);
+function findReplies(channelId: string, targetId: string, target = MessageStore.getMessage(channelId, targetId)): Record<string, any>[] {
+    return findRepliesInList(MessageStore.getMessages(channelId, 200), targetId, target);
 }
 
 let removePopover: (() => void) | null = null;
@@ -95,14 +97,14 @@ definePlugin({
     settings,
 
     start() {
-        removePopover = ui.messagePopover.add("find-reply", {
+        removePopover = addMessagePopoverButton("find-reply", {
             icon: "icons/ChatArrowRight.svg",
             tooltip: "Jump to Reply",
             label: "Jump to Reply",
             hideButtonIfNoReply: settings.store.hideButtonIfNoReply,
             async onClick(event) {
                 if (!event.channelId || !event.messageId) {
-                    native.showToast?.("FindReply: hover a message first", "info");
+                    showToast?.("FindReply: hover a message first", "info");
                     return;
                 }
                 const target = await getContextMessage(event);
@@ -121,12 +123,12 @@ definePlugin({
                     }
                 }
                 if (!replies.length) {
-                    native.showToast?.("Couldn't find a reply.", "critical");
+                    showToast?.("Couldn't find a reply.", "critical");
                     return;
                 }
-                const guildId = event.guildId || stores.channel(event.channelId)?.guild_id || "@me";
+                const guildId = event.guildId || ChannelStore.getChannel(event.channelId)?.guild_id || "@me";
                 const urls = replies.map(r => `https://discord.com/channels/${r.guild_id || guildId}/${r.channel_id || event.channelId}/${r.id}`);
-                native.copyToClipboard?.(urls[0]);
+                copyToClipboard?.(urls[0]);
 
                 const bodyLines = replies.slice(0, 8).map((reply, idx) => {
                     const author = reply.author?.global_name || reply.author?.username || "User";
@@ -135,17 +137,17 @@ definePlugin({
                 });
 
                 if (replies.length > 1) {
-                    ui.modals.confirm({
+                    confirmAction({
                         title: `Replies Found (${replies.length})`,
                         body: `${bodyLines.join("\n\n")}\n\nEarliest reply link copied to clipboard.`,
                         confirmText: "Copy All Links",
                         onConfirm() {
-                            native.copyToClipboard?.(urls.join("\n"));
-                            native.showToast?.(`Copied ${urls.length} reply links to clipboard.`, "success");
+                            copyToClipboard?.(urls.join("\n"));
+                            showToast?.(`Copied ${urls.length} reply links to clipboard.`, "success");
                         },
                     });
                 } else {
-                    ui.modals.alert(
+                    showAlert(
                         "Earliest Reply",
                         `${bodyLines[0]}\n\nEarliest reply link copied to clipboard.`,
                     );

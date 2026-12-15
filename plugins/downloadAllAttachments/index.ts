@@ -1,7 +1,9 @@
-import { native } from "@api/Native";
+import { addMessagePopoverButton } from "@api/MessagePopover";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -82,7 +84,7 @@ definePlugin({
 
     start() {
         active = true;
-        removePopover = ui.messagePopover.add("download-all-attachments", {
+        removePopover = addMessagePopoverButton("download-all-attachments", {
             icon: "icons/CloudDownload.svg",
             tooltip: "Download All Attachments",
             label: "Download All Attachments",
@@ -91,24 +93,24 @@ definePlugin({
                 if (!active) return;
                 const entries = msg ? collectAttachments(msg) : [];
                 if (!entries.length) {
-                    native.showToast?.("No eligible attachments on this message.", "info");
+                    showToast?.("No eligible attachments on this message.", "info");
                     return;
                 }
                 const totalBytes = entries.reduce((sum, a) => sum + a.size, 0);
                 if (totalBytes > MAX_ZIP_BYTES) {
-                    native.showToast?.("These attachments are too large to zip. Save them one by one instead.", "critical");
+                    showToast?.("These attachments are too large to zip. Save them one by one instead.", "critical");
                     return;
                 }
                 const urls = entries.map(e => e.url);
-                native.copyToClipboard?.(urls.join("\n"));
+                copyToClipboard?.(urls.join("\n"));
                 const summary = entries.map(e => `• ${e.filename} (${formatBytes(e.size)})`).join("\n");
-                ui.modals.confirm({
+                confirmAction({
                     title: `Download ${entries.length} Attachment${entries.length === 1 ? "" : "s"}`,
                     body: `${summary}\n\nAll ${entries.length} link(s) copied to clipboard. Open them in your browser to download?`,
                     confirmText: "Download All",
                     onConfirm() {
-                        for (const url of urls) native.openExternal?.(url);
-                        native.showToast?.(`Opened ${entries.length} attachment${entries.length === 1 ? "" : "s"} for download.`, "success");
+                        for (const url of urls) openExternal?.(url);
+                        showToast?.(`Opened ${entries.length} attachment${entries.length === 1 ? "" : "s"} for download.`, "success");
                     },
                 });
             },

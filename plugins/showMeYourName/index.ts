@@ -1,10 +1,11 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
-import { userSettings } from "@api/UserSettings";
+import { RelationshipStore, UserStore } from "@api/Stores";
+import { getUserSetting } from "@api/UserSettings";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const CUSTOM_NICKNAMES_KEY = "SMYNCustomNicknames";
@@ -254,7 +255,7 @@ function resolveAuthorNameParts(
     isWebhook = false,
 ): RenderedPart[] | null {
     if (!author || typeof author.username !== "string") return null;
-    const streamerMode = Boolean(userSettings.get("streamer_mode", false));
+    const streamerMode = Boolean(getUserSetting("streamer_mode", false));
     const userId = String(author.id ?? "");
     const isBot = Boolean(author.bot);
     const hasBotDisc = isBot && author.discriminator && !isNaN(Number(author.discriminator)) && Number(author.discriminator) !== 0;
@@ -270,7 +271,7 @@ function resolveAuthorNameParts(
     const rawNick = !isWebhook && typeof nick === "string" && nick ? nick : null;
     const nickVal = maybeTruncate(rawNick, author.username, streamerMode);
 
-    const rel = !isWebhook && userId ? stores.relationship(userId) : undefined;
+    const rel = !isWebhook && userId ? RelationshipStore.getRelationship(userId) : undefined;
     const rawFriend = typeof rel?.nickname === "string" && rel.nickname ? rel.nickname : null;
     const friendVal = (inGuild && settings.store.friendNameOnlyInDirectMessages)
         ? null
@@ -357,7 +358,7 @@ function rewriteMemberPrimaryName(member: Record<string, any> | undefined, inGui
     if (!member || typeof member !== "object") return false;
     const user = member.user && typeof member.user === "object"
         ? member.user
-        : (member.user_id ? stores.user(String(member.user_id)) : undefined);
+        : (member.user_id ? UserStore.getUser(String(member.user_id)) : undefined);
     if (!user) return false;
     const nick = typeof member.nick === "string" ? member.nick : null;
     const primary = formatPrimaryName(user, nick, inGuild);
@@ -433,7 +434,7 @@ async function saveCustomNickname(userId: string, nickname: string): Promise<voi
     const trimmed = nickname.trim().slice(0, 32).trim();
     if (trimmed) customNicknames[userId] = trimmed;
     else delete customNicknames[userId];
-    await dataStore.set(CUSTOM_NICKNAMES_KEY, customNicknames);
+    await DataStore.set(CUSTOM_NICKNAMES_KEY, customNicknames);
     settings.store.triggerNameRerender = !settings.store.triggerNameRerender;
 }
 
@@ -446,22 +447,22 @@ definePlugin({
 
     async start() {
         running = true;
-        const saved = await dataStore.get<Record<string, string>>(CUSTOM_NICKNAMES_KEY);
+        const saved = await DataStore.get<Record<string, string>>(CUSTOM_NICKNAMES_KEY);
         if (!running) return;
         customNicknames = saved && typeof saved === "object" ? { ...saved } : {};
-        removeUserMenu = ui.contextMenus.add("user-context", {
+        removeUserMenu = addContextMenuItem("user-context", {
             id: "smyn-custom-nickname",
             icon: "icons/Pencil.svg",
             label: "Add / Change SMYN Nickname",
             onClick(event) {
                 const userId = event.userId;
-                const meId = stores.me()?.id;
+                const meId = UserStore.getCurrentUser()?.id;
                 if (!userId || userId === meId) {
-                    native.showToast?.("ShowMeYourName: select another user first.", "info");
+                    showToast?.("ShowMeYourName: select another user first.", "info");
                     return;
                 }
                 const existing = customNicknames[userId];
-                const user = stores.user(userId);
+                const user = UserStore.getUser(userId);
                 const label = user?.global_name || user?.username || userId;
                 let draft = existing ?? "";
                 const buildBody = (): Equicord.UiNode => ({
@@ -471,7 +472,7 @@ definePlugin({
                     placeholder: label,
                     action: "set-nickname",
                 });
-                const modal = ui.modals.open({
+                const modal = openModal({
                     title: existing ? "Change SMYN Nickname" : "Add SMYN Nickname",
                     size: "sm",
                     body: buildBody(),

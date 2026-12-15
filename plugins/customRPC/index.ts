@@ -1,13 +1,13 @@
-import { dataStore } from "@api/DataStore";
-import { gateway } from "@api/Gateway";
-import { native } from "@api/Native";
+import * as DataStore from "@api/DataStore";
+import { sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
-import { userSettings } from "@api/UserSettings";
+import * as Storage from "@api/Storage";
+import { PresenceStore } from "@api/Stores";
+import { getUserSetting, updateUserSettings } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const enum ActivityType {
@@ -70,16 +70,16 @@ let validationError: string | null = null;
 let active = false;
 
 function getProfiles(): RpcProfile[] {
-    const list = storage.get<RpcProfile[]>("profiles", []);
+    const list = Storage.get<RpcProfile[]>("profiles", []);
     return Array.isArray(list) ? list : [];
 }
 
 function saveProfiles(list: RpcProfile[]): void {
-    storage.set("profiles", list as unknown as Equicord.Json);
+    Storage.set("profiles", list as unknown as Equicord.Json);
 }
 
 function getSelectedId(): string {
-    return storage.get<string>("selectedProfileId", "");
+    return Storage.get<string>("selectedProfileId", "");
 }
 
 function getActiveProfile(): RpcProfile | undefined {
@@ -271,7 +271,7 @@ function isPreviousCustomActivity(a: any): boolean {
 }
 
 function pushPresence(disable = !settings.store.enablePresence): void {
-    const st = stores.status();
+    const st = PresenceStore.getStatus();
     const existing = Array.isArray(st?.activities) ? st.activities.filter(a => !isPreviousCustomActivity(a)) : [];
     const act = disable ? null : buildActivity(getActiveProfile());
     lastInjectedSignature = act
@@ -279,7 +279,7 @@ function pushPresence(disable = !settings.store.enablePresence): void {
         : null;
     const activities = act ? [...existing, act] : existing;
     try {
-        gateway.send(3, {
+        sendGatewayPayload(3, {
             status: st?.status || "online",
             since: null,
             activities,
@@ -294,7 +294,7 @@ function updateActiveProfile(patch: Partial<RpcProfile>): void {
     if (!current) {
         const created: RpcProfile = { id: makeProfileId(), label: patch.appName || "New profile", type: ActivityType.PLAYING, ...patch };
         saveProfiles([created]);
-        storage.set("selectedProfileId", created.id);
+        Storage.set("selectedProfileId", created.id);
     } else {
         saveProfiles(list.map(p => (p.id === current.id ? { ...p, ...patch } : p)));
     }
@@ -320,7 +320,7 @@ function isSameActivity(a: any, b: Record<string, any>): boolean {
 
 async function migrateLegacyPresets(): Promise<void> {
     try {
-        const presets = await dataStore.get<Array<{ name: string; config: Partial<RpcProfile> & { enabled?: boolean; enablePresence?: boolean } }>>("CustomRPC_presets");
+        const presets = await DataStore.get<Array<{ name: string; config: Partial<RpcProfile> & { enabled?: boolean; enablePresence?: boolean } }>>("CustomRPC_presets");
         if (!active || !Array.isArray(presets) || presets.length === 0) return;
         const existing = getProfiles();
         const migrated: RpcProfile[] = presets.map(({ name, config }) => {
@@ -333,9 +333,9 @@ async function migrateLegacyPresets(): Promise<void> {
         });
         saveProfiles([...existing, ...migrated]);
         if (!getSelectedId() && migrated[0]) {
-            storage.set("selectedProfileId", migrated[0].id);
+            Storage.set("selectedProfileId", migrated[0].id);
         }
-        await dataStore.del("CustomRPC_presets");
+        await DataStore.del("CustomRPC_presets");
     } catch {
         // Ignore migration errors
     }
@@ -378,7 +378,7 @@ const settings = definePluginSettings({
                 );
             }
 
-            if (userSettings.get<boolean>("show_current_game", true) === false) {
+            if (getUserSetting<boolean>("show_current_game", true) === false) {
                 children.push(
                     {
                         type: "notice",
@@ -539,30 +539,30 @@ const settings = definePluginSettings({
                 settings.store.enablePresence = true;
                 startTimestampLoop();
                 pushPresence(false);
-                native.showToast?.("CustomRPC: presence enabled", "success");
+                showToast?.("CustomRPC: presence enabled", "success");
                 return;
             }
             if (action === "enable-activity-sharing") {
-                void userSettings.update({ show_current_game: true })
-                    .then(() => native.showToast?.("Activity Sharing enabled.", "success"))
-                    .catch(() => native.showToast?.("Failed to enable Activity Sharing.", "danger"));
+                void updateUserSettings({ show_current_game: true })
+                    .then(() => showToast?.("Activity Sharing enabled.", "success"))
+                    .catch(() => showToast?.("Failed to enable Activity Sharing.", "danger"));
                 return;
             }
             if (action === "push") {
                 pushPresence();
-                native.showToast?.("CustomRPC: presence applied");
+                showToast?.("CustomRPC: presence applied");
                 return;
             }
             if (action === "add-profile") {
                 const id = makeProfileId();
                 const next: RpcProfile = { id, label: "New profile", type: ActivityType.PLAYING, timestampMode: TimestampMode.NONE };
                 saveProfiles([...getProfiles(), next]);
-                storage.set("selectedProfileId", id);
+                Storage.set("selectedProfileId", id);
                 pushPresence();
                 return;
             }
             if (action === "select-profile" && value) {
-                storage.set("selectedProfileId", value);
+                Storage.set("selectedProfileId", value);
                 startTimestampLoop();
                 pushPresence();
                 return;
@@ -570,17 +570,17 @@ const settings = definePluginSettings({
             if (action === "delete-profile") {
                 const current = getActiveProfile();
                 if (!current) return;
-                ui.modals.confirm({
+                confirmAction({
                     title: "Delete profile",
                     body: `Delete "${current.label || current.appName || "Unnamed profile"}"?`,
                     confirmText: "Delete",
                     onConfirm() {
                         const remaining = getProfiles().filter(p => p.id !== current.id);
                         saveProfiles(remaining);
-                        storage.set("selectedProfileId", remaining[0]?.id ?? "");
+                        Storage.set("selectedProfileId", remaining[0]?.id ?? "");
                         startTimestampLoop();
                         pushPresence();
-                        native.showToast?.(`Deleted profile "${current.label || current.appName || "Unnamed profile"}".`, "info");
+                        showToast?.(`Deleted profile "${current.label || current.appName || "Unnamed profile"}".`, "info");
                     },
                 });
                 return;

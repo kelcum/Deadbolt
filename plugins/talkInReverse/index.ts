@@ -1,4 +1,4 @@
-import { ui } from "@api/UI";
+import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -24,12 +24,12 @@ definePlugin({
 
     start() {
         enabled = true;
-        removeChatButton = ui.chatButtons.add(BUTTON_ID, {
+        removeChatButton = addChatBarButton(BUTTON_ID, {
             chat: "main",
             ...buttonMeta(),
             onClick() {
                 enabled = !enabled;
-                ui.chatButtons.update(BUTTON_ID, buttonMeta());
+                updateChatBarButton(BUTTON_ID, buttonMeta());
             },
         });
     },

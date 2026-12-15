@@ -1,5 +1,5 @@
+import { addMessageAccessoryButton, updateMessageAccessoryButton } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -113,7 +113,7 @@ function syncYoutubeDescription(msg: Record<string, any>): void {
     const existing = descriptionAccessories.get(messageId);
     if (existing) {
         existing.description = description;
-        ui.messageAccessories.update(accessoryId, {
+        updateMessageAccessoryButton(accessoryId, {
             label: formatDescriptionLabel(description, existing.expanded),
             tooltip: description.length > 20 ? "Click to toggle YouTube description" : "YouTube video description",
         }, messageId);
@@ -133,7 +133,7 @@ function syncYoutubeDescription(msg: Record<string, any>): void {
         expanded: false,
         remove: () => {},
     };
-    entry.remove = ui.messageAccessories.add(accessoryId, {
+    entry.remove = addMessageAccessoryButton(accessoryId, {
         icon: "icons/YoutubeNeutral.svg",
         label: formatDescriptionLabel(description, false),
         tooltip: description.length > 20 ? "Click to toggle YouTube description" : "YouTube video description",
@@ -141,7 +141,7 @@ function syncYoutubeDescription(msg: Record<string, any>): void {
         onClick() {
             if (entry.description.length <= 20) return;
             entry.expanded = !entry.expanded;
-            ui.messageAccessories.update(accessoryId, {
+            updateMessageAccessoryButton(accessoryId, {
                 label: formatDescriptionLabel(entry.description, entry.expanded),
                 color: entry.expanded ? "default" : "muted",
             }, messageId);

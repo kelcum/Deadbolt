@@ -1,9 +1,11 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, UserStore } from "@api/Stores";
+import { readClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DATASTORE_KEY = "equicord-customcolors";
@@ -32,29 +34,29 @@ function getCustomColorString(id: string | undefined, withHash = true): string |
 }
 
 function persistColors(): void {
-    void dataStore.set(DATASTORE_KEY, colors);
+    void DataStore.set(DATASTORE_KEY, colors);
 }
 
 const DEFAULT_PICKER_HEX = "05afff";
 
 function editColor(id: string, name: string): void {
     const current = getCustomColorString(id, true);
-    const raw = (native.readClipboard?.() ?? "").trim();
+    const raw = (readClipboard?.() ?? "").trim();
     const hex = normalizeHex(raw);
     if (!hex && !current) {
-        ui.modals.confirm({
+        confirmAction({
             title: `Custom Color — ${name}`,
             body: `No #RRGGBB hex color found in clipboard.\nApply default color #${DEFAULT_PICKER_HEX}, or copy a #RRGGBB color first and click Set Color again.`,
             confirmText: `Save #${DEFAULT_PICKER_HEX}`,
             onConfirm() {
                 colors[id] = DEFAULT_PICKER_HEX;
                 persistColors();
-                native.showToast?.(`Set custom color for ${name} to #${DEFAULT_PICKER_HEX}`);
+                showToast?.(`Set custom color for ${name} to #${DEFAULT_PICKER_HEX}`);
             },
         });
         return;
     }
-    ui.modals.confirm({
+    confirmAction({
         title: `Custom Color — ${name}`,
         body: hex ? `Set the color to #${hex}?` : `Clear the current color (${current})?`,
         confirmText: hex ? "Save" : "Delete Entry",
@@ -62,7 +64,7 @@ function editColor(id: string, name: string): void {
             if (hex) colors[id] = hex;
             else delete colors[id];
             persistColors();
-            native.showToast?.(hex ? `Set custom color for ${name} to #${hex}` : `Cleared custom color for ${name}`);
+            showToast?.(hex ? `Set custom color for ${name} to #${hex}` : `Cleared custom color for ${name}`);
         },
     });
 }
@@ -89,7 +91,7 @@ definePlugin({
 
     async start() {
         active = true;
-        const saved = await dataStore.get<Record<string, string>>(DATASTORE_KEY);
+        const saved = await DataStore.get<Record<string, string>>(DATASTORE_KEY);
         if (!active) return;
 
         if (saved && typeof saved === "object" && Object.keys(saved).length > 0) {
@@ -101,7 +103,7 @@ definePlugin({
                 }
             }
         } else {
-            const legacy = await dataStore.get<Record<string, string>>(LEGACY_STORE_KEY);
+            const legacy = await DataStore.get<Record<string, string>>(LEGACY_STORE_KEY);
             if (!active) return;
             colors = {};
             if (legacy && typeof legacy === "object") {
@@ -117,29 +119,29 @@ definePlugin({
 
         while (cleanups.length) cleanups.pop()?.();
         cleanups.push(
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 icon: "icons/EyeDropper.svg",
                 id: "set-color",
                 label: "Set Color",
                 onClick(event) {
                     const id = event.userId;
                     if (!id) return;
-                    const user = stores.user(id);
+                    const user = UserStore.getUser(id);
                     editColor(id, user?.global_name || user?.username || id);
                 },
             }),
-            ui.contextMenus.add("channel-context", {
+            addContextMenuItem("channel-context", {
                 icon: "icons/EyeDropper.svg",
                 id: "vc-custom-group-dm-color",
                 label: "Set Group DM Color",
                 onClick(event) {
                     const id = event.channelId;
                     if (!id) return;
-                    const channel = stores.channel(id);
+                    const channel = ChannelStore.getChannel(id);
                     if (Number(channel?.type) === 3) {
                         editColor(id, channel?.name || "Group DM");
                     } else {
-                        native.showToast?.("CustomUserColors: right-click a Group DM or user to set a custom color.", "info");
+                        showToast?.("CustomUserColors: right-click a Group DM or user to set a custom color.", "info");
                     }
                 },
             }),

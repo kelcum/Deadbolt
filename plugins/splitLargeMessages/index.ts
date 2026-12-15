@@ -1,8 +1,9 @@
-import { native } from "@api/Native";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 type SplitMode = "characters" | "spaces" | "newlines";
@@ -95,14 +96,14 @@ function getSplitMode(): SplitMode {
 }
 
 function getMessageLimit(): number {
-    const type = premiumType || Number(stores.me()?.premium_type ?? 0);
+    const type = premiumType || Number(UserStore.getCurrentUser()?.premium_type ?? 0);
     return type === 2 ? NITRO_MESSAGE_LIMIT : MESSAGE_LIMIT;
 }
 
 function getChannelSlowmode(channelId: string): number {
     const cached = channelSlowmodes.get(channelId);
     if (cached !== undefined) return cached;
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     return typeof ch?.rate_limit_per_user === "number" ? ch.rate_limit_per_user : 0;
 }
 
@@ -111,11 +112,11 @@ const PERM_MANAGE_CHANNELS = 1n << 4n;
 const PERM_MANAGE_MESSAGES = 1n << 13n;
 
 function canBypassSlowmode(channelId: string): boolean {
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     const guildId = ch?.guild_id;
-    const meId = stores.me()?.id;
+    const meId = UserStore.getCurrentUser()?.id;
     if (!guildId || !meId) return false;
-    const guild = stores.guild(guildId);
+    const guild = GuildStore.getGuild(guildId);
     if (!guild) return false;
     if (guild.owner_id && guild.owner_id === meId) return true;
     const members: any[] = Array.isArray(guild.members) ? guild.members : [];
@@ -160,10 +161,10 @@ function scheduleRemainingChunks(channelId: string, chunks: string[], delayMs: n
             .catch(() => {
                 const unsent = chunks.slice(index).join("");
                 if (unsent) {
-                    native.copyToClipboard?.(unsent);
-                    native.showToast?.("Unsent message parts copied to clipboard.", "warning");
+                    copyToClipboard?.(unsent);
+                    showToast?.("Unsent message parts copied to clipboard.", "warning");
                 }
-                native.showToast?.(`Only ${index + 1}/${total} message parts were sent.`, "critical");
+                showToast?.(`Only ${index + 1}/${total} message parts were sent.`, "critical");
             });
     };
 
@@ -180,7 +181,7 @@ definePlugin({
     start() {
         running = true;
         channelSlowmodes.clear();
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.premium_type === "number") premiumType = me.premium_type;
     },
 
@@ -243,7 +244,7 @@ definePlugin({
         const slowmode = getChannelSlowmode(channelId);
         const bypass = canBypassSlowmode(channelId);
         if (slowmode > 0 && !bypass && (!settings.store.splitInSlowmode || slowmode > settings.store.slowmodeMax)) {
-            native.showToast?.("Cannot split this message because of the channel's slowmode.", "critical");
+            showToast?.("Cannot split this message because of the channel's slowmode.", "critical");
             return { cancel: true };
         }
 

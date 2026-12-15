@@ -1,6 +1,6 @@
-import { dataStore } from "@api/DataStore";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -55,8 +55,8 @@ definePlugin({
 
     async start() {
         running = true;
-        disposeStyle = styles.register("sort-friend-requests", SORT_FRIENDS_CSS);
-        const saved = await dataStore.get<Record<string, number>>(STORE_KEY);
+        disposeStyle = registerStyle("sort-friend-requests", SORT_FRIENDS_CSS);
+        const saved = await DataStore.get<Record<string, number>>(STORE_KEY);
         if (running && saved && typeof saved === "object") {
             receivedAt = { ...saved, ...receivedAt };
         }
@@ -120,7 +120,7 @@ definePlugin({
                     dirty = true;
                 }
             }
-            if (dirty) void dataStore.set(STORE_KEY, receivedAt);
+            if (dirty) void DataStore.set(STORE_KEY, receivedAt);
         },
         RELATIONSHIP_ADD(data: Record<string, any>) {
             const id = String(data?.id ?? data?.user_id ?? "");
@@ -130,15 +130,15 @@ definePlugin({
                 const since = parseSince(data?.since);
                 if (since) {
                     receivedAt[id] = since;
-                    void dataStore.set(STORE_KEY, receivedAt);
+                    void DataStore.set(STORE_KEY, receivedAt);
                 } else if (!receivedAt[id]) {
                     receivedAt[id] = Date.now();
-                    void dataStore.set(STORE_KEY, receivedAt);
+                    void DataStore.set(STORE_KEY, receivedAt);
                 }
             } else {
                 if (receivedAt[id]) {
                     delete receivedAt[id];
-                    void dataStore.set(STORE_KEY, receivedAt);
+                    void DataStore.set(STORE_KEY, receivedAt);
                 }
             }
         },
@@ -147,7 +147,7 @@ definePlugin({
             if (!id) return;
             if (receivedAt[id]) {
                 delete receivedAt[id];
-                void dataStore.set(STORE_KEY, receivedAt);
+                void DataStore.set(STORE_KEY, receivedAt);
             }
         },
     },

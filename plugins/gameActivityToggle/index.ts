@@ -1,9 +1,10 @@
-import { gateway } from "@api/Gateway";
+import { sendGatewayPayload } from "@api/Gateway";
+import { addHeaderBarButton, openHeaderBarButtonMenu, updateHeaderBarButton } from "@api/HeaderBar";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, Settings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { PresenceStore } from "@api/Stores";
+import { addUserAreaButton, openUserAreaButtonMenu, updateUserAreaButton } from "@api/UserArea";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -42,17 +43,19 @@ function filterGames(activities: any[]) {
 }
 
 function applyPresence() {
-    const cached = stores.status();
+    const cached = PresenceStore.getStatus();
     const presence = lastPresence ?? { status: cached?.status || "online", since: null, activities: cached?.activities ?? [], afk: false };
     const data = { ...presence, activities: filterGames(presence.activities) };
     injectedPresence = JSON.stringify(data);
     try {
-        gateway.send(3, data);
+        sendGatewayPayload(3, data);
     } catch {}
 }
 
 function currentSlot() {
-    return settings.store.location === "TOOLBOX" ? ui.headerBar : ui.userArea;
+    return settings.store.location === "TOOLBOX"
+        ? { add: addHeaderBarButton, update: updateHeaderBarButton, openMenu: openHeaderBarButtonMenu }
+        : { add: addUserAreaButton, update: updateUserAreaButton, openMenu: openUserAreaButtonMenu };
 }
 
 function buttonState() {
@@ -104,7 +107,7 @@ async function openSpotifyMenu(): Promise<void> {
 function setGameActivity(enabled: boolean) {
     if (showGameActivity === enabled) return;
     showGameActivity = enabled;
-    storage.set(STORAGE_KEY, enabled);
+    Storage.set(STORAGE_KEY, enabled);
     applyPresence();
     refreshButton();
 }
@@ -139,7 +142,7 @@ definePlugin({
 
     start() {
         started = true;
-        showGameActivity = storage.get<boolean>(STORAGE_KEY, true);
+        showGameActivity = Storage.get<boolean>(STORAGE_KEY, true);
         registerButton();
         void loadSpotifyAccounts();
         if (!showGameActivity) applyPresence();

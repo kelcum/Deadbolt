@@ -1,8 +1,9 @@
-import { badges } from "@api/Badges";
+import { BadgePosition } from "@api/Badges";
+import { addMessageDecoration } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { RelationshipStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -76,7 +77,7 @@ const cleanups: (() => void)[] = [];
 let started = false;
 
 function openRankModal(rank: RankInfo): void {
-    ui.modals.open({
+    openModal({
         title: rank.title,
         size: "sm",
         body: {
@@ -92,7 +93,7 @@ function openRankModal(rank: RankInfo): void {
 }
 
 function shouldShowBadge(userId: string, requirement: number, index: number): boolean {
-    const rel = stores.relationship(userId);
+    const rel = RelationshipStore.getRelationship(userId);
     if (rel?.type !== 1) return false;
 
     const days = daysSince(rel.since);
@@ -105,12 +106,12 @@ function shouldShowBadge(userId: string, requirement: number, index: number): bo
 function syncFriendBadges(): void {
     while (cleanups.length) cleanups.pop()?.();
     if (!started) return;
-    for (const rel of stores.friends()) {
+    for (const rel of RelationshipStore.getFriends()) {
         if (!rel?.id) continue;
         const friendId = String(rel.id);
         if (settings.store.showFriendsInChat) {
             cleanups.push(
-                ui.messageDecorations.add(
+                addMessageDecoration(
                     `friendship-rank-icon-${friendId}`,
                     {
                         icon: "icons/Friends.svg",
@@ -137,7 +138,7 @@ definePlugin({
         id: `friendship_ranks_badge_${index}`,
         description: rank.title,
         iconSrc: rank.iconSrc,
-        position: badges.BadgePosition.END,
+        position: BadgePosition.END,
         onClick: () => openRankModal(rank),
         shouldShow: ({ userId }) => shouldShowBadge(userId, rank.requirement, index),
     })),

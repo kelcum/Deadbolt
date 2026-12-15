@@ -1,8 +1,10 @@
-import { files } from "@api/Files";
-import { native } from "@api/Native";
+import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
+import { pickJson } from "@api/Files";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
+import { copyToClipboard, readClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -227,11 +229,11 @@ async function tryUploadUrlViaService(service: string, sourceUrl: string): Promi
 
 async function uploadRemoteUrl(sourceUrl: string): Promise<string | null> {
     if (!/^https:\/\/\S+$/i.test(sourceUrl)) {
-        native.showToast?.("FileUpload: provide a valid https:// URL to upload.", "warning");
+        showToast?.("FileUpload: provide a valid https:// URL to upload.", "warning");
         return null;
     }
     if (!isAllowedUrlFileType(sourceUrl)) {
-        native.showToast?.("File type not allowed by current filter", "critical");
+        showToast?.("File type not allowed by current filter", "critical");
         return null;
     }
 
@@ -253,7 +255,7 @@ async function uploadRemoteUrl(sourceUrl: string): Promise<string | null> {
     }
 
     if (candidates.length === 0) {
-        native.showToast?.(
+        showToast?.(
             `FileUpload: ${getServiceLabel(selected)} is not implemented for URL uploads. Select Catbox, Litterbox, or ShareX instead.`,
             "critical",
         );
@@ -266,10 +268,10 @@ async function uploadRemoteUrl(sourceUrl: string): Promise<string | null> {
             const rawResult = await tryUploadUrlViaService(svc, sourceUrl);
             const out = finalizeUrl(rawResult);
             if (settings.store.autoCopy) {
-                native.copyToClipboard?.(out);
-                native.showToast?.("Upload successful, URL copied to clipboard", "success");
+                copyToClipboard?.(out);
+                showToast?.("Upload successful, URL copied to clipboard", "success");
             } else {
-                native.showToast?.(`Upload successful: ${out}`, "success");
+                showToast?.(`Upload successful: ${out}`, "success");
             }
             return out;
         } catch (err) {
@@ -277,14 +279,14 @@ async function uploadRemoteUrl(sourceUrl: string): Promise<string | null> {
         }
     }
 
-    native.showToast?.(`FileUpload: upload failed (${lastError})`, "critical");
+    showToast?.(`FileUpload: upload failed (${lastError})`, "critical");
     return null;
 }
 
 function updateUiLabels(): void {
     const svc = getServiceLabel();
-    ui.contextMenus.update("message", "file-upload", { label: `Upload to ${svc}` });
-    ui.contextMenus.update("image-context", "file-upload", { label: `Upload to ${svc}` });
+    updateContextMenuItem("message", "file-upload", { label: `Upload to ${svc}` });
+    updateContextMenuItem("image-context", "file-upload", { label: `Upload to ${svc}` });
 }
 
 const settings = definePluginSettings({
@@ -625,19 +627,19 @@ const settings = definePluginSettings({
             else if (action === "validate-sharex") {
                 try {
                     parseShareXConfig(settings.store.sharexConfig || "");
-                    native.showToast?.("ShareX config is valid", "success");
+                    showToast?.("ShareX config is valid", "success");
                 } catch (err) {
-                    native.showToast?.(err instanceof Error ? err.message : "Invalid ShareX config", "critical");
+                    showToast?.(err instanceof Error ? err.message : "Invalid ShareX config", "critical");
                 }
             } else if (action === "import-sharex") {
-                void files.pickJson().then(raw => {
+                void pickJson().then(raw => {
                     if (!raw) return;
                     try {
                         const parsed = parseShareXConfig(raw);
                         settings.store.sharexConfig = JSON.stringify(parsed, null, 2);
-                        native.showToast?.("Imported ShareX config", "success");
+                        showToast?.("Imported ShareX config", "success");
                     } catch (err) {
-                        native.showToast?.(err instanceof Error ? err.message : "Failed to import ShareX config", "critical");
+                        showToast?.(err instanceof Error ? err.message : "Failed to import ShareX config", "critical");
                     }
                 });
             } else if (action === "set-webdav-url" && typeof value === "string") settings.store.webdavUrl = value.trim();
@@ -668,7 +670,7 @@ const settings = definePluginSettings({
             } else if (action === "set-fallback-order" && typeof value === "string") settings.store.fallbackOrder = value.trim() || DEFAULT_FALLBACK_ORDER;
             else if (action === "reset-fallback-order") {
                 settings.store.fallbackOrder = DEFAULT_FALLBACK_ORDER;
-                native.showToast?.("Reset fallback order to default.", "info");
+                showToast?.("Reset fallback order to default.", "info");
             }
         },
     },
@@ -690,11 +692,11 @@ async function handleContextUpload(event: Equicord.UiClickEvent): Promise<void> 
         await uploadRemoteUrl(url);
         return;
     }
-    native.showToast?.("FileUpload: no media URL found in context.", "warning");
+    showToast?.("FileUpload: no media URL found in context.", "warning");
 }
 
 function handleChatButtonClick(): void {
-    const clip = (native.readClipboard?.() || "").trim();
+    const clip = (readClipboard?.() || "").trim();
     const isUrl = /^https:\/\/\S+$/i.test(clip);
     const serviceLabel = getServiceLabel();
 
@@ -706,7 +708,7 @@ function handleChatButtonClick(): void {
                 : settings.store.serviceType === "catbox"
                     ? "Catbox"
                     : serviceLabel;
-        ui.modals.confirm({
+        confirmAction({
             title: "FileUpload — Re-host Clipboard URL",
             body: `Upload this URL via ${hostNote}?\n\n${clip}\n\nSelected service: ${serviceLabel}${settings.store.serviceUrl ? ` (${settings.store.serviceUrl})` : ""}`,
             confirmText: "Upload URL",
@@ -728,13 +730,13 @@ function handleChatButtonClick(): void {
         "",
         "Tip: copy an https:// file URL to your clipboard and click FileUpload again to re-host it.",
     ].join("\n");
-    ui.modals.confirm({
+    confirmAction({
         title: "FileUpload Configuration",
         body: summary,
         confirmText: settings.store.bypassDiscordUpload ? "Disable Bypass" : "Enable Bypass",
         onConfirm() {
             settings.store.bypassDiscordUpload = !settings.store.bypassDiscordUpload;
-            native.showToast?.(
+            showToast?.(
                 `FileUpload: Discord upload bypass ${settings.store.bypassDiscordUpload ? "enabled" : "disabled"}`,
                 "info",
             );
@@ -752,19 +754,19 @@ definePlugin({
     start() {
         const svc = getServiceLabel();
         cleanups.push(
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 icon: "icons/Upload.svg",
                 id: "file-upload",
                 label: `Upload to ${svc}`,
                 onClick: handleContextUpload,
             }),
-            ui.contextMenus.add("image-context", {
+            addContextMenuItem("image-context", {
                 icon: "icons/Upload.svg",
                 id: "file-upload",
                 label: `Upload to ${svc}`,
                 onClick: handleContextUpload,
             }),
-            ui.contextMenus.add("channel-attach", {
+            addContextMenuItem("channel-attach", {
                 icon: "icons/LinkExternalSmall.svg",
                 id: "file-upload-manual",
                 label: "Upload to Host",

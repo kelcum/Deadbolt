@@ -1,6 +1,6 @@
-import { messages } from "@api/Messages";
+import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
+import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -46,7 +46,7 @@ function prefetchReply(channelId: string, messageId: string, parentChannelId?: s
                 const pending = waiters.get(key);
                 if (pending) {
                     for (const w of pending) {
-                        messages.updateMessage(w.channelId, w.messageId, { referenced_message: found });
+                        updateMessage(w.channelId, w.messageId, { referenced_message: found });
                     }
                 }
             } else {
@@ -71,7 +71,7 @@ function hydrateReply(msg: Record<string, any>): boolean {
     const refId = String(msg.message_reference.message_id);
     if (!chId || !refId) return false;
     const key = `${chId}:${refId}`;
-    const cached = msgCache.get(key) ?? stores.message(chId, refId);
+    const cached = msgCache.get(key) ?? MessageStore.getMessage(chId, refId);
     if (cached) {
         msg.referenced_message = cached;
         return true;

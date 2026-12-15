@@ -1,6 +1,6 @@
-import { audio } from "@api/Audio";
+import { playAudio } from "@api/AudioPlayer";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -55,13 +55,13 @@ function parseIgnored(): Set<string> {
 
 function playNotificationIfForced(): void {
     if (!settings.store.alwaysPlaySound) return;
-    audio.playAudio("message1");
+    playAudio("message1");
 }
 
 function hydrateFromStores(): void {
-    const me = stores.me();
+    const me = UserStore.getCurrentUser();
     if (typeof me?.id === "string") selfId = me.id;
-    for (const ch of stores.channels()) {
+    for (const ch of ChannelStore.getChannels()) {
         if (typeof ch?.id === "string" && (ch.type === 1 || ch.type === 3)) {
             dmTypes.set(ch.id, ch.type);
         }
@@ -122,12 +122,12 @@ definePlugin({
     gatewayBefore: {
         MESSAGE_CREATE(msg: Record<string, any>) {
             if (!msg?.channel_id || !msg?.author?.id) return;
-            const currentUserId = selfId ?? (typeof stores.me()?.id === "string" ? String(stores.me()!.id) : null);
+            const currentUserId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? String(UserStore.getCurrentUser()!.id) : null);
             if (currentUserId && msg.author.id === currentUserId) {
                 unreadDms.delete(msg.channel_id);
                 return;
             }
-            const chType = dmTypes.get(msg.channel_id) ?? stores.channel(msg.channel_id)?.type;
+            const chType = dmTypes.get(msg.channel_id) ?? ChannelStore.getChannel(msg.channel_id)?.type;
             if (chType !== 1 && chType !== 3) return;
             if (chType === 1 && settings.store.channelToAffect === "group_dm") return;
             if (chType === 3 && settings.store.channelToAffect === "user_dm") return;

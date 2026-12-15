@@ -1,10 +1,12 @@
-import { gateway } from "@api/Gateway";
-import { memberListDecorators } from "@api/MemberListDecorators";
-import { native } from "@api/Native";
+import { sendGatewayPayload } from "@api/Gateway";
+import { refreshMemberListDecorators } from "@api/MemberListDecorators";
+import { addMessageDecoration } from "@api/MessageDecorations";
+import { addProfileSection } from "@api/ProfileSections";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -38,25 +40,25 @@ async function handleVoiceIndicatorClick(event: Equicord.UiClickEvent): Promise<
         fallbackAuthorName = msg?.author?.global_name || msg?.author?.username;
     }
     if (!userId) {
-        native.showToast?.("UserVoiceShow: no user selected.", "warning");
+        showToast?.("UserVoiceShow: no user selected.", "warning");
         return;
     }
-    const user = stores.user(userId);
+    const user = UserStore.getUser(userId);
     const displayName = user?.global_name || user?.username || fallbackAuthorName || userId;
-    const vs = stores.voiceState(userId);
+    const vs = VoiceStateStore.getVoiceStateForUser(userId);
     if (!vs?.channel_id) {
-        native.showToast?.(`${displayName} is not currently in a tracked voice channel.`, "info");
+        showToast?.(`${displayName} is not currently in a tracked voice channel.`, "info");
         return;
     }
     const channelId = String(vs.channel_id);
-    const ch = stores.channel(channelId);
-    const guild = vs.guild_id ? stores.guild(String(vs.guild_id)) : undefined;
-    const occupants = stores.voiceChannelUsers(channelId);
+    const ch = ChannelStore.getChannel(channelId);
+    const guild = vs.guild_id ? GuildStore.getGuild(String(vs.guild_id)) : undefined;
+    const occupants = VoiceStateStore.getVoiceStatesForChannel(channelId);
     const occupantNames = occupants
         .slice(0, 13)
         .map(o => {
             const uid = String(o?.user_id ?? o?.id ?? "");
-            const u = uid ? stores.user(uid) : undefined;
+            const u = uid ? UserStore.getUser(uid) : undefined;
             return u?.global_name || u?.username || uid;
         })
         .filter(Boolean);
@@ -72,20 +74,20 @@ async function handleVoiceIndicatorClick(event: Equicord.UiClickEvent): Promise<
         `Participants (${occupants.length}): ${occupantNames.length ? `${occupantNames.join(", ")}${overflow}` : occupants.length}`,
         ...(flags.length ? [`Status: ${flags.join(", ")}`] : []),
     ];
-    ui.modals.confirm({
+    confirmAction({
         title: `${displayName} — Voice Channel`,
         body: lines.join("\n"),
         confirmText: "Join Voice Channel",
         onConfirm() {
-            const myId = stores.me()?.id;
-            const myVs = myId ? stores.voiceState(myId) : undefined;
-            gateway.send(4, {
+            const myId = UserStore.getCurrentUser()?.id;
+            const myVs = myId ? VoiceStateStore.getVoiceStateForUser(myId) : undefined;
+            sendGatewayPayload(4, {
                 guild_id: vs.guild_id ?? null,
                 channel_id: channelId,
                 self_mute: Boolean(myVs?.self_mute),
                 self_deaf: Boolean(myVs?.self_deaf),
             });
-            native.showToast?.(`Joining ${chName}…`, "success");
+            showToast?.(`Joining ${chName}…`, "success");
         },
     });
 }
@@ -120,7 +122,7 @@ function syncUserVoice(userId: string, channelId: string | null | undefined): vo
         clearUserVoice(oldest);
     }
 
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     const chName = ch?.name ? `#${ch.name}` : "a voice channel";
     const meta: Equicord.UiSlotMeta = {
         icon: "icons/VoiceNormal.svg",
@@ -136,11 +138,11 @@ function syncUserVoice(userId: string, channelId: string | null | undefined): vo
 
     const disposers: (() => void)[] = [];
     if (settings.store.showInMessages) {
-        disposers.push(ui.messageDecorations.add(`user-voice-show-msg-${userId}`, meta, userId));
+        disposers.push(addMessageDecoration(`user-voice-show-msg-${userId}`, meta, userId));
     }
     if (settings.store.showInUserProfileModal) {
         disposers.push(
-            ui.profileSections.add(
+            addProfileSection(
                 `user-voice-show-profile-${userId}`,
                 {
                     ...meta,
@@ -168,7 +170,7 @@ function hydrateGuildVoiceStates(guild: Record<string, any> | undefined): void {
 function hydrateAllVoiceStates(clearFirst = true): void {
     if (clearFirst) clearAllUserVoice();
     if (!running) return;
-    const allVoiceStates = (stores as { voiceStates?: () => Record<string, any>[] }).voiceStates?.();
+    const allVoiceStates = (VoiceStateStore as { voiceStates?: () => Record<string, any>[] }).voiceStates?.();
     if (Array.isArray(allVoiceStates)) {
         for (const vs of allVoiceStates) {
             if (typeof vs?.user_id === "string" && typeof vs?.channel_id === "string" && vs.channel_id) {
@@ -176,14 +178,14 @@ function hydrateAllVoiceStates(clearFirst = true): void {
             }
         }
     }
-    for (const g of stores.guilds()) {
+    for (const g of GuildStore.getGuilds()) {
         hydrateGuildVoiceStates(g);
     }
-    for (const ch of stores.channels()) {
+    for (const ch of ChannelStore.getChannels()) {
         if (typeof ch?.id !== "string") continue;
         const t = Number(ch.type);
         if (t !== 2 && t !== 13) continue;
-        for (const vs of stores.voiceChannelUsers(ch.id)) {
+        for (const vs of VoiceStateStore.getVoiceStatesForChannel(ch.id)) {
             const uid = String(vs?.user_id ?? vs?.id ?? "");
             if (uid && !userDisposers.has(uid)) {
                 syncUserVoice(uid, ch.id);
@@ -211,13 +213,13 @@ definePlugin({
 
     renderMemberListDecorator({ user }) {
         if (!settings.store.showInMemberList || !user) return null;
-        const vs = stores.voiceState(user.id);
-        const channel = vs?.channel_id ? stores.channel(vs.channel_id) : undefined;
+        const vs = VoiceStateStore.getVoiceStateForUser(user.id);
+        const channel = vs?.channel_id ? ChannelStore.getChannel(vs.channel_id) : undefined;
         if (!vs || !channel) return null;
         return {
             icon: vs.deaf || vs.self_deaf ? "icons/HeadphonesSlash.svg" : vs.mute || vs.self_mute ? "icons/MicrophoneSlash.svg" : "icons/VoiceNormal.svg",
             tooltip: channel.name ? `In voice: #${channel.name}` : "In voice",
-            onClick: () => void native.openChannel?.(channel.id, channel.guild_id),
+            onClick: () => void openChannel?.(channel.id, channel.guild_id),
         };
     },
 
@@ -241,7 +243,7 @@ definePlugin({
         VOICE_STATE_UPDATE(vs: { user_id?: string; channel_id?: string | null }) {
             if (typeof vs?.user_id !== "string") return;
             syncUserVoice(vs.user_id, typeof vs.channel_id === "string" ? vs.channel_id : null);
-            memberListDecorators.refresh(vs.user_id);
+            refreshMemberListDecorators(vs.user_id);
         },
     },
 });

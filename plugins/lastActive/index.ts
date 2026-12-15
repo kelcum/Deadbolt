@@ -1,20 +1,20 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { openChannel, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const cleanups: (() => void)[] = [];
 
 async function findLastActive(userId: string, channelId: string | undefined, guildId: string | null | undefined) {
     if (!userId) {
-        native.showToast?.("Channel information not available.", "critical");
+        showToast?.("Channel information not available.", "critical");
         return;
     }
 
-    const rawGuildId = guildId ?? (channelId ? (stores.channel(channelId)?.guild_id ?? null) : null);
+    const rawGuildId = guildId ?? (channelId ? (ChannelStore.getChannel(channelId)?.guild_id ?? null) : null);
     const isDM = !rawGuildId || rawGuildId === "@me";
     const resolvedGuildId = isDM ? "@me" : rawGuildId;
 
@@ -23,7 +23,7 @@ async function findLastActive(userId: string, channelId: string | undefined, gui
         : `/guilds/${resolvedGuildId}/messages/search`;
 
     if (!searchUrl) {
-        native.showToast?.("Channel information not available.", "critical");
+        showToast?.("Channel information not available.", "critical");
         return;
     }
 
@@ -41,14 +41,14 @@ async function findLastActive(userId: string, channelId: string | undefined, gui
 
         const msg = res.body?.messages?.flat().find((item: any) => item?.author?.id === userId);
         if (!msg?.id) {
-            native.showToast?.("Couldn't find any recent messages from this user.", "critical");
+            showToast?.("Couldn't find any recent messages from this user.", "critical");
             return;
         }
 
-        native.openChannel?.(String(msg.channel_id || channelId || ""), isDM ? null : resolvedGuildId, String(msg.id));
+        openChannel?.(String(msg.channel_id || channelId || ""), isDM ? null : resolvedGuildId, String(msg.id));
     } catch (error) {
         log.error("Error finding last message:", error);
-        native.showToast?.("Failed to find messages. Check console for details.", "critical");
+        showToast?.("Failed to find messages. Check console for details.", "critical");
     }
 }
 
@@ -60,24 +60,24 @@ definePlugin({
 
     start() {
         const onChannelClick = (event: Equicord.UiClickEvent) => {
-            const userId = stores.me()?.id || "";
+            const userId = UserStore.getCurrentUser()?.id || "";
             void findLastActive(userId, event.channelId, event.guildId);
         };
 
         cleanups.push(
-            ui.contextMenus.add("channel-context", {
+            addContextMenuItem("channel-context", {
                 icon: "icons/Clock.svg",
                 id: "vc-last-active-channel",
                 label: "Your Last Message",
                 onClick: onChannelClick,
             }),
-            ui.contextMenus.add("thread-context", {
+            addContextMenuItem("thread-context", {
                 icon: "icons/Clock.svg",
                 id: "vc-last-active-thread",
                 label: "Your Last Message",
                 onClick: onChannelClick,
             }),
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 icon: "icons/UserClock.svg",
                 id: "vc-last-active-user",
                 label: "User's Last Message",

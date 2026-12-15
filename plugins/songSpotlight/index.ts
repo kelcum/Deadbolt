@@ -1,10 +1,12 @@
-import { audio } from "@api/Audio";
-import { native } from "@api/Native";
+import { playAudio } from "@api/AudioPlayer";
+import { addProfileSection } from "@api/ProfileSections";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { PresenceStore, UserStore } from "@api/Stores";
+import { copyToClipboard, readClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const SONGS_KEY = "songs";
@@ -26,12 +28,12 @@ let playingUrl: string | null = null;
 const remoteCache = new Map<string, { urls: string[]; at: number; lastModified?: string }>();
 
 function getSavedSongs(): string[] {
-    const raw = storage.get<string[]>(SONGS_KEY, []);
+    const raw = Storage.get<string[]>(SONGS_KEY, []);
     return Array.isArray(raw) ? raw.filter(x => typeof x === "string" && x.trim().length > 0) : [];
 }
 
 function saveSongs(list: string[]) {
-    storage.set(SONGS_KEY, list.slice(0, SONG_LIMIT));
+    Storage.set(SONGS_KEY, list.slice(0, SONG_LIMIT));
 }
 
 function isValidSongUrl(input: string): boolean {
@@ -104,15 +106,15 @@ function togglePreview(url: string) {
             if (!running || playingUrl !== url) return;
             if (!previewUrl) {
                 playingUrl = null;
-                native.showToast?.("No direct audio preview available for this link; opening externally.", "info");
-                if (isValidSongUrl(url)) native.openExternal?.(url);
+                showToast?.("No direct audio preview available for this link; opening externally.", "info");
+                if (isValidSongUrl(url)) openExternal?.(url);
                 return;
             }
-            activePlayer = audio.playAudio(previewUrl, { volume: effectivePreviewVolume() });
+            activePlayer = playAudio(previewUrl, { volume: effectivePreviewVolume() });
         })
         .catch(() => {
             if (playingUrl === url) playingUrl = null;
-            native.showToast?.("Failed to play song preview!", "critical");
+            showToast?.("Failed to play song preview!", "critical");
         });
 }
 
@@ -162,22 +164,22 @@ function showProfileSongsModal(displayName: string, ownProfile: boolean, songs: 
 
     if (!songs.length && !spotify) {
         if (!ownProfile) {
-            native.showToast?.("No track is available for this profile.", "info");
+            showToast?.("No track is available for this profile.", "info");
             return;
         }
-        const clip = (native.readClipboard?.() || "").trim();
+        const clip = (readClipboard?.() || "").trim();
         if (isValidSongUrl(clip)) {
-            ui.modals.confirm({
+            confirmAction({
                 title: "Song Spotlight",
                 body: `No spotlight songs saved yet.\n\nAdd clipboard link to Song Spotlight?\n${clip}`,
                 confirmText: "Add Song",
                 onConfirm() {
                     saveSongs([clip]);
-                    native.showToast?.("SongSpotlight: added song from clipboard.", "success");
+                    showToast?.("SongSpotlight: added song from clipboard.", "success");
                 },
             });
         } else {
-            native.showToast?.("SongSpotlight: no spotlight songs saved yet. Add links in plugin settings.", "info");
+            showToast?.("SongSpotlight: no spotlight songs saved yet. Add links in plugin settings.", "info");
         }
         return;
     }
@@ -200,19 +202,19 @@ function showProfileSongsModal(displayName: string, ownProfile: boolean, songs: 
     }
 
     const firstUrl = songs[0];
-    ui.modals.confirm({
+    confirmAction({
         title: `Song Spotlight — ${displayName}`,
         body: lines.join("\n"),
         confirmText: firstUrl ? "Open First Song" : "Copy Track Info",
         onConfirm() {
             if (firstUrl) {
-                native.copyToClipboard?.(firstUrl);
-                if (isValidSongUrl(firstUrl)) native.openExternal?.(firstUrl);
-                native.showToast?.("SongSpotlight: opened & copied spotlight song.", "success");
+                copyToClipboard?.(firstUrl);
+                if (isValidSongUrl(firstUrl)) openExternal?.(firstUrl);
+                showToast?.("SongSpotlight: opened & copied spotlight song.", "success");
             } else if (spotify) {
                 const track = [spotify.details, spotify.state].filter(Boolean).join(" — ");
-                native.copyToClipboard?.(track || spotify.name || "Spotify");
-                native.showToast?.("SongSpotlight: copied currently playing track.", "success");
+                copyToClipboard?.(track || spotify.name || "Spotify");
+                showToast?.("SongSpotlight: copied currently playing track.", "success");
             }
         },
     });
@@ -381,22 +383,22 @@ const settings = definePluginSettings({
             if (action === "add-song") {
                 const candidate = (value ?? draftUrl).trim();
                 if (!candidate || !isValidSongUrl(candidate)) {
-                    native.showToast?.("Invalid URL", "critical");
+                    showToast?.("Invalid URL", "critical");
                     return;
                 }
                 const list = getSavedSongs();
                 if (list.length >= SONG_LIMIT) {
-                    native.showToast?.(`You can save at most ${SONG_LIMIT} songs.`, "warning");
+                    showToast?.(`You can save at most ${SONG_LIMIT} songs.`, "warning");
                     return;
                 }
                 if (list.includes(candidate)) {
-                    native.showToast?.("Song is already in your Spotlight.", "warning");
+                    showToast?.("Song is already in your Spotlight.", "warning");
                     return;
                 }
                 list.push(candidate);
                 saveSongs(list);
                 draftUrl = "";
-                native.showToast?.("Added song to Song Spotlight!", "success");
+                showToast?.("Added song to Song Spotlight!", "success");
                 return;
             }
             if (action.startsWith("play:")) {
@@ -430,7 +432,7 @@ const settings = definePluginSettings({
             if (action.startsWith("open:")) {
                 const idx = Number(action.slice(5));
                 const url = getSavedSongs()[idx];
-                if (url && isValidSongUrl(url)) native.openExternal?.(url);
+                if (url && isValidSongUrl(url)) openExternal?.(url);
                 return;
             }
             if (action.startsWith("remove:")) {
@@ -444,21 +446,21 @@ const settings = definePluginSettings({
                 return;
             }
             if (action === "copy") {
-                native.copyToClipboard?.(JSON.stringify(getSavedSongs()));
-                native.showToast?.("Copied Song Spotlight data to clipboard!", "success");
+                copyToClipboard?.(JSON.stringify(getSavedSongs()));
+                showToast?.("Copied Song Spotlight data to clipboard!", "success");
                 return;
             }
             if (action === "import") {
-                const raw = (native.readClipboard?.() || "").trim();
+                const raw = (readClipboard?.() || "").trim();
                 let parsed: unknown;
                 try {
                     parsed = JSON.parse(raw);
                 } catch {
-                    native.showToast?.("No JSON in clipboard!", "critical");
+                    showToast?.("No JSON in clipboard!", "critical");
                     return;
                 }
                 if (!Array.isArray(parsed)) {
-                    native.showToast?.("Invalid Song Spotlight data in clipboard!", "critical");
+                    showToast?.("Invalid Song Spotlight data in clipboard!", "critical");
                     return;
                 }
                 const urls = parsed
@@ -466,16 +468,16 @@ const settings = definePluginSettings({
                     .filter((u): u is string => Boolean(u && isValidSongUrl(u)))
                     .slice(0, SONG_LIMIT);
                 if (!urls.length) {
-                    native.showToast?.("Invalid Song Spotlight data in clipboard!", "critical");
+                    showToast?.("Invalid Song Spotlight data in clipboard!", "critical");
                     return;
                 }
                 saveSongs(urls);
-                native.showToast?.("Imported songs from clipboard!", "success");
+                showToast?.("Imported songs from clipboard!", "success");
                 return;
             }
             if (action === "clear") {
                 saveSongs([]);
-                native.showToast?.("Successfully deleted songs!", "success");
+                showToast?.("Successfully deleted songs!", "success");
             }
         },
     },
@@ -490,19 +492,19 @@ definePlugin({
 
     start() {
         running = true;
-        removeSection = ui.profileSections.add("song-spotlight", {
+        removeSection = addProfileSection("song-spotlight", {
             icon: "icons/Music.svg",
             label: "Song Spotlight",
             tooltip: "View spotlight tracks",
             onClick(event) {
-                const targetId = event.userId || stores.me()?.id || "";
-                const user = targetId ? stores.user(targetId) : undefined;
+                const targetId = event.userId || UserStore.getCurrentUser()?.id || "";
+                const user = targetId ? UserStore.getUser(targetId) : undefined;
                 const displayName = user?.global_name || user?.username || "Profile";
-                const presence = targetId ? stores.presence(targetId) : undefined;
+                const presence = targetId ? PresenceStore.getPresence(targetId) : undefined;
                 const activities: any[] = Array.isArray(presence?.activities) ? presence.activities : [];
                 const spotify = activities.find(a => a?.name === "Spotify" || a?.type === 2);
 
-                const ownProfile = !targetId || targetId === stores.me()?.id;
+                const ownProfile = !targetId || targetId === UserStore.getCurrentUser()?.id;
                 if (ownProfile) {
                     showProfileSongsModal(displayName, true, getSavedSongs(), spotify);
                 } else {

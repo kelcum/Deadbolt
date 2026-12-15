@@ -1,8 +1,8 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const channelToGuild = new Map<string, string>();
@@ -22,8 +22,8 @@ function recordGuild(g: { id?: string; features?: unknown; channels?: { id?: str
 }
 
 function hydrateFromStores(): void {
-    for (const g of stores.guilds()) recordGuild(g);
-    for (const ch of stores.channels()) {
+    for (const g of GuildStore.getGuilds()) recordGuild(g);
+    for (const ch of ChannelStore.getChannels()) {
         if (typeof ch?.id === "string" && typeof ch?.guild_id === "string") {
             channelToGuild.set(ch.id, ch.guild_id);
         }
@@ -33,7 +33,7 @@ function hydrateFromStores(): void {
 async function resolveGuildFeatures(guildId: string): Promise<string[]> {
     const cached = guildFeatures.get(guildId);
     if (cached) return cached;
-    const storeFeatures = stores.guild(guildId)?.features;
+    const storeFeatures = GuildStore.getGuild(guildId)?.features;
     if (Array.isArray(storeFeatures)) {
         const list = storeFeatures.map(String);
         guildFeatures.set(guildId, list);
@@ -47,8 +47,8 @@ async function resolveGuildFeatures(guildId: string): Promise<string[]> {
 
 function setInvitesPaused(guildId: string, pause: boolean): void {
     const cached = guildFeatures.get(guildId) ?? (
-        Array.isArray(stores.guild(guildId)?.features)
-            ? (stores.guild(guildId)!.features as unknown[]).map(String)
+        Array.isArray(GuildStore.getGuild(guildId)?.features)
+            ? (GuildStore.getGuild(guildId)!.features as unknown[]).map(String)
             : null
     );
 
@@ -59,12 +59,12 @@ function setInvitesPaused(guildId: string, pause: boolean): void {
         const next = [...cur];
         return RestAPI.patch({ url: `/guilds/${guildId}`, body: { features: next } }).then(() => {
             guildFeatures.set(guildId, next);
-            native.showToast?.(pause ? "Paused invites indefinitely." : "Resumed invites.", "success");
+            showToast?.(pause ? "Paused invites indefinitely." : "Resumed invites.", "success");
         });
     };
 
     const run = cached ? apply(cached) : resolveGuildFeatures(guildId).then(apply);
-    run.catch(() => native.showToast?.("Failed to update guild invite pause state.", "danger"));
+    run.catch(() => showToast?.("Failed to update guild invite pause state.", "danger"));
 }
 
 definePlugin({
@@ -75,7 +75,7 @@ definePlugin({
 
     start() {
         hydrateFromStores();
-        removeMenu = ui.contextMenus.add("guild-context", {
+        removeMenu = addContextMenuItem("guild-context", {
             id: "vc-pause-invites-forever",
             label: "Pause / Resume Invites Forever",
             icon: "icons/Pause.svg",
@@ -87,7 +87,7 @@ definePlugin({
                     const currentlyPaused = features.includes("INVITES_DISABLED");
                     setInvitesPaused(guildId, !currentlyPaused);
                 } catch {
-                    native.showToast?.("Failed to load guild invite state.", "danger");
+                    showToast?.("Failed to load guild invite state.", "danger");
                 }
             },
         });

@@ -1,8 +1,10 @@
-import { native } from "@api/Native";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { ChannelStore, GuildStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -63,8 +65,8 @@ function recordGuild(g: Record<string, any>): void {
 }
 
 function hydrateFromStores(): void {
-    for (const g of stores.guilds()) recordGuild(g);
-    for (const ch of stores.channels()) {
+    for (const g of GuildStore.getGuilds()) recordGuild(g);
+    for (const ch of ChannelStore.getChannels()) {
         if (typeof ch?.id === "string" && typeof ch?.guild_id === "string") {
             channelToGuild.set(ch.id, ch.guild_id);
         }
@@ -76,7 +78,7 @@ function resolveGuildId(channelId?: string, explicitGuildId?: string): string | 
     if (!channelId) return undefined;
     const fromMap = channelToGuild.get(channelId);
     if (fromMap) return fromMap;
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (typeof ch?.guild_id === "string") {
         channelToGuild.set(channelId, ch.guild_id);
         return ch.guild_id;
@@ -87,7 +89,7 @@ function resolveGuildId(channelId?: string, explicitGuildId?: string): string | 
 function getRolesMap(guildId: string): Map<string, string> {
     let roles = guildRoles.get(guildId);
     if (!roles) {
-        const g = stores.guild(guildId);
+        const g = GuildStore.getGuild(guildId);
         if (g) recordGuild(g);
         roles = guildRoles.get(guildId);
     }
@@ -97,7 +99,7 @@ function getRolesMap(guildId: string): Map<string, string> {
 function getMembersInRole(guildId: string, roleId: string): Array<{ id: string; name: string }> {
     let members = guildMembers.get(guildId);
     if (!members) {
-        const g = stores.guild(guildId);
+        const g = GuildStore.getGuild(guildId);
         if (g) recordGuild(g);
         members = guildMembers.get(guildId);
     }
@@ -152,7 +154,7 @@ function showRoleMembers(guildId: string, roleId: string, useModal: boolean): vo
                 }],
             }];
 
-        ui.modals.open({
+        openModal({
             title: `Members of @${roleName} (${found.length})`,
             size: "md",
             body: {
@@ -166,8 +168,8 @@ function showRoleMembers(guildId: string, roleId: string, useModal: boolean): vo
             onAction(action) {
                 if (action.startsWith("copy:")) {
                     const uid = action.slice(5);
-                    native.copyToClipboard?.(uid);
-                    native.showToast?.(`Copied user ID ${uid}`, "success");
+                    copyToClipboard?.(uid);
+                    showToast?.(`Copied user ID ${uid}`, "success");
                 }
             },
         });
@@ -177,13 +179,13 @@ function showRoleMembers(guildId: string, roleId: string, useModal: boolean): vo
     const preview = found.length > 0
         ? found.slice(0, 12).map(m => m.name).join(", ") + (found.length > 12 ? ` (+${found.length - 12} more)` : "")
         : "none cached";
-    native.showToast?.(`Members in @${roleName} (${found.length}): ${preview}`);
+    showToast?.(`Members in @${roleName} (${found.length}): ${preview}`);
 }
 
 function openRolePickerModal(guildId: string): void {
     const roles = Array.from(getRolesMap(guildId).entries());
     if (roles.length === 0) {
-        native.showToast?.("InRole: no cached roles found for this server.", "warning");
+        showToast?.("InRole: no cached roles found for this server.", "warning");
         return;
     }
     const roleRows: Equicord.UiNode[] = roles.map(([roleId, roleName]) => ({
@@ -201,7 +203,7 @@ function openRolePickerModal(guildId: string): void {
             { type: "text", text: roleId, size: 12, color: "muted" },
         ],
     }));
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: `Select a Role (${roles.length})`,
         size: "md",
         body: {
@@ -230,15 +232,15 @@ definePlugin({
     start() {
         hydrateFromStores();
         cleanups.push(
-            styles.register("vc-inrole", INROLE_CSS),
-            ui.contextMenus.add("dev-context", {
+            registerStyle("vc-inrole", INROLE_CSS),
+            addContextMenuItem("dev-context", {
                 id: "vc-view-inrole",
                 label: "View Members in Role",
                 icon: "icons/CircleInformation.svg",
                 onClick(event) {
                     const guildId = resolveGuildId(event.channelId, event.guildId);
                     if (!guildId) {
-                        native.showToast?.("InRole: select a role inside a server.", "warning");
+                        showToast?.("InRole: select a role inside a server.", "warning");
                         return;
                     }
                     const rawRoleId = typeof event.value === "string" ? event.value.trim() : "";
@@ -249,21 +251,21 @@ definePlugin({
                     openRolePickerModal(guildId);
                 },
             }),
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 id: "vc-view-inrole",
                 label: "View Members in Role",
                 icon: "icons/CircleInformation.svg",
                 async onClick(event) {
                     const guildId = resolveGuildId(event.channelId, event.guildId);
                     if (!guildId) {
-                        native.showToast?.("InRole: only works inside a server channel.", "warning");
+                        showToast?.("InRole: only works inside a server channel.", "warning");
                         return;
                     }
                     const msg = await getContextMessage(event);
                     const content = typeof msg?.content === "string" ? msg.content : "";
                     const roleMatches = Array.from(content.matchAll(/<@&(\d+)>/g));
                     if (!roleMatches.length) {
-                        native.showToast?.("InRole: this message does not mention a role.", "info");
+                        showToast?.("InRole: this message does not mention a role.", "info");
                         return;
                     }
                     const roles = getRolesMap(guildId);
@@ -363,13 +365,13 @@ definePlugin({
             execute(ctx) {
                 const raw = ctx.rawArgs.trim();
                 if (!raw) {
-                    native.showToast?.("InRole: usage: /inrole <role name, ID, or @role>", "info");
+                    showToast?.("InRole: usage: /inrole <role name, ID, or @role>", "info");
                     return { cancel: true };
                 }
                 const query = raw.replace(/^<@&(\d+)>$/, "$1");
                 const guildId = resolveGuildId(ctx.channelId);
                 if (!guildId) {
-                    native.showToast?.("Make sure that you are in a server.");
+                    showToast?.("Make sure that you are in a server.");
                     return { cancel: true };
                 }
 
@@ -385,7 +387,7 @@ definePlugin({
                     }
                 }
                 if (!targetId) {
-                    native.showToast?.(`InRole: role "${query}" not found.`);
+                    showToast?.(`InRole: role "${query}" not found.`);
                     return { cancel: true };
                 }
 

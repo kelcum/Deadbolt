@@ -1,8 +1,9 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
+import * as Storage from "@api/Storage";
+import { ChannelStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface RememberedUser {
@@ -25,7 +26,7 @@ let filterQuery = "";
 
 function loadStored(): void {
     usersMap.clear();
-    const raw = storage.get<unknown>(STORAGE_KEY, {});
+    const raw = Storage.get<unknown>(STORAGE_KEY, {});
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
     for (const [id, entry] of Object.entries(raw as Record<string, any>)) {
         if (entry && typeof entry.username === "string") {
@@ -47,7 +48,7 @@ function flush(): void {
     dirty = false;
     const obj: Record<string, RememberedUser> = {};
     for (const [id, entry] of usersMap) obj[id] = entry;
-    storage.set(STORAGE_KEY, obj as unknown as Equicord.Json);
+    Storage.set(STORAGE_KEY, obj as unknown as Equicord.Json);
 }
 
 function remember(user: any, guildId?: string, isOwner?: boolean): void {
@@ -58,7 +59,7 @@ function remember(user: any, guildId?: string, isOwner?: boolean): void {
         if (oldest !== undefined) usersMap.delete(oldest);
     }
     const prev = usersMap.get(user.id);
-    const resolvedGuildName = (guildId ? (guildNames.get(guildId) ?? stores.guild(guildId)?.name) : undefined) ?? prev?.guildName;
+    const resolvedGuildName = (guildId ? (guildNames.get(guildId) ?? GuildStore.getGuild(guildId)?.name) : undefined) ?? prev?.guildName;
     usersMap.set(user.id, {
         id: user.id,
         username: user.username,
@@ -72,13 +73,13 @@ function remember(user: any, guildId?: string, isOwner?: boolean): void {
 }
 
 function hydrateFromStores(): void {
-    const meId = stores.me()?.id;
-    for (const g of stores.guilds()) {
+    const meId = UserStore.getCurrentUser()?.id;
+    for (const g of GuildStore.getGuilds()) {
         if (typeof g?.id === "string" && typeof g?.name === "string") {
             guildNames.set(g.id, g.name);
         }
         if (typeof g?.owner_id === "string") {
-            const owner = stores.user(g.owner_id);
+            const owner = UserStore.getUser(g.owner_id);
             if (owner) remember(owner, g.id, true);
         }
         if (meId && g?.owner_id === meId && Array.isArray(g.members)) {
@@ -211,17 +212,17 @@ const settings = definePluginSettings({
                 filterQuery = value ?? "";
             } else if (action.startsWith("copy:")) {
                 const id = action.slice(5);
-                native.copyToClipboard?.(id);
-                native.showToast?.("User ID copied to clipboard", "success");
+                copyToClipboard?.(id);
+                showToast?.("User ID copied to clipboard", "success");
             } else if (action.startsWith("copyGuild:")) {
                 const id = action.slice(10);
-                native.copyToClipboard?.(id);
-                native.showToast?.("Server ID copied to clipboard", "success");
+                copyToClipboard?.(id);
+                showToast?.("Server ID copied to clipboard", "success");
             } else if (action === "clear") {
                 usersMap.clear();
                 dirty = true;
                 flush();
-                native.showToast?.("Cleared remembered users list", "info");
+                showToast?.("Cleared remembered users list", "info");
             }
         },
     },
@@ -253,9 +254,9 @@ definePlugin({
 
     onBeforeMessageSend(channelId, message) {
         if (!message.content) return;
-        const guildId = stores.channel(channelId)?.guild_id;
+        const guildId = ChannelStore.getChannel(channelId)?.guild_id;
         for (const m of message.content.matchAll(/<@!?(\d{17,23})>/g)) {
-            const u = stores.user(m[1]);
+            const u = UserStore.getUser(m[1]);
             if (u) remember(u, guildId);
         }
     },
@@ -264,9 +265,9 @@ definePlugin({
         if (req.method !== "POST" || !/^\/channels\/(\d+)\/messages(?:\?|$)/.test(req.url)) return;
         const ref = req.body?.message_reference;
         if (ref?.channel_id && ref?.message_id) {
-            const replied = stores.message(String(ref.channel_id), String(ref.message_id));
+            const replied = MessageStore.getMessage(String(ref.channel_id), String(ref.message_id));
             if (replied?.author) {
-                const guildId = stores.channel(String(ref.channel_id))?.guild_id;
+                const guildId = ChannelStore.getChannel(String(ref.channel_id))?.guild_id;
                 remember(replied.author, guildId);
             }
         }
@@ -292,7 +293,7 @@ definePlugin({
                 for (const g of data.guilds) {
                     if (typeof g?.id === "string" && typeof g?.name === "string") guildNames.set(g.id, g.name);
                     if (typeof g?.owner_id === "string") {
-                        const owner = readyUsers.get(g.owner_id) ?? stores.user(g.owner_id);
+                        const owner = readyUsers.get(g.owner_id) ?? UserStore.getUser(g.owner_id);
                         if (owner) remember(owner, g.id, true);
                     }
                     if (Array.isArray(g?.members)) {
@@ -305,7 +306,7 @@ definePlugin({
         GUILD_CREATE(g: Record<string, any>) {
             if (typeof g?.id === "string" && typeof g?.name === "string") guildNames.set(g.id, g.name);
             if (typeof g?.owner_id === "string") {
-                const owner = stores.user(g.owner_id);
+                const owner = UserStore.getUser(g.owner_id);
                 if (owner) remember(owner, g.id, true);
             }
             if (Array.isArray(g?.members)) {

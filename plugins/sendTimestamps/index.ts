@@ -1,7 +1,9 @@
-import { native } from "@api/Native";
+import { addChatBarButton } from "@api/ChatButtons";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -74,20 +76,20 @@ definePlugin({
     settings,
 
     start() {
-        removeBtn = ui.chatButtons.add("send-timestamp", {
+        removeBtn = addChatBarButton("send-timestamp", {
             chat: "any",
             icon: "icons/Calendar.svg",
             tooltip: "Insert Timestamp",
             onClick() {
                 let value = "";
                 let format = "f";
-                const modal = ui.modals.open({
+                const modal = openModal({
                     title: "Timestamp Picker",
                     body: pickerBody(value, format),
                     footer: [{ id: "timestamp-copy", label: "Copy", variant: "secondary", action: "copy" }],
                     onAction(action, next) {
                         if (action === "copy") {
-                            if (native.copyToClipboard?.(formatTimestamp(value, format))) native.showToast?.("Copied to clipboard!", "success");
+                            if (copyToClipboard?.(formatTimestamp(value, format))) showToast?.("Copied to clipboard!", "success");
                             return;
                         }
                         if (action === "date") value = next ?? "";

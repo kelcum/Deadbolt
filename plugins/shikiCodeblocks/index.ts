@@ -1,7 +1,6 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle, unregisterStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -132,9 +131,9 @@ function syncDeviconStyle(mode?: string): void {
     if (!running) return;
     const val = mode ?? settings.store.useDevIcon ?? "GREYSCALE";
     if (val === "DISABLED") {
-        styles.unregister(DEVICON_STYLE_ID);
+        unregisterStyle(DEVICON_STYLE_ID);
     } else {
-        styles.register(DEVICON_STYLE_ID, DEVICON_CSS);
+        registerStyle(DEVICON_STYLE_ID, DEVICON_CSS);
     }
 }
 
@@ -151,7 +150,7 @@ function applyThemeStyle(palette: { bg: string; fg: string; accent: string; }, b
         `.vc-shiki-root, .shiki-root, pre code { background-color: ${bg}; color: ${palette.fg}; }`,
         `.vc-shiki-devicon { margin-right: 8px; user-select: none; }`,
     ].join("\n");
-    styles.register(THEME_STYLE_ID, css);
+    registerStyle(THEME_STYLE_ID, css);
 }
 
 async function loadAndApplyTheme(override?: { theme?: string; customTheme?: string; bgOpacity?: number; }): Promise<void> {
@@ -164,7 +163,7 @@ async function loadAndApplyTheme(override?: { theme?: string; customTheme?: stri
         return;
     }
 
-    const persisted = await dataStore.get<Record<string, { bg: string; fg: string; accent: string; }>>(THEME_CACHE_KEY);
+    const persisted = await DataStore.get<Record<string, { bg: string; fg: string; accent: string; }>>(THEME_CACHE_KEY);
     if (seq !== loadSeq || !running) return;
     if (persisted?.[url]) {
         themeCache.set(url, persisted[url]);
@@ -185,7 +184,7 @@ async function loadAndApplyTheme(override?: { theme?: string; customTheme?: stri
         };
         themeCache.set(url, palette);
         const nextCache = { ...(persisted ?? {}), [url]: palette };
-        void dataStore.set(THEME_CACHE_KEY, nextCache);
+        void DataStore.set(THEME_CACHE_KEY, nextCache);
         applyThemeStyle(palette, override?.bgOpacity);
     } catch {
         // Offline or unreachable theme URL; fall back cleanly.
@@ -269,7 +268,7 @@ definePlugin({
     stop() {
         running = false;
         loadSeq++;
-        styles.unregister(THEME_STYLE_ID);
-        styles.unregister(DEVICON_STYLE_ID);
+        unregisterStyle(THEME_STYLE_ID);
+        unregisterStyle(DEVICON_STYLE_ID);
     },
 });

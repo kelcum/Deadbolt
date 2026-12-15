@@ -1,7 +1,9 @@
+import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
+import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
+import { addHeaderBarButton, updateHeaderBarButton } from "@api/HeaderBar";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
-import { SurfaceClasses } from "@api/SurfaceClasses";
-import { ui } from "@api/UI";
+import { registerStyle } from "@api/Styles";
+import { addSurfacePropsProvider, notifySurfaceClassesChanged } from "@api/SurfaceClasses";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -54,8 +56,8 @@ function endDrag(): void {
     if (!drag) return;
     drag = undefined;
     persistPosition();
-    SurfaceClasses.notifySurfaceClassesChanged("base");
-    SurfaceClasses.notifySurfaceClassesChanged("userArea");
+    notifySurfaceClassesChanged("base");
+    notifySurfaceClassesChanged("userArea");
 }
 
 function startDrag(event: Equicord.SurfacePointerEvent): void {
@@ -77,8 +79,8 @@ function startDrag(event: Equicord.SurfacePointerEvent): void {
         moved: false,
     };
     event.preventDefault();
-    SurfaceClasses.notifySurfaceClassesChanged("base");
-    SurfaceClasses.notifySurfaceClassesChanged("userArea");
+    notifySurfaceClassesChanged("base");
+    notifySurfaceClassesChanged("userArea");
 }
 
 function moveDrag(event: Equicord.SurfacePointerEvent): void {
@@ -98,7 +100,7 @@ function moveDrag(event: Equicord.SurfacePointerEvent): void {
     drag.y = y;
     drag.moved = true;
     draggedPosition = { x, y };
-    SurfaceClasses.notifySurfaceClassesChanged("userArea");
+    notifySurfaceClassesChanged("userArea");
     clearTimeout(savePositionTimer);
     savePositionTimer = setTimeout(persistPosition, 160);
 }
@@ -111,8 +113,8 @@ function panelInteraction(surface: Equicord.SurfaceId, dependent: Equicord.Surfa
         hovered = nextHover;
         focused = nextFocus;
         if (started && previous !== (hovered || focused)) {
-            SurfaceClasses.notifySurfaceClassesChanged(surface);
-            for (const id of dependent) SurfaceClasses.notifySurfaceClassesChanged(id);
+            notifySurfaceClassesChanged(surface);
+            for (const id of dependent) notifySurfaceClassesChanged(id);
         }
     };
     const reset = () => update(false, false);
@@ -333,7 +335,7 @@ function syncUiState(): void {
     if (!settings.store.detachUserArea || settings.store.userAreaCollapsed) endDrag();
     const anyCollapsed = hasAnyCollapsed();
 
-    ui.headerBar.update("collapsible-ui", {
+    updateHeaderBarButton("collapsible-ui", {
         icon: anyCollapsed ? "icons/PanelClosed.svg" : "icons/PanelOpen.svg",
         active: anyCollapsed,
         color: anyCollapsed ? "brand" : "default",
@@ -341,18 +343,18 @@ function syncUiState(): void {
 
     for (const panel of PANEL_ORDER) {
         const collapsed = Boolean(settings.store[panel.key]);
-        ui.contextMenus.update("vc-collapsible-ui-toolbar-menu", `vc-collapsible-ui-${panel.classId}`, {
+        updateContextMenuItem("vc-collapsible-ui-toolbar-menu", `vc-collapsible-ui-${panel.classId}`, {
             checked: !collapsed,
         });
     }
 
-    ui.chatButtons.update("collapsible-ui-restore", {
+    updateChatBarButton("collapsible-ui-restore", {
         collapseActions: Boolean(settings.store.chatButtonsCollapsed),
     });
 
-    SurfaceClasses.notifySurfaceClassesChanged("base");
-    SurfaceClasses.notifySurfaceClassesChanged("sidebar");
-    for (const panel of nativePanels) SurfaceClasses.notifySurfaceClassesChanged(panel.id);
+    notifySurfaceClassesChanged("base");
+    notifySurfaceClassesChanged("sidebar");
+    for (const panel of nativePanels) notifySurfaceClassesChanged(panel.id);
 }
 
 const settings = definePluginSettings({
@@ -438,13 +440,13 @@ definePlugin({
     start() {
         started = true;
         removeSurfaceProviders = nativePanels.map(panel =>
-            SurfaceClasses.addSurfacePropsProvider(panel.id, () => ({
+            addSurfacePropsProvider(panel.id, () => ({
                 "data-vc-collapsible-ui-surface": "",
                 ...surfaceProps(panel),
             }))
         );
         removeSurfaceProviders.push(
-            SurfaceClasses.addSurfacePropsProvider("base", () => {
+            addSurfacePropsProvider("base", () => {
                 const props: Equicord.SurfaceProvidedProps = {};
                 if (settings.store.detachUserArea && !settings.store.userAreaCollapsed) {
                     props.ref = element => { viewport = element; };
@@ -455,21 +457,21 @@ definePlugin({
                 }
                 return props;
             }),
-            SurfaceClasses.addSurfacePropsProvider("sidebar", () => ({
+            addSurfacePropsProvider("sidebar", () => ({
                 "data-vc-collapsible-ui-surface": "",
                 ...sidebarProps(),
             })),
         );
-        removeStyle = styles.register("collapsible-ui", collapsibleCss);
+        removeStyle = registerStyle("collapsible-ui", collapsibleCss);
         const anyCollapsed = hasAnyCollapsed();
-        removeHeaderBtn = ui.headerBar.add("collapsible-ui", {
+        removeHeaderBtn = addHeaderBarButton("collapsible-ui", {
             icon: anyCollapsed ? "icons/PanelClosed.svg" : "icons/PanelOpen.svg",
             location: "channeltoolbar",
             tooltip: "Collapsible UI",
             active: anyCollapsed,
             color: anyCollapsed ? "brand" : "default",
         });
-        removeChatRestoreBtn = ui.chatButtons.add("collapsible-ui-restore", {
+        removeChatRestoreBtn = addChatBarButton("collapsible-ui-restore", {
             icon: "icons/PanelOpen.svg",
             tooltip: "Collapsible UI",
             collapseActions: Boolean(settings.store.chatButtonsCollapsed),
@@ -477,7 +479,7 @@ definePlugin({
 
         removeMenuUnsubs = PANEL_ORDER.map(panel => {
             const collapsed = Boolean(settings.store[panel.key]);
-            return ui.contextMenus.add("vc-collapsible-ui-toolbar-menu", {
+            return addContextMenuItem("vc-collapsible-ui-toolbar-menu", {
                 id: `vc-collapsible-ui-${panel.classId}`,
                 label: panel.label,
                 checked: !collapsed,

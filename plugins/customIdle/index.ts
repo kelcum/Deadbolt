@@ -1,9 +1,9 @@
-import { gateway } from "@api/Gateway";
-import { native } from "@api/Native";
-import { notices } from "@api/Notices";
+import { sendGatewayPayload } from "@api/Gateway";
+import { dismissNotice, getCurrentNotice, listNotices, showNotice } from "@api/Notices";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { PresenceStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -23,7 +23,7 @@ const settings = definePluginSettings({
                 idleSince = null;
                 manualOnlineConfirmed = true;
                 if (remainNoticeId) {
-                    notices.dismiss(remainNoticeId);
+                    dismissNotice(remainNoticeId);
                     remainNoticeId = null;
                 }
             }
@@ -41,19 +41,19 @@ function confirmBackOnline(): void {
     manualOnlineConfirmed = true;
     idleSince = null;
     if (remainNoticeId) {
-        notices.dismiss(remainNoticeId);
+        dismissNotice(remainNoticeId);
         remainNoticeId = null;
     }
-    const current = stores.status();
+    const current = PresenceStore.getStatus();
     try {
-        gateway.send(3, {
+        sendGatewayPayload(3, {
             status: "online",
             since: null,
             activities: Array.isArray(current?.activities) ? current.activities : [],
             afk: false,
         });
     } catch {}
-    native.showToast?.("CustomIdle: returned to Online");
+    showToast?.("CustomIdle: returned to Online");
 }
 
 definePlugin({
@@ -71,7 +71,7 @@ definePlugin({
 
     stop() {
         if (remainNoticeId) {
-            notices.dismiss(remainNoticeId);
+            dismissNotice(remainNoticeId);
             remainNoticeId = null;
         }
         idleSince = null;
@@ -111,7 +111,7 @@ definePlugin({
                 if (!settings.store.remainInIdle) {
                     idleSince = null;
                     if (remainNoticeId) {
-                        notices.dismiss(remainNoticeId);
+                        dismissNotice(remainNoticeId);
                         remainNoticeId = null;
                     }
                     return;
@@ -121,10 +121,10 @@ definePlugin({
                     d.afk = true;
                     d.since = idleSince;
                     const alreadyQueued =
-                        notices.current()?.message === BACK_ONLINE_MESSAGE ||
-                        notices.list().some(n => n.message === BACK_ONLINE_MESSAGE);
+                        getCurrentNotice()?.message === BACK_ONLINE_MESSAGE ||
+                        listNotices().some(n => n.message === BACK_ONLINE_MESSAGE);
                     if (!remainNoticeId && !alreadyQueued) {
-                        remainNoticeId = notices.show({
+                        remainNoticeId = showNotice({
                             message: BACK_ONLINE_MESSAGE,
                             buttonText: "Exit idle",
                             callback: () => confirmBackOnline(),

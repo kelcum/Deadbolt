@@ -1,9 +1,10 @@
-import { dataStore } from "@api/DataStore";
+import * as DataStore from "@api/DataStore";
+import { addProfileSection, updateProfileSection } from "@api/ProfileSections";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
+import { UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
 import { EquicordDevs } from "@utils/constants";
+import { showAlert } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const LEGACY_LOCAL_KEY = "ProfileSets_presets";
@@ -92,7 +93,7 @@ const settings = definePluginSettings({
 });
 
 function getUserId(): string {
-    return String(stores.me()?.id ?? "default");
+    return String(UserStore.getCurrentUser()?.id ?? "default");
 }
 
 function getPresetsKey(section: PresetSection, userId = getUserId()): string {
@@ -131,7 +132,7 @@ function normalizePreset(raw: any): ProfilePreset | null {
 async function loadSectionPresets(section: PresetSection): Promise<void> {
     const userId = getUserId();
     const key = getPresetsKey(section, userId);
-    const stored = await dataStore.get<any[]>(key);
+    const stored = await DataStore.get<any[]>(key);
     if (Array.isArray(stored)) {
         setPresets(stored.map(normalizePreset).filter((p): p is ProfilePreset => p !== null), section);
         return;
@@ -139,15 +140,15 @@ async function loadSectionPresets(section: PresetSection): Promise<void> {
 
     if (section === "main") {
         const legacyCandidates = [
-            await dataStore.get<any[]>(LEGACY_LOCAL_KEY),
-            await dataStore.get<any[]>(`${LEGACY_PRESETS_KEY}:${userId}:main`),
-            await dataStore.get<any[]>(LEGACY_PRESETS_KEY),
+            await DataStore.get<any[]>(LEGACY_LOCAL_KEY),
+            await DataStore.get<any[]>(`${LEGACY_PRESETS_KEY}:${userId}:main`),
+            await DataStore.get<any[]>(LEGACY_PRESETS_KEY),
         ];
         const found = legacyCandidates.find(c => Array.isArray(c) && c.length > 0);
         if (found) {
             const migrated = found.map(normalizePreset).filter((p): p is ProfilePreset => p !== null);
             setPresets(migrated, "main");
-            await dataStore.set(key, migrated);
+            await DataStore.set(key, migrated);
             return;
         }
     }
@@ -165,18 +166,18 @@ function syncProfileSection(): void {
         avatarSize: settings.store.avatarSize,
     };
     if (!removeProfileSection) {
-        removeProfileSection = ui.profileSections.add("profile-sets", {
+        removeProfileSection = addProfileSection("profile-sets", {
             ...meta,
             onClick: () => {
                 const list = getPresets();
                 const lines = list.length
                     ? list.map((p, idx) => `${idx + 1}. ${p.name}${p.bio ? ` — ${p.bio.slice(0, 60)}` : ""}`).join("\n")
                     : `No ${activeSection} presets saved yet.`;
-                ui.modals.alert(`Profile Sets — ${activeSection === "server" ? "Server" : "Main"} (${list.length})`, lines);
+                showAlert(`Profile Sets — ${activeSection === "server" ? "Server" : "Main"} (${list.length})`, lines);
             },
         });
     } else {
-        ui.profileSections.update("profile-sets", meta);
+        updateProfileSection("profile-sets", meta);
     }
 }
 
@@ -189,7 +190,7 @@ definePlugin({
 
     async start() {
         running = true;
-        removeStyle = styles.register(STYLE_ID, STYLE_CSS);
+        removeStyle = registerStyle(STYLE_ID, STYLE_CSS);
         await Promise.all([loadSectionPresets("main"), loadSectionPresets("server")]);
         if (!running) return;
         syncProfileSection();

@@ -1,10 +1,10 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { addMessagePopoverButton } from "@api/MessagePopover";
+import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const embedUrlRe = /(?:youtube\.com\/(?:embed\/|shorts\/|watch\?(?:[^#]*&)?v=)|youtu\.be\/)([a-zA-Z0-9_-]{11})/;
@@ -38,7 +38,7 @@ function syncPopoverButton(): void {
     removePopover?.();
     removePopover = null;
     if (!active || settings.store.hideButton) return;
-    removePopover = ui.messagePopover.add("dearrow-toggle", {
+    removePopover = addMessagePopoverButton("dearrow-toggle", {
         icon: "icons/YoutubeNeutral.svg",
         tooltip: "Toggle Dearrow on YouTube embed",
         onClick(event) {
@@ -126,14 +126,14 @@ function applyPendingForVideo(videoId: string): void {
     pendingMessages.delete(videoId);
     if (!waiters || !active || !settings.store.dearrowByDefault) return;
     for (const { channelId, messageId } of waiters) {
-        const msg = stores.message(channelId, messageId);
+        const msg = MessageStore.getMessage(channelId, messageId);
         if (!msg || !Array.isArray(msg.embeds)) continue;
         const cloned = msg.embeds.map((e: any) => ({
             ...e,
             thumbnail: e?.thumbnail ? { ...e.thumbnail } : e?.thumbnail,
         }));
         if (applyBrandingToEmbeds(cloned, `${channelId}:${messageId}`)) {
-            messages.updateMessage(channelId, messageId, { embeds: cloned });
+            updateMessage(channelId, messageId, { embeds: cloned });
         }
     }
 }
@@ -189,7 +189,7 @@ function prefetchBranding(videoId: string, channelId?: string, messageId?: strin
 }
 
 async function toggleMessageDearrow(channelId: string, messageId: string): Promise<void> {
-    let msg = stores.message(channelId, messageId);
+    let msg = MessageStore.getMessage(channelId, messageId);
     if (!msg) {
         try {
             const res = await RestAPI.get<Record<string, any>[]>({
@@ -205,7 +205,7 @@ async function toggleMessageDearrow(channelId: string, messageId: string): Promi
     }
     if (!active) return;
     if (!msg || !Array.isArray(msg.embeds)) {
-        native.showToast?.("No YouTube embed on this message.", "info");
+        showToast?.("No YouTube embed on this message.", "info");
         return;
     }
     const ytIndices: Array<{ idx: number; videoId: string }> = [];
@@ -214,7 +214,7 @@ async function toggleMessageDearrow(channelId: string, messageId: string): Promi
         if (vid) ytIndices.push({ idx: i, videoId: vid });
     }
     if (!ytIndices.length) {
-        native.showToast?.("No YouTube embed on this message.", "info");
+        showToast?.("No YouTube embed on this message.", "info");
         return;
     }
 
@@ -236,8 +236,8 @@ async function toggleMessageDearrow(channelId: string, messageId: string): Promi
             }
         }
         existing.enabled = false;
-        messages.updateMessage(channelId, messageId, { embeds: cloned });
-        native.showToast?.("Restored original YouTube embed.", "info");
+        updateMessage(channelId, messageId, { embeds: cloned });
+        showToast?.("Restored original YouTube embed.", "info");
         return;
     }
 
@@ -247,10 +247,10 @@ async function toggleMessageDearrow(channelId: string, messageId: string): Promi
     if (!active) return;
 
     if (applyBrandingToEmbeds(cloned, msgKey)) {
-        messages.updateMessage(channelId, messageId, { embeds: cloned });
-        native.showToast?.("Applied Dearrow to YouTube embed.", "success");
+        updateMessage(channelId, messageId, { embeds: cloned });
+        showToast?.("Applied Dearrow to YouTube embed.", "success");
     } else {
-        native.showToast?.("No Dearrow branding available for this video.", "info");
+        showToast?.("No Dearrow branding available for this video.", "info");
     }
 }
 

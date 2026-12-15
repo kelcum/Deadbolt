@@ -1,8 +1,9 @@
-import { audio } from "@api/Audio";
-import { native } from "@api/Native";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { createAudioPlayer } from "@api/AudioPlayer";
+import { addHeaderBarButton, updateHeaderBarButton } from "@api/HeaderBar";
+import { addMessagePopoverButton } from "@api/MessagePopover";
+import { ChannelStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -90,7 +91,7 @@ function findVoiceMeta(msg: Record<string, any> | undefined, fallbackChannelId?:
 
 function updateHeaderButton(): void {
     if (!active) {
-        ui.headerBar.update("voice-messages-in-background", {
+        updateHeaderBarButton("voice-messages-in-background", {
             icon: "icons/Microphone.svg",
             tooltip: "Voice Messages In-Background (idle)",
             active: false,
@@ -98,11 +99,11 @@ function updateHeaderButton(): void {
         });
         return;
     }
-    const ch = active.channelId ? stores.channel(active.channelId) : undefined;
+    const ch = active.channelId ? ChannelStore.getChannel(active.channelId) : undefined;
     const chLabel = ch?.name ? `#${ch.name}` : "Direct message";
     const pos = formatSecs(currentPosition(active));
     const timeStr = active.durationSecs > 0 ? `${pos}/${formatSecs(active.durationSecs)}` : pos;
-    ui.headerBar.update("voice-messages-in-background", {
+    updateHeaderBarButton("voice-messages-in-background", {
         icon: active.paused ? "icons/Play.svg" : "icons/Pause.svg",
         tooltip: `${active.paused ? "Resume" : "Pause"} voice message (${chLabel} · ${timeStr} · ${active.speed}x)`,
         active: !active.paused,
@@ -126,7 +127,7 @@ function stopPlayback(): void {
 function startPlayback(meta: VoiceAttachmentMeta, speed = voicePlaybackSpeed): void {
     stopPlayback();
     voicePlaybackSpeed = speed;
-    const player = audio.createAudioPlayer(meta.url, { speed, persistent: true });
+    const player = createAudioPlayer(meta.url, { speed, persistent: true });
     player.play();
     active = {
         url: meta.url,
@@ -147,9 +148,9 @@ function togglePlayback(): void {
     if (!active) {
         if (lastVoice) {
             startPlayback(lastVoice, voicePlaybackSpeed);
-            native.showToast?.("Playing latest voice message in background", "info");
+            showToast?.("Playing latest voice message in background", "info");
         } else {
-            native.showToast?.("No voice message loaded for background playback", "info");
+            showToast?.("No voice message loaded for background playback", "info");
         }
         return;
     }
@@ -176,7 +177,7 @@ definePlugin({
 
     start() {
         pluginRunning = true;
-        unregHeaderBar = ui.headerBar.add("voice-messages-in-background", {
+        unregHeaderBar = addHeaderBarButton("voice-messages-in-background", {
             location: "channeltoolbar",
             priority: 30,
             icon: "icons/Microphone.svg",
@@ -193,14 +194,14 @@ definePlugin({
             if (!pluginRunning) return;
             const meta = findVoiceMeta(msg, event.channelId);
             if (!meta) {
-                native.showToast?.("VoiceMessagesInBackground: no voice attachment on this message.", "info");
+                showToast?.("VoiceMessagesInBackground: no voice attachment on this message.", "info");
                 return;
             }
             startPlayback(meta, voicePlaybackSpeed);
-            native.showToast?.("Playing voice message in background", "success");
+            showToast?.("Playing voice message in background", "success");
         };
 
-        unregPopover = ui.messagePopover.add("vmib-play", {
+        unregPopover = addMessagePopoverButton("vmib-play", {
             icon: "icons/Waveform.svg",
             tooltip: "Play Voice Message in Background",
             color: "default",

@@ -1,5 +1,5 @@
-import { native } from "@api/Native";
 import { Devs } from "@utils/constants";
+import { resolveTimeZone } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const UNIT = String.raw`seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w`;
@@ -27,9 +27,7 @@ const MAX_MS = 8.64e15;
 
 function offsetMinutes(zone: Record<string, string | undefined>, ms: number): number | null {
     if (zone.iana) {
-        const resolveTz = (native as Equicord.Natives & {
-            resolveTimeZone?: (zone: string, ms?: number) => { valid?: boolean; offsetSeconds?: number; } | null;
-        }).resolveTimeZone;
+        const resolveTz = resolveTimeZone;
         if (typeof resolveTz === "function") {
             const info = resolveTz(zone.iana, ms);
             if (info?.valid && typeof info.offsetSeconds === "number" && Number.isFinite(info.offsetSeconds)) {

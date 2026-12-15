@@ -1,7 +1,8 @@
-import { native } from "@api/Native";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
+import { readClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const remoteAuth = "/users/@me/remote-auth";
@@ -37,7 +38,7 @@ async function beginSession(input: string) {
     if (!active || pending) return;
     const fingerprint = tokenRegex.exec(input.trim())?.[1];
     if (!fingerprint) {
-        native.showToast?.("Paste a login QR link from discord.com (https://discord.com/ra/...).", "warning");
+        showToast?.("Paste a login QR link from discord.com (https://discord.com/ra/...).", "warning");
         return;
     }
 
@@ -62,7 +63,7 @@ async function beginSession(input: string) {
     } catch {
         if (active && generation === request) {
             verifyState = "not_found";
-            native.showToast?.("Could not start Discord QR login. Generate a fresh QR code and try again.", "warning");
+            showToast?.("Could not start Discord QR login. Generate a fresh QR code and try again.", "warning");
         }
     } finally {
         if (generation === request) pending = false;
@@ -84,13 +85,13 @@ async function approveSession() {
         });
         if (active && generation === request) {
             verifyState = "logged_in";
-            native.showToast?.("Discord QR login approved.", "success");
+            showToast?.("Discord QR login approved.", "success");
         }
     } catch {
         cancelHandshake(token);
         if (active && generation === request) {
             verifyState = "not_found";
-            native.showToast?.("Discord QR login failed or expired.", "warning");
+            showToast?.("Discord QR login failed or expired.", "warning");
         }
     } finally {
         if (generation === request) pending = false;
@@ -207,9 +208,9 @@ const settings = definePluginSettings({
             if (action === "link") link = value ?? "";
             if (action === "review") void beginSession(link);
             if (action === "paste") {
-                const clip = native.readClipboard?.()?.trim() ?? "";
+                const clip = readClipboard?.()?.trim() ?? "";
                 if (!clip) {
-                    native.showToast?.("Clipboard is empty.", "warning");
+                    showToast?.("Clipboard is empty.", "warning");
                     return;
                 }
                 link = clip;

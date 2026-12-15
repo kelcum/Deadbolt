@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { addMessageDecoration } from "@api/MessageDecorations";
+import { ChannelStore, MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -26,7 +26,7 @@ function syncPinDecoration(message: Record<string, any> | undefined): void {
             const oldest = pinDecorations.keys().next().value;
             if (oldest) removePinDecoration(oldest);
         }
-        const dispose = ui.messageDecorations.add(`pin-icon-${id}`, {
+        const dispose = addMessageDecoration(`pin-icon-${id}`, {
             target: id,
             messageId: id,
             channelId: typeof message.channel_id === "string" ? message.channel_id : undefined,
@@ -36,7 +36,7 @@ function syncPinDecoration(message: Record<string, any> | undefined): void {
             label: "Pinned",
             async onClick(event) {
                 const live = await getContextMessage(event);
-                native.showToast?.(
+                showToast?.(
                     live?.pinned === false ? "This message is no longer pinned." : "This message is pinned.",
                     "info",
                 );
@@ -49,9 +49,9 @@ function syncPinDecoration(message: Record<string, any> | undefined): void {
 }
 
 function seedCachedPins(): void {
-    for (const ch of stores.channels()) {
+    for (const ch of ChannelStore.getChannels()) {
         if (!ch?.id) continue;
-        for (const msg of stores.messages(String(ch.id), 50)) {
+        for (const msg of MessageStore.getMessages(String(ch.id), 50)) {
             if (msg?.pinned === true) syncPinDecoration(msg);
         }
     }

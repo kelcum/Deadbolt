@@ -1,11 +1,11 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { getDebugInfo } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 function isDecorEnabled(): boolean {
     try {
-        return Boolean(native.getDebugInfo?.()?.enabledPlugins?.includes("Decor"));
+        return Boolean(getDebugInfo?.()?.enabledPlugins?.includes("Decor"));
     } catch {
         return false;
     }

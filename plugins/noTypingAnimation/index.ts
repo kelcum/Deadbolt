@@ -1,4 +1,4 @@
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -22,7 +22,7 @@ definePlugin({
 
     start() {
         removeStyle?.();
-        removeStyle = styles.register(STYLE_ID, STYLE_CSS);
+        removeStyle = registerStyle(STYLE_ID, STYLE_CSS);
     },
 
     stop() {

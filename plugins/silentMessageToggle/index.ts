@@ -1,5 +1,5 @@
+import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -56,7 +56,7 @@ function reset() {
 }
 
 function refreshButton(silentOverride?: boolean) {
-    if (removeBtn) ui.chatButtons.update("silent-message", buttonState(silentOverride));
+    if (removeBtn) updateChatBarButton("silent-message", buttonState(silentOverride));
 }
 
 function consumeSilentFlag(channelId: string): number {
@@ -77,7 +77,7 @@ definePlugin({
     settings,
     start() {
         if (settings.store.persistState !== "restarts") settings.store.silent = false;
-        removeBtn = ui.chatButtons.add("silent-message", {
+        removeBtn = addChatBarButton("silent-message", {
             chat: "main",
             ...buttonState(),
             onClick({ channelId }) {

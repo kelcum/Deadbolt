@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
+import * as Storage from "@api/Storage";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -27,7 +27,7 @@ const LEVEL_KEYS: readonly (keyof AllowLevels)[] = ["error", "warn", "trace", "l
 const logAllow = new Set<string>();
 
 function loadAllowLevels(): AllowLevels {
-    return { ...DEFAULT_LEVELS, ...storage.get<Partial<AllowLevels>>(LEVELS_KEY, {}) };
+    return { ...DEFAULT_LEVELS, ...Storage.get<Partial<AllowLevels>>(LEVELS_KEY, {}) };
 }
 
 function rebuildWhitelist(raw: string): void {
@@ -117,7 +117,7 @@ const settings = definePluginSettings({
                 if (!LEVEL_KEYS.includes(lvl)) return;
                 const levels = loadAllowLevels();
                 levels[lvl] = value === "true" ? true : value === "false" ? false : !levels[lvl];
-                storage.set(LEVELS_KEY, levels as unknown as Equicord.Json);
+                Storage.set(LEVELS_KEY, levels as unknown as Equicord.Json);
             }
         },
     },

@@ -1,4 +1,4 @@
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -21,7 +21,7 @@ definePlugin({
     authors: [Devs.lewisakura],
 
     start() {
-        removeStyle = styles.register("color-sighted", COLOR_SIGHTED_CSS);
+        removeStyle = registerStyle("color-sighted", COLOR_SIGHTED_CSS);
     },
 
     stop() {

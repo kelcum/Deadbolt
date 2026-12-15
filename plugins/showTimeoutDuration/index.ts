@@ -1,7 +1,5 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { GuildStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -39,7 +37,7 @@ function recordMember(guildId: string, m: Record<string, any>): void {
 }
 
 function hydrateFromStores(): void {
-    for (const g of stores.guilds()) {
+    for (const g of GuildStore.getGuilds()) {
         if (typeof g?.id === "string" && Array.isArray(g.members)) {
             for (const m of g.members) recordMember(g.id, m);
         }

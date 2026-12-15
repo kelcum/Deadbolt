@@ -1,7 +1,9 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
-import { ui } from "@api/UI";
+import { readClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction, showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { DISCORD_EPOCH } from "../shared/snowflake";
 
@@ -43,26 +45,26 @@ definePlugin({
 
     start() {
         active = true;
-        removeMenu = ui.contextMenus.add("channel-attach", {
+        removeMenu = addContextMenuItem("channel-attach", {
             icon: "icons/CloudUpload.svg",
             id: "vc-upload-clip-file",
             label: "Upload Clip File",
             onClick(event) {
                 const { channelId } = event;
                 if (!channelId) {
-                    native.showToast?.("Open a channel before uploading a clip.", "warning");
+                    showToast?.("Open a channel before uploading a clip.", "warning");
                     return;
                 }
-                const clip = (native.readClipboard?.() ?? "").trim();
+                const clip = (readClipboard?.() ?? "").trim();
                 if (!/^https?:\/\/[^\s?]+\.(?:mp4|m4v|webm|mov)(?:\?\S*)?$/i.test(clip)) {
-                    ui.modals.alert(
+                    showAlert(
                         "Upload Clip File",
                         "Local binary MP4/M4V clip stamping requires native file-picker & binary upload support in Phoenix.\n\nCopy a direct video/clip URL (https://...mp4, .m4v, .webm, or .mov) to your clipboard, then click \"Upload Clip File\" again to share it in this channel.",
                     );
                     return;
                 }
                 const title = getClipTitleFromUrl(clip);
-                ui.modals.confirm({
+                confirmAction({
                     title: "Upload Clip File",
                     body: `Send clip "${title}" to <#${channelId}>?\n\n${clip}`,
                     confirmText: "Upload",
@@ -80,11 +82,11 @@ definePlugin({
                         })
                             .then(() => {
                                 if (!active) return;
-                                native.showToast?.("Clip uploaded.", "success");
+                                showToast?.("Clip uploaded.", "success");
                             })
                             .catch((err: unknown) => {
                                 if (!active) return;
-                                native.showToast?.(getErrorMessage(err), "danger");
+                                showToast?.(getErrorMessage(err), "danger");
                             });
                     },
                 });

@@ -1,6 +1,6 @@
-import { audio } from "@api/Audio";
+import { playAudio } from "@api/AudioPlayer";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { GuildStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -17,7 +17,7 @@ const pendingTimers = new Set<number>();
 function isBlockedUser(userId: string | undefined): boolean {
     if (!userId) return false;
     if (blockedUsers.has(userId)) return true;
-    const rel = stores.relationship(userId);
+    const rel = RelationshipStore.getRelationship(userId);
     return rel?.type === 2;
 }
 
@@ -33,7 +33,7 @@ function boom(): void {
     const url = settings.store.quality === "HD" ? MOYAI_URL_HD : MOYAI_URL;
     const parsed = Number(settings.store.volume);
     const vol = Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : 0.5;
-    audio.playAudio(url, { volume: vol * 100 });
+    playAudio(url, { volume: vol * 100 });
 }
 
 function countOccurrences(haystack: string, needle: string): number {
@@ -100,11 +100,11 @@ definePlugin({
     start() {
         blockedUsers.clear();
         customMoyaiIds.clear();
-        for (const rel of stores.blocked()) {
+        for (const rel of RelationshipStore.getBlocked()) {
             const id = rel?.id ?? rel?.user?.id;
             if (typeof id === "string") blockedUsers.add(id);
         }
-        for (const g of stores.guilds()) {
+        for (const g of GuildStore.getGuilds()) {
             if (!Array.isArray(g?.emojis)) continue;
             for (const e of g.emojis) {
                 if (typeof e?.id === "string" && typeof e?.name === "string" && MOYAI_NAME_RE.test(e.name)) {
@@ -180,7 +180,7 @@ definePlugin({
             if (settings.store.ignoreBlocked && isBlockedUser(msg?.author?.id)) return;
             const content = typeof msg?.content === "string" ? msg.content : "";
             if (!content) return;
-            if (msg.channel_id !== stores.activeChannelId()) return;
+            if (msg.channel_id !== SelectedChannelStore.getChannelId()) return;
             const hits = getMoyaiCount(content);
             for (let i = 0; i < hits; i++) {
                 if (i === 0) {
@@ -195,9 +195,9 @@ definePlugin({
             }
         },
         MESSAGE_REACTION_ADD(data: { channel_id?: string; user_id?: string; message_author_id?: string; emoji?: { name?: string; id?: string } }) {
-            if (settings.store.ignoreBots && data?.user_id && stores.user(data.user_id)?.bot) return;
+            if (settings.store.ignoreBots && data?.user_id && UserStore.getUser(data.user_id)?.bot) return;
             if (settings.store.ignoreBlocked && isBlockedUser(data?.message_author_id)) return;
-            if (data?.channel_id !== stores.activeChannelId()) return;
+            if (data?.channel_id !== SelectedChannelStore.getChannelId()) return;
             if (isMoyaiEmoji(data?.emoji)) boom();
         },
         VOICE_CHANNEL_EFFECT_SEND(data: { emoji?: { name?: string; id?: string } }) {

@@ -1,11 +1,15 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
-import { notifications } from "@api/Notifications";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
+import { addMessageDecoration } from "@api/MessageDecorations";
+import { showNotification } from "@api/Notifications";
+import { addProfileSection } from "@api/ProfileSections";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, UserStore } from "@api/Stores";
+import { copyToClipboard, readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { confirmAction } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "timezones-local-map";
@@ -91,8 +95,8 @@ function getDatabaseOAuthUrl(): string {
 }
 
 async function persistLocalZones(): Promise<void> {
-    await dataStore.set(STORE_KEY, localZones);
-    await dataStore.set(UPSTREAM_STORE_KEY, localZones);
+    await DataStore.set(STORE_KEY, localZones);
+    await DataStore.set(UPSTREAM_STORE_KEY, localZones);
 }
 
 async function syncDatabaseSet(tz: string): Promise<{ ok: boolean; status?: number; }> {
@@ -128,20 +132,20 @@ async function syncDatabaseDelete(): Promise<{ ok: boolean; status?: number; }> 
 }
 
 async function saveOwnTimezone(tz: string, preview?: string): Promise<void> {
-    const meId = stores.me()?.id || "self";
+    const meId = UserStore.getCurrentUser()?.id || "self";
     localZones[meId] = tz;
     await persistLocalZones();
     if (!settings.store.useDatabase) {
-        native.showToast?.(`Timezones: saved ${tz}${preview ? ` (${preview})` : ""} locally.`, "success");
+        showToast?.(`Timezones: saved ${tz}${preview ? ` (${preview})` : ""} locally.`, "success");
         return;
     }
     const synced = await syncDatabaseSet(tz);
     if (synced.ok) {
         databaseZones[meId] = { timezone: tz };
-        native.showToast?.(`Timezones: set timezone to ${tz}${preview ? ` (${preview})` : ""}.`, "success");
+        showToast?.(`Timezones: set timezone to ${tz}${preview ? ` (${preview})` : ""}.`, "success");
     } else {
         const reason = synced.status ? `HTTP ${synced.status}` : "network error";
-        native.showToast?.(
+        showToast?.(
             `Timezones: saved ${tz} locally, but remote database sync failed (${reason}).`,
             "warning",
         );
@@ -149,21 +153,21 @@ async function saveOwnTimezone(tz: string, preview?: string): Promise<void> {
 }
 
 async function resetOwnTimezone(): Promise<void> {
-    const meId = stores.me()?.id || "self";
+    const meId = UserStore.getCurrentUser()?.id || "self";
     delete localZones[meId];
     customZoneInput = "";
     await persistLocalZones();
     if (!settings.store.useDatabase) {
-        native.showToast?.("Timezones: reset your local timezone.", "info");
+        showToast?.("Timezones: reset your local timezone.", "info");
         return;
     }
     const synced = await syncDatabaseDelete();
     if (synced.ok) {
         delete databaseZones[meId];
-        native.showToast?.("Timezones: reset your stored timezone.", "info");
+        showToast?.("Timezones: reset your stored timezone.", "info");
     } else {
         const reason = synced.status ? `HTTP ${synced.status}` : "network error";
-        native.showToast?.(
+        showToast?.(
             `Timezones: cleared local timezone, but remote database delete failed (${reason}).`,
             "warning",
         );
@@ -189,10 +193,10 @@ async function decorateMessageHeader(msg: Record<string, any> | undefined): Prom
     let targetUserId = typeof msg?.author?.id === "string" ? msg.author.id : "";
     if (!messageId || !targetUserId) return;
 
-    const meId = stores.me()?.id;
+    const meId = UserStore.getCurrentUser()?.id;
     const channelId = typeof msg?.channel_id === "string" ? msg.channel_id : undefined;
     if (settings.store.recipientTimezoneInDms && meId && targetUserId === meId && channelId) {
-        const ch = stores.channel(channelId);
+        const ch = ChannelStore.getChannel(channelId);
         if (ch?.type === 1 && Array.isArray(ch.recipients) && ch.recipients.length > 0) {
             const recip = ch.recipients[0];
             const recipId = typeof recip === "string" ? recip : (recip?.id ? String(recip.id) : "");
@@ -216,7 +220,7 @@ async function decorateMessageHeader(msg: Record<string, any> | undefined): Prom
         removeMessageDecoration(oldest);
     }
 
-    const dispose = ui.messageDecorations.add(
+    const dispose = addMessageDecoration(
         `timezones-msg-${messageId}`,
         {
             icon: "icons/Clock.svg",
@@ -256,7 +260,7 @@ async function loadDatabaseZones(force = false): Promise<boolean> {
 }
 
 async function resolveEffectiveZone(userId: string): Promise<string | null> {
-    const me = stores.me()?.id;
+    const me = UserStore.getCurrentUser()?.id;
     if (userId === me && !settings.store.showOwnTimezone) return null;
     const local = localZones[userId];
     if (settings.store.useDatabase && (!local || settings.store.preferDatabaseOverLocal)) {
@@ -273,29 +277,29 @@ function syncProfileSlot(): void {
     disposeProfileSection?.();
     disposeProfileSection = null;
     if (!started || !settings.store.showProfileTime) return;
-    disposeProfileSection = ui.profileSections.add("timezones-profile", {
+    disposeProfileSection = addProfileSection("timezones-profile", {
         icon: "icons/Clock.svg",
         label: "Local Time",
         tooltip: "Show user's local time",
         async onClick(event) {
             const userId = event.userId;
             if (!userId) {
-                native.showToast?.("Timezones: no user selected.", "warning");
+                showToast?.("Timezones: no user selected.", "warning");
                 return;
             }
-            const user = stores.user(userId);
+            const user = UserStore.getUser(userId);
             const displayName = user?.global_name || user?.username || userId;
             const zone = await resolveEffectiveZone(userId);
             if (!zone) {
                 const sysTz = getSystemTimezone();
-                ui.modals.confirm({
+                confirmAction({
                     title: `Local Time — ${displayName}`,
                     body: `No timezone stored for ${displayName}.\nSet to ${sysTz}?`,
                     confirmText: `Set ${sysTz}`,
                     onConfirm() {
                         localZones[userId] = sysTz;
                         void persistLocalZones();
-                        native.showToast?.(`Timezones: set ${displayName} to ${sysTz}.`, "success");
+                        showToast?.(`Timezones: set ${displayName} to ${sysTz}.`, "success");
                     },
                 });
                 return;
@@ -304,13 +308,13 @@ function syncProfileSlot(): void {
             const longDate = formatLongTimeForZone(zone);
             const isLocal = zone === getSystemTimezone() && !settings.store.showLocalTimezone;
             const detailLine = longDate ? `\nFull date: ${longDate}${isLocal ? " (Your local timezone)" : ""}` : "";
-            ui.modals.confirm({
+            confirmAction({
                 title: `Local Time — ${displayName}`,
                 body: `Current time: ${formatted}${detailLine}\nTimezone: ${zone}\nFormat: ${settings.store.twentyFourHourFormat ? "24-hour" : "12-hour"}`,
                 confirmText: "Copy Local Time",
                 onConfirm() {
-                    native.copyToClipboard?.(`${displayName}: ${formatted}`);
-                    native.showToast?.(`Copied local time for ${displayName}.`, "success");
+                    copyToClipboard?.(`${displayName}: ${formatted}`);
+                    showToast?.(`Copied local time for ${displayName}.`, "success");
                 },
             });
         },
@@ -398,7 +402,7 @@ const settings = definePluginSettings({
         description: "Set your timezone on the database",
         type: OptionType.COMPONENT,
         render(): Equicord.UiNode {
-            const meId = stores.me()?.id || "self";
+            const meId = UserStore.getCurrentUser()?.id || "self";
             const current = localZones[meId] || databaseZones[meId]?.timezone || "not set";
             return {
                 type: "stack",
@@ -433,7 +437,7 @@ const settings = definePluginSettings({
                 const tz = customZoneInput.trim();
                 const preview = tz ? formatTimeForZone(tz) : null;
                 if (!preview) {
-                    native.showToast?.(`Invalid IANA timezone "${tz}". Example: America/New_York`, "critical");
+                    showToast?.(`Invalid IANA timezone "${tz}". Example: America/New_York`, "critical");
                     return;
                 }
                 void saveOwnTimezone(tz, preview);
@@ -443,13 +447,13 @@ const settings = definePluginSettings({
                 void saveOwnTimezone(sysTz);
             } else if (action === "refresh-db") {
                 void loadDatabaseZones(true).then(ok => {
-                    native.showToast?.(
+                    showToast?.(
                         ok ? "Timezones refreshed successfully!" : "Timezones failed to refresh!",
                         ok ? "success" : "critical",
                     );
                 });
             } else if (action === "auth-db") {
-                native.openExternal?.(getDatabaseOAuthUrl());
+                openExternal?.(getDatabaseOAuthUrl());
             }
         },
     },
@@ -488,10 +492,10 @@ definePlugin({
 
     async start() {
         started = true;
-        let saved = await dataStore.get<Record<string, string>>(STORE_KEY);
+        let saved = await DataStore.get<Record<string, string>>(STORE_KEY);
         if (!started) return;
         if (!saved) {
-            saved = await dataStore.get<Record<string, string>>(UPSTREAM_STORE_KEY);
+            saved = await DataStore.get<Record<string, string>>(UPSTREAM_STORE_KEY);
             if (!started) return;
         }
         if (saved && typeof saved === "object") localZones = { ...saved };
@@ -499,7 +503,7 @@ definePlugin({
         if (settings.store.useDatabase) {
             void loadDatabaseZones();
             if (!settings.store.askedTimezone) {
-                notifications.show({
+                showNotification({
                     title: "Timezones",
                     body: "Want to save your timezone to the database? Configure it in Timezones settings.",
                     noPersist: true,
@@ -509,29 +513,29 @@ definePlugin({
         }
 
         disposeUserContext?.();
-        disposeUserContext = ui.contextMenus.add("user-context", {
+        disposeUserContext = addContextMenuItem("user-context", {
             icon: "icons/Clock.svg",
             id: "set-timezone",
             label: "Set Local Timezone",
             onClick(event) {
                 const userId = event.userId;
                 if (!userId) {
-                    native.showToast?.("Timezones: no user selected.", "warning");
+                    showToast?.("Timezones: no user selected.", "warning");
                     return;
                 }
-                const user = stores.user(userId);
+                const user = UserStore.getUser(userId);
                 const displayName = user?.global_name || user?.username || userId;
-                const clip = (native.readClipboard?.() || "").trim();
+                const clip = (readClipboard?.() || "").trim();
                 const clipPreview = clip && !clip.includes(" ") ? formatTimeForZone(clip) : null;
                 if (clipPreview) {
-                    ui.modals.confirm({
+                    confirmAction({
                         title: `Set Timezone — ${displayName}`,
                         body: `Assign clipboard timezone "${clip}"?\nCurrent local time: ${clipPreview}`,
                         confirmText: `Set to ${clip}`,
                         onConfirm() {
                             localZones[userId] = clip;
                             void persistLocalZones();
-                            native.showToast?.(`Timezones: set ${displayName} to ${clip} (${clipPreview}).`, "success");
+                            showToast?.(`Timezones: set ${displayName} to ${clip} (${clipPreview}).`, "success");
                         },
                     });
                     return;
@@ -539,28 +543,28 @@ definePlugin({
                 const existing = localZones[userId];
                 if (existing) {
                     const formatted = formatTimeForZone(existing) || existing;
-                    ui.modals.confirm({
+                    confirmAction({
                         title: `Timezone — ${displayName}`,
                         body: `Stored timezone: ${existing}\nLocal time: ${formatted}\n\nTip: copy an IANA timezone (e.g. America/New_York) to change it.`,
                         confirmText: "Clear Timezone",
                         onConfirm() {
                             delete localZones[userId];
                             void persistLocalZones();
-                            native.showToast?.(`Timezones: cleared timezone for ${displayName}.`, "info");
+                            showToast?.(`Timezones: cleared timezone for ${displayName}.`, "info");
                         },
                     });
                     return;
                 }
                 const sysTz = getSystemTimezone();
                 const sysPreview = formatTimeForZone(sysTz) || sysTz;
-                ui.modals.confirm({
+                confirmAction({
                     title: `Set Timezone — ${displayName}`,
                     body: `No timezone saved for ${displayName}.\nSet to your system timezone (${sysTz} — ${sysPreview})?`,
                     confirmText: `Set ${sysTz}`,
                     onConfirm() {
                         localZones[userId] = sysTz;
                         void persistLocalZones();
-                        native.showToast?.(`Timezones: set ${displayName} to ${sysTz}.`, "success");
+                        showToast?.(`Timezones: set ${displayName} to ${sysTz}.`, "success");
                     },
                 });
             },

@@ -1,5 +1,5 @@
-import { native } from "@api/Native";
-import { ui } from "@api/UI";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -12,12 +12,12 @@ definePlugin({
     authors: [Devs.castdrian],
 
     start() {
-        removeMenu = ui.contextMenus.add("user-context", {
+        removeMenu = addContextMenuItem("user-context", {
             icon: "icons/Link.svg",
             id: "vc-copy-user-url",
             label: "Copy User URL",
             onClick(event) {
-                if (event.userId) native.copyToClipboard?.(`<https://discord.com/users/${event.userId}>`);
+                if (event.userId) copyToClipboard?.(`<https://discord.com/users/${event.userId}>`);
             },
         });
     },

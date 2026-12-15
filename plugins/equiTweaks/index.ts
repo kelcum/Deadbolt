@@ -1,11 +1,12 @@
-import { commands } from "@api/Commands";
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { listCommands, sendBotMessage } from "@api/Commands";
+import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
+import { addHeaderBarButton, updateHeaderBarButton } from "@api/HeaderBar";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface StandingMeta {
@@ -40,14 +41,14 @@ async function fetchStandingMeta(): Promise<StandingMeta> {
 }
 
 async function openAccountStanding(): Promise<void> {
-    const me = stores.me();
+    const me = UserStore.getCurrentUser();
     const displayName = me?.global_name || me?.username || me?.id || "Current Account";
 
     try {
         const res = await RestAPI.get<Record<string, any>>({ url: "/safety-hub/@me" });
         const stateCode = Number(res.body?.account_standing?.state ?? 100);
         const cfg = STANDING_CONFIG[stateCode] ?? { label: `State ${stateCode}`, icon: "icons/Warning.svg", color: "default" as const };
-        ui.headerBar.update("equitweaks-standing", {
+        updateHeaderBarButton("equitweaks-standing", {
             icon: cfg.icon,
             tooltip: cfg.label,
             color: cfg.color,
@@ -55,7 +56,7 @@ async function openAccountStanding(): Promise<void> {
         const violations: any[] = Array.isArray(res.body?.classifications) ? res.body.classifications : [];
         const activeViolations = violations.filter(v => !v?.is_expired).length;
 
-        ui.modals.alert(
+        showAlert(
             "Account Standing",
             [
                 `Account: ${displayName}`,
@@ -71,7 +72,7 @@ async function openAccountStanding(): Promise<void> {
     try {
         const res = await RestAPI.get<Record<string, any>>({ url: "/users/@me" });
         const user = res.body || me || {};
-        ui.modals.alert(
+        showAlert(
             "Account Standing",
             [
                 `Account: ${user.global_name || user.username || displayName} (${user.id || "?"})`,
@@ -80,7 +81,7 @@ async function openAccountStanding(): Promise<void> {
             ].join("\n"),
         );
     } catch {
-        native.showToast?.("Unable to fetch account standing right now.", "warning");
+        showToast?.("Unable to fetch account standing right now.", "warning");
     }
 }
 
@@ -90,7 +91,7 @@ function syncHeaderButton(enabled: boolean): void {
     if (!enabled) return;
 
     const initial = STANDING_CONFIG[100];
-    removeHeader = ui.headerBar.add("equitweaks-standing", {
+    removeHeader = addHeaderBarButton("equitweaks-standing", {
         icon: initial.icon,
         label: "Account Standing",
         tooltip: initial.label,
@@ -102,7 +103,7 @@ function syncHeaderButton(enabled: boolean): void {
 
     void fetchStandingMeta().then(cfg => {
         if (!removeHeader) return;
-        ui.headerBar.update("equitweaks-standing", {
+        updateHeaderBarButton("equitweaks-standing", {
             icon: cfg.icon,
             tooltip: cfg.label,
             color: cfg.color,
@@ -116,15 +117,15 @@ function syncAutoCorrectMenu(enabled: boolean): void {
     if (!enabled) return;
 
     const labelFor = (on: boolean) => `Enable Autocorrect (${on ? "On" : "Off"})`;
-    removeAutoCorrectMenu = ui.contextMenus.add("textarea-context", {
+    removeAutoCorrectMenu = addContextMenuItem("textarea-context", {
         icon: "icons/PencilSparkle.svg",
         id: "vc-enable-autocorrect",
         label: labelFor(Boolean(settings.store.autoCorrect)),
         onClick() {
             const next = !settings.store.autoCorrect;
             settings.store.autoCorrect = next;
-            ui.contextMenus.update("textarea-context", "vc-enable-autocorrect", { label: labelFor(next) });
-            native.showToast?.(`Autocorrect ${next ? "enabled" : "disabled"}`, "info");
+            updateContextMenuItem("textarea-context", "vc-enable-autocorrect", { label: labelFor(next) });
+            showToast?.(`Autocorrect ${next ? "enabled" : "disabled"}`, "info");
         },
     });
 }
@@ -317,10 +318,10 @@ definePlugin({
             usage: "/refresh-commands",
             execute(ctx) {
                 if (!settings.store.refreshSlashCommands) {
-                    messages.sendBotMessage(ctx.channelId, "Enable \"refreshSlashCommands\" in EquiTweaks settings to use /refresh-commands.");
+                    sendBotMessage(ctx.channelId, "Enable \"refreshSlashCommands\" in EquiTweaks settings to use /refresh-commands.");
                     return { cancel: true };
                 }
-                messages.sendBotMessage(ctx.channelId, `Slash Commands refreshed successfully (${commands.list().length} registered).`);
+                sendBotMessage(ctx.channelId, `Slash Commands refreshed successfully (${listCommands().length} registered).`);
                 return { cancel: true };
             },
         },

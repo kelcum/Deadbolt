@@ -1,6 +1,6 @@
-import { commands } from "@api/Commands";
+import { sendBotMessage } from "@api/Commands";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, GuildStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -60,12 +60,12 @@ function parseList(raw: string): string[] {
 
 function isFriend(userId: string): boolean {
     if (friends.has(userId)) return true;
-    return stores.relationship(userId)?.type === 1;
+    return RelationshipStore.getRelationship(userId)?.type === 1;
 }
 
 function isBlocked(userId: string): boolean {
     if (blocked.has(userId)) return true;
-    return stores.relationship(userId)?.type === 2;
+    return RelationshipStore.getRelationship(userId)?.type === 2;
 }
 
 function isFriendAllowlisted(userId: string): boolean {
@@ -80,7 +80,7 @@ function isFriendAllowlisted(userId: string): boolean {
 function resolveUserName(userId: string): string {
     const cached = userNames.get(userId);
     if (cached) return cached;
-    const u = stores.user(userId);
+    const u = UserStore.getUser(userId);
     if (u) {
         const name = String(u.global_name || u.globalName || u.username || userId);
         userNames.set(userId, name);
@@ -121,28 +121,28 @@ definePlugin({
     settings,
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") {
             selfId = me.id;
-            const vs = stores.voiceState(me.id);
+            const vs = VoiceStateStore.getVoiceStateForUser(me.id);
             selfVoiceChannel = typeof vs?.channel_id === "string" ? vs.channel_id : null;
         }
-        for (const f of stores.friends()) {
+        for (const f of RelationshipStore.getFriends()) {
             const id = f?.id ?? f?.user?.id;
             if (typeof id === "string") {
                 friends.add(id);
                 if (f.user) userNames.set(id, f.user.global_name || f.user.username || id);
             }
         }
-        for (const b of stores.blocked()) {
+        for (const b of RelationshipStore.getBlocked()) {
             const id = b?.id ?? b?.user?.id;
             if (typeof id === "string") blocked.add(id);
         }
-        for (const g of stores.guilds()) recordGuild(g);
-        for (const ch of stores.channels()) {
+        for (const g of GuildStore.getGuilds()) recordGuild(g);
+        for (const ch of ChannelStore.getChannels()) {
             if (typeof ch?.id === "string") {
                 if (ch.type === 2 || ch.type === 13) {
-                    for (const vs of stores.voiceChannelUsers(ch.id)) {
+                    for (const vs of VoiceStateStore.getVoiceStatesForChannel(ch.id)) {
                         if (typeof vs?.user_id === "string") {
                             userVoiceChannel.set(vs.user_id, ch.id);
                             if (vs.user_id === selfId) selfVoiceChannel = ch.id;
@@ -230,7 +230,7 @@ definePlugin({
                     for (const [uid, cid] of userVoiceChannel.entries()) {
                         if (cid === channelId && uid !== userId) otherIds.add(uid);
                     }
-                    for (const st of stores.voiceChannelUsers(channelId)) {
+                    for (const st of VoiceStateStore.getVoiceStatesForChannel(channelId)) {
                         if (typeof st?.user_id === "string" && st.user_id !== userId) otherIds.add(st.user_id);
                     }
                     const others = Array.from(otherIds, id => `<@${id}>`);
@@ -247,11 +247,11 @@ definePlugin({
                     }
                 }
 
-                const dmChannelId = stores.channels().find(ch => ch?.type === 1
+                const dmChannelId = ChannelStore.getChannels().find(ch => ch?.type === 1
                     && (ch.recipient_ids?.includes(userId) || ch.recipients?.some((r: any) => r?.id === userId)))?.id;
                 if (!dmChannelId) return;
-                const user = stores.user(userId);
-                commands.sendBotMessage(dmChannelId, {
+                const user = UserStore.getUser(userId);
+                sendBotMessage(dmChannelId, {
                     content: `Joined voice channel <#${channelId}>${extra}`,
                     flags: settings.store.friendDirectMessagesSilent ? 64 | 4096 : 64,
                     author: { id: userId, username: user?.username ?? resolveUserName(userId), global_name: user?.global_name ?? null, avatar: user?.avatar ?? null, bot: false },

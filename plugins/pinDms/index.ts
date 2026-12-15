@@ -1,10 +1,11 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
+import { ChannelStore, UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
+import { setUiExtensionHidden } from "@api/UI";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const PinOrder = {
@@ -35,7 +36,7 @@ let stopped = false;
 function syncCustomOrderMenuVisibility(): void {
     const hide = settings.store.pinOrder !== PinOrder.Custom;
     for (const id of ["vc-pin-dm-move-up", "vc-pin-dm-move-down", "vc-pin-gdm-move-up", "vc-pin-gdm-move-down"]) {
-        ui.setHidden("context_menu", id, hide);
+        setUiExtensionHidden("context_menu", id, hide);
     }
 }
 
@@ -75,7 +76,7 @@ const settings = definePluginSettings({
 });
 
 function currentUserId(): string {
-    return String(stores.me()?.id || "default");
+    return String(UserStore.getCurrentUser()?.id || "default");
 }
 
 function getCategoriesFor(userId: string): Category[] {
@@ -191,12 +192,12 @@ function channelRecipientIds(ch: Record<string, any> | undefined): string[] {
 }
 
 function findDmChannelForUser(userId: string): string | undefined {
-    const dm = stores.channels().find(ch => Number(ch?.type) === 1 && channelRecipientIds(ch).includes(userId));
+    const dm = ChannelStore.getChannels().find(ch => Number(ch?.type) === 1 && channelRecipientIds(ch).includes(userId));
     return dm?.id ? String(dm.id) : undefined;
 }
 
 function resolveUserDmTarget(event: Equicord.UiClickEvent): string | undefined {
-    const ch = event.channelId ? stores.channel(event.channelId) : undefined;
+    const ch = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
     const isPrivate = ch && Number(ch.type) === 1 && event.userId && channelRecipientIds(ch).includes(event.userId);
     return (isPrivate ? event.channelId : undefined)
         || (event.userId ? findDmChannelForUser(event.userId) : undefined);
@@ -204,13 +205,13 @@ function resolveUserDmTarget(event: Equicord.UiClickEvent): string | undefined {
 
 function handleGroupDmPin(event: Equicord.UiClickEvent) {
     const targetId = event.channelId;
-    if (!targetId || Number(stores.channel(targetId)?.type) !== 3) {
-        native.showToast?.("PinDMs: select a group DM channel.", "warning");
+    if (!targetId || Number(ChannelStore.getChannel(targetId)?.type) !== 3) {
+        showToast?.("PinDMs: select a group DM channel.", "warning");
         return;
     }
     const { pinned: nowPinned, total } = togglePinChannel(targetId);
-    const name = stores.channel(targetId)?.name || targetId;
-    native.showToast?.(
+    const name = ChannelStore.getChannel(targetId)?.name || targetId;
+    showToast?.(
         nowPinned
             ? `Pinned Group DM ${name} (${total} total).`
             : `Unpinned Group DM ${name} (${total} remaining).`,
@@ -220,11 +221,11 @@ function handleGroupDmPin(event: Equicord.UiClickEvent) {
 
 function handleMoveDm(channelId: string | undefined, direction: -1 | 1) {
     if (!channelId || !isPinned(channelId)) {
-        native.showToast?.("PinDMs: channel is not pinned.", "warning");
+        showToast?.("PinDMs: channel is not pinned.", "warning");
         return;
     }
     const moved = moveChannel(channelId, direction);
-    native.showToast?.(
+    showToast?.(
         moved
             ? `Moved pinned DM ${direction < 0 ? "up" : "down"}.`
             : `Cannot move pinned DM further ${direction < 0 ? "up" : "down"}.`,
@@ -247,7 +248,7 @@ async function migratePinsForUser(userId: string): Promise<void> {
         }
     }
 
-    const saved = await dataStore.get<string[]>(LEGACY_STORE_KEY);
+    const saved = await DataStore.get<string[]>(LEGACY_STORE_KEY);
     if (stopped) return;
     if (Array.isArray(saved) && saved.length > 0 && getAllPinnedIds(userId).length === 0) {
         const legacyIds = saved.filter(x => typeof x === "string");
@@ -258,7 +259,7 @@ async function migratePinsForUser(userId: string): Promise<void> {
                 if (!cat.channels.includes(id)) cat.channels.push(id);
             }
             saveCategoriesFor(userId, categories);
-            await dataStore.del(LEGACY_STORE_KEY);
+            await DataStore.del(LEGACY_STORE_KEY);
         }
     }
 }
@@ -274,27 +275,27 @@ definePlugin({
         stopped = false;
         cleanups.splice(0).forEach(fn => fn());
 
-        const meId = stores.me()?.id;
+        const meId = UserStore.getCurrentUser()?.id;
         if (typeof meId === "string" && meId) {
             void migratePinsForUser(meId);
         }
 
         cleanups.push(
-            styles.register(STYLE_ID, STYLE_CSS),
-            ui.contextMenus.add("user-context", {
+            registerStyle(STYLE_ID, STYLE_CSS),
+            addContextMenuItem("user-context", {
                 icon: "icons/Pin.svg",
                 id: "vc-pin-dm",
                 label: "Pin / Unpin DM",
                 onClick(event) {
                     const targetId = resolveUserDmTarget(event);
                     if (!targetId) {
-                        native.showToast?.("PinDMs: no DM channel found for this user.", "warning");
+                        showToast?.("PinDMs: no DM channel found for this user.", "warning");
                         return;
                     }
                     const { pinned: nowPinned, total } = togglePinChannel(targetId);
-                    const user = event.userId ? stores.user(event.userId) : undefined;
-                    const name = user?.username || stores.channel(targetId)?.name || targetId;
-                    native.showToast?.(
+                    const user = event.userId ? UserStore.getUser(event.userId) : undefined;
+                    const name = user?.username || ChannelStore.getChannel(targetId)?.name || targetId;
+                    showToast?.(
                         nowPinned
                             ? `Pinned DM ${name} (${total} total).`
                             : `Unpinned DM ${name} (${total} remaining).`,
@@ -302,37 +303,37 @@ definePlugin({
                     );
                 },
             }),
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 icon: "icons/ArrowLargeUp.svg",
                 id: "vc-pin-dm-move-up",
                 label: "Move Pinned DM Up",
                 onClick: event => handleMoveDm(resolveUserDmTarget(event), -1),
             }),
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 icon: "icons/ArrowLargeDown.svg",
                 id: "vc-pin-dm-move-down",
                 label: "Move Pinned DM Down",
                 onClick: event => handleMoveDm(resolveUserDmTarget(event), 1),
             }),
-            ui.contextMenus.add("gdm-context", {
+            addContextMenuItem("gdm-context", {
                 icon: "icons/Pin.svg",
                 id: "vc-pin-gdm-context",
                 label: "Pin / Unpin Group DM",
                 onClick: handleGroupDmPin,
             }),
-            ui.contextMenus.add("gdm-context", {
+            addContextMenuItem("gdm-context", {
                 icon: "icons/ArrowLargeUp.svg",
                 id: "vc-pin-gdm-move-up",
                 label: "Move Pinned Group DM Up",
                 onClick: event => handleMoveDm(event.channelId, -1),
             }),
-            ui.contextMenus.add("gdm-context", {
+            addContextMenuItem("gdm-context", {
                 icon: "icons/ArrowLargeDown.svg",
                 id: "vc-pin-gdm-move-down",
                 label: "Move Pinned Group DM Down",
                 onClick: event => handleMoveDm(event.channelId, 1),
             }),
-            ui.contextMenus.add("channel-context", {
+            addContextMenuItem("channel-context", {
                 icon: "icons/Pin.svg",
                 id: "vc-pin-gdm",
                 label: "Pin / Unpin Group DM",

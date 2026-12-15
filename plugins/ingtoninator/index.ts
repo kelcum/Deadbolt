@@ -1,5 +1,5 @@
+import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -28,13 +28,13 @@ function buttonState() {
 }
 
 function refreshButton() {
-    if (running && removeButton) ui.chatButtons.update("ingtoninator", buttonState());
+    if (running && removeButton) updateChatBarButton("ingtoninator", buttonState());
 }
 
 function syncButton() {
     if (!running) return;
     if (settings.store.showIcon && !removeButton) {
-        removeButton = ui.chatButtons.add("ingtoninator", {
+        removeButton = addChatBarButton("ingtoninator", {
             chat: "main",
             ...buttonState(),
             onClick() {

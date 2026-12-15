@@ -1,8 +1,9 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addProfileSection } from "@api/ProfileSections";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { RelationshipStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const OUTGOING_REQUEST = 4;
@@ -22,7 +23,7 @@ function syncProfileSections(): void {
     if (!running) return;
     for (const uid of outgoing.keys()) {
         if (profileSectionCleanups.has(uid)) continue;
-        const dispose = ui.profileSections.add(
+        const dispose = addProfileSection(
             `vc-cancel-outgoing-friend-request-${uid}`,
             {
                 label: "Cancel Outgoing Friend Request",
@@ -41,31 +42,31 @@ function syncProfileSections(): void {
 }
 
 function isOutgoingFriendRequest(userId: string): boolean {
-    return outgoing.has(userId) || stores.relationship(userId)?.type === OUTGOING_REQUEST;
+    return outgoing.has(userId) || RelationshipStore.getRelationship(userId)?.type === OUTGOING_REQUEST;
 }
 
 function cancelOutgoingFriendRequest(userId: string): void {
     if (!isOutgoingFriendRequest(userId)) {
-        native.showToast?.("No outgoing friend request found for this user.", "info");
+        showToast?.("No outgoing friend request found for this user.", "info");
         return;
     }
     if (inFlight.has(userId)) return;
     inFlight.add(userId);
-    const label = outgoing.get(userId) ?? stores.user(userId)?.username ?? userId;
+    const label = outgoing.get(userId) ?? UserStore.getUser(userId)?.username ?? userId;
     RestAPI.del({ url: `/users/@me/relationships/${userId}` })
         .then(() => {
             outgoing.delete(userId);
             syncProfileSections();
-            native.showToast?.(`Cancelled friend request to ${label}.`, "success");
+            showToast?.(`Cancelled friend request to ${label}.`, "success");
         })
-        .catch(() => native.showToast?.("Failed to cancel friend request.", "danger"))
+        .catch(() => showToast?.("Failed to cancel friend request.", "danger"))
         .finally(() => inFlight.delete(userId));
 }
 
 function updateRelationship(r: { id?: string; type?: number; user?: { username?: string } }): void {
     if (typeof r?.id !== "string") return;
     if (r.type === OUTGOING_REQUEST) {
-        outgoing.set(r.id, r.user?.username ?? stores.user(r.id)?.username ?? r.id);
+        outgoing.set(r.id, r.user?.username ?? UserStore.getUser(r.id)?.username ?? r.id);
     } else {
         outgoing.delete(r.id);
     }
@@ -83,7 +84,7 @@ definePlugin({
         cleanups.splice(0).forEach(fn => fn());
         for (const navId of ["user-profile-overflow-menu", "user-context"] as const) {
             cleanups.push(
-                ui.contextMenus.add(navId, {
+                addContextMenuItem(navId, {
                     id: "vc-cancel-outgoing-friend-request",
                     label: "Cancel Outgoing Friend Request",
                     icon: "icons/UserMinus.svg",
@@ -118,7 +119,7 @@ definePlugin({
             if (Array.isArray(data?.relationships)) {
                 for (const r of data.relationships) {
                     if (r?.type === OUTGOING_REQUEST && typeof r.id === "string") {
-                        outgoing.set(r.id, r.user?.username ?? names.get(r.id) ?? stores.user(r.id)?.username ?? r.id);
+                        outgoing.set(r.id, r.user?.username ?? names.get(r.id) ?? UserStore.getUser(r.id)?.username ?? r.id);
                     }
                 }
             }

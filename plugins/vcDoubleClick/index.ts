@@ -1,6 +1,6 @@
-import { native } from "@api/Native";
-import { stores } from "@api/Stores";
+import { ChannelStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const DOUBLE_CLICK_WINDOW_MS = 500;
@@ -17,8 +17,8 @@ function clearAllTimers(): void {
 }
 
 function getCurrentVoiceChannelId(): string | null {
-    const me = stores.me();
-    const vs = me?.id ? stores.voiceState(me.id) : undefined;
+    const me = UserStore.getCurrentUser();
+    const vs = me?.id ? VoiceStateStore.getVoiceStateForUser(me.id) : undefined;
     if (vs && "channel_id" in vs) {
         return typeof vs.channel_id === "string" ? vs.channel_id : null;
     }
@@ -45,7 +45,7 @@ definePlugin({
             currentVoiceChannelId = getCurrentVoiceChannelId();
         },
         VOICE_STATE_UPDATE(vs: { user_id?: string; channel_id?: string | null }) {
-            const me = stores.me();
+            const me = UserStore.getCurrentUser();
             if (me?.id && vs?.user_id === me.id) {
                 currentVoiceChannelId = typeof vs.channel_id === "string" ? vs.channel_id : null;
             }
@@ -60,7 +60,7 @@ definePlugin({
             if (!targetId || !data.guild_id) return;
             if (getCurrentVoiceChannelId() === targetId) return;
 
-            const ch = stores.channel(targetId);
+            const ch = ChannelStore.getChannel(targetId);
             if (ch && typeof ch.type === "number" && !GUILD_VOCAL_TYPES.has(ch.type)) return;
 
             const existing = clickTimers.get(targetId);
@@ -76,7 +76,7 @@ definePlugin({
             clickTimers.set(targetId, { timeout, count: 1 });
 
             const chName = ch?.name ? `#${ch.name}` : "voice channel";
-            native.showToast?.(`Click again to join ${chName}`, "info");
+            showToast?.(`Click again to join ${chName}`, "info");
             return false;
         },
     },

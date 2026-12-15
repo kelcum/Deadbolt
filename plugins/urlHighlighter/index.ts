@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
+import * as Storage from "@api/Storage";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -18,7 +18,7 @@ let draftLabel = "";
 let draftColor = DEFAULT_COLOR;
 
 function loadPatterns(): PatternEntry[] {
-    const raw = storage.get<unknown>(STORAGE_KEY, []);
+    const raw = Storage.get<unknown>(STORAGE_KEY, []);
     if (!Array.isArray(raw)) return [];
     return raw.filter(
         (x): x is PatternEntry => Boolean(x && typeof x.pattern === "string" && x.pattern.trim().length > 0),
@@ -26,7 +26,7 @@ function loadPatterns(): PatternEntry[] {
 }
 
 function savePatterns(list: PatternEntry[]): void {
-    storage.set(STORAGE_KEY, list as unknown as Equicord.Json);
+    Storage.set(STORAGE_KEY, list as unknown as Equicord.Json);
 }
 
 function globToRegex(glob: string): RegExp {

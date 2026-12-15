@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STYLE_ID = "better-audio-player-style";
@@ -59,7 +59,7 @@ function validateColor(value: string, key: "oscilloscopeColor" | "spectrographCo
         return;
     }
 
-    native.showToast?.(`Invalid color format for ${key}, use "R, G, B" or "#RRGGBB"`, "critical");
+    showToast?.(`Invalid color format for ${key}, use "R, G, B" or "#RRGGBB"`, "critical");
     normalizing = true;
     try {
         settings.store[key] = fallback;
@@ -113,7 +113,7 @@ definePlugin({
     settings,
 
     start() {
-        removeStyle = styles.register(STYLE_ID, VISUALIZER_CSS);
+        removeStyle = registerStyle(STYLE_ID, VISUALIZER_CSS);
     },
 
     stop() {

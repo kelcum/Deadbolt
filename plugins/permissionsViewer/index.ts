@@ -1,8 +1,10 @@
+import { addContextMenuItem } from "@api/ContextMenu";
+import { addProfileSection } from "@api/ProfileSections";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openModal, showAlert } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const PermissionsSortOrder = {
@@ -274,7 +276,7 @@ function openRolesAndUsersPermissionsModal(entries: PermissionEntry[], header: s
         };
     };
 
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: `${header} Permissions`,
         size: "xl",
         body: buildBody(),
@@ -292,22 +294,22 @@ function openRolesAndUsersPermissionsModal(entries: PermissionEntry[], header: s
 
 async function showPermissions(event: Equicord.UiClickEvent, scope: "guild" | "channel" | "user") {
     const channel = event.channelId
-        ? stores.channel(event.channelId) ?? await RestAPI.get(`/channels/${event.channelId}`).then(res => res.body).catch(() => undefined)
+        ? ChannelStore.getChannel(event.channelId) ?? await RestAPI.get(`/channels/${event.channelId}`).then(res => res.body).catch(() => undefined)
         : undefined;
     const guildId = event.guildId || channel?.guild_id;
     if (!guildId) {
-        ui.modals.alert("Permissions Viewer", "Select a server, server channel, or server member.");
+        showAlert("Permissions Viewer", "Select a server, server channel, or server member.");
         return;
     }
 
-    const cachedGuild = stores.guild(guildId);
+    const cachedGuild = GuildStore.getGuild(guildId);
     const guild = cachedGuild?.roles?.length
         ? cachedGuild
         : await RestAPI.get(`/guilds/${guildId}`).then(res => res.body).catch(() => cachedGuild);
     const roles = sortRoles(Array.isArray(guild?.roles) ? guild.roles : []);
     const isThread = channel?.type === 10 || channel?.type === 11 || channel?.type === 12;
     const permissionChannel = isThread && channel?.parent_id
-        ? stores.channel(channel.parent_id)
+        ? ChannelStore.getChannel(channel.parent_id)
             ?? await RestAPI.get(`/channels/${channel.parent_id}`).then(res => res.body).catch(() => undefined)
         : channel;
     const overwrites: Overwrite[] = Array.isArray(permissionChannel?.permission_overwrites)
@@ -329,7 +331,7 @@ async function showPermissions(event: Equicord.UiClickEvent, scope: "guild" | "c
                 };
             }
             const cachedMember = guild?.members?.find((m: any) => m?.user?.id === item.id || m?.user_id === item.id);
-            const u = stores.user(item.id) ?? cachedMember?.user;
+            const u = UserStore.getUser(item.id) ?? cachedMember?.user;
             const label = u?.username
                 ?? cachedMember?.nick
                 ?? "Unknown User";
@@ -365,12 +367,12 @@ async function showPermissions(event: Equicord.UiClickEvent, scope: "guild" | "c
         }
         const isOwner = guild?.owner_id === userId;
         if (!member && !isOwner) {
-            ui.modals.alert("Permissions Viewer", "Could not load this server member.");
+            showAlert("Permissions Viewer", "Could not load this server member.");
             return;
         }
         const assigned = new Set<string>(member?.roles ?? []);
         const memberRoles = roles.filter(role => role.id === guildId || assigned.has(role.id));
-        const user = stores.user(userId) ?? member?.user;
+        const user = UserStore.getUser(userId) ?? member?.user;
         const header = member?.nick || user?.global_name || user?.username || userId;
         const entries: PermissionEntry[] = memberRoles.map(role => ({
             kind: "role",
@@ -412,31 +414,31 @@ definePlugin({
 
     start() {
         cleanups.push(
-            ui.contextMenus.add("guild-context", {
+            addContextMenuItem("guild-context", {
                 id: "vc-view-guild-perms",
                 label: "View Permissions",
                 after: ["Privacy Settings", "Edit Server Profile", "Notification Settings"],
                 onClick: event => void showPermissions(event, "guild"),
             }),
-            ui.contextMenus.add("guild-header-popout", {
+            addContextMenuItem("guild-header-popout", {
                 id: "vc-view-guild-header-perms",
                 label: "View Permissions",
                 after: ["Privacy Settings", "Edit Server Profile", "Notification Settings"],
                 onClick: event => void showPermissions(event, "guild"),
             }),
-            ui.contextMenus.add("channel-context", {
+            addContextMenuItem("channel-context", {
                 id: "vc-view-channel-perms",
                 label: "View Permissions",
                 after: ["Notification Settings", "Mute Channel", "Unmute Channel"],
                 onClick: event => void showPermissions(event, "channel"),
             }),
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 id: "vc-view-user-perms",
                 label: "View Permissions",
                 after: ["Roles", "Change Nickname", "Message"],
                 onClick: event => void showPermissions(event, "user"),
             }),
-            ui.profileSections.add("vc-profile-view-perms", {
+            addProfileSection("vc-profile-view-perms", {
                 icon: "icons/Shield.svg",
                 label: "View Permissions",
                 tooltip: "View Permissions",

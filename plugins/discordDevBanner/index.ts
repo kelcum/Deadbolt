@@ -1,7 +1,7 @@
-import { native } from "@api/Native";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
+import * as Storage from "@api/Storage";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { getDebugInfo, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const FMT_KEY = "format";
@@ -10,7 +10,7 @@ const DEFAULT_FMT = "{equicordIcon} Equicord {equicordVersion} ({equicordHash})"
 let formatError: string | null = null;
 
 function formatBanner(template: string): string {
-    const info = native.getDebugInfo?.();
+    const info = getDebugInfo?.();
     const shortHash = info?.gitHash ? info.gitHash.slice(0, 9) : "unknown";
     return template
         .replace(/\{discordIcon\}/g, "◈")
@@ -43,7 +43,7 @@ const settings = definePluginSettings({
         description: "Developer banner format template",
         restartNeeded: true,
         render(): Equicord.UiNode {
-            const current = storage.get<string>(FMT_KEY, DEFAULT_FMT);
+            const current = Storage.get<string>(FMT_KEY, DEFAULT_FMT);
             return {
                 type: "stack",
                 gap: 8,
@@ -86,11 +86,11 @@ const settings = definePluginSettings({
                 const next = value.trim();
                 if (!next) {
                     formatError = "Format cannot be empty.";
-                    native.showToast?.("Format cannot be empty.", "warning");
+                    showToast?.("Format cannot be empty.", "warning");
                     return;
                 }
                 formatError = null;
-                storage.set(FMT_KEY, next);
+                Storage.set(FMT_KEY, next);
             }
         },
     },

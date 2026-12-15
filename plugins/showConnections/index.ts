@@ -1,9 +1,11 @@
-import { native } from "@api/Native";
+import { addProfileSection, updateProfileSection } from "@api/ProfileSections";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { MessageStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const Spacing = {
@@ -27,7 +29,7 @@ function syncSection(override?: {
     showOnModal?: boolean;
 }): void {
     if (!removeSection) return;
-    ui.profileSections.update("show-connections", {
+    updateProfileSection("show-connections", {
         iconSize: getEffectiveIconSize(override?.iconSize),
         iconSpacing: override?.iconSpacing ?? settings.store.iconSpacing,
         showGithubOrgs: override?.showGithubOrgs ?? settings.store.showGithubOrgs,
@@ -143,7 +145,7 @@ definePlugin({
 
     start() {
         running = true;
-        removeSection = ui.profileSections.add("show-connections", {
+        removeSection = addProfileSection("show-connections", {
             icon: "icons/Link.svg",
             label: "Connected Accounts",
             tooltip: "Show connected accounts",
@@ -153,14 +155,14 @@ definePlugin({
             showOnModal: settings.store.showOnModal,
             onClick(event) {
                 const msg = event.channelId && event.messageId
-                    ? stores.message(event.channelId, event.messageId)
+                    ? MessageStore.getMessage(event.channelId, event.messageId)
                     : undefined;
-                const userId = event.userId || msg?.author?.id || stores.me()?.id || "";
+                const userId = event.userId || msg?.author?.id || UserStore.getCurrentUser()?.id || "";
                 if (!userId) {
-                    native.showToast?.("ShowConnections: no user selected.", "warning");
+                    showToast?.("ShowConnections: no user selected.", "warning");
                     return;
                 }
-                const user = stores.user(userId);
+                const user = UserStore.getUser(userId);
                 const displayName = user?.global_name || user?.username || userId;
                 void RestAPI.get<any>({
                     url: `/users/${userId}/profile`,
@@ -170,24 +172,24 @@ definePlugin({
                         if (!running) return;
                         const list: any[] = Array.isArray(res.body?.connected_accounts) ? res.body.connected_accounts : [];
                         if (!list.length) {
-                            native.showToast?.(`No public connections for ${displayName}.`, "info");
+                            showToast?.(`No public connections for ${displayName}.`, "info");
                             return;
                         }
                         const lines = await formatConnections(list);
                         if (!running) return;
-                        ui.modals.confirm({
+                        confirmAction({
                             title: `Connected Accounts — ${displayName}`,
                             body: lines.join("\n"),
                             confirmText: "Copy List",
                             onConfirm() {
-                                native.copyToClipboard?.(lines.join("\n"));
-                                native.showToast?.(`Copied ${list.length} connection(s) for ${displayName}.`, "success");
+                                copyToClipboard?.(lines.join("\n"));
+                                showToast?.(`Copied ${list.length} connection(s) for ${displayName}.`, "success");
                             },
                         });
                     })
                     .catch(() => {
                         if (!running) return;
-                        native.showToast?.(`ShowConnections: could not fetch profile for ${displayName}.`, "danger");
+                        showToast?.(`ShowConnections: could not fetch profile for ${displayName}.`, "danger");
                     });
             },
         });

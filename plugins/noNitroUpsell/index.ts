@@ -1,4 +1,4 @@
-import { stores } from "@api/Stores";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -24,7 +24,7 @@ definePlugin({
     tags: ["Utility"],
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         selfId = typeof me?.id === "string" ? me.id : null;
     },
 
@@ -48,7 +48,7 @@ definePlugin({
         },
         USER_UPDATE(data: any) {
             if (!data || typeof data !== "object") return;
-            const currentId = selfId ?? (typeof stores.me()?.id === "string" ? (stores.me()!.id as string) : null);
+            const currentId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? (UserStore.getCurrentUser()!.id as string) : null);
             if (currentId && data.id && data.id !== currentId) return;
             if (applyNitro(data)) return data;
         },

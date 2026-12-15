@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, GuildStore, RelationshipStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -68,7 +68,7 @@ function recordDmChannel(ch: Record<string, any>): void {
     if (Array.isArray(ch.recipient_ids)) {
         for (const id of ch.recipient_ids) {
             if (typeof id !== "string") continue;
-            const u = stores.user(id);
+            const u = UserStore.getUser(id);
             if (u) {
                 indexUser(dmUsers, u.id, u.username, u.global_name);
                 indexUser(globalUsers, u.id, u.username, u.global_name);
@@ -78,8 +78,8 @@ function recordDmChannel(ch: Record<string, any>): void {
 }
 
 function hydrateFromStores(): void {
-    for (const g of stores.guilds()) recordGuild(g);
-    for (const ch of stores.channels()) {
+    for (const g of GuildStore.getGuilds()) recordGuild(g);
+    for (const ch of ChannelStore.getChannels()) {
         if (typeof ch?.id === "string" && typeof ch?.guild_id === "string") {
             channelToGuild.set(ch.id, ch.guild_id);
         }
@@ -87,8 +87,8 @@ function hydrateFromStores(): void {
             recordDmChannel(ch);
         }
     }
-    for (const rel of stores.friends()) {
-        const u = rel?.user ?? (typeof rel?.id === "string" ? stores.user(rel.id) : undefined);
+    for (const rel of RelationshipStore.getFriends()) {
+        const u = rel?.user ?? (typeof rel?.id === "string" ? UserStore.getUser(rel.id) : undefined);
         if (u) indexUser(globalUsers, u.id, u.username, u.global_name);
     }
 }
@@ -216,7 +216,7 @@ definePlugin({
 
     onBeforeMessageSend(channelId, message) {
         if (typeof message.content !== "string" || !message.content.includes("@")) return;
-        const guildId = channelToGuild.get(channelId) ?? stores.channel(channelId)?.guild_id;
+        const guildId = channelToGuild.get(channelId) ?? ChannelStore.getChannel(channelId)?.guild_id;
         const currentGuildMap = typeof guildId === "string" ? guildUsers.get(guildId) : undefined;
 
         // Preserve fenced and inline code spans untouched.

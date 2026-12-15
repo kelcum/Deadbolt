@@ -1,9 +1,10 @@
-import { dataStore } from "@api/DataStore";
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as DataStore from "@api/DataStore";
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
+import { addMessagePopoverButton } from "@api/MessagePopover";
+import { updateMessage } from "@api/MessageUpdater";
+import { ChannelStore, MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage, getRestMessage } from "../viewRaw/messageContext";
 
@@ -65,7 +66,7 @@ function stripMediaFrom(message: Record<string, any>): Record<string, unknown> {
 
 function persist(): Promise<void> {
     const ids = [...hiddenIds];
-    save = save.catch(() => {}).then(() => dataStore.set(STORE_KEY, ids));
+    save = save.catch(() => {}).then(() => DataStore.set(STORE_KEY, ids));
     return save;
 }
 
@@ -78,7 +79,7 @@ function attachHiddenAccessory(channelId: string, messageId: string) {
     if (!active || accessoryRemovers.has(messageId)) return;
     accessoryRemovers.set(
         messageId,
-        ui.messageAccessories.add(`hide-media-${messageId}`, {
+        addMessageAccessoryButton(`hide-media-${messageId}`, {
             icon: "icons/EyeSlash.svg",
             label: "Media Hidden",
             text: "Media Hidden",
@@ -87,7 +88,7 @@ function attachHiddenAccessory(channelId: string, messageId: string) {
             onClick() {
                 if (!active) return;
                 void toggleMedia(channelId, messageId).then(result => {
-                    if (active) native.showToast?.(result, "info");
+                    if (active) showToast?.(result, "info");
                 });
             },
         }, messageId),
@@ -114,7 +115,7 @@ async function toggleMedia(channelId: string, messageId: string): Promise<string
             const saved = snapshots.get(messageId);
             const original = saved?.media ?? await getRestMessage(channelId, messageId);
             if (!active) return "HideMedia is disabled.";
-            messages.updateMessage(channelId, messageId, {
+            updateMessage(channelId, messageId, {
                 ...(original ? mediaFields(original) : {}),
                 __equicordHideMedia: false,
             });
@@ -131,7 +132,7 @@ async function toggleMedia(channelId: string, messageId: string): Promise<string
 
         rememberMedia(channelId, messageId, message);
         hiddenIds.add(messageId);
-        messages.updateMessage(channelId, messageId, {
+        updateMessage(channelId, messageId, {
             ...stripMediaFrom(message),
             __equicordHideMedia: true,
         });
@@ -156,25 +157,25 @@ function hideIncomingMedia(data: Record<string, any>): Record<string, any> | und
 function applyHiddenToCachedMessages() {
     if (hiddenIds.size === 0) return;
     const seen = new Set<string>();
-    for (const ch of stores.channels()) {
+    for (const ch of ChannelStore.getChannels()) {
         if (!ch?.id) continue;
         const cid = String(ch.id);
-        for (const msg of stores.messages(cid, 100)) {
+        for (const msg of MessageStore.getMessages(cid, 100)) {
             const mid = typeof msg?.id === "string" ? msg.id : "";
             if (!mid || !hiddenIds.has(mid)) continue;
             seen.add(mid);
             if (hasAnyMedia(msg)) {
                 rememberMedia(cid, mid, msg);
-                messages.updateMessage(cid, mid, { ...stripMediaFrom(msg), __equicordHideMedia: true });
+                updateMessage(cid, mid, { ...stripMediaFrom(msg), __equicordHideMedia: true });
             } else {
-                messages.updateMessage(cid, mid, { __equicordHideMedia: true });
+                updateMessage(cid, mid, { __equicordHideMedia: true });
             }
             attachHiddenAccessory(cid, mid);
         }
     }
     for (const mid of hiddenIds) {
         if (!seen.has(mid)) {
-            messages.updateMessage("0", mid, { __equicordHideMedia: true });
+            updateMessage("0", mid, { __equicordHideMedia: true });
         }
     }
 }
@@ -187,24 +188,24 @@ definePlugin({
 
     async start() {
         active = true;
-        removePopover = ui.messagePopover.add("hide-media", {
+        removePopover = addMessagePopoverButton("hide-media", {
             icon: "icons/EyeSlash.svg",
             tooltip: "Hide / Show Media",
             label: "Hide Media",
             async onClick({ channelId, messageId }) {
                 if (!channelId || !messageId) {
-                    native.showToast?.("Select a message first.", "info");
+                    showToast?.("Select a message first.", "info");
                     return;
                 }
                 try {
-                    native.showToast?.(await toggleMedia(channelId, messageId), "info");
+                    showToast?.(await toggleMedia(channelId, messageId), "info");
                 } catch {
-                    if (active) native.showToast?.("Could not save the media preference.", "danger");
+                    if (active) showToast?.("Could not save the media preference.", "danger");
                 }
             },
         });
 
-        const saved = await dataStore.get<string[]>(STORE_KEY) ?? await dataStore.get<string[]>(LEGACY_STORE_KEY);
+        const saved = await DataStore.get<string[]>(STORE_KEY) ?? await DataStore.get<string[]>(LEGACY_STORE_KEY);
         if (!active) return;
         if (Array.isArray(saved)) {
             for (const id of saved) {
@@ -221,11 +222,11 @@ definePlugin({
         for (const remove of accessoryRemovers.values()) remove();
         accessoryRemovers.clear();
         for (const [messageId, { channelId, media }] of snapshots) {
-            messages.updateMessage(channelId, messageId, { ...media, __equicordHideMedia: false });
+            updateMessage(channelId, messageId, { ...media, __equicordHideMedia: false });
         }
         for (const messageId of hiddenIds) {
             if (!snapshots.has(messageId)) {
-                messages.updateMessage("0", messageId, { __equicordHideMedia: false });
+                updateMessage("0", messageId, { __equicordHideMedia: false });
             }
         }
         snapshots.clear();

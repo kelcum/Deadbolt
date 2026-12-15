@@ -1,12 +1,14 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { sendBotMessage } from "@api/Commands";
+import { addGifPickerButton, updateGifPickerButton } from "@api/GifPicker";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { ui } from "@api/UI";
-import { userSettings } from "@api/UserSettings";
+import * as Storage from "@api/Storage";
+import { getUserSetting } from "@api/UserSettings";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { confirmAction } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const providerOptions = [
@@ -49,7 +51,7 @@ function reportProviderFailure(provider: Provider, error: unknown): void {
 }
 
 function getLocale(): string {
-    return String(userSettings.get("locale", "en-US") || "en-US");
+    return String(getUserSetting("locale", "en-US") || "en-US");
 }
 
 function getTenorLocale(): string {
@@ -65,7 +67,7 @@ function getGiphyLang(): string {
 }
 
 function selectedProviders(): Provider[] {
-    const saved = storage.get<Provider | Provider[]>("provider", ["tenor"]);
+    const saved = Storage.get<Provider | Provider[]>("provider", ["tenor"]);
     const configured = Array.isArray(saved) ? saved : [saved];
     const valid = new Set<string>(providerOptions.map(o => o.value));
     const ordered: Provider[] = [];
@@ -346,7 +348,7 @@ let pickerCategoryPage: Awaited<ReturnType<typeof fetchCategoryPage>> = { catego
 
 function publishPicker(): void {
     if (!active) return;
-    ui.gifPicker.update(PICKER_ID, {
+    updateGifPickerButton(PICKER_ID, {
         providers: selectedProviders(),
         query: pickerQuery,
         trending: pickerTrending,
@@ -416,7 +418,7 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
     if (provider) {
         const next = chosen.includes(provider) ? chosen.filter(item => item !== provider) : [...chosen, provider];
         if (next.length) {
-            storage.set("provider", next);
+            Storage.set("provider", next);
             cachedCategories = null;
             pickerCategoryPage = { categories: [] };
             queuePickerSearch();
@@ -443,7 +445,7 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
         if (!res.ok) throw new Error("GIF send failed");
         registerShare(item, term);
     } catch {
-        native.showToast?.("Could not send GIF.", "critical");
+        showToast?.("Could not send GIF.", "critical");
     }
 }
 
@@ -467,7 +469,7 @@ async function runSearch(term: string, opts?: { forcedProviders?: Provider[]; sh
 
     const failed = chosen.filter((_, index) => settled[index].status === "rejected");
     if (!results.length) {
-        native.showToast?.(
+        showToast?.(
             failed.length ? "GIF search failed. Please check your network or selected providers." : "No matching GIFs found.",
             "info",
         );
@@ -475,22 +477,22 @@ async function runSearch(term: string, opts?: { forcedProviders?: Provider[]; sh
     }
 
     if (opts?.showModal === false) {
-        native.showToast?.(`Found ${results.length} GIF(s).`, "success");
+        showToast?.(`Found ${results.length} GIF(s).`, "success");
         return;
     }
 
     const first = results[0];
     const providerLabels = chosen.map(p => providerOptions.find(o => o.value === p)?.label ?? p).join(", ");
     const suggestionLine = suggestions.length ? `\nSuggestions: ${suggestions.join(", ")}` : "";
-    ui.modals.confirm({
+    confirmAction({
         title: term ? `GIF Search · ${term}` : "Trending GIFs",
         body: `${results.length} results from ${providerLabels}.${suggestionLine}\nTop result: ${first.title}\n${first.url}`,
         confirmText: "Copy GIF Link",
         onConfirm() {
             if (!active || searchId !== request) return;
             registerShare(first, term);
-            native.copyToClipboard?.(first.url);
-            native.showToast?.("Copied GIF link to clipboard.", "success");
+            copyToClipboard?.(first.url);
+            showToast?.("Copied GIF link to clipboard.", "success");
         },
     });
 }
@@ -581,7 +583,7 @@ const settings = definePluginSettings({
                 const next = selectedProviders().filter(p => p !== option.value);
                 if (value === "true") next.push(option.value);
                 if (next.length) {
-                    storage.set("provider", next);
+                    Storage.set("provider", next);
                     cachedCategories = null;
                     queuePickerSearch();
                     if (active) {
@@ -605,7 +607,7 @@ const settings = definePluginSettings({
                 void fetchCategories().then(cats => {
                     if (!active) return;
                     cachedCategories = cats;
-                    native.showToast?.(
+                    showToast?.(
                         cats.length ? `Loaded ${cats.length} trending categories.` : "No trending categories available.",
                         cats.length ? "success" : "info",
                     );
@@ -625,11 +627,11 @@ const settings = definePluginSettings({
             if (!item) return;
             if (action === "open") {
                 registerShare(item, query.trim());
-                native.openExternal?.(item.url);
+                openExternal?.(item.url);
             } else if (action === "copy") {
                 registerShare(item, query.trim());
-                native.copyToClipboard?.(item.url);
-                native.showToast?.("Copied GIF link to clipboard.", "success");
+                copyToClipboard?.(item.url);
+                showToast?.("Copied GIF link to clipboard.", "success");
             }
         },
     },
@@ -644,7 +646,7 @@ definePlugin({
 
     start() {
         active = true;
-        ui.gifPicker.add(PICKER_ID, {
+        addGifPickerButton(PICKER_ID, {
             label: "GifProviderSwitcher",
             onAction: onPickerAction,
         });
@@ -715,10 +717,10 @@ definePlugin({
                     if (!active) return;
                     cachedCategories = cats;
                     if (!cats.length) {
-                        messages.sendBotMessage(ctx.channelId, "No trending GIF categories found.");
+                        sendBotMessage(ctx.channelId, "No trending GIF categories found.");
                         return;
                     }
-                    messages.sendBotMessage(
+                    sendBotMessage(
                         ctx.channelId,
                         `Trending GIF categories (${primaryProvider()}):\n${cats.slice(0, 15).map(c => `• ${c.name}`).join("\n")}`,
                     );

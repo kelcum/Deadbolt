@@ -1,10 +1,11 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { ChannelStore, GuildStore, MessageStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { confirmAction, openModal, showAlert } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const API_BASE = "https://manti.vendicated.dev/api/reviewdb";
@@ -65,18 +66,18 @@ interface CurrentUserResponse {
 let running = false;
 
 function currentUserId(): string {
-    return stores.me()?.id ? String(stores.me()!.id) : "";
+    return UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : "";
 }
 
 function getToken(): string {
     const uid = currentUserId();
     if (uid) {
-        const byUser = storage.get<Record<string, string>>(TOKENS_BY_USER_KEY, {});
+        const byUser = Storage.get<Record<string, string>>(TOKENS_BY_USER_KEY, {});
         if (byUser && typeof byUser[uid] === "string" && byUser[uid]) {
             return byUser[uid];
         }
     }
-    return storage.get<string>(TOKEN_KEY, "");
+    return Storage.get<string>(TOKEN_KEY, "");
 }
 
 function formatReviewDate(tsSec: number): string {
@@ -119,30 +120,30 @@ async function checkNewReviews() {
     if (!running || !profile) return;
 
     if (Array.isArray(profile.blockedUsers)) {
-        await dataStore.set(BLOCKED_KEY, profile.blockedUsers).catch(() => {});
+        await DataStore.set(BLOCKED_KEY, profile.blockedUsers).catch(() => {});
     }
 
     const lastReviewId = profile.lastReviewID;
     if (settings.store.notifyReviews && typeof lastReviewId === "number") {
-        const previous = storage.get<number>("lastReviewId", 0);
+        const previous = Storage.get<number>("lastReviewId", 0);
         if (previous && previous < lastReviewId && lastReviewId !== 0) {
-            native.showToast?.("You have new reviews on your profile!");
+            showToast?.("You have new reviews on your profile!");
         }
-        storage.set("lastReviewId", lastReviewId);
+        Storage.set("lastReviewId", lastReviewId);
     }
 
     const notif = profile.notification;
     if (notif) {
         if (notif.type === 1) {
             const appealUrl = `${WEBSITE}/api/redirect?${new URLSearchParams({ token, page: "dashboard/appeal" }).toString()}`;
-            ui.modals.confirm({
+            confirmAction({
                 title: notif.title || "ReviewDB Notification",
                 body: notif.content || "",
                 confirmText: "Appeal",
-                onConfirm: () => native.openExternal?.(appealUrl),
+                onConfirm: () => openExternal?.(appealUrl),
             });
         } else {
-            ui.modals.alert(notif.title || "ReviewDB Notification", notif.content || "");
+            showAlert(notif.title || "ReviewDB Notification", notif.content || "");
         }
         void reviewRequest(`/notifications?id=${encodeURIComponent(String(notif.id))}`, "PATCH").catch(() => {});
     }
@@ -150,7 +151,7 @@ async function checkNewReviews() {
 
 async function showBlockedUsersModal() {
     if (!getToken()) {
-        ui.modals.alert("ReviewDB", "Authorize with ReviewDB first to view and manage blocked users.");
+        showAlert("ReviewDB", "Authorize with ReviewDB first to view and manage blocked users.");
         return;
     }
     try {
@@ -159,9 +160,9 @@ async function showBlockedUsersModal() {
         const body = list.length
             ? list.map(u => `• ${u.username || "Unknown"} (${u.discordID || "?"})`).join("\n")
             : "No blocked users.";
-        ui.modals.alert("Blocked Users", body);
+        showAlert("Blocked Users", body);
     } catch (err) {
-        ui.modals.alert("ReviewDB", err instanceof Error ? err.message : "Could not fetch blocked users.");
+        showAlert("ReviewDB", err instanceof Error ? err.message : "Could not fetch blocked users.");
     }
 }
 
@@ -210,11 +211,11 @@ const settings = definePluginSettings({
             if (action === "website") {
                 const token = getToken();
                 const url = token ? `${WEBSITE}/api/redirect?token=${encodeURIComponent(token)}` : WEBSITE;
-                native.openExternal?.(url);
+                openExternal?.(url);
             } else if (action === "support") {
-                native.openExternal?.("https://github.com/sponsors/mantikafasi");
+                openExternal?.("https://github.com/sponsors/mantikafasi");
             } else if (action === "support-server") {
-                native.openExternal?.("https://discord.gg/eWPBSbvznt");
+                openExternal?.("https://discord.gg/eWPBSbvznt");
             } else if (action === "blocks") {
                 void showBlockedUsersModal();
             }
@@ -261,8 +262,8 @@ async function fetchReviews(
     const data = await res.json<UserReviewsResponse>();
     let list = Array.isArray(data?.reviews) ? data.reviews : [];
     if (settings.store.hideBlockedUsers) {
-        const blocked = new Set(stores.blocked().map(r => String(r?.id)));
-        const localBlocked = (await dataStore.get<string[]>(BLOCKED_KEY)) ?? [];
+        const blocked = new Set(RelationshipStore.getBlocked().map(r => String(r?.id)));
+        const localBlocked = (await DataStore.get<string[]>(BLOCKED_KEY)) ?? [];
         for (const id of localBlocked) blocked.add(String(id));
         list = list.filter(r => !blocked.has(String(r?.sender?.discordID ?? "")));
     }
@@ -294,12 +295,12 @@ async function fetchReviews(
 
 function openUserReviews(event: Equicord.UiClickEvent) {
     const msg = event.channelId && event.messageId
-        ? stores.message(event.channelId, event.messageId)
+        ? MessageStore.getMessage(event.channelId, event.messageId)
         : undefined;
     const userId = event.userId
         || (msg?.author?.id ? String(msg.author.id) : "");
     if (!userId) return;
-    const user = stores.user(userId) ?? msg?.author;
+    const user = UserStore.getUser(userId) ?? msg?.author;
     const displayName = String(user?.global_name || user?.username || userId);
 
     openReviews(userId, displayName, ReviewType.User);
@@ -310,7 +311,7 @@ function openReviews(targetId: string, displayName: string, type: ReviewType) {
         .then(({ reviews, reviewCount, hasOptedOut }) => {
             if (!running) return;
             if (hasOptedOut) {
-                ui.modals.alert(`${displayName}'s Reviews`, "This user has opted out of ReviewDB.");
+                showAlert(`${displayName}'s Reviews`, "This user has opted out of ReviewDB.");
                 return;
             }
             const rows: Equicord.UiNode[] = reviews.length
@@ -375,7 +376,7 @@ function openReviews(targetId: string, displayName: string, type: ReviewType) {
                     children: [{ type: "text", text: `Looks like nobody reviewed this ${type === ReviewType.User ? "user" : "server"} yet. You could be the first!`, size: 14, color: "muted" }],
                 }];
 
-            ui.modals.open({
+            openModal({
                 title: reviewCount ? `${displayName}'s Reviews (${reviewCount} Reviews)` : `${displayName}'s Reviews`,
                 size: "lg",
                 body: {
@@ -398,7 +399,7 @@ function openReviews(targetId: string, displayName: string, type: ReviewType) {
         })
         .catch(err => {
             if (!running) return;
-            ui.modals.alert(
+            showAlert(
                 "ReviewDB",
                 err instanceof Error ? err.message : `Could not load reviews for ${displayName}.`,
             );
@@ -406,9 +407,9 @@ function openReviews(targetId: string, displayName: string, type: ReviewType) {
 }
 
 function openServerReviews(event: Equicord.UiClickEvent) {
-    const guildId = event.guildId || (event.channelId && stores.channel(event.channelId)?.guild_id);
+    const guildId = event.guildId || (event.channelId && ChannelStore.getChannel(event.channelId)?.guild_id);
     if (!guildId) return;
-    openReviews(guildId, stores.guild(guildId)?.name || guildId, ReviewType.Server);
+    openReviews(guildId, GuildStore.getGuild(guildId)?.name || guildId, ReviewType.Server);
 }
 
 definePlugin({
@@ -421,7 +422,7 @@ definePlugin({
     start() {
         running = true;
         for (const navId of ["user-context", "user-profile-actions", "user-profile-overflow-menu"] as const) {
-            cleanups.push(ui.contextMenus.add(navId, {
+            cleanups.push(addContextMenuItem(navId, {
                 icon: "icons/LinkExternalSmall.svg",
                 id: "vc-rdb-user-reviews",
                 label: "View Reviews",
@@ -429,7 +430,7 @@ definePlugin({
             }));
         }
         for (const navId of ["guild-context", "guild-header-popout"] as const) {
-            cleanups.push(ui.contextMenus.add(navId, {
+            cleanups.push(addContextMenuItem(navId, {
                 icon: "icons/LinkExternalSmall.svg",
                 id: "vc-rdb-server-reviews",
                 label: "View Reviews",

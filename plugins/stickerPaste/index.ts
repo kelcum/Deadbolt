@@ -1,5 +1,5 @@
-import { native } from "@api/Native";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const DOUBLE_PICK_WINDOW_MS = 10_000;
@@ -37,7 +37,7 @@ definePlugin({
                 return;
             }
             stagedByChannel.set(channelId, { stickerIds, stagedAt: Date.now() });
-            native.showToast?.(
+            showToast?.(
                 "Sticker staged — send a message to include it, or pick it again to send immediately.",
                 "info",
             );

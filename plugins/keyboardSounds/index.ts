@@ -1,4 +1,4 @@
-import { audio } from "@api/Audio";
+import { createAudioPlayer } from "@api/AudioPlayer";
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -54,7 +54,7 @@ function assignSounds(volume: number, packName: PackName): void {
     for (const cat of ["others", "backspaces", "enters", "caps", "arrows"] as const) {
         const files = pack[cat];
         if (files?.length) {
-            activeSounds[cat] = files.map(f => audio.createAudioPlayer(`${BASE_URL}/${activePack}/${f}`, {
+            activeSounds[cat] = files.map(f => createAudioPlayer(`${BASE_URL}/${activePack}/${f}`, {
                 volume: activeVolume,
                 preload: true,
                 persistent: true,

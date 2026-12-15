@@ -1,9 +1,10 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const VALID_KEYCODES = new Set([
@@ -45,26 +46,26 @@ const cleanups: (() => void)[] = [];
 function handleDeleteContext(event: Equicord.UiClickEvent): void {
     const channelId = event.channelId;
     if (!channelId) {
-        native.showToast?.("FastDeleteChannels: no channel in context", "warning");
+        showToast?.("FastDeleteChannels: no channel in context", "warning");
         return;
     }
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (!ch?.guild_id) {
-        native.showToast?.("Select a server channel or thread.", "warning");
+        showToast?.("Select a server channel or thread.", "warning");
         return;
     }
     const label = ch.name ? `#${ch.name} (${channelId})` : channelId;
-    ui.modals.confirm({
+    confirmAction({
         title: "Fast Delete Channel",
         body: `Permanently delete channel ${label}? This cannot be undone.`,
         confirmText: "Delete Channel",
         onConfirm() {
             void RestAPI.del(`/channels/${channelId}`)
                 .then(() => {
-                    native.showToast?.(`FastDeleteChannels: deleted ${label}`, "success");
+                    showToast?.(`FastDeleteChannels: deleted ${label}`, "success");
                 })
                 .catch(() => {
-                    native.showToast?.(`FastDeleteChannels: failed to delete ${label}`, "danger");
+                    showToast?.(`FastDeleteChannels: failed to delete ${label}`, "danger");
                 });
         },
     });
@@ -86,9 +87,9 @@ definePlugin({
             onClick: handleDeleteContext,
         };
         cleanups.push(
-            ui.contextMenus.add("channel-context", menuItem),
-            ui.contextMenus.add("channel-category-context", menuItem),
-            ui.contextMenus.add("thread-context", menuItem),
+            addContextMenuItem("channel-context", menuItem),
+            addContextMenuItem("channel-category-context", menuItem),
+            addContextMenuItem("thread-context", menuItem),
         );
     },
 

@@ -1,7 +1,8 @@
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import definePlugin from "@utils/types";
 
 interface TrackedStream {
@@ -29,10 +30,10 @@ function findStreamForUser(userId: string): TrackedStream | undefined {
     const tracked = activeStreamsByUser.get(userId);
     if (tracked) return tracked;
 
-    const vs = userId ? stores.voiceState(userId) : undefined;
+    const vs = userId ? VoiceStateStore.getVoiceStateForUser(userId) : undefined;
     if (!vs?.channel_id || !vs.self_stream) return undefined;
 
-    const guildId = vs.guild_id || stores.channel(vs.channel_id)?.guild_id;
+    const guildId = vs.guild_id || ChannelStore.getChannel(vs.channel_id)?.guild_id;
     const streamKey = guildId
         ? `guild:${guildId}:${vs.channel_id}:${userId}`
         : `call:${vs.channel_id}:${userId}`;
@@ -43,7 +44,7 @@ function findStreamInChannel(channelId: string): TrackedStream | undefined {
     for (const stream of activeStreamsByUser.values()) {
         if (stream.channelId === channelId) return stream;
     }
-    for (const vs of stores.voiceChannelUsers(channelId)) {
+    for (const vs of VoiceStateStore.getVoiceStatesForChannel(channelId)) {
         if (vs?.self_stream && typeof vs.user_id === "string") {
             return findStreamForUser(vs.user_id);
         }
@@ -62,7 +63,7 @@ async function openStreamPreview(userId: string): Promise<void> {
         });
         const previewUrl = res.body?.url;
         if (!previewUrl) return;
-        ui.modals.open({
+        openModal({
             size: "lg",
             body: { type: "image", src: previewUrl, size: 640, radius: 0 },
         });
@@ -86,14 +87,14 @@ definePlugin({
 
     start() {
         cleanups.push(
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 icon: "icons/ScreenStream.svg",
                 id: "view-stream-preview",
                 label: "View Stream Preview",
                 separatorBefore: true,
                 onClick: handleContextClick,
             }),
-            ui.contextMenus.add("stream-context", {
+            addContextMenuItem("stream-context", {
                 icon: "icons/ScreenStream.svg",
                 id: "view-stream-preview",
                 label: "View Stream Preview",
@@ -124,7 +125,7 @@ definePlugin({
             if (!vs.channel_id || vs.self_stream === false) {
                 activeStreamsByUser.delete(vs.user_id);
             } else if (vs.self_stream) {
-                const guildId = typeof vs.guild_id === "string" ? vs.guild_id : stores.channel(vs.channel_id)?.guild_id;
+                const guildId = typeof vs.guild_id === "string" ? vs.guild_id : ChannelStore.getChannel(vs.channel_id)?.guild_id;
                 const streamKey = guildId
                     ? `guild:${guildId}:${vs.channel_id}:${vs.user_id}`
                     : `call:${vs.channel_id}:${vs.user_id}`;

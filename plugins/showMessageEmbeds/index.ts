@@ -1,9 +1,9 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { MessageStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const cleanups: (() => void)[] = [];
@@ -109,7 +109,7 @@ function isUrlInMessage(message: Record<string, any>, normalizedTarget: string):
 }
 
 async function loadMessage(channelId: string, messageId: string): Promise<Record<string, any> | undefined> {
-    const cached = stores.message(channelId, messageId);
+    const cached = MessageStore.getMessage(channelId, messageId);
     if (cached) return cached;
     const { body } = await RestAPI.get<Record<string, any>[]>({
         url: `/channels/${channelId}/messages`,
@@ -129,7 +129,7 @@ async function updateEmbeds(channelId: string, messageId: string, mode: "show" |
 
     if (mode === "remove") {
         if (!isUrlInMessage(message, url) || !existingUrls.has(url)) return "No removable link preview was found.";
-        return messages.updateMessage(channelId, messageId, {
+        return updateMessage(channelId, messageId, {
             embeds: embeds.filter(embed => normalizeUrl(embed?.url ?? "") !== url),
         }) ? "Removed the local embed." : "The message is unavailable in the local cache.";
     }
@@ -144,7 +144,7 @@ async function updateEmbeds(channelId: string, messageId: string, mode: "show" |
     const added = body?.embeds?.filter(embed => !existingUrls.has(normalizeUrl(embed?.url ?? ""))) ?? [];
     if (!added.length) return "No embeds found";
 
-    const latest = stores.message(channelId, messageId);
+    const latest = MessageStore.getMessage(channelId, messageId);
     const currentEmbeds: Record<string, any>[] = Array.isArray(latest?.embeds) ? latest.embeds : embeds;
     const latestUrls = new Set(currentEmbeds.map(embed => normalizeUrl(embed?.url ?? "")));
     const nextEmbeds = [...currentEmbeds, ...added.filter(embed => !latestUrls.has(normalizeUrl(embed?.url ?? "")))];
@@ -155,7 +155,7 @@ async function updateEmbeds(channelId: string, messageId: string, mode: "show" |
     const patch: Record<string, any> = { embeds: nextEmbeds };
     if ((currentFlags & 4) !== 0) patch.flags = currentFlags & ~4;
 
-    return messages.updateMessage(channelId, messageId, patch)
+    return updateMessage(channelId, messageId, patch)
         ? "Added the local embed."
         : "The message is unavailable in the local cache.";
 }
@@ -163,13 +163,13 @@ async function updateEmbeds(channelId: string, messageId: string, mode: "show" |
 function onEmbedAction(mode: "show" | "remove") {
     return async (event: Equicord.UiClickEvent) => {
         if (!event.channelId || !event.messageId) {
-            native.showToast?.("Select a message first.", "warning");
+            showToast?.("Select a message first.", "warning");
             return;
         }
         try {
-            native.showToast?.(await updateEmbeds(event.channelId, event.messageId, mode, event.value));
+            showToast?.(await updateEmbeds(event.channelId, event.messageId, mode, event.value));
         } catch {
-            native.showToast?.("Failed to get embed", "danger");
+            showToast?.("Failed to get embed", "danger");
         }
     };
 }
@@ -184,13 +184,13 @@ definePlugin({
         running = true;
         for (const nav of ["message", "attachment-link-context"]) {
             cleanups.push(
-                ui.contextMenus.add(nav, {
+                addContextMenuItem(nav, {
                     icon: "icons/Eye.svg",
                     id: "vc-sme-show",
                     label: "Show Embed",
                     onClick: onEmbedAction("show"),
                 }),
-                ui.contextMenus.add(nav, {
+                addContextMenuItem(nav, {
                     icon: "icons/EyeSlash.svg",
                     id: "vc-sme-remove",
                     label: "Remove Embed",

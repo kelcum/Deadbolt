@@ -1,9 +1,10 @@
-import { native } from "@api/Native";
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -143,7 +144,7 @@ function getIgnoredUsers(): Set<string> {
 }
 
 function isAutoTranslateEnabledForChannel(channelId: string | undefined): boolean {
-    const overrides = storage.get<Record<string, boolean>>(CHANNEL_OVERRIDES, {});
+    const overrides = Storage.get<Record<string, boolean>>(CHANNEL_OVERRIDES, {});
     if (channelId && typeof overrides[channelId] === "boolean") {
         return overrides[channelId];
     }
@@ -161,7 +162,7 @@ function shouldAutoTranslate(msg: Record<string, any>): boolean {
     if (!isAutoTranslateEnabledForChannel(channelId)) return false;
 
     if (settings.store.skipOwnMessages) {
-        const meId = stores.me()?.id;
+        const meId = UserStore.getCurrentUser()?.id;
         if (meId && String(msg.author?.id ?? "") === String(meId)) return false;
     }
 
@@ -170,7 +171,7 @@ function shouldAutoTranslate(msg: Record<string, any>): boolean {
     if (msg.author?.id && getIgnoredUsers().has(String(msg.author.id).toLowerCase())) return false;
     if (channelId && getIgnoredChannels().has(channelId.toLowerCase())) return false;
 
-    const guildId = msg.guild_id ?? (channelId ? stores.channel(channelId)?.guild_id : undefined);
+    const guildId = msg.guild_id ?? (channelId ? ChannelStore.getChannel(channelId)?.guild_id : undefined);
     if (guildId && getIgnoredGuilds().has(String(guildId).toLowerCase())) return false;
 
     return true;
@@ -206,7 +207,7 @@ function attachTranslationAccessory(messageId: string, entry: CachedTranslation)
         ? `${entry.translated} — Original: ${entry.original}${indicator}`
         : `${entry.translated}${indicator}`;
 
-    const remove = ui.messageAccessories.add(
+    const remove = addMessageAccessoryButton(
         `message-translate-${messageId}`,
         {
             icon: "icons/Language.svg",
@@ -214,11 +215,11 @@ function attachTranslationAccessory(messageId: string, entry: CachedTranslation)
             tooltip: `Translated from ${entry.sourceLang}`,
             color: "muted",
             onClick() {
-                ui.modals.confirm({
+                confirmAction({
                     title: "Message Translation",
                     body: translationBody(entry.original, entry),
                     confirmText: "Copy Translation",
-                    onConfirm: () => { native.copyToClipboard?.(entry.translated); },
+                    onConfirm: () => { copyToClipboard?.(entry.translated); },
                 });
             },
         },
@@ -341,7 +342,7 @@ definePlugin({
             if (inProgress.get(messageId) !== trimmed) {
                 inProgress.delete(messageId);
             }
-            const full = data.author ? data : { ...stores.message(String(data.channel_id ?? ""), messageId), ...data };
+            const full = data.author ? data : { ...MessageStore.getMessage(String(data.channel_id ?? ""), messageId), ...data };
             void autoTranslateMessage(full);
         },
         MESSAGE_DELETE(data: Record<string, any>) {

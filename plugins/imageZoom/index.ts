@@ -1,8 +1,8 @@
-import { native } from "@api/Native";
+import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
-import { ui } from "@api/UI";
+import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const ZOOM_MARKERS = [1, 5, 10, 20, 30, 40, 50] as const;
@@ -76,24 +76,24 @@ function buildLensCss(): string {
 function refreshStyle() {
     if (!running) return;
     unregisterStyle?.();
-    unregisterStyle = styles.register("vc-image-zoom", buildLensCss());
+    unregisterStyle = registerStyle("vc-image-zoom", buildLensCss());
 }
 
 function refreshMenuLabels() {
     if (!running) return;
-    ui.contextMenus.update("image-context", "vc-square", {
+    updateContextMenuItem("image-context", "vc-square", {
         label: `Square Lens (${settings.store.square ? "On" : "Off"})`,
     });
-    ui.contextMenus.update("image-context", "vc-nearest-neighbour", {
+    updateContextMenuItem("image-context", "vc-nearest-neighbour", {
         label: `Nearest Neighbour (${settings.store.nearestNeighbour ? "On" : "Off"})`,
     });
-    ui.contextMenus.update("image-context", "vc-zoom", {
+    updateContextMenuItem("image-context", "vc-zoom", {
         label: `Zoom (${getCurrentZoom().toFixed(1)}x)`,
     });
-    ui.contextMenus.update("image-context", "vc-size", {
+    updateContextMenuItem("image-context", "vc-size", {
         label: `Lens Size (${Math.round(getCurrentSize())}px)`,
     });
-    ui.contextMenus.update("image-context", "vc-zoom-speed", {
+    updateContextMenuItem("image-context", "vc-zoom-speed", {
         label: `Zoom Speed (${Number(settings.store.zoomSpeed).toFixed(1)}x)`,
     });
     refreshStyle();
@@ -162,27 +162,27 @@ definePlugin({
         running = true;
         refreshStyle();
         cleanups.push(
-            ui.contextMenus.add("image-context", {
+            addContextMenuItem("image-context", {
                 icon: "icons/GridSquare.svg",
                 id: "vc-square",
                 label: `Square Lens (${settings.store.square ? "On" : "Off"})`,
                 onClick() {
                     settings.store.square = !settings.store.square;
                     refreshMenuLabels();
-                    native.showToast?.(`ImageZoom: Square Lens ${settings.store.square ? "enabled" : "disabled"}`, "info");
+                    showToast?.(`ImageZoom: Square Lens ${settings.store.square ? "enabled" : "disabled"}`, "info");
                 },
             }),
-            ui.contextMenus.add("image-context", {
+            addContextMenuItem("image-context", {
                 icon: "icons/ImageSparkle.svg",
                 id: "vc-nearest-neighbour",
                 label: `Nearest Neighbour (${settings.store.nearestNeighbour ? "On" : "Off"})`,
                 onClick() {
                     settings.store.nearestNeighbour = !settings.store.nearestNeighbour;
                     refreshMenuLabels();
-                    native.showToast?.(`ImageZoom: Nearest Neighbour ${settings.store.nearestNeighbour ? "enabled" : "disabled"}`, "info");
+                    showToast?.(`ImageZoom: Nearest Neighbour ${settings.store.nearestNeighbour ? "enabled" : "disabled"}`, "info");
                 },
             }),
-            ui.contextMenus.add("image-context", {
+            addContextMenuItem("image-context", {
                 icon: "icons/MagnifyingGlassPlus.svg",
                 id: "vc-zoom",
                 label: `Zoom (${getCurrentZoom().toFixed(1)}x)`,
@@ -195,10 +195,10 @@ definePlugin({
                         sessionZoom = next;
                     }
                     refreshMenuLabels();
-                    native.showToast?.(`ImageZoom: Zoom set to ${next}x`, "info");
+                    showToast?.(`ImageZoom: Zoom set to ${next}x`, "info");
                 },
             }),
-            ui.contextMenus.add("image-context", {
+            addContextMenuItem("image-context", {
                 icon: "icons/Maximize.svg",
                 id: "vc-size",
                 label: `Lens Size (${Math.round(getCurrentSize())}px)`,
@@ -211,10 +211,10 @@ definePlugin({
                         sessionSize = next;
                     }
                     refreshMenuLabels();
-                    native.showToast?.(`ImageZoom: Lens Size set to ${next}px`, "info");
+                    showToast?.(`ImageZoom: Lens Size set to ${next}px`, "info");
                 },
             }),
-            ui.contextMenus.add("image-context", {
+            addContextMenuItem("image-context", {
                 icon: "icons/Speedometer.svg",
                 id: "vc-zoom-speed",
                 label: `Zoom Speed (${Number(settings.store.zoomSpeed).toFixed(1)}x)`,
@@ -222,7 +222,7 @@ definePlugin({
                     const next = nextMarker(Number(settings.store.zoomSpeed) || 0.5, SPEED_MARKERS);
                     settings.store.zoomSpeed = next;
                     refreshMenuLabels();
-                    native.showToast?.(`ImageZoom: Zoom Speed set to ${next}x`, "info");
+                    showToast?.(`ImageZoom: Zoom Speed set to ${next}x`, "info");
                 },
             }),
         );

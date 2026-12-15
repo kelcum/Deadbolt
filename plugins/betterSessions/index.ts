@@ -1,11 +1,11 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
-import { notifications } from "@api/Notifications";
+import * as DataStore from "@api/DataStore";
+import { showNotification } from "@api/Notifications";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
+import * as Storage from "@api/Storage";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface SavedSession {
@@ -33,7 +33,7 @@ let editingNames: Record<string, string> = {};
 let loadedUserKey: string | null = null;
 
 function getDataKey(): string {
-    const uid = stores.me()?.id;
+    const uid = UserStore.getCurrentUser()?.id;
     return uid ? `BetterSessions_savedSessions_${uid}` : "BetterSessions_savedSessions_default";
 }
 
@@ -52,16 +52,16 @@ async function ensureLoaded(): Promise<void> {
     if (loadedUserKey === key) return;
     loadedUserKey = key;
 
-    const fromStore = await dataStore.get<Record<string, SavedSession>>(key);
+    const fromStore = await DataStore.get<Record<string, SavedSession>>(key);
     if (fromStore && typeof fromStore === "object" && !Array.isArray(fromStore)) {
         savedSessions = { ...fromStore };
         return;
     }
 
-    const legacy = storage.get<unknown>(LEGACY_STORAGE_KEY, null);
+    const legacy = Storage.get<unknown>(LEGACY_STORAGE_KEY, null);
     if (legacy && typeof legacy === "object" && !Array.isArray(legacy)) {
         savedSessions = { ...(legacy as Record<string, SavedSession>) };
-        await dataStore.set(key, savedSessions);
+        await DataStore.set(key, savedSessions);
         return;
     }
 
@@ -71,7 +71,7 @@ async function ensureLoaded(): Promise<void> {
 async function persistSaved(): Promise<void> {
     const key = getDataKey();
     loadedUserKey = key;
-    await dataStore.set(key, savedSessions);
+    await DataStore.set(key, savedSessions);
 }
 
 function checkNewSessions(notify = true): Promise<AuthSession[]> {
@@ -92,7 +92,7 @@ function checkNewSessions(notify = true): Promise<AuthSession[]> {
                 changed = true;
                 if (notify) {
                     const info = s.client_info ?? {};
-                    notifications.show({
+                    showNotification({
                         title: "BetterSessions",
                         body: `New session:\n${info.os || "Unknown OS"} · ${info.platform || "Unknown"} · ${info.location || "Unknown"}`,
                         permanent: true,
@@ -255,7 +255,7 @@ const settings = definePluginSettings({
         onAction(action: string, value?: string) {
             if (action === "refresh") {
                 void checkNewSessions(false).then(list => {
-                    native.showToast?.(`Loaded ${list.length} active session(s).`, "info");
+                    showToast?.(`Loaded ${list.length} active session(s).`, "info");
                 });
                 return;
             }
@@ -264,7 +264,7 @@ const settings = definePluginSettings({
                     savedSessions[key] = { ...savedSessions[key], isNew: false };
                 }
                 void persistSaved();
-                native.showToast?.("Dismissed NEW session badges.", "success");
+                showToast?.("Dismissed NEW session badges.", "success");
                 return;
             }
             if (action.startsWith("draft:") && typeof value === "string") {
@@ -278,7 +278,7 @@ const settings = definePluginSettings({
                 savedSessions[hash] = { name: nextName, isNew: false };
                 delete editingNames[hash];
                 void persistSaved();
-                native.showToast?.(nextName ? `Renamed session to "${nextName}"` : "Reset session name", "success");
+                showToast?.(nextName ? `Renamed session to "${nextName}"` : "Reset session name", "success");
                 return;
             }
             if (action.startsWith("reset:")) {
@@ -286,7 +286,7 @@ const settings = definePluginSettings({
                 savedSessions[hash] = { name: "", isNew: false };
                 delete editingNames[hash];
                 void persistSaved();
-                native.showToast?.("Reset session name", "success");
+                showToast?.("Reset session name", "success");
             }
         },
     },

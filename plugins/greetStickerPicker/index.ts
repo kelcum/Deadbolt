@@ -1,9 +1,10 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_WELCOME_STICKER_ID = "749054660769218631";
@@ -50,7 +51,7 @@ function sendStickers(channelId: string, stickerIds: string[], replyId?: string)
     const normalMessage = settings.store.greetMode === "Message" || ids.length > 1;
     const limit = settings.store.unholyMultiGreetEnabled ? 3 : 1;
     if (!ids.length || ids.length > limit || ids.some(id => !/^\d{17,20}$/.test(id))) {
-        native.showToast?.(
+        showToast?.(
             limit === 1
                 ? "Choose one valid sticker ID (or enable unholyMultiGreetEnabled for up to 3)."
                 : "Choose 1 to 3 valid sticker IDs.",
@@ -59,7 +60,7 @@ function sendStickers(channelId: string, stickerIds: string[], replyId?: string)
         return;
     }
     const isReplyGreet = !normalMessage && Boolean(replyId);
-    const guildId = stores.channel(channelId)?.guild_id;
+    const guildId = ChannelStore.getChannel(channelId)?.guild_id;
     const messageReference = replyId && normalMessage
         ? {
             type: 0,
@@ -84,7 +85,7 @@ function sendStickers(channelId: string, stickerIds: string[], replyId?: string)
         url,
         body,
     }).catch(() => {
-        if (active) native.showToast?.("Discord could not send the selected greet sticker.", "warning");
+        if (active) showToast?.("Discord could not send the selected greet sticker.", "warning");
     });
 }
 
@@ -98,7 +99,7 @@ definePlugin({
     start() {
         active = true;
         cleanups.push(
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 id: "greet-with-sticker",
                 label: "Reply with greet sticker",
                 icon: "icons/Sticker.svg",
@@ -107,7 +108,7 @@ definePlugin({
                     if (!channelId || !messageId) return;
                     const choices = readConfiguredChoices();
                     const toSend = settings.store.unholyMultiGreetEnabled ? choices.slice(0, 3) : [choices[0]];
-                    ui.modals.confirm({
+                    confirmAction({
                         title: "Reply with greet sticker",
                         body: `Send greet sticker${toSend.length > 1 ? "s" : ""} (${settings.store.greetMode} mode)?\n${toSend.join(", ")}`,
                         confirmText: "Send sticker",

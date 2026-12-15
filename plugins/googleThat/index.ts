@@ -1,4 +1,4 @@
-import { commands } from "@api/Commands";
+import { ApplicationCommandOptionType, findOption } from "@api/Commands";
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -80,12 +80,12 @@ definePlugin({
                 {
                     name: "input",
                     description: "The search query",
-                    type: commands.ApplicationCommandOptionType.STRING,
+                    type: ApplicationCommandOptionType.STRING,
                     required: true,
                 },
             ],
             execute: opts => ({
-                content: formatSearchLink(commands.findOption(opts, "input", "")),
+                content: formatSearchLink(findOption(opts, "input", "")),
             }),
         },
     ],

@@ -1,6 +1,6 @@
-import { dataStore } from "@api/DataStore";
-import { notices } from "@api/Notices";
-import { notifications } from "@api/Notifications";
+import * as DataStore from "@api/DataStore";
+import { getCurrentNotice, popNotice } from "@api/Notices";
+import { showNotification } from "@api/Notifications";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
@@ -27,7 +27,7 @@ let recoverTimer: number | undefined;
 
 function handlePreventCrash(): void {
     try {
-        notifications.show({
+        showNotification({
             color: "#eed202",
             title: "Discord has crashed!",
             body: "Attempting to recover...",
@@ -38,8 +38,8 @@ function handlePreventCrash(): void {
     }
 
     try {
-        while (notices.current()) {
-            notices.pop();
+        while (getCurrentNotice()) {
+            popNotice();
         }
     } catch (err) {
         log.warn("CrashHandler: failed to clear notices", err);
@@ -47,7 +47,7 @@ function handlePreventCrash(): void {
 
     if (settings.store.attemptToNavigateToHome) {
         try {
-            void dataStore.del("KeepCurrentChannel_previousData");
+            void DataStore.del("KeepCurrentChannel_previousData");
         } catch (err) {
             log.warn("CrashHandler: failed to reset saved channel for home navigation", err);
         }
@@ -57,7 +57,7 @@ function handlePreventCrash(): void {
 }
 
 function handleCrash(reason?: unknown): void {
-    void dataStore.del("KeepCurrentChannel_previousData");
+    void DataStore.del("KeepCurrentChannel_previousData");
 
     if (reason !== undefined) {
         log.error("CrashHandler caught error:", reason);
@@ -71,7 +71,7 @@ function handleCrash(reason?: unknown): void {
         try {
             if (!shouldAttemptRecover) {
                 try {
-                    notifications.show({
+                    showNotification({
                         color: "#eed202",
                         title: "Discord has crashed!",
                         body: "Awn :( Discord has crashed two times rapidly, not attempting to recover.",

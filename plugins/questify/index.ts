@@ -1,10 +1,13 @@
-import { audio } from "@api/Audio";
-import { native } from "@api/Native";
-import { notifications } from "@api/Notifications";
+import { defaultAudioNames, playAudio } from "@api/AudioPlayer";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { showNotification } from "@api/Notifications";
 import { RestAPI } from "@api/RestAPI";
+import { addServerListElement, openServerListElementMenu, updateServerListElement } from "@api/ServerList";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { openModal, showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_QUEST_TILE_UNCLAIMED_COLOR = 2842239;
@@ -262,7 +265,7 @@ function stopAlertPlayer(): void {
 }
 
 function isPlayableAudio(raw: string): boolean {
-    if (audio.defaultAudioNames().includes(raw)) return true;
+    if (defaultAudioNames().includes(raw)) return true;
     try {
         return new URL(raw).protocol === "https:";
     } catch {
@@ -275,7 +278,7 @@ function playAlertSound(soundName: unknown, volumeRaw: unknown): void {
     const url = soundName.trim();
     if (!url || !isPlayableAudio(url)) return;
     stopAlertPlayer();
-    alertPlayer = audio.playAudio(url, { volume: Math.max(0, Math.min(100, Number(volumeRaw))) });
+    alertPlayer = playAudio(url, { volume: Math.max(0, Math.min(100, Number(volumeRaw))) });
 }
 
 function syncQuestButton(unclaimedCount?: number): void {
@@ -309,7 +312,7 @@ function syncQuestButton(unclaimedCount?: number): void {
     };
 
     if (!removeBtn) {
-        removeBtn = ui.serverList.add("questify-button", {
+        removeBtn = addServerListElement("questify-button", {
             ...meta,
             onClick() {
                 runQuestButtonAction(settings.store.questButtonLeftClickAction);
@@ -319,13 +322,13 @@ function syncQuestButton(unclaimedCount?: number): void {
             },
         });
     } else {
-        ui.serverList.update("questify-button", meta);
+        updateServerListElement("questify-button", meta);
     }
 }
 
 function runQuestButtonAction(action: unknown): void {
     if (action === "open-quests") void fetchQuestsAndRenderModal();
-    else if (action === "context-menu") ui.serverList.openMenu("questify-button", questButtonMenu);
+    else if (action === "context-menu") openServerListElementMenu("questify-button", questButtonMenu);
 }
 
 function questButtonMenu(): Equicord.UiMenuItem[] {
@@ -524,7 +527,7 @@ async function startAutoComplete(quest: any): Promise<string> {
                 entry.progress = postTs;
                 if (reachedTarget || entry.progress >= rawTarget) {
                     stopAutoComplete(questId, false);
-                    native.showToast?.(`Questify: completed ${entry.questName}!`, "success");
+                    showToast?.(`Questify: completed ${entry.questName}!`, "success");
                     scheduleNextSequentialQuest(questId);
                     return;
                 }
@@ -541,7 +544,7 @@ async function startAutoComplete(quest: any): Promise<string> {
                 entry.progress = updatedProg;
                 if (res.body?.completed_at || entry.progress >= target) {
                     stopAutoComplete(questId, true);
-                    native.showToast?.(`Questify: completed ${entry.questName}!`, "success");
+                    showToast?.(`Questify: completed ${entry.questName}!`, "success");
                     scheduleNextSequentialQuest(questId);
                     return;
                 }
@@ -549,7 +552,7 @@ async function startAutoComplete(quest: any): Promise<string> {
             }
         } catch {
             stopAutoComplete(questId, false);
-            native.showToast?.(`Questify: auto-complete failed for ${entry.questName}.`, "danger");
+            showToast?.(`Questify: auto-complete failed for ${entry.questName}.`, "danger");
         }
     };
 
@@ -881,7 +884,7 @@ function formatQuestsList(rawQuests: any[], checkNew: boolean = false): { count:
     if (newlyDetected.length > 0) {
         if (settings.store.notifyOnNewQuests) {
             const firstName = normalizeQuestName(newlyDetected[0]);
-            notifications.show({
+            showNotification({
                 title: newlyDetected.length === 1 ? "New Quest Detected!" : "New Quests Detected!",
                 body: newlyDetected.length === 1
                     ? `The ${firstName} Quest is now available.`
@@ -958,12 +961,12 @@ async function fetchQuestsAndRenderModal(): Promise<void> {
         const raw: any[] = Array.isArray(res.body?.quests) ? res.body.quests : [];
         const { count, lines } = formatQuestsList(raw, false);
         if (!lines.length) {
-            native.showToast?.("Questify: no active Quests available.", "info");
+            showToast?.("Questify: no active Quests available.", "info");
             return;
         }
-        ui.modals.alert(`Active Discord Quests (${count})`, lines.join("\n"));
+        showAlert(`Active Discord Quests (${count})`, lines.join("\n"));
     } catch {
-        native.showToast?.("Questify: failed to fetch quests.", "danger");
+        showToast?.("Questify: failed to fetch quests.", "danger");
     }
 }
 
@@ -981,12 +984,12 @@ function extractQuestId(event: Equicord.UiClickEvent): string | null {
 async function runQuestContextAction(action: "enroll" | "ignore" | "copy", qid: string): Promise<void> {
     if (action === "enroll") {
         const ok = await enrollInQuest(qid);
-        native.showToast?.(ok ? `Enrolled in Quest ${qid}.` : `Failed to enroll in Quest ${qid}.`, ok ? "success" : "danger");
+        showToast?.(ok ? `Enrolled in Quest ${qid}.` : `Failed to enroll in Quest ${qid}.`, ok ? "success" : "danger");
     } else if (action === "ignore") {
         addIgnoredId(qid);
-        native.showToast?.(`Ignored Quest ${qid}.`, "info");
-    } else if (native.copyToClipboard?.(qid)) {
-        native.showToast?.(`Copied Quest ID ${qid}`, "success");
+        showToast?.(`Ignored Quest ${qid}.`, "info");
+    } else if (copyToClipboard?.(qid)) {
+        showToast?.(`Copied Quest ID ${qid}`, "success");
     }
 }
 
@@ -1005,7 +1008,7 @@ async function openQuestPickerModal(action: "enroll" | "ignore" | "copy"): Promi
 
     const quests = Array.from(questCache.values());
     if (!quests.length) {
-        native.showToast?.("Questify: no active quests loaded.", "info");
+        showToast?.("Questify: no active quests loaded.", "info");
         return;
     }
 
@@ -1049,7 +1052,7 @@ async function openQuestPickerModal(action: "enroll" | "ignore" | "copy"): Promi
         };
     });
 
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: actionLabels.title,
         size: "md",
         body: {
@@ -1090,7 +1093,7 @@ definePlugin({
         syncQuestButton();
         restartPollTimer();
         cleanups.push(
-            ui.contextMenus.add("quests-entry", {
+            addContextMenuItem("quests-entry", {
                 id: "questify-enroll-in-quest",
                 label: "Enroll in Quest",
                 icon: "icons/Quests.svg",
@@ -1103,7 +1106,7 @@ definePlugin({
                     await runQuestContextAction("enroll", qid);
                 },
             }),
-            ui.contextMenus.add("quests-entry", {
+            addContextMenuItem("quests-entry", {
                 id: "questify-ignore-quest",
                 label: "Mark as Ignored",
                 icon: "icons/EyeSlash.svg",
@@ -1116,7 +1119,7 @@ definePlugin({
                     void runQuestContextAction("ignore", qid);
                 },
             }),
-            ui.contextMenus.add("quests-entry", {
+            addContextMenuItem("quests-entry", {
                 id: "questify-copy-quest-id",
                 label: "Copy Quest ID",
                 icon: "icons/Copy.svg",
@@ -1154,7 +1157,7 @@ definePlugin({
                 const cached = questCache.get(questId);
                 const label = cached ? normalizeQuestName(cached) : questId;
                 if (settings.store.notifyOnQuestComplete) {
-                    notifications.show({
+                    showNotification({
                         title: "Quest Completed!",
                         body: `Quest ${label} has been completed and is ready to claim.`,
                     });

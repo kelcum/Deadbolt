@@ -1,11 +1,12 @@
-import { badges } from "@api/Badges";
-import { commands } from "@api/Commands";
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import { listProfileBadges } from "@api/Badges";
+import { listCommands } from "@api/Commands";
+import * as DataStore from "@api/DataStore";
 import { Settings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { UserStore } from "@api/Stores";
+import { listUiExtensions } from "@api/UI";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { getDebugInfo } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const KNOWN_KEY = "NewPluginsManager_knownPlugins";
@@ -18,20 +19,20 @@ let running = false;
 
 function collectCurrentPlugins(): string[] {
     const names = new Set<string>();
-    const dbg = native.getDebugInfo?.();
+    const dbg = getDebugInfo?.();
     if (Array.isArray(dbg?.enabledPlugins)) {
         for (const p of dbg.enabledPlugins) if (p) names.add(String(p));
     }
     if (Array.isArray(dbg?.userplugins)) {
         for (const p of dbg.userplugins) if (p) names.add(String(p));
     }
-    for (const c of commands.list()) {
+    for (const c of listCommands()) {
         if (c?.plugin) names.add(String(c.plugin));
     }
-    for (const entry of ui.list()) {
+    for (const entry of listUiExtensions()) {
         if (entry?.owner) names.add(String(entry.owner));
     }
-    for (const badge of badges.list()) {
+    for (const badge of listProfileBadges()) {
         if (badge?.owner) names.add(String(badge.owner));
     }
     return Array.from(names).sort((a, b) => a.localeCompare(b));
@@ -42,14 +43,14 @@ async function checkForNewPlugins(): Promise<void> {
     const current = collectCurrentPlugins();
     if (!current.length) return;
 
-    const saved = (await dataStore.get<string[]>(KNOWN_KEY))
-        ?? (await dataStore.get<string[]>(LEGACY_KEY));
+    const saved = (await DataStore.get<string[]>(KNOWN_KEY))
+        ?? (await DataStore.get<string[]>(LEGACY_KEY));
 
     if (!running || hasSeen) return;
 
     if (!Array.isArray(saved) || saved.length === 0) {
         hasSeen = true;
-        await dataStore.set(KNOWN_KEY, current);
+        await DataStore.set(KNOWN_KEY, current);
         return;
     }
 
@@ -79,7 +80,7 @@ async function checkForNewPlugins(): Promise<void> {
                 }),
             ],
         });
-        const modal = ui.modals.open({
+        const modal = openModal({
             title: `New Plugins and Settings (${newlyDiscovered.length})`,
             size: "md",
             body: buildBody(),
@@ -93,7 +94,7 @@ async function checkForNewPlugins(): Promise<void> {
                     return;
                 }
                 if (action === "continue") {
-                    void dataStore.set(KNOWN_KEY, mergedKnown);
+                    void DataStore.set(KNOWN_KEY, mergedKnown);
                     modal.close();
                     return;
                 }
@@ -105,7 +106,7 @@ async function checkForNewPlugins(): Promise<void> {
             },
         });
     } else {
-        await dataStore.set(KNOWN_KEY, Array.from(new Set([...saved, ...current])).sort((a, b) => a.localeCompare(b)));
+        await DataStore.set(KNOWN_KEY, Array.from(new Set([...saved, ...current])).sort((a, b) => a.localeCompare(b)));
     }
 }
 
@@ -120,7 +121,7 @@ definePlugin({
         running = true;
         hasSeen = false;
         newlyDiscovered = [];
-        if (stores.me()?.id) {
+        if (UserStore.getCurrentUser()?.id) {
             fallbackTimer = setTimeout(() => {
                 fallbackTimer = undefined;
                 void checkForNewPlugins();

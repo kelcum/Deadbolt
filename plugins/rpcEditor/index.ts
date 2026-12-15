@@ -1,6 +1,6 @@
-import { dataStore } from "@api/DataStore";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { PresenceStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -85,7 +85,7 @@ let running = false;
 let rules: AppIdSetting[] = [];
 
 function persistRules() {
-    void dataStore.set(APP_IDS_KEY, rules);
+    void DataStore.set(APP_IDS_KEY, rules);
 }
 
 function patchActivity(activity: Record<string, any>): boolean {
@@ -125,7 +125,7 @@ const ACTIVITY_TYPE_OPTIONS = [
 const STREAM_URL_RE = /https?:\/\/(www\.)?(twitch\.tv|youtube\.com)\/\w+/;
 
 function renderRunningActivities(): Equicord.UiNode {
-    const acts = (stores.status()?.activities ?? []).filter((a: any) => {
+    const acts = (PresenceStore.getStatus()?.activities ?? []).filter((a: any) => {
         if (!a?.application_id) return false;
         const flags = Number(a.flags ?? 0);
         const isSpotify = (flags & (16 | 32)) === (16 | 32);
@@ -269,12 +269,12 @@ definePlugin({
 
     async start() {
         running = true;
-        const saved = await dataStore.get<any[]>(APP_IDS_KEY);
+        const saved = await DataStore.get<any[]>(APP_IDS_KEY);
         if (!running) return;
         if (Array.isArray(saved) && saved.length > 0) {
             rules = saved.map(normalizeRule);
         } else {
-            const legacy = await dataStore.get<any[]>(LEGACY_UPSTREAM_KEY);
+            const legacy = await DataStore.get<any[]>(LEGACY_UPSTREAM_KEY);
             if (!running) return;
             rules = Array.isArray(legacy) ? legacy.map(normalizeRule) : [];
         }

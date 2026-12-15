@@ -1,5 +1,5 @@
-import { native } from "@api/Native";
-import { ui } from "@api/UI";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -12,13 +12,13 @@ definePlugin({
     authors: [EquicordDevs.Cortex, Devs.castdrian],
 
     start() {
-        removeMenu = ui.contextMenus.add("user-context", {
+        removeMenu = addContextMenuItem("user-context", {
             icon: "icons/At.svg",
             id: "vc-copy-user-mention",
             label: "Copy User Mention",
             requires: "user",
             onClick(event) {
-                if (event.userId) native.copyToClipboard?.(`<@${event.userId}>`);
+                if (event.userId) copyToClipboard?.(`<@${event.userId}>`);
             },
         });
     },

@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -177,7 +177,7 @@ function handleMessageEvent(data: Record<string, any>) {
     if (!data) return;
     ensureCompiled();
     if (blockedKeywords.length === 0) return;
-    const myId = selfId ?? stores.me()?.id ?? null;
+    const myId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
     if (myId && data.author?.id === myId) return;
     if (!containsBlockedKeywords(data)) return;
 
@@ -201,7 +201,7 @@ definePlugin({
     settings,
 
     start() {
-        const me = stores.me();
+        const me = UserStore.getCurrentUser();
         selfId = typeof me?.id === "string" ? me.id : null;
         compilePatterns();
     },

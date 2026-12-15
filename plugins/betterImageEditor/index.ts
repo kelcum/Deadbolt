@@ -1,10 +1,10 @@
-import { dataStore } from "@api/DataStore";
-import { files } from "@api/Files";
-import { native } from "@api/Native";
+import * as DataStore from "@api/DataStore";
+import { pickJson, saveJson } from "@api/Files";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { EquicordDevs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 type Kind = string;
@@ -32,7 +32,7 @@ interface Entry {
 
 const INDEX = "index";
 const FILENAME = "better-image-editor.json";
-const libraryStore = dataStore.createStore("BetterImageEditor", "library");
+const libraryStore = DataStore.createStore("BetterImageEditor", "library");
 
 const fileKey = (id: string) => `file:${id}`;
 const thumbKey = (id: string) => `thumb:${id}`;
@@ -371,7 +371,7 @@ function importAll(json: string, limit: number): Promise<number> {
 async function applyEntryToProfile(entry: Entry): Promise<void> {
     const dataUrl = await libraryStore.get<string>(fileKey(entry.id));
     if (!isDataUrl(dataUrl)) {
-        native.showToast?.("That picture is missing", "critical");
+        showToast?.("That picture is missing", "critical");
         return;
     }
     applyingFromLibrary = true;
@@ -381,15 +381,15 @@ async function applyEntryToProfile(entry: Entry): Promise<void> {
         } else if (entry.kind === "BANNER") {
             await RestAPI.patch({ url: "/users/@me/profile", body: { banner: dataUrl } });
         } else {
-            native.showToast?.(`Only personal avatars and banners can be applied directly (${kindName(entry.kind)}).`, "info");
+            showToast?.(`Only personal avatars and banners can be applied directly (${kindName(entry.kind)}).`, "info");
             return;
         }
         await touch(entry.id);
         await recordApplied(entry.kind, entry.id);
-        native.showToast?.(`Applied "${entry.name}" as your ${entry.kind === "AVATAR" ? "avatar" : "banner"}.`, "success");
+        showToast?.(`Applied "${entry.name}" as your ${entry.kind === "AVATAR" ? "avatar" : "banner"}.`, "success");
     } catch (err) {
         console.error("[BetterImageEditor] could not apply picture", err);
-        native.showToast?.("Could not apply that picture", "critical");
+        showToast?.("Could not apply that picture", "critical");
     } finally {
         applyingFromLibrary = false;
     }
@@ -398,28 +398,28 @@ async function applyEntryToProfile(entry: Entry): Promise<void> {
 async function exportLibrary(): Promise<void> {
     try {
         const content = await exportAll();
-        const saved = await files.saveJson(FILENAME, content);
+        const saved = await saveJson(FILENAME, content);
         if (saved) {
-            native.showToast?.("Exported your picture library", "success");
+            showToast?.("Exported your picture library", "success");
         }
     } catch (err) {
         console.error("[BetterImageEditor] could not export the library", err);
-        native.showToast?.("Could not export your pictures", "critical");
+        showToast?.("Could not export your pictures", "critical");
     }
 }
 
 async function importLibrary(): Promise<void> {
     try {
-        const json = await files.pickJson();
+        const json = await pickJson();
         if (!json) return;
         const added = await importAll(json, settings.store.librarySize);
-        native.showToast?.(
+        showToast?.(
             added ? `Added ${pluralise(added, "picture")}` : "Nothing new in that file",
             "success",
         );
     } catch (err) {
         console.error("[BetterImageEditor] could not import the library", err);
-        native.showToast?.("Could not read that file", "critical");
+        showToast?.("Could not read that file", "critical");
     }
 }
 
@@ -440,7 +440,7 @@ function handleCapturedImage(dataUrl: string, kind: Kind, trackApplied: boolean)
         return;
     }
 
-    ui.modals.confirm({
+    confirmAction({
         title: "Keep the cropped copy?",
         body: `It goes on the ${croppedLabel(kind).toLowerCase()} shelf, next to your originals.`,
         confirmText: "Keep",
@@ -476,13 +476,13 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action !== "forget-framing") return;
-            ui.modals.confirm({
+            confirmAction({
                 title: "Forget every remembered crop?",
                 body: "Your pictures stay. Each one opens unframed from now on, until you crop it again.",
                 confirmText: "Forget",
                 onConfirm() {
                     void forgetCrops()
-                        .then(count => native.showToast?.(
+                        .then(count => showToast?.(
                             count ? `Forgot the framing on ${pluralise(count, "picture")}` : "Nothing was framed",
                             "success",
                         ))
@@ -724,7 +724,7 @@ const settings = definePluginSettings({
                 const id = action.slice(7);
                 const entry = cachedIndex.find(item => item.id === id);
                 if (!entry) return;
-                ui.modals.confirm({
+                confirmAction({
                     title: "Remove this picture?",
                     body: `${entry.name} goes from your saved pictures, along with the crop remembered for it.`,
                     confirmText: "Remove",
@@ -752,13 +752,13 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action !== "clear-library") return;
-            ui.modals.confirm({
+            confirmAction({
                 title: "Clear saved pictures?",
                 body: "Every picture you have saved here goes, along with the crop remembered for each one. Discord's own archive and your current avatar and banner are not touched.",
                 confirmText: "Clear",
                 onConfirm() {
                     void clearLibraryStore()
-                        .then(() => native.showToast?.("Cleared saved pictures", "success"))
+                        .then(() => showToast?.("Cleared saved pictures", "success"))
                         .catch(err => console.error("[BetterImageEditor] could not clear the library", err));
                 },
             });

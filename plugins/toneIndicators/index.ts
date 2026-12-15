@@ -1,6 +1,7 @@
+import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { EquicordDevs } from "@utils/constants";
+import { showAlert } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const MAX_ACCESSORIES = 200;
@@ -170,7 +171,7 @@ function attachToneAccessory(msg: Record<string, any>): void {
     }
     const prefix = settings.store.prefix || "/";
     const summary = found.map(t => `${prefix}${t.code}: ${t.meaning}`).join(" · ");
-    const dispose = ui.messageAccessories.add(
+    const dispose = addMessageAccessoryButton(
         `tone-indicator-${messageId}`,
         {
             icon: "icons/ChatSmile.svg",
@@ -179,7 +180,7 @@ function attachToneAccessory(msg: Record<string, any>): void {
             tooltip: summary,
             onClick() {
                 const lines = found.map(t => `• ${prefix}${t.code} — ${t.meaning}`);
-                ui.modals.alert("Tone Indicators in Message", lines.join("\n"));
+                showAlert("Tone Indicators in Message", lines.join("\n"));
             },
         },
         messageId,

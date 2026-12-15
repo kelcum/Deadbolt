@@ -1,5 +1,5 @@
 import { RestAPI } from "@api/RestAPI";
-import { stores } from "@api/Stores";
+import { MessageStore } from "@api/Stores";
 import { log } from "@utils/Logger";
 
 type Message = Record<string, any>;
@@ -9,7 +9,7 @@ export async function getContextMessage(
     { channelId, messageId }: { channelId?: string; messageId?: string; },
 ): Promise<Message | undefined> {
     if (!channelId || !messageId) return;
-    const cached = stores.message(channelId, messageId);
+    const cached = MessageStore.getMessage(channelId, messageId);
     if (cached?.id === messageId) return cached;
     return getRestMessage(channelId, messageId);
 }

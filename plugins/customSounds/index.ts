@@ -1,10 +1,10 @@
-import { audio } from "@api/Audio";
-import { dataStore } from "@api/DataStore";
-import { files } from "@api/Files";
-import { native } from "@api/Native";
+import { playAudio } from "@api/AudioPlayer";
+import * as DataStore from "@api/DataStore";
+import { pickJson, saveJson } from "@api/Files";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { soundTypes } from "./sounds";
 
@@ -82,29 +82,29 @@ async function performAction(action: string, value?: string): Promise<void> {
         case "delete": {
             const fileId = override.selectedFileId;
             if (!fileId) return;
-            const all = (await dataStore.get<Record<string, StoredAudioFile>>(AUDIO_STORE_KEY)) ?? {};
+            const all = (await DataStore.get<Record<string, StoredAudioFile>>(AUDIO_STORE_KEY)) ?? {};
             delete all[fileId];
-            await dataStore.set(AUDIO_STORE_KEY, all);
+            await DataStore.set(AUDIO_STORE_KEY, all);
             audioFiles = all;
             override.selectedFileId = undefined;
             override.selectedSound = "default";
             setOverride(id, override);
-            native.showToast?.("File deleted successfully");
+            showToast?.("File deleted successfully");
             break;
         }
         case "preview": {
             previewPlayer?.stop();
             if (!override.enabled || override.selectedSound === "default") {
-                previewPlayer = audio.playAudio(id);
+                previewPlayer = playAudio(id);
             } else if (override.selectedSound === "custom") {
                 const dataUri = override.selectedFileId ? audioFiles[override.selectedFileId]?.dataUri : undefined;
                 if (!dataUri?.startsWith("data:audio/")) {
-                    native.showToast?.("No custom sound file available for preview");
+                    showToast?.("No custom sound file available for preview");
                     return;
                 }
-                previewPlayer = audio.playAudio(dataUri, { volume: override.volume });
+                previewPlayer = playAudio(dataUri, { volume: override.volume });
             } else {
-                previewPlayer = audio.playAudio(override.selectedSound);
+                previewPlayer = playAudio(override.selectedSound);
             }
             break;
         }
@@ -112,7 +112,7 @@ async function performAction(action: string, value?: string): Promise<void> {
             previewPlayer?.stop();
             break;
         case "import": {
-            const contents = await files.pickJson();
+            const contents = await pickJson();
             if (contents === null) return;
             try {
                 resetOverrides();
@@ -129,10 +129,10 @@ async function performAction(action: string, value?: string): Promise<void> {
                         });
                     }
                 }
-                native.showToast?.("Settings imported successfully!");
+                showToast?.("Settings imported successfully!");
             } catch (error) {
                 log.error("Error importing settings:", error);
-                native.showToast?.("Error importing settings. Check console for details.");
+                showToast?.("Error importing settings. Check console for details.");
             }
             break;
         }
@@ -151,8 +151,8 @@ async function performAction(action: string, value?: string): Promise<void> {
                 overrides,
                 __note: "Audio files are not included in exports and will need to be re-uploaded after import",
             };
-            if (await files.saveJson("customSounds-settings.json", JSON.stringify(payload, null, 2))) {
-                native.showToast?.(`Exported ${overrides.length} settings (audio files not included)`);
+            if (await saveJson("customSounds-settings.json", JSON.stringify(payload, null, 2))) {
+                showToast?.(`Exported ${overrides.length} settings (audio files not included)`);
             }
             break;
         }
@@ -171,7 +171,7 @@ async function performAction(action: string, value?: string): Promise<void> {
         }
         case "reset":
             resetOverrides();
-            native.showToast?.("All overrides reset successfully!");
+            showToast?.("All overrides reset successfully!");
             break;
     }
 }
@@ -325,7 +325,7 @@ definePlugin({
     },
 
     async start() {
-        audioFiles = (await dataStore.get<Record<string, StoredAudioFile>>(AUDIO_STORE_KEY)) ?? {};
+        audioFiles = (await DataStore.get<Record<string, StoredAudioFile>>(AUDIO_STORE_KEY)) ?? {};
     },
 
     stop() {

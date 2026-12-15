@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle, unregisterStyle } from "@api/Styles";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -25,7 +25,7 @@ const settings = definePluginSettings({
 
 function updateStyles(): void {
     const inten = `${Number(settings.store.intensity) || 4}px`;
-    styles.register(
+    registerStyle(
         STYLE_ID,
         `
 .wiggle-inner {
@@ -69,6 +69,6 @@ definePlugin({
 
     stop() {
         running = false;
-        styles.unregister(STYLE_ID);
+        unregisterStyle(STYLE_ID);
     },
 });

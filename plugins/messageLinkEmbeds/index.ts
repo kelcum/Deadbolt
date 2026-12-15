@@ -1,9 +1,9 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const MESSAGE_LINK_RE = /(?<!<)https?:\/\/(?:\w+\.)?discord(?:app)?\.com\/channels\/(\d{17,20}|@me)\/(\d{17,20})\/(\d{17,20})/g;
@@ -96,11 +96,11 @@ function storeCachedMessage(entry: CachedLinkedMsg): void {
 }
 
 function channelLocationLabel(guildId: string, channelId: string): string {
-    const ch = stores.channel(channelId);
+    const ch = ChannelStore.getChannel(channelId);
     if (ch?.type === 1) return "Direct Message";
     if (ch?.type === 3) return ch.name ? `Group DM - ${ch.name}` : "Group DM";
     const resolvedGuildId = ch?.guild_id ?? (guildId !== "@me" ? guildId : undefined);
-    const guild = resolvedGuildId ? stores.guild(resolvedGuildId) : undefined;
+    const guild = resolvedGuildId ? GuildStore.getGuild(resolvedGuildId) : undefined;
     if (guild?.name && ch?.name) return `${guild.name} - #${ch.name}`;
     if (ch?.name) return `Server - #${ch.name}`;
     return guildId === "@me" ? "Direct Message" : `Jump to message #${channelId}`;
@@ -155,11 +155,11 @@ function prefetchLinkedMessage(
             const cached = toCachedMessage(found, guildId, channelId);
             storeCachedMessage(cached);
 
-            const sourceMsg = stores.message(sourceChannelId, sourceMessageId);
+            const sourceMsg = MessageStore.getMessage(sourceChannelId, sourceMessageId);
             if (sourceMsg) {
                 const existing: any[] = Array.isArray(sourceMsg.embeds) ? sourceMsg.embeds : [];
                 if (!existing.some(e => e?.url === linkUrl)) {
-                    messages.updateMessage(sourceChannelId, sourceMessageId, {
+                    updateMessage(sourceChannelId, sourceMessageId, {
                         embeds: [...existing, buildEmbed(cached, linkUrl)],
                     });
                 }
@@ -221,7 +221,7 @@ const settings = definePluginSettings({
         onAction: action => {
             if (action === "clear") {
                 messageCache.clear();
-                native.showToast?.("Cleared linked message cache.", "success");
+                showToast?.("Cleared linked message cache.", "success");
             }
         },
     },
@@ -283,14 +283,14 @@ definePlugin({
                 seen.add(messageId);
                 count++;
 
-                const linkedCh = stores.channel(channelId);
+                const linkedCh = ChannelStore.getChannel(channelId);
                 const resolvedGuildId = linkedCh?.guild_id ?? guildId;
                 if (!isAllowed(resolvedGuildId, channelId, linkingAuthorId)) continue;
 
                 const cacheKey = `${channelId}:${messageId}`;
                 let cached = messageCache.get(cacheKey);
                 if (!cached) {
-                    const fromStore = stores.message(channelId, messageId);
+                    const fromStore = MessageStore.getMessage(channelId, messageId);
                     if (fromStore) {
                         cached = toCachedMessage(fromStore, resolvedGuildId, channelId);
                         storeCachedMessage(cached);

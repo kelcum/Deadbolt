@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
+import * as Storage from "@api/Storage";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -7,7 +7,7 @@ const HOTKEY_KEY = "hotkey";
 const DEFAULT_HOTKEY = ["Control", "Shift", "P"];
 
 function getHotkey(): string[] {
-    const keys = storage.get<string[]>(HOTKEY_KEY, DEFAULT_HOTKEY);
+    const keys = Storage.get<string[]>(HOTKEY_KEY, DEFAULT_HOTKEY);
     return Array.isArray(keys) && keys.length > 0 ? keys : DEFAULT_HOTKEY;
 }
 
@@ -43,7 +43,7 @@ const settings = definePluginSettings({
         onAction(action: string, value?: string) {
             if (action === "set-hotkey" && typeof value === "string") {
                 const parsed = value.split("+").map(s => s.trim()).filter(Boolean);
-                storage.set(HOTKEY_KEY, parsed.length ? parsed : DEFAULT_HOTKEY);
+                Storage.set(HOTKEY_KEY, parsed.length ? parsed : DEFAULT_HOTKEY);
             }
         },
     },

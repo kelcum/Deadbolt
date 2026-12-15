@@ -1,9 +1,9 @@
-import { gateway } from "@api/Gateway";
-import { native } from "@api/Native";
+import { sendGatewayPayload } from "@api/Gateway";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { addUserAreaButton } from "@api/UserArea";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const NO_SERVERS = "__NONE__";
@@ -132,54 +132,54 @@ function matchesChannelFilters(ch: Record<string, any>, users: Record<string, an
 
 function joinRandomVoice() {
     const allowedServers = parseAllowedServers(settings.store.Servers);
-    const meId = String(stores.me()?.id ?? "");
-    const currentChannelId = meId ? String(stores.voiceState(meId)?.channel_id ?? "") : "";
+    const meId = String(UserStore.getCurrentUser()?.id ?? "");
+    const currentChannelId = meId ? String(VoiceStateStore.getVoiceStateForUser(meId)?.channel_id ?? "") : "";
     const friendIds = settings.store.prioritizeFriends
-        ? new Set(stores.friends().map(f => String(f?.id ?? f?.user?.id ?? "")).filter(Boolean))
+        ? new Set(RelationshipStore.getFriends().map(f => String(f?.id ?? f?.user?.id ?? "")).filter(Boolean))
         : null;
 
-    const joinable = stores.channels().filter(ch => {
+    const joinable = ChannelStore.getChannels().filter(ch => {
         const t = Number(ch?.type);
         if (t !== 2 && !(t === 13 && !settings.store.avoidStages)) return false;
         if (allowedServers !== null && !allowedServers.has(String(ch.guild_id ?? ""))) return false;
         if (settings.store.avoidAfk && ch.guild_id) {
-            const guild = stores.guild(String(ch.guild_id));
+            const guild = GuildStore.getGuild(String(ch.guild_id));
             if (guild?.afk_channel_id && String(guild.afk_channel_id) === String(ch.id)) return false;
         }
         if (currentChannelId && String(ch.id) === currentChannelId) return false;
         const limit = Number(ch.user_limit ?? 0);
-        const occ = stores.voiceChannelUsers(String(ch.id)).length;
+        const occ = VoiceStateStore.getVoiceStatesForChannel(String(ch.id)).length;
         if (limit > 0 && occ >= limit) return false;
         return true;
     });
 
     const candidates = joinable.filter(ch => {
-        const users = stores.voiceChannelUsers(String(ch.id));
+        const users = VoiceStateStore.getVoiceStatesForChannel(String(ch.id));
         return users.length > 0 && matchesChannelFilters(ch, users);
     });
 
     if (!candidates.length) {
-        native.showToast?.("Failed to find a voice channel.");
+        showToast?.("Failed to find a voice channel.");
         return;
     }
 
     let pool = candidates;
     if (friendIds && friendIds.size > 0) {
         const withFriends = candidates.filter(ch =>
-            stores.voiceChannelUsers(String(ch.id)).some(u => friendIds.has(String(u?.user_id ?? u?.id ?? ""))),
+            VoiceStateStore.getVoiceStatesForChannel(String(ch.id)).some(u => friendIds.has(String(u?.user_id ?? u?.id ?? ""))),
         );
         if (withFriends.length > 0) pool = withFriends;
     }
 
     const picked = pool[Math.floor(Math.random() * pool.length)];
-    gateway.send(4, {
+    sendGatewayPayload(4, {
         guild_id: picked.guild_id ?? null,
         channel_id: picked.id,
         self_mute: Boolean(settings.store.selfMute),
         self_deaf: Boolean(settings.store.selfDeafen),
         self_video: Boolean(settings.store.autoCamera),
     });
-    if (settings.store.autoNavigate) native.openChannel?.(String(picked.id), picked.guild_id ? String(picked.guild_id) : null);
+    if (settings.store.autoNavigate) openChannel?.(String(picked.id), picked.guild_id ? String(picked.guild_id) : null);
 }
 
 definePlugin({
@@ -190,7 +190,7 @@ definePlugin({
     settings,
 
     start() {
-        removeBtn = ui.userArea.add("random-voice", {
+        removeBtn = addUserAreaButton("random-voice", {
             icon: "icons/Dice.svg",
             tooltip: "Random Voice",
             label: "Random Voice",
@@ -211,7 +211,7 @@ definePlugin({
     gateway: {
         READY(data: Record<string, any>) {
             userChannelMap.clear();
-            const meId = String(data?.user?.id ?? stores.me()?.id ?? "");
+            const meId = String(data?.user?.id ?? UserStore.getCurrentUser()?.id ?? "");
             if (Array.isArray(data?.guilds)) {
                 for (const g of data.guilds) {
                     if (!Array.isArray(g?.voice_states)) continue;
@@ -227,7 +227,7 @@ definePlugin({
             }
         },
         VOICE_STATE_UPDATE(vs: Record<string, any>) {
-            const meId = String(stores.me()?.id ?? "");
+            const meId = String(UserStore.getCurrentUser()?.id ?? "");
             const userId = String(vs?.user_id ?? "");
             const newChannelId = vs?.channel_id ? String(vs.channel_id) : null;
             const prevChannelId = userId ? (userChannelMap.get(userId) ?? null) : null;
@@ -242,12 +242,12 @@ definePlugin({
                 return;
             }
             if (!settings.store.leaveEmpty) return;
-            const myChannelId = String(stores.voiceState(meId)?.channel_id ?? lastKnownSelfChannelId ?? "");
+            const myChannelId = String(VoiceStateStore.getVoiceStateForUser(meId)?.channel_id ?? lastKnownSelfChannelId ?? "");
             if (!myChannelId) return;
             // Only react when a user actually left our current voice channel
             if (prevChannelId !== myChannelId || newChannelId === myChannelId) return;
 
-            const others = stores.voiceChannelUsers(myChannelId).filter(u => String(u?.user_id ?? u?.id ?? "") !== meId);
+            const others = VoiceStateStore.getVoiceStatesForChannel(myChannelId).filter(u => String(u?.user_id ?? u?.id ?? "") !== meId);
             if (others.length === 0) {
                 joinRandomVoice();
             }

@@ -1,13 +1,16 @@
-import { files } from "@api/Files";
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
-import { notifications } from "@api/Notifications";
+import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
+import { pickJson, saveJson } from "@api/Files";
+import { addHeaderBarButton } from "@api/HeaderBar";
+import { updateMessage } from "@api/MessageUpdater";
+import { showNotification } from "@api/Notifications";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { storage } from "@api/Storage";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import * as Storage from "@api/Storage";
+import { ChannelStore, GuildStore, MessageStore, SelectedChannelStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { confirmAction, openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const LOGS_KEY = "loggedMessages";
@@ -68,7 +71,7 @@ let didClearOnStartup = false;
 let currentChannelId: string | null = null;
 
 function getActiveChannelId(): string | null {
-    return (stores as { activeChannelId?: () => string | null | undefined }).activeChannelId?.() || currentChannelId;
+    return SelectedChannelStore.getChannelId() || currentChannelId;
 }
 
 function parseIdSet(raw: string): Set<string> {
@@ -103,7 +106,7 @@ function toggleListId(listType: "blacklistedIds" | "whitelistedIds", id: string)
 }
 
 function getLogs(): LoggedEntry[] {
-    const arr = storage.get<LoggedEntry[]>(LOGS_KEY, []);
+    const arr = Storage.get<LoggedEntry[]>(LOGS_KEY, []);
     return Array.isArray(arr) ? arr : [];
 }
 
@@ -125,7 +128,7 @@ function saveLogs(logs: LoggedEntry[]): void {
     if (limit > 0 && next.length > limit) {
         next = next.slice(-limit);
     }
-    storage.set(LOGS_KEY, next as unknown as Equicord.Json);
+    Storage.set(LOGS_KEY, next as unknown as Equicord.Json);
 }
 
 function filterAllowedAttachments(attachments: LoggedAttachment[]): LoggedAttachment[] {
@@ -185,7 +188,7 @@ function appendLog(entry: LoggedEntry): void {
 }
 
 function doesMentionMe(data: Record<string, any>): boolean {
-    const myId = stores.me()?.id;
+    const myId = UserStore.getCurrentUser()?.id;
     if (!myId) return false;
     if (data?.author?.id === myId) return false;
     if (data?.mention_everyone) return true;
@@ -199,10 +202,10 @@ function doesMentionMe(data: Record<string, any>): boolean {
 function shouldIgnore(msg: CachedMsg, isGhostPing: boolean): boolean {
     if ((msg.flags & EPHEMERAL) === EPHEMERAL) return true;
 
-    const myId = stores.me()?.id;
+    const myId = UserStore.getCurrentUser()?.id;
     if (settings.store.ignoreSelf && myId && msg.authorId === myId) return true;
 
-    const ch = stores.channel(msg.channelId);
+    const ch = ChannelStore.getChannel(msg.channelId);
     const guildId = msg.guildId ?? (typeof ch?.guild_id === "string" ? ch.guild_id : undefined);
     const isDM = ch?.type === 1 || ch?.type === 3 || guildId === undefined;
     if (settings.store.alwaysLogDirectMessages && isDM && !parseIdSet(settings.store.blacklistedIds).has(msg.authorId ?? "")) {
@@ -252,7 +255,7 @@ function matchesQueryToken(key: string, value: string, entry: LoggedEntry): bool
     switch (key) {
         case "in":
         case "channel": {
-            const ch = entry.channelId ? stores.channel(entry.channelId) : undefined;
+            const ch = entry.channelId ? ChannelStore.getChannel(entry.channelId) : undefined;
             return entry.channelId === value || Boolean(ch?.name?.toLowerCase().includes(lowerVal));
         }
         case "message":
@@ -262,9 +265,9 @@ function matchesQueryToken(key: string, value: string, entry: LoggedEntry): bool
             return entry.authorId === value || entry.author.toLowerCase().includes(lowerVal);
         case "guild":
         case "server": {
-            const guildId = entry.guildId ?? (entry.channelId ? stores.channel(entry.channelId)?.guild_id : undefined);
+            const guildId = entry.guildId ?? (entry.channelId ? ChannelStore.getChannel(entry.channelId)?.guild_id : undefined);
             if (!guildId) return false;
-            const guild = stores.guild(guildId);
+            const guild = GuildStore.getGuild(guildId);
             return guildId === value || Boolean(guild?.name?.toLowerCase().includes(lowerVal));
         }
         case "status":
@@ -353,9 +356,9 @@ function formatTimestamp(ms: number): string {
 }
 
 function formatWhereFrom(entry: LoggedEntry): string {
-    const ch = entry.channelId ? stores.channel(entry.channelId) : undefined;
+    const ch = entry.channelId ? ChannelStore.getChannel(entry.channelId) : undefined;
     const guildId = entry.guildId ?? (typeof ch?.guild_id === "string" ? ch.guild_id : undefined);
-    const guild = guildId ? stores.guild(guildId) : undefined;
+    const guild = guildId ? GuildStore.getGuild(guildId) : undefined;
     if (ch?.type === 1) return `From ${entry.author}'s DMs`;
     if (ch?.type === 3 && ch?.name) return `From ${ch.name} Group DM`;
     if (ch?.name && guild?.name) return `From ${ch.name} in ${guild.name}`;
@@ -594,7 +597,7 @@ function openLogsModal(filterOrQuery?: string | { channelId?: string; userId?: s
     };
 
     const initial = buildView();
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: "",
         size: "lg",
         body: initial.body,
@@ -635,15 +638,15 @@ function openLogsModal(filterOrQuery?: string | { channelId?: string; userId?: s
                 const ids = new Set(visible.map(e => `${e.id}:${e.kind}:${e.at}`));
                 const next = getLogs().filter(e => !ids.has(`${e.id}:${e.kind}:${e.at}`));
                 saveLogs(next);
-                native.showToast?.(`Cleared ${visible.length} visible log(s).`, "success");
+                showToast?.(`Cleared ${visible.length} visible log(s).`, "success");
                 modal.update(buildView());
                 return;
             }
             if (action === "clear-all") {
-                storage.set(LOGS_KEY, []);
+                Storage.set(LOGS_KEY, []);
                 recentCache.clear();
                 loggedDeletedIds.clear();
-                native.showToast?.("Cleared all message logs.", "success");
+                showToast?.("Cleared all message logs.", "success");
                 modal.update(buildView());
             }
         },
@@ -652,7 +655,7 @@ function openLogsModal(filterOrQuery?: string | { channelId?: string; userId?: s
 
 async function handleImportLogs(): Promise<void> {
     try {
-        const raw = await files.pickJson();
+        const raw = await pickJson();
         if (!raw) return;
         const parsed = JSON.parse(raw);
         const incoming: any[] = Array.isArray(parsed)
@@ -661,7 +664,7 @@ async function handleImportLogs(): Promise<void> {
                 ? parsed.messages
                 : [];
         if (!incoming.length) {
-            native.showToast?.("No log entries found in selected JSON file.", "warning");
+            showToast?.("No log entries found in selected JSON file.", "warning");
             return;
         }
         const existing = getLogs();
@@ -689,9 +692,9 @@ async function handleImportLogs(): Promise<void> {
             }
         }
         saveLogs(existing);
-        native.showToast?.(`Imported ${imported} message log(s).`, "success");
+        showToast?.(`Imported ${imported} message log(s).`, "success");
     } catch {
-        native.showToast?.("Failed to import logs: invalid JSON file.", "danger");
+        showToast?.("Failed to import logs: invalid JSON file.", "danger");
     }
 }
 
@@ -699,16 +702,16 @@ async function handleExportLogs(): Promise<void> {
     const logs = getLogs();
     const payload = JSON.stringify(logs, null, 2);
     try {
-        const saved = await files.saveJson("message-logger-logs.json", payload);
+        const saved = await saveJson("message-logger-logs.json", payload);
         if (saved) {
-            native.showToast?.(`Exported ${logs.length} log(s) to JSON file.`, "success");
+            showToast?.(`Exported ${logs.length} log(s) to JSON file.`, "success");
             return;
         }
     } catch {
         // Fallback to clipboard below
     }
-    native.copyToClipboard?.(payload);
-    native.showToast?.(`Copied ${logs.length} log(s) to clipboard.`, "info");
+    copyToClipboard?.(payload);
+    showToast?.(`Copied ${logs.length} log(s) to clipboard.`, "info");
 }
 
 const settings = definePluginSettings({
@@ -784,7 +787,7 @@ const settings = definePluginSettings({
         description: "When enabled, a context menu button will be added to messages to allow you to delete messages without them being logged by other loggers. Might not be safe, use at your own risk.",
         onChange() {
             if (!running) return;
-            ui.contextMenus.update("message", "message-logger", {
+            updateContextMenuItem("message", "message-logger", {
                 children: buildSubmenu(["user", "channel"], true),
             });
         },
@@ -831,7 +834,7 @@ const settings = definePluginSettings({
             if (invalid.length > 0) {
                 const cleaned = exts.filter(ext => !BLOCKED_EXTS.has(ext)).join(",");
                 settings.store.attachmentFileExtensions = cleaned;
-                native.showToast?.(`Rejected blocked extensions: ${invalid.join(", ")}`, "warning");
+                showToast?.(`Rejected blocked extensions: ${invalid.join(", ")}`, "warning");
             }
         },
     },
@@ -917,7 +920,7 @@ const settings = definePluginSettings({
             return { type: "button", id: "mle-img-dir", label: "Open Image Cache Folder", icon: "icons/Folder.svg", variant: "secondary", action: "open-img-dir" };
         },
         onAction(action: string) {
-            if (action === "open-img-dir") native.showToast?.("Image cache is managed in the Equicord data directory.", "info");
+            if (action === "open-img-dir") showToast?.("Image cache is managed in the Equicord data directory.", "info");
         },
     },
     clearLogs: {
@@ -928,15 +931,15 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action === "clear") {
-                ui.modals.confirm({
+                confirmAction({
                     title: "Clear Message Logs",
                     body: `Are you sure you want to permanently clear all ${getLogs().length} logged message(s)?`,
                     confirmText: "Clear Logs",
                     onConfirm() {
-                        storage.set(LOGS_KEY, []);
+                        Storage.set(LOGS_KEY, []);
                         recentCache.clear();
                         loggedDeletedIds.clear();
-                        native.showToast?.("Cleared MessageLoggerEnhanced logs.", "success");
+                        showToast?.("Cleared MessageLoggerEnhanced logs.", "success");
                     },
                 });
             }
@@ -948,7 +951,7 @@ function handleDeleteId(id: string, channelId?: string): void {
     if (loggedDeletedIds.has(id)) return;
     let prev = recentCache.get(id);
     if (!prev && channelId) {
-        const fromStore = stores.message(channelId, id);
+        const fromStore = MessageStore.getMessage(channelId, id);
         if (fromStore) prev = extractCachedFromRaw(fromStore);
     }
     if (!prev) return;
@@ -975,7 +978,7 @@ function handleDeleteId(id: string, channelId?: string): void {
     });
 
     if (prev.mentionsMe) {
-        notifications.show({
+        showNotification({
             title: "Ghost Ping Detected",
             body: `${prev.author} deleted a message mentioning you: ${prev.content || "(empty)"}`,
         });
@@ -1034,7 +1037,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 onClick(event) {
                     if (!event.userId) return;
                     const res = toggleListId("blacklistedIds", event.userId);
-                    native.showToast?.(`User ${res === "added" ? "added to" : "removed from"} MessageLogger blacklist.`, "info");
+                    showToast?.(`User ${res === "added" ? "added to" : "removed from"} MessageLogger blacklist.`, "info");
                 },
             },
             {
@@ -1044,7 +1047,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 onClick(event) {
                     if (!event.userId) return;
                     const res = toggleListId("whitelistedIds", event.userId);
-                    native.showToast?.(`User ${res === "added" ? "added to" : "removed from"} MessageLogger whitelist.`, "info");
+                    showToast?.(`User ${res === "added" ? "added to" : "removed from"} MessageLogger whitelist.`, "info");
                 },
             },
         );
@@ -1058,7 +1061,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 onClick(event) {
                     if (!event.guildId) return;
                     const res = toggleListId("blacklistedIds", event.guildId);
-                    native.showToast?.(`Server ${res === "added" ? "added to" : "removed from"} MessageLogger blacklist.`, "info");
+                    showToast?.(`Server ${res === "added" ? "added to" : "removed from"} MessageLogger blacklist.`, "info");
                 },
             },
             {
@@ -1068,7 +1071,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 onClick(event) {
                     if (!event.guildId) return;
                     const res = toggleListId("whitelistedIds", event.guildId);
-                    native.showToast?.(`Server ${res === "added" ? "added to" : "removed from"} MessageLogger whitelist.`, "info");
+                    showToast?.(`Server ${res === "added" ? "added to" : "removed from"} MessageLogger whitelist.`, "info");
                 },
             },
         );
@@ -1082,7 +1085,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 onClick(event) {
                     if (!event.channelId) return;
                     const res = toggleListId("blacklistedIds", event.channelId);
-                    native.showToast?.(`Channel ${res === "added" ? "added to" : "removed from"} MessageLogger blacklist.`, "info");
+                    showToast?.(`Channel ${res === "added" ? "added to" : "removed from"} MessageLogger blacklist.`, "info");
                 },
             },
             {
@@ -1092,7 +1095,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 onClick(event) {
                     if (!event.channelId) return;
                     const res = toggleListId("whitelistedIds", event.channelId);
-                    native.showToast?.(`Channel ${res === "added" ? "added to" : "removed from"} MessageLogger whitelist.`, "info");
+                    showToast?.(`Channel ${res === "added" ? "added to" : "removed from"} MessageLogger whitelist.`, "info");
                 },
             },
         );
@@ -1114,12 +1117,12 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                     const removed = removePermanentLog(mid);
                     loggedDeletedIds.delete(mid);
                     if (cid) {
-                        messages.updateMessage(cid, mid, {
+                        updateMessage(cid, mid, {
                             __equicordHidden: true,
                             __equicordClearMessageLogger: true,
                         });
                     }
-                    native.showToast?.(
+                    showToast?.(
                         removed > 0 ? `Permanently removed ${removed} log entry(ies).` : "Removed message from chat.",
                         removed > 0 ? "success" : "info",
                     );
@@ -1134,10 +1137,10 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 requires: "message",
                 async onClick(event) {
                     if (!event.channelId || !event.messageId) return;
-                    const myId = stores.me()?.id;
-                    const existing = stores.message(event.channelId, event.messageId);
+                    const myId = UserStore.getCurrentUser()?.id;
+                    const existing = MessageStore.getMessage(event.channelId, event.messageId);
                     if (myId && existing?.author?.id && existing.author.id !== myId) {
-                        native.showToast?.("You can only hide your own messages from message loggers.", "warning");
+                        showToast?.("You can only hide your own messages from message loggers.", "warning");
                         return;
                     }
                     try {
@@ -1150,9 +1153,9 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                                 nonce: event.messageId,
                             },
                         });
-                        native.showToast?.("Deleted and replaced message via nonce.", "success");
+                        showToast?.("Deleted and replaced message via nonce.", "success");
                     } catch {
-                        native.showToast?.("Failed to hide message from message loggers.", "danger");
+                        showToast?.("Failed to hide message from message loggers.", "danger");
                     }
                 },
             });
@@ -1171,13 +1174,13 @@ definePlugin({
     start() {
         running = true;
         if (settings.store.clearLogsOnRestart && !didClearOnStartup) {
-            storage.set(LOGS_KEY, []);
+            Storage.set(LOGS_KEY, []);
             didClearOnStartup = true;
         }
 
         if (settings.store.ShowLogsButton) {
             cleanups.push(
-                ui.headerBar.add("mle-logs", {
+                addHeaderBarButton("mle-logs", {
                     icon: "icons/PaperClock.svg",
                     label: "Message Logs",
                     tooltip: "Open Message Logs",
@@ -1191,31 +1194,31 @@ definePlugin({
         }
 
         cleanups.push(
-            ui.contextMenus.add("channel-context", {
+            addContextMenuItem("channel-context", {
                 id: "message-logger",
                 label: "Message Logger",
                 separatorBefore: true,
                 children: buildSubmenu(["server", "channel"]),
             }),
-            ui.contextMenus.add("guild-context", {
+            addContextMenuItem("guild-context", {
                 id: "message-logger",
                 label: "Message Logger",
                 separatorBefore: true,
                 children: buildSubmenu(["server"]),
             }),
-            ui.contextMenus.add("user-context", {
+            addContextMenuItem("user-context", {
                 id: "message-logger",
                 label: "Message Logger",
                 separatorBefore: true,
                 children: buildSubmenu(["user"]),
             }),
-            ui.contextMenus.add("gdm-context", {
+            addContextMenuItem("gdm-context", {
                 id: "message-logger",
                 label: "Message Logger",
                 separatorBefore: true,
                 children: buildSubmenu(["channel"]),
             }),
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 id: "message-logger",
                 label: "Message Logger",
                 separatorBefore: true,
@@ -1242,7 +1245,7 @@ definePlugin({
         MESSAGE_UPDATE(data: Record<string, any>) {
             const id = data?.id ? String(data.id) : "";
             if (!id || recentCache.has(id) || typeof data?.channel_id !== "string") return;
-            const fromStore = stores.message(data.channel_id, id);
+            const fromStore = MessageStore.getMessage(data.channel_id, id);
             if (fromStore) {
                 recentCache.set(id, extractCachedFromRaw(fromStore));
                 const maxCache = Number(settings.store.cacheLimit) || 0;
@@ -1306,7 +1309,7 @@ definePlugin({
             const id = data?.id ? String(data.id) : "";
             let prev = id ? recentCache.get(id) : undefined;
             if (!prev && id && typeof data?.channel_id === "string") {
-                const fromStore = stores.message(data.channel_id, id);
+                const fromStore = MessageStore.getMessage(data.channel_id, id);
                 if (fromStore) {
                     prev = extractCachedFromRaw(fromStore);
                     recentCache.set(id, prev);

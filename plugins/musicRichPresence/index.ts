@@ -1,7 +1,7 @@
-import { gateway } from "@api/Gateway";
+import { sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, migratePluginSetting, migratePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { PresenceStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -536,12 +536,12 @@ function pushPresence(activity: Record<string, any> | null, force = false): void
     const sig = JSON.stringify(activity);
     if (!force && sig === lastSentSignature) return;
 
-    const st = stores.status();
+    const st = PresenceStore.getStatus();
     const existing = Array.isArray(st?.activities)
         ? st.activities.filter(a => a?.application_id !== DISCORD_APP_ID)
         : [];
     try {
-        gateway.send(3, {
+        sendGatewayPayload(3, {
             status: st?.status || "online",
             since: null,
             activities: activity ? [...existing, activity] : existing,
@@ -557,7 +557,7 @@ async function updatePresence(): Promise<void> {
     if (!running) return;
     if (!settings.store.username.trim() || hasInvalidCustomInstance()) return;
 
-    const existing = Array.isArray(stores.status()?.activities) ? stores.status()!.activities : [];
+    const existing = Array.isArray(PresenceStore.getStatus()?.activities) ? PresenceStore.getStatus()!.activities : [];
     if (settings.store.hideWithActivity && existing.some(a => a?.application_id !== DISCORD_APP_ID && a?.type !== 4)) {
         pushPresence(null);
         return;

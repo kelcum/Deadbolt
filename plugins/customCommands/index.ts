@@ -1,11 +1,9 @@
-import { commands } from "@api/Commands";
-import { native } from "@api/Native";
+import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, registerCommand, sendBotMessage } from "@api/Commands";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
-
-const { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } = commands;
 
 interface Tag {
     name: string;
@@ -78,7 +76,7 @@ function registerTagCommand(tag: Tag): void {
     if (validateCommandName(tag.name)) return;
     unregisterTagCommand(tag.name);
 
-    const unsub = commands.register({
+    const unsub = registerCommand({
         name: tag.name,
         description: tag.name,
         options: [
@@ -176,7 +174,7 @@ function openCreateTagModal(initialValue: Tag = { name: "", message: "" }): void
         return { type: "stack", gap: 12, children };
     };
 
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: isEdit ? "Edit Tag" : "Create New Tag",
         size: "md",
         body: buildBody(),
@@ -374,11 +372,11 @@ const settings = definePluginSettings({
                 if (!name || !msg) return;
                 const nameErr = validateCommandName(name);
                 if (nameErr) {
-                    native.showToast?.(nameErr, "danger");
+                    showToast?.(nameErr, "danger");
                     return;
                 }
                 if (parseTagArguments(msg).some(a => a.name === "ephemeral")) {
-                    native.showToast?.('The argument name "ephemeral" is reserved and cannot be used.', "danger");
+                    showToast?.('The argument name "ephemeral" is reserved and cannot be used.', "danger");
                     return;
                 }
                 addOrUpdateTag({ name, message: msg }, editingOriginalName);

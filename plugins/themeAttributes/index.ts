@@ -1,5 +1,5 @@
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
+import { UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -26,7 +26,7 @@ function escapeCssString(value: string): string {
 }
 
 function syncThemeAttributes(userOverride?: Record<string, any>): void {
-    const me = userOverride ?? stores.me();
+    const me = userOverride ?? UserStore.getCurrentUser();
     const lines: string[] = [];
     if (me?.id) {
         lines.push(`    --self-user-id: "${escapeCssString(String(me.id))}";`);
@@ -41,7 +41,7 @@ function syncThemeAttributes(userOverride?: Record<string, any>): void {
     disposeStyle?.();
     disposeStyle = null;
     if (lines.length > 0) {
-        disposeStyle = styles.register(STYLE_ID, `:root {\n${lines.join("\n")}\n}`);
+        disposeStyle = registerStyle(STYLE_ID, `:root {\n${lines.join("\n")}\n}`);
     }
 }
 
@@ -65,7 +65,7 @@ definePlugin({
             if (data?.user) syncThemeAttributes(data.user);
         },
         USER_UPDATE(data: any) {
-            const me = stores.me();
+            const me = UserStore.getCurrentUser();
             if (data?.id && (!me?.id || data.id === me.id)) {
                 syncThemeAttributes(data);
             }

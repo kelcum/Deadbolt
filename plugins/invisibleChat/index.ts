@@ -1,9 +1,11 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { addChatBarButton } from "@api/ChatButtons";
+import { addMessagePopoverButton } from "@api/MessagePopover";
+import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs } from "@utils/constants";
+import { openModal, showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -143,7 +145,7 @@ function openEncryptModal(channelId: string): void {
             { type: "switch", id: "ic-no-cover", label: "Don't use a Cover", value: noCover, action: "no-cover" },
         ],
     });
-    const modal = ui.modals.open({
+    const modal = openModal({
         title: "Encrypt Message",
         size: "sm",
         body: buildBody(),
@@ -163,7 +165,7 @@ function openEncryptModal(channelId: string): void {
                 const content = noCover ? hidden : `${words[0]}${hidden} ${words.slice(1).join(" ")}`;
                 modal.close();
                 void RestAPI.post({ url: `/channels/${channelId}/messages`, body: { content } })
-                    .catch(() => native.showToast?.("InvisibleChat: could not send the message.", "danger"));
+                    .catch(() => showToast?.("InvisibleChat: could not send the message.", "danger"));
                 return;
             }
             if (action === "secret") secret = value ?? "";
@@ -184,7 +186,7 @@ definePlugin({
 
     start() {
         cleanups.push(
-            ui.chatButtons.add("invisible-chat", {
+            addChatBarButton("invisible-chat", {
                 chat: "main",
                 icon: "icons/Lock.svg",
                 tooltip: "Encrypt Message",
@@ -192,7 +194,7 @@ definePlugin({
                     if (channelId) openEncryptModal(channelId);
                 },
             }),
-            ui.messagePopover.add("invisible-chat-decrypt", {
+            addMessagePopoverButton("invisible-chat-decrypt", {
                 icon: "icons/LockUnlocked.svg",
                 label: "Decrypt Message",
                 tooltip: "Decrypt Message",
@@ -200,12 +202,12 @@ definePlugin({
                     const msg = await getContextMessage(event);
                     const content = typeof msg?.content === "string" ? msg.content : "";
                     if (!STEGO_RE.test(content)) {
-                        native.showToast?.("InvisibleChat: no hidden message detected.", "info");
+                        showToast?.("InvisibleChat: no hidden message detected.", "info");
                         return;
                     }
                     const revealed = tryDecrypt(content);
                     if (revealed === null) {
-                        native.showToast?.("InvisibleChat: could not decrypt with saved passwords. Add the password in plugin settings.", "warning");
+                        showToast?.("InvisibleChat: could not decrypt with saved passwords. Add the password in plugin settings.", "warning");
                         return;
                     }
                     if (msg?.channel_id && msg?.id) {
@@ -221,10 +223,10 @@ definePlugin({
                                 const unfurled = await fetchUrlEmbed(urlMatch[0]);
                                 if (unfurled) embeds.push(unfurled);
                             }
-                            messages.updateMessage(String(msg.channel_id), String(msg.id), { embeds });
+                            updateMessage(String(msg.channel_id), String(msg.id), { embeds });
                         }
                     }
-                    ui.modals.alert("Decrypted Message", revealed);
+                    showAlert("Decrypted Message", revealed);
                 },
             }),
         );

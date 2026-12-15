@@ -1,6 +1,7 @@
-import { commands } from "@api/Commands";
+import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
+import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
+import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { ui } from "@api/UI";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -59,8 +60,8 @@ function buttonState(enabledOverride?: boolean) {
 function refreshButton(enabledOverride?: boolean) {
     if (!running) return;
     const state = buttonState(enabledOverride);
-    if (removeButton) ui.chatButtons.update("signature", state);
-    if (removeMenu) ui.contextMenus.update("textarea-context", "vc-Signature", { checked: state.active });
+    if (removeButton) updateChatBarButton("signature", state);
+    if (removeMenu) updateContextMenuItem("textarea-context", "vc-Signature", { checked: state.active });
 }
 
 function toggle(enabled = !settings.store.isEnabled) {
@@ -73,7 +74,7 @@ function syncSlots(override?: { showIcon?: boolean; contextMenu?: boolean; }) {
     const showIcon = override?.showIcon ?? settings.store.showIcon;
     const contextMenu = override?.contextMenu ?? settings.store.contextMenu;
     if (showIcon && !removeButton) {
-        removeButton = ui.chatButtons.add("signature", {
+        removeButton = addChatBarButton("signature", {
             chat: "main",
             ...buttonState(),
             onClick: () => toggle(),
@@ -83,7 +84,7 @@ function syncSlots(override?: { showIcon?: boolean; contextMenu?: boolean; }) {
         removeButton = undefined;
     }
     if (contextMenu && !removeMenu) {
-        removeMenu = ui.contextMenus.add("textarea-context", {
+        removeMenu = addContextMenuItem("textarea-context", {
             id: "vc-Signature",
             label: "Enable Signature",
             checked: settings.store.isEnabled,
@@ -114,18 +115,18 @@ definePlugin({
     commands: [{
         name: "signature",
         description: "Toggle your signature",
-        inputType: commands.ApplicationCommandInputType.BUILT_IN,
+        inputType: ApplicationCommandInputType.BUILT_IN,
         options: [
             {
                 name: "value",
                 description: "Toggle your signature (default is toggle)",
                 required: false,
-                type: commands.ApplicationCommandOptionType.BOOLEAN,
+                type: ApplicationCommandOptionType.BOOLEAN,
             },
         ],
         execute(args, ctx) {
-            toggle(!!commands.findOption(args, "value", !settings.store.isEnabled));
-            commands.sendBotMessage(ctx.channel.id, {
+            toggle(!!findOption(args, "value", !settings.store.isEnabled));
+            sendBotMessage(ctx.channel.id, {
                 content: settings.store.isEnabled ? "Signature enabled!" : "Signature disabled!",
             });
         },

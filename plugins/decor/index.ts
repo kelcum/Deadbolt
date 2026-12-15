@@ -1,9 +1,10 @@
-import { dataStore } from "@api/DataStore";
-import { native } from "@api/Native";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_BASE_URL = "https://decor.fieryflames.dev";
@@ -61,7 +62,7 @@ function decorateUrl(asset: string, canAnimate = true): string {
 }
 
 function getToken(): string {
-    const meId = stores.me()?.id || "";
+    const meId = UserStore.getCurrentUser()?.id || "";
     return meId ? (authTokens[meId] || "") : "";
 }
 
@@ -122,7 +123,7 @@ async function fetchDecorUsers(ids: string[]): Promise<void> {
                 if (typeof asset === "string" && asset) userDecorations[uid] = asset;
                 else if (asset === null) delete userDecorations[uid];
             }
-            await dataStore.set(CACHE_KEY, userDecorations);
+            await DataStore.set(CACHE_KEY, userDecorations);
         }
     } catch {
         // Offline / unreachable
@@ -141,11 +142,11 @@ async function fetchOwnDecorations(): Promise<void> {
         const current = await curRes.json<Decoration | null>();
         ownDecorations = Array.isArray(list) ? list : [];
         selectedDecoration = current && typeof current === "object" && current.hash ? current : null;
-        const meId = stores.me()?.id || "";
+        const meId = UserStore.getCurrentUser()?.id || "";
         if (meId) {
             if (selectedDecoration) userDecorations[meId] = decorationToAsset(selectedDecoration);
             else delete userDecorations[meId];
-            await dataStore.set(CACHE_KEY, userDecorations);
+            await DataStore.set(CACHE_KEY, userDecorations);
         }
         if (!selectedHash && selectedDecoration?.hash) {
             selectedHash = selectedDecoration.hash;
@@ -176,7 +177,7 @@ async function loadPresets(): Promise<void> {
     try {
         const res = await fetch(`${baseUrl()}/api/decorations/presets`);
         if (!res.ok || !active) {
-            native.showToast?.("Failed to load Decor presets.", "warning");
+            showToast?.("Failed to load Decor presets.", "warning");
             return;
         }
         const list = await res.json<DecorPreset[]>();
@@ -185,23 +186,23 @@ async function loadPresets(): Promise<void> {
             if (!selectedHash && list[0]?.decorations?.[0]?.hash) {
                 selectedHash = list[0].decorations[0].hash;
             }
-            native.showToast?.(`Loaded ${list.length} Decor preset packs.`, "success");
+            showToast?.(`Loaded ${list.length} Decor preset packs.`, "success");
         }
     } catch {
-        native.showToast?.("Could not reach Decor API.", "danger");
+        showToast?.("Could not reach Decor API.", "danger");
     }
 }
 
 async function equipDecoration(hashOrNull: string | null): Promise<void> {
     const token = getToken();
     if (!token) {
-        native.showToast?.("Set your Decor authorization token first to change your decoration.", "warning");
+        showToast?.("Set your Decor authorization token first to change your decoration.", "warning");
         return;
     }
 
     const found = hashOrNull ? findDecorationByHash(hashOrNull) : null;
     if (found?.decoration.reviewed === false) {
-        native.showToast?.("That decoration is still pending review and cannot be equipped yet.", "warning");
+        showToast?.("That decoration is still pending review and cannot be equipped yet.", "warning");
         return;
     }
 
@@ -220,7 +221,7 @@ async function equipDecoration(hashOrNull: string | null): Promise<void> {
             },
             body,
         });
-        const meId = stores.me()?.id || "";
+        const meId = UserStore.getCurrentUser()?.id || "";
         if (meId) {
             if (rawHash) {
                 const asset = found ? decorationToAsset(found.decoration) : hashOrNull!;
@@ -230,18 +231,18 @@ async function equipDecoration(hashOrNull: string | null): Promise<void> {
                 delete userDecorations[meId];
                 selectedDecoration = null;
             }
-            await dataStore.set(CACHE_KEY, userDecorations);
+            await DataStore.set(CACHE_KEY, userDecorations);
         }
-        native.showToast?.(rawHash ? "Decor avatar decoration updated." : "Decor avatar decoration removed.", "success");
+        showToast?.(rawHash ? "Decor avatar decoration updated." : "Decor avatar decoration removed.", "success");
     } catch (e: any) {
-        native.showToast?.(`Failed to update Decor decoration: ${e?.message || "request failed"}`, "danger");
+        showToast?.(`Failed to update Decor decoration: ${e?.message || "request failed"}`, "danger");
     }
 }
 
 async function deleteOwnDecoration(hash: string): Promise<void> {
     const token = getToken();
     if (!token) {
-        native.showToast?.("Authorize with Decor before deleting a decoration.", "warning");
+        showToast?.("Authorize with Decor before deleting a decoration.", "warning");
         return;
     }
     try {
@@ -249,24 +250,24 @@ async function deleteOwnDecoration(hash: string): Promise<void> {
         ownDecorations = ownDecorations.filter(d => d.hash !== hash);
         if (selectedDecoration?.hash === hash) {
             selectedDecoration = null;
-            const meId = stores.me()?.id || "";
+            const meId = UserStore.getCurrentUser()?.id || "";
             if (meId) {
                 delete userDecorations[meId];
-                await dataStore.set(CACHE_KEY, userDecorations);
+                await DataStore.set(CACHE_KEY, userDecorations);
             }
         }
         if (selectedHash === hash) selectedHash = "";
-        native.showToast?.("Deleted Decor decoration.", "success");
+        showToast?.("Deleted Decor decoration.", "success");
     } catch (e: any) {
-        native.showToast?.(`Failed to delete decoration: ${e?.message || "request failed"}`, "danger");
+        showToast?.(`Failed to delete decoration: ${e?.message || "request failed"}`, "danger");
     }
 }
 
 function openDecorOAuth(): void {
     const redirectUri = `${baseUrl()}/api/authorize`;
     const url = `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(clientId)}&response_type=code&scope=identify&redirect_uri=${encodeURIComponent(redirectUri)}`;
-    native.openExternal?.(url);
-    native.showToast?.("Opened Decor authorization in browser.", "info");
+    openExternal?.(url);
+    showToast?.("Opened Decor authorization in browser.", "info");
 }
 
 const settings = definePluginSettings({
@@ -274,7 +275,7 @@ const settings = definePluginSettings({
         type: OptionType.COMPONENT,
         description: "Manage your Decor avatar decoration",
         render(): Equicord.UiNode {
-            const meId = stores.me()?.id || "";
+            const meId = UserStore.getCurrentUser()?.id || "";
             const current = meId ? userDecorations[meId] : undefined;
             const authorized = Boolean(getToken());
             const presetHashes = new Set(presets.flatMap(p => (p.decorations ?? []).map(d => d.hash)));
@@ -414,10 +415,10 @@ const settings = definePluginSettings({
             return { type: "stack", gap: 8, children };
         },
         onAction(action: string, value?: string) {
-            const meId = stores.me()?.id || "";
+            const meId = UserStore.getCurrentUser()?.id || "";
             if (action === "refresh" && meId) {
                 void Promise.all([fetchDecorUsers([meId]), fetchOwnDecorations()]).then(() =>
-                    native.showToast?.("Decor: refreshed current user.", "info"),
+                    showToast?.("Decor: refreshed current user.", "info"),
                 );
             } else if (action === "load-presets") {
                 void loadPresets();
@@ -430,7 +431,7 @@ const settings = definePluginSettings({
             } else if (action === "delete-selected" && selectedHash) {
                 const targetHash = selectedHash;
                 const target = findDecorationByHash(targetHash)?.decoration;
-                ui.modals.confirm({
+                confirmAction({
                     title: "Delete Decoration",
                     body: `Are you sure you want to delete ${target?.alt || targetHash}?`,
                     confirmText: "Delete",
@@ -439,27 +440,27 @@ const settings = definePluginSettings({
                     },
                 });
             } else if (action === "copy-current" && meId && userDecorations[meId]) {
-                native.copyToClipboard?.(decorateUrl(userDecorations[meId], true));
-                native.showToast?.("Copied Decor CDN URL.", "success");
+                copyToClipboard?.(decorateUrl(userDecorations[meId], true));
+                showToast?.("Copied Decor CDN URL.", "success");
             } else if (action === "copy-hash") {
                 const hash = selectedHash || (meId ? userDecorations[meId] : "");
                 if (hash) {
-                    native.copyToClipboard?.(hash.replace(/^a_/, ""));
-                    native.showToast?.("Copied decoration hash.", "success");
+                    copyToClipboard?.(hash.replace(/^a_/, ""));
+                    showToast?.("Copied decoration hash.", "success");
                 }
             } else if (action === "copy-preset-id" && selectedHash) {
                 const preset = findDecorationByHash(selectedHash)?.preset;
                 if (preset) {
-                    native.copyToClipboard?.(preset.id);
-                    native.showToast?.(`Copied preset ID: ${preset.id}`, "success");
+                    copyToClipboard?.(preset.id);
+                    showToast?.(`Copied preset ID: ${preset.id}`, "success");
                 }
             } else if (action === "open-current" && meId && userDecorations[meId]) {
-                native.openExternal?.(decorateUrl(userDecorations[meId], true));
+                openExternal?.(decorateUrl(userDecorations[meId], true));
             } else if (action === "set-token" && meId) {
                 const tok = (value ?? "").trim();
                 if (tok) authTokens[meId] = tok;
                 else delete authTokens[meId];
-                void dataStore.set(AUTH_KEY, authTokens);
+                void DataStore.set(AUTH_KEY, authTokens);
                 if (tok) void fetchOwnDecorations();
                 else {
                     ownDecorations = [];
@@ -468,20 +469,20 @@ const settings = definePluginSettings({
             } else if (action === "authorize") {
                 openDecorOAuth();
             } else if (action === "open-discord") {
-                native.openExternal?.(`https://discord.gg/${INVITE_KEY}`);
+                openExternal?.(`https://discord.gg/${INVITE_KEY}`);
             } else if (action === "guidelines") {
-                ui.modals.confirm({
+                confirmAction({
                     title: "Hold on — Decor Guidelines",
                     body: `By submitting a decoration, you agree to the Decor guidelines (${GUIDELINES_URL}). Not reading these guidelines may get your account suspended from creating more decorations in the future.`,
                     confirmText: "Agree & Open Guidelines",
                     onConfirm() {
                         settings.store.agreedToGuidelines = true;
-                        native.openExternal?.(GUIDELINES_URL);
-                        native.showToast?.("Marked Decor guidelines as agreed.", "success");
+                        openExternal?.(GUIDELINES_URL);
+                        showToast?.("Marked Decor guidelines as agreed.", "success");
                     },
                 });
             } else if (action === "logout" && meId) {
-                ui.modals.confirm({
+                confirmAction({
                     title: "Log Out",
                     body: "Are you sure you want to log out of Decor?",
                     confirmText: "Log Out",
@@ -489,8 +490,8 @@ const settings = definePluginSettings({
                         delete authTokens[meId];
                         ownDecorations = [];
                         selectedDecoration = null;
-                        void dataStore.set(AUTH_KEY, authTokens);
-                        native.showToast?.("Logged out of Decor.", "info");
+                        void DataStore.set(AUTH_KEY, authTokens);
+                        showToast?.("Logged out of Decor.", "info");
                     },
                 });
             }
@@ -520,8 +521,8 @@ definePlugin({
     async start() {
         active = true;
         const [saved, savedTokens] = await Promise.all([
-            dataStore.get<Record<string, string>>(CACHE_KEY),
-            dataStore.get<Record<string, string>>(AUTH_KEY),
+            DataStore.get<Record<string, string>>(CACHE_KEY),
+            DataStore.get<Record<string, string>>(AUTH_KEY),
         ]);
         if (!active) return;
 
@@ -530,7 +531,7 @@ definePlugin({
 
         await loadConfig();
         if (!active) return;
-        const meId = stores.me()?.id;
+        const meId = UserStore.getCurrentUser()?.id;
         if (meId) {
             queueUserFetch(meId, true);
             if (getToken()) void fetchOwnDecorations();
@@ -555,7 +556,7 @@ definePlugin({
 
     gateway: {
         READY() {
-            const meId = stores.me()?.id;
+            const meId = UserStore.getCurrentUser()?.id;
             if (meId) {
                 ownDecorations = [];
                 selectedDecoration = null;

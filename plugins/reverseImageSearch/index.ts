@@ -1,6 +1,7 @@
-import { native } from "@api/Native";
-import { ui } from "@api/UI";
+import { addContextMenuItem } from "@api/ContextMenu";
+import { readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -55,7 +56,7 @@ function trackMessageImage(msg: Record<string, any>) {
 }
 
 function searchImage(src: string, engineUrl: string) {
-    native.openExternal?.(`${engineUrl}${encodeURIComponent(src)}`);
+    openExternal?.(`${engineUrl}${encodeURIComponent(src)}`);
 }
 
 function searchAllEngines(src: string) {
@@ -72,7 +73,7 @@ async function resolveContextImage(event: Equicord.UiClickEvent): Promise<string
         const cached = lastImageByChannel.get(event.channelId);
         if (cached) return cached;
     }
-    const clip = native.readClipboard?.()?.trim();
+    const clip = readClipboard?.()?.trim();
     if (clip && /^https?:\/\/\S+/i.test(clip)) return clip;
     return null;
 }
@@ -86,14 +87,14 @@ definePlugin({
     start() {
         for (const [name, baseUrl] of Object.entries(Engines)) {
             cleanups.push(
-                ui.contextMenus.add("image-context", {
+                addContextMenuItem("image-context", {
                     id: `search-image-${name}`,
                     label: `Search Image: ${name}`,
                     icon: "icons/MagnifyingGlass.svg",
                     async onClick(event) {
                         const src = await resolveContextImage(event);
                         if (!src) {
-                            native.showToast?.("ReverseImageSearch: No image URL found.", "warning");
+                            showToast?.("ReverseImageSearch: No image URL found.", "warning");
                             return;
                         }
                         searchImage(src, baseUrl);
@@ -103,40 +104,40 @@ definePlugin({
         }
 
         cleanups.push(
-            ui.contextMenus.add("image-context", {
+            addContextMenuItem("image-context", {
                 id: "search-image-all",
                 label: "Search Image: All",
                 icon: "icons/LinkExternalSmall.svg",
                 async onClick(event) {
                     const src = await resolveContextImage(event);
                     if (!src) {
-                        native.showToast?.("ReverseImageSearch: No image URL found.", "warning");
+                        showToast?.("ReverseImageSearch: No image URL found.", "warning");
                         return;
                     }
                     searchAllEngines(src);
                 },
             }),
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 id: "search-image-google",
                 label: "Search Image (Google)",
                 icon: "icons/MagnifyingGlass.svg",
                 async onClick(event) {
                     const src = await resolveContextImage(event);
                     if (!src) {
-                        native.showToast?.("ReverseImageSearch: No image found in this message.", "warning");
+                        showToast?.("ReverseImageSearch: No image found in this message.", "warning");
                         return;
                     }
                     searchImage(src, Engines.Google);
                 },
             }),
-            ui.contextMenus.add("message", {
+            addContextMenuItem("message", {
                 id: "search-image-all",
                 label: "Search Image (All Engines)",
                 icon: "icons/LinkExternalSmall.svg",
                 async onClick(event) {
                     const src = await resolveContextImage(event);
                     if (!src) {
-                        native.showToast?.("ReverseImageSearch: No image found in this message.", "warning");
+                        showToast?.("ReverseImageSearch: No image found in this message.", "warning");
                         return;
                     }
                     searchAllEngines(src);

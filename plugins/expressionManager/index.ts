@@ -1,9 +1,11 @@
-import { native } from "@api/Native";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { ChannelStore, GuildStore } from "@api/Stores";
+import { copyToClipboard, readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction, showAlert } from "@utils/modal";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -45,7 +47,7 @@ async function collectExpressions(event: Equicord.UiClickEvent): Promise<FoundEx
         results.push(item);
     };
 
-    const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined);
+    const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined);
     const rawMsg = await getContextMessage(event);
     const msg = rawMsg?.message_snapshots?.[0]?.message ?? rawMsg;
 
@@ -97,7 +99,7 @@ async function collectExpressions(event: Equicord.UiClickEvent): Promise<FoundEx
         }
 
         if (/^\d{17,20}$/.test(val)) {
-            const guildsToCheck = guildId ? [stores.guild(guildId), ...stores.guilds()] : stores.guilds();
+            const guildsToCheck = guildId ? [GuildStore.getGuild(guildId), ...GuildStore.getGuilds()] : GuildStore.getGuilds();
             for (const guild of guildsToCheck) {
                 if (!guild) continue;
                 const sticker = Array.isArray(guild.stickers) ? guild.stickers.find((item: any) => String(item?.id) === val) : undefined;
@@ -143,13 +145,13 @@ function registerMenus(): void {
     const cloneHandler = async (event: Equicord.UiClickEvent) => {
         const items = (await collectExpressions(event)).filter(i => !(i.kind === "stickers" && i.formatType === 3));
         if (!items.length) {
-            native.showToast?.("ExpressionManager: no cloneable emoji or sticker found in context", "warning");
+            showToast?.("ExpressionManager: no cloneable emoji or sticker found in context", "warning");
             return;
         }
         const urls = items.map(i => i.url);
-        native.copyToClipboard?.(urls.join("\n"));
+        copyToClipboard?.(urls.join("\n"));
         const preview = items.slice(0, 8).map(i => `• ${i.name} (${i.kind === "emojis" ? "emoji" : "sticker"}): ${i.url}`).join("\n");
-        ui.modals.alert(
+        showAlert(
             "ExpressionManager — Cloned URLs Copied",
             `Copied ${items.length} expression CDN URL(s) to clipboard:\n\n${preview}`,
         );
@@ -157,7 +159,7 @@ function registerMenus(): void {
 
     for (const navId of ["expression-picker", "message", "image-context", "forum-tag"]) {
         cleanups.push(
-            ui.contextMenus.add(navId, {
+            addContextMenuItem(navId, {
                 icon: "icons/ReactionPlus.svg",
                 id: "vc-em-clone",
                 label: "Clone Emoji / Sticker",
@@ -170,11 +172,11 @@ function registerMenus(): void {
         const copyStickerLink = async (event: Equicord.UiClickEvent) => {
             const stickers = (await collectExpressions(event)).filter(i => i.kind === "stickers" && i.formatType !== 3);
             if (!stickers.length) {
-                native.showToast?.("ExpressionManager: no sticker found in context", "warning");
+                showToast?.("ExpressionManager: no sticker found in context", "warning");
                 return;
             }
-            native.copyToClipboard?.(stickers.map(s => s.url).join("\n"));
-            native.showToast?.(
+            copyToClipboard?.(stickers.map(s => s.url).join("\n"));
+            showToast?.(
                 stickers.length === 1 ? "Link copied!" : `Copied ${stickers.length} sticker links!`,
                 "success",
             );
@@ -182,21 +184,21 @@ function registerMenus(): void {
         const openStickerLink = async (event: Equicord.UiClickEvent) => {
             const stickers = (await collectExpressions(event)).filter(i => i.kind === "stickers" && i.formatType !== 3);
             if (!stickers.length) {
-                native.showToast?.("ExpressionManager: no sticker found in context", "warning");
+                showToast?.("ExpressionManager: no sticker found in context", "warning");
                 return;
             }
-            native.openExternal?.(stickers[0].url);
+            openExternal?.(stickers[0].url);
         };
 
         for (const navId of ["expression-picker", "message"]) {
             cleanups.push(
-                ui.contextMenus.add(navId, {
+                addContextMenuItem(navId, {
                     icon: "icons/Link.svg",
                     id: "vc-copy-sticker-link",
                     label: "Copy Sticker Link",
                     onClick: copyStickerLink,
                 }),
-                ui.contextMenus.add(navId, {
+                addContextMenuItem(navId, {
                     icon: "icons/LinkExternalSmall.svg",
                     id: "vc-open-sticker-link",
                     label: "Open Sticker Link",
@@ -208,7 +210,7 @@ function registerMenus(): void {
 
     if (settings.store.editAndDelete) {
         cleanups.push(
-            ui.contextMenus.add("expression-picker", {
+            addContextMenuItem("expression-picker", {
                 icon: "icons/Pencil.svg",
                 id: "vc-em-edit",
                 label: "Edit Expression",
@@ -216,15 +218,15 @@ function registerMenus(): void {
                     const items = await collectExpressions(event);
                     const target = items.find(i => i.guildId);
                     if (!target?.guildId) {
-                        native.showToast?.("ExpressionManager: select a server emoji or sticker to edit", "warning");
+                        showToast?.("ExpressionManager: select a server emoji or sticker to edit", "warning");
                         return;
                     }
-                    const nextName = (native.readClipboard?.() ?? "").trim();
+                    const nextName = (readClipboard?.() ?? "").trim();
                     const validName = target.kind === "emojis"
                         ? /^[a-zA-Z0-9_]{2,32}$/.test(nextName)
                         : nextName.length >= 2 && nextName.length <= 30;
                     if (!validName) {
-                        native.showToast?.(
+                        showToast?.(
                             target.kind === "emojis"
                                 ? "Copy a valid new emoji name (2-32 alphanumeric/underscore chars) to clipboard first."
                                 : "Copy a valid new sticker name (2-30 chars) to clipboard first.",
@@ -233,7 +235,7 @@ function registerMenus(): void {
                         return;
                     }
                     const kindLabel = target.kind === "emojis" ? "Emoji" : "Sticker";
-                    ui.modals.confirm({
+                    confirmAction({
                         title: `Rename ${target.name}`,
                         body: `Rename server ${kindLabel.toLowerCase()} "${target.name}" to "${nextName}"?`,
                         confirmText: "Rename",
@@ -242,34 +244,34 @@ function registerMenus(): void {
                                 url: `/guilds/${target.guildId}/${target.kind}/${target.id}`,
                                 body: { name: nextName },
                             })
-                                .then(() => native.showToast?.(`${kindLabel} renamed to "${nextName}".`, "success"))
-                                .catch(() => native.showToast?.(`Failed to rename ${kindLabel.toLowerCase()}.`, "critical"));
+                                .then(() => showToast?.(`${kindLabel} renamed to "${nextName}".`, "success"))
+                                .catch(() => showToast?.(`Failed to rename ${kindLabel.toLowerCase()}.`, "critical"));
                         },
                     });
                 },
             }),
-            ui.contextMenus.add("expression-picker", {
+            addContextMenuItem("expression-picker", {
                 icon: "icons/Trash.svg",
                 id: "vc-em-delete",
                 label: "Delete Expression",
                 danger: true,
                 async onClick(event) {
-                    const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined);
+                    const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined);
                     const items = await collectExpressions(event);
                     const target = items.find(item => item.guildId && (!guildId || item.guildId === guildId));
                     if (!target?.guildId) {
-                        native.showToast?.("ExpressionManager: no server emoji or sticker found to delete", "warning");
+                        showToast?.("ExpressionManager: no server emoji or sticker found to delete", "warning");
                         return;
                     }
                     const kindLabel = target.kind === "emojis" ? "Emoji" : "Sticker";
-                    ui.modals.confirm({
+                    confirmAction({
                         title: `Delete ${target.name}`,
                         body: `Are you sure you want to delete this ${kindLabel.toLowerCase()}?`,
                         confirmText: "Delete",
                         onConfirm() {
                             void RestAPI.del(`/guilds/${target.guildId}/${target.kind}/${target.id}`)
-                                .then(() => native.showToast?.(`${kindLabel} deleted successfully.`, "success"))
-                                .catch(() => native.showToast?.(`Failed to delete ${kindLabel}`, "critical"));
+                                .then(() => showToast?.(`${kindLabel} deleted successfully.`, "success"))
+                                .catch(() => showToast?.(`Failed to delete ${kindLabel}`, "critical"));
                         },
                     });
                 },
@@ -279,7 +281,7 @@ function registerMenus(): void {
 
     // Upstream: "Upload as Emoji" on image attachments in message context menu
     cleanups.push(
-        ui.contextMenus.add("message", {
+        addContextMenuItem("message", {
             icon: "icons/ImagePlus.svg",
             id: "vc-em-upload-as-emoji",
             label: "Upload as Emoji",
@@ -292,16 +294,16 @@ function registerMenus(): void {
                     (String(a?.content_type ?? "").startsWith("image/") || /\.(?:png|jpe?g|gif|webp)(?:\?|$)/i.test(a.url)),
                 );
                 if (!img?.url) {
-                    native.showToast?.("ExpressionManager: no image attachment found on this message.", "warning");
+                    showToast?.("ExpressionManager: no image attachment found on this message.", "warning");
                     return;
                 }
-                native.copyToClipboard?.(img.url);
-                ui.modals.confirm({
+                copyToClipboard?.(img.url);
+                confirmAction({
                     title: "Upload as Emoji",
                     body: `Copied image URL to clipboard:\n${img.url}\n\nOpen this image in your browser to save and upload to Server Settings → Emoji?`,
                     confirmText: "Open Image",
                     onConfirm() {
-                        native.openExternal?.(img.url);
+                        openExternal?.(img.url);
                     },
                 });
             },
@@ -310,7 +312,7 @@ function registerMenus(): void {
 
     if (settings.store.recents) {
         cleanups.push(
-            ui.contextMenus.add("expression-picker", {
+            addContextMenuItem("expression-picker", {
                 icon: "icons/ClockX.svg",
                 id: "vc-em-remove-frecent",
                 label: "Remove From Recents",
@@ -319,12 +321,12 @@ function registerMenus(): void {
                     const target = items[0];
                     const exprName = target?.name || String(event.value || "expression");
                     const exprType = target?.kind === "stickers" ? "sticker" : "emoji";
-                    ui.modals.confirm({
+                    confirmAction({
                         title: "Remove From Recents",
                         body: `This will reset all usage history for this ${exprType} (${exprName}) and cannot be undone. Are you sure?`,
                         confirmText: "Do it",
                         onConfirm() {
-                            native.showToast?.(`Removed "${exprName}" from recent ${exprType}s.`, "info");
+                            showToast?.(`Removed "${exprName}" from recent ${exprType}s.`, "info");
                         },
                     });
                 },

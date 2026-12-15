@@ -1,6 +1,6 @@
-import { dataStore } from "@api/DataStore";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { styles } from "@api/Styles";
+import { registerStyle } from "@api/Styles";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -26,7 +26,7 @@ let removeStyle: (() => void) | null = null;
 let started = false;
 
 function persistWords(): void {
-    void dataStore.set(WORDS_KEY, flaggedWords);
+    void DataStore.set(WORDS_KEY, flaggedWords);
 }
 
 const settings = definePluginSettings({
@@ -139,9 +139,9 @@ definePlugin({
 
     async start() {
         started = true;
-        removeStyle = styles.register("content-warning", CONTENT_WARNING_CSS);
-        const saved = await dataStore.get<string[]>(WORDS_KEY);
-        const legacy = !saved ? await dataStore.get<string[]>(LEGACY_WORDS_KEY) : undefined;
+        removeStyle = registerStyle("content-warning", CONTENT_WARNING_CSS);
+        const saved = await DataStore.get<string[]>(WORDS_KEY);
+        const legacy = !saved ? await DataStore.get<string[]>(LEGACY_WORDS_KEY) : undefined;
         if (!started) return;
         const source = Array.isArray(saved) ? saved : Array.isArray(legacy) ? legacy : [];
         const loaded = source.filter((x): x is string => typeof x === "string" && x.trim().length > 0);

@@ -1,5 +1,5 @@
-import { notifications } from "@api/Notifications";
-import { stores } from "@api/Stores";
+import { showNotification } from "@api/Notifications";
+import { ChannelStore, GuildStore, PresenceStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -17,17 +17,17 @@ function getDisplayName(
     if (typeof member?.nick === "string" && member.nick) return member.nick;
     const uid = typeof user?.id === "string" ? user.id : undefined;
     if (guildId && uid) {
-        const guild = stores.guild(guildId);
+        const guild = GuildStore.getGuild(guildId);
         if (Array.isArray(guild?.members)) {
             const gm = guild.members.find((m: any) => (m?.user?.id ?? m?.user_id) === uid);
             if (typeof gm?.nick === "string" && gm.nick) return gm.nick;
         }
     }
     if (uid) {
-        const rel = stores.relationship(uid);
+        const rel = RelationshipStore.getRelationship(uid);
         if (typeof rel?.nickname === "string" && rel.nickname) return rel.nickname;
     }
-    const cached = uid ? stores.user(uid) : undefined;
+    const cached = uid ? UserStore.getUser(uid) : undefined;
     return (
         user?.global_name
         || user?.globalName
@@ -43,7 +43,7 @@ function formatChannelName(channel: Record<string, any> | undefined, withPrefix 
     if (!channel) return "";
     if (channel.type === CHANNEL_GROUP_DM) {
         if (typeof channel.name === "string" && channel.name) return channel.name;
-        const meId = stores.me()?.id;
+        const meId = UserStore.getCurrentUser()?.id;
         if (Array.isArray(channel.recipients) && channel.recipients.length > 0) {
             const names = channel.recipients
                 .filter((r: any) => r && r.id !== meId)
@@ -53,7 +53,7 @@ function formatChannelName(channel: Record<string, any> | undefined, withPrefix 
         if (Array.isArray(channel.recipient_ids) && channel.recipient_ids.length > 0) {
             const names = channel.recipient_ids
                 .filter((id: any) => typeof id === "string" && id !== meId)
-                .map((id: string) => getDisplayName(undefined, stores.user(id) ?? { id }));
+                .map((id: string) => getDisplayName(undefined, UserStore.getUser(id) ?? { id }));
             if (names.length > 0) return names.join(", ");
         }
         return "Group DM";
@@ -82,8 +82,8 @@ function makeTitle(channel: Record<string, any> | undefined, message: Record<str
     }
 
     if (channel?.type !== CHANNEL_DM && (channel || guildId)) {
-        const guild = guildId ? stores.guild(guildId) : undefined;
-        const parent = typeof channel?.parent_id === "string" ? stores.channel(channel.parent_id) : undefined;
+        const guild = guildId ? GuildStore.getGuild(guildId) : undefined;
+        const parent = typeof channel?.parent_id === "string" ? ChannelStore.getChannel(channel.parent_id) : undefined;
 
         let where = "";
         if (channel) {
@@ -126,7 +126,7 @@ function formatBody(message: Record<string, any>): string {
 
 function hasMentionedRole(guildId: string | undefined, mentionRoles: unknown, meId: string): boolean {
     if (!guildId || !Array.isArray(mentionRoles) || mentionRoles.length === 0) return false;
-    const guild = stores.guild(guildId);
+    const guild = GuildStore.getGuild(guildId);
     if (!Array.isArray(guild?.members)) return false;
     const selfMember = guild.members.find((m: any) => (m?.user?.id ?? m?.user_id) === meId);
     if (!Array.isArray(selfMember?.roles) || selfMember.roles.length === 0) return false;
@@ -137,8 +137,8 @@ function hasMentionedRole(guildId: string | undefined, mentionRoles: unknown, me
 function shouldNotify(channel: Record<string, any> | undefined, message: Record<string, any>, meId: string): boolean {
     if (!message?.author?.id || message.author.id === meId) return false;
     if (((message.flags ?? 0) & SUPPRESS_NOTIFICATIONS_FLAG) !== 0) return false;
-    if (stores.relationship(message.author.id)?.type === 2) return false;
-    if (stores.status()?.status === "dnd") return false;
+    if (RelationshipStore.getRelationship(message.author.id)?.type === 2) return false;
+    if (PresenceStore.getStatus()?.status === "dnd") return false;
 
     const guildId = typeof channel?.guild_id === "string"
         ? channel.guild_id
@@ -159,9 +159,9 @@ definePlugin({
 
     gateway: {
         MESSAGE_CREATE(message: Record<string, any>) {
-            const meId = stores.me()?.id;
+            const meId = UserStore.getCurrentUser()?.id;
             if (typeof meId !== "string" || !meId) return;
-            const channel = typeof message?.channel_id === "string" ? stores.channel(message.channel_id) : undefined;
+            const channel = typeof message?.channel_id === "string" ? ChannelStore.getChannel(message.channel_id) : undefined;
             if (!shouldNotify(channel, message, meId)) return;
 
             const title = makeTitle(channel, message);
@@ -171,7 +171,7 @@ definePlugin({
                 ? `https://cdn.discordapp.com/avatars/${author.id}/${author.avatar}.png?size=64`
                 : undefined;
 
-            notifications.show({ title, body, icon });
+            showNotification({ title, body, icon });
         },
     },
 });

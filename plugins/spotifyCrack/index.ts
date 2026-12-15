@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
+import { PresenceStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -39,8 +39,8 @@ definePlugin({
     settings,
 
     start() {
-        selfId = stores.me()?.id ?? null;
-        captureSpotify(stores.status()?.activities);
+        selfId = UserStore.getCurrentUser()?.id ?? null;
+        captureSpotify(PresenceStore.getStatus()?.activities);
     },
 
     stop() {
@@ -62,7 +62,7 @@ definePlugin({
             }
         },
         PRESENCE_UPDATE(data: { user?: { id?: string }; activities?: unknown }) {
-            const me = selfId ?? stores.me()?.id ?? null;
+            const me = selfId ?? UserStore.getCurrentUser()?.id ?? null;
             if (me && data?.user?.id === me) captureSpotify(data.activities);
         },
     },

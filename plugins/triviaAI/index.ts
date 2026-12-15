@@ -1,11 +1,11 @@
-import { messages } from "@api/Messages";
-import { native } from "@api/Native";
+import { sendBotMessage } from "@api/Commands";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -143,10 +143,10 @@ async function queryAi(channelId: string, prompt: PromptMessage[], messageId?: s
     const endpoint = (settings.store.endpoint || "https://openrouter.ai/api/v1/chat/completions").trim();
     const model = (settings.store.model || "").trim();
     if (!apiKey || !endpoint || !model) {
-        native.showToast?.("TriviaAI: API settings are incomplete.", "critical");
+        showToast?.("TriviaAI: API settings are incomplete.", "critical");
         return;
     }
-    const me = stores.me();
+    const me = UserStore.getCurrentUser();
     const sys = (settings.store.systemPrompt || "")
         .replaceAll("{current_user}", me?.username || "Unknown User")
         .replaceAll("{current_time}", new Date().toString());
@@ -174,7 +174,7 @@ async function queryAi(channelId: string, prompt: PromptMessage[], messageId?: s
     if (!res.ok || data.error) {
         const errMsg = data.error?.message ?? rawBody ?? `Status ${res.status}`;
         log.error(`API Error: ${errMsg}`);
-        native.showToast?.(errMsg, "critical");
+        showToast?.(errMsg, "critical");
         return;
     }
     const answer = String(data.choices?.[0]?.message?.content ?? "");
@@ -189,7 +189,7 @@ async function queryAi(channelId: string, prompt: PromptMessage[], messageId?: s
         } : { content: answer };
         await RestAPI.post({ url: `/channels/${channelId}/messages`, body });
     } else if (settings.store.mode === "bot") {
-        messages.sendBotMessage(channelId, answer);
+        sendBotMessage(channelId, answer);
     }
 }
 
@@ -198,12 +198,12 @@ async function handleTriviaClick(event: Equicord.UiClickEvent): Promise<void> {
     const msg = await getContextMessage(event);
     if (!channelId || !msg) return;
 
-    const ownId = stores.me()?.id;
+    const ownId = UserStore.getCurrentUser()?.id;
     const question = buildPrompt(msg, ownId, true);
     if (!question) return;
 
     const contextCount = Math.max(0, Math.trunc(Number(settings.store.context) || 0));
-    const context = contextCount ? stores.messages(channelId, 200)
+    const context = contextCount ? MessageStore.getMessages(channelId, 200)
         .filter(candidate => typeof candidate.id === "string" && (
             candidate.id.length < msg.id.length
             || (candidate.id.length === msg.id.length && candidate.id < msg.id)
@@ -239,7 +239,7 @@ async function handleTriviaClick(event: Equicord.UiClickEvent): Promise<void> {
         await queryAi(channelId, prompt, msg.id);
     } catch (e) {
         log.error("Error getting response from AI model", e);
-        native.showToast?.("Error getting response from AI model", "critical");
+        showToast?.("Error getting response from AI model", "critical");
     }
 }
 
@@ -252,7 +252,7 @@ definePlugin({
 
     start() {
         cleanups.push(
-            ui.contextMenus.add("message", { icon: "icons/Robot.svg", id: "vc-trivia-ai", label: "Answer With AI", after: "Copy Text", requires: "message", onClick: handleTriviaClick }),
+            addContextMenuItem("message", { icon: "icons/Robot.svg", id: "vc-trivia-ai", label: "Answer With AI", after: "Copy Text", requires: "message", onClick: handleTriviaClick }),
         );
     },
 

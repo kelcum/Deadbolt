@@ -1,6 +1,6 @@
+import { addServerListElement, updateServerListElement } from "@api/ServerList";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { ui } from "@api/UI";
+import { GuildStore, PresenceStore, RelationshipStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -29,16 +29,16 @@ const pendingJoinRequestGuildIds = new Set<string>();
 let removeSlot: (() => void) | null = null;
 
 function getIndicatorStats() {
-    const guilds = stores.guilds();
+    const guilds = GuildStore.getGuilds();
     const joinedIds = new Set(guilds.map(g => String(g?.id ?? "")));
     let pendingExtra = 0;
     for (const id of pendingJoinRequestGuildIds) {
         if (id && !joinedIds.has(id)) pendingExtra++;
     }
     const guildCount = guilds.length + pendingExtra;
-    const friends = stores.friends();
+    const friends = RelationshipStore.getFriends();
     const onlineFriends = friends.filter(f => {
-        const p = stores.presence(String(f?.id ?? ""));
+        const p = PresenceStore.getPresence(String(f?.id ?? ""));
         return Boolean(p?.status && p.status !== "offline" && p.status !== "invisible");
     });
     return { guildCount, totalFriends: friends.length, onlineFriends };
@@ -81,7 +81,7 @@ function refreshIndicatorLabel(nextMode?: number): void {
             ],
         });
     }
-    ui.serverList.update("server-list-indicators", {
+    updateServerListElement("server-list-indicators", {
         icon: mode === IndicatorType.SERVER ? "icons/Server.svg" : "icons/Friends.svg",
         label: "Server & Friend Indicators",
         tooltip: formatTooltip(mode, onlineFriends.length, guildCount),
@@ -112,7 +112,7 @@ definePlugin({
 
     start() {
         const mode = Number(settings.store.mode) || IndicatorType.FRIEND;
-        removeSlot = ui.serverList.add("server-list-indicators", {
+        removeSlot = addServerListElement("server-list-indicators", {
             icon: mode === IndicatorType.SERVER ? "icons/Server.svg" : "icons/Friends.svg",
             label: "Server & Friend Indicators",
             tooltip: "Server & Friend Indicators",

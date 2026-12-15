@@ -1,4 +1,4 @@
-import { stores } from "@api/Stores";
+import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -12,7 +12,7 @@ function keepImageLinkVisible(msg: Record<string, any>, allowCachedContent: bool
 
     let content = typeof msg.content === "string" ? msg.content : undefined;
     if (content === undefined && allowCachedContent && msg.channel_id && msg.id) {
-        const cached = stores.message(String(msg.channel_id), String(msg.id));
+        const cached = MessageStore.getMessage(String(msg.channel_id), String(msg.id));
         if (typeof cached?.content === "string") content = cached.content;
     }
     if (typeof content !== "string" || content.endsWith("\u200b")) return;

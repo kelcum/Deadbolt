@@ -1,7 +1,7 @@
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { stores } from "@api/Stores";
-import { styles } from "@api/Styles";
+import { ChannelStore, MessageStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -93,7 +93,7 @@ function cacheMessage(msg: Record<string, any>): void {
 }
 
 function resolveOriginalMessage(channelId: string | undefined, messageId: string): CachedMessage | null {
-    const stored = channelId ? stores.message(channelId, messageId) : undefined;
+    const stored = channelId ? MessageStore.getMessage(channelId, messageId) : undefined;
     if (stored) {
         const contentMessage = stored.message_snapshots?.[0]?.message ?? stored;
         return {
@@ -115,7 +115,7 @@ definePlugin({
 
     start() {
         cleanups.push(
-            styles.register("better-forwards", STYLE_CSS),
+            registerStyle("better-forwards", STYLE_CSS),
         );
     },
 
@@ -146,8 +146,8 @@ definePlugin({
 
         // Only rewrite forwards that would fail due to NSFW -> non-NSFW restrictions.
         const sourceChannelId = typeof ref.channel_id === "string" ? ref.channel_id : undefined;
-        const sourceChannel = sourceChannelId ? stores.channel(sourceChannelId) : undefined;
-        const destChannel = stores.channel(destChannelId);
+        const sourceChannel = sourceChannelId ? ChannelStore.getChannel(sourceChannelId) : undefined;
+        const destChannel = ChannelStore.getChannel(destChannelId);
         if (!sourceChannel?.nsfw || destChannel?.nsfw) return;
 
         const orig = resolveOriginalMessage(sourceChannelId, ref.message_id);
