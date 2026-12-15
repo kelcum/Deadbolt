@@ -391,6 +391,7 @@ fn effect(ins: &Instruction) -> Effect {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FramePointer {
+    Unreached,
     Absent,
     At(i64),
     Mixed,
@@ -398,7 +399,12 @@ enum FramePointer {
 
 impl FramePointer {
     fn merge(self, other: FramePointer) -> FramePointer {
-        if self == other { self } else { FramePointer::Mixed }
+        match (self, other) {
+            (FramePointer::Unreached, other) => other,
+            (known, FramePointer::Unreached) => known,
+            _ if self == other => self,
+            _ => FramePointer::Mixed,
+        }
     }
 }
 
@@ -612,7 +618,7 @@ enum Phase {
 
 enum Stop {
     Refused(Refusal),
-    Mixed(u64),
+    Mixed(u64, FramePointer),
     Indirect(FramePointer),
 }
 
@@ -628,7 +634,7 @@ struct Reader<'a> {
     targets: &'a HashSet<u64>,
     starts: &'a HashSet<u64>,
     pops: &'a HashSet<u64>,
-    mixed: &'a HashSet<u64>,
+    bases: &'a HashMap<u64, FramePointer>,
     unsettled: &'a HashSet<u64>,
     heads: &'a HashSet<u64>,
     tables: &'a HashMap<u64, Vec<u64>>,
@@ -664,11 +670,8 @@ impl Reader<'_> {
 
     fn at_entry_frame(&self) -> bool {
         self.wrap_at.is_some()
-            && self.frame
-                == Frame {
-                    depth: 0,
-                    base: FramePointer::Absent,
-                }
+            && self.frame.depth == 0
+            && matches!(self.frame.base, FramePointer::Absent | FramePointer::Unreached)
     }
 
     fn landing(&self, base: FramePointer) -> FramePointer {
@@ -718,7 +721,7 @@ impl Reader<'_> {
                 let merged = known.get().merge(self.frame.base);
                 if merged != *known.get() {
                     if target <= at as u64 {
-                        return Err(Stop::Mixed(target));
+                        return Err(Stop::Mixed(target, merged));
                     }
                     known.insert(merged);
                 }
@@ -743,13 +746,12 @@ impl Reader<'_> {
             } else {
                 None
             };
-            let base = match (falling, self.arriving.get(&ip).copied()) {
-                (Some(falling), Some(recorded)) => falling.merge(recorded),
-                (Some(base), None) | (None, Some(base)) => base,
-                (None, None) => self.indirect.unwrap_or(assumed.base),
-            };
-            let base = if self.mixed.contains(&ip) {
-                FramePointer::Mixed
+            let base = [falling, self.arriving.get(&ip).copied(), self.bases.get(&ip).copied()]
+                .into_iter()
+                .flatten()
+                .fold(FramePointer::Unreached, FramePointer::merge);
+            let base = if base == FramePointer::Unreached {
+                self.indirect.unwrap_or(base)
             } else {
                 base
             };
@@ -848,9 +850,9 @@ impl Reader<'_> {
             Register::RSP => self.frame.depth,
             Register::RBP => match (base_before, self.landing(base_before)) {
                 (_, FramePointer::At(base)) => base,
-                (_, FramePointer::Absent) => return Ok(()),
+                (_, FramePointer::Absent | FramePointer::Unreached) => return Ok(()),
                 (FramePointer::Mixed, FramePointer::Mixed) => return Err(Refusal::MixedFramePointer(at)),
-                (FramePointer::Absent | FramePointer::At(_), FramePointer::Mixed) => {
+                (FramePointer::Unreached | FramePointer::Absent | FramePointer::At(_), FramePointer::Mixed) => {
                     return Err(Refusal::IndirectJumpFramePointer(at));
                 }
             },
@@ -903,11 +905,7 @@ impl Reader<'_> {
         if ins.is_invalid() {
             return Err(Refusal::Undecodable(at).into());
         }
-        if self.wrap_at.is_some()
-            && !self.reachable
-            && ins.mnemonic() == Mnemonic::Nop
-            && !self.targets.contains(&ins.ip())
-        {
+        if !self.reachable && ins.mnemonic() == Mnemonic::Nop && !self.targets.contains(&ins.ip()) {
             return Ok(1);
         }
         let leaving = leaves_function(ins, &self.function);
@@ -961,7 +959,7 @@ impl Reader<'_> {
                     .then(|| self.constants.get(ins.op1_register()))
                     .flatten();
                 match (self.landing(base_before), step.as_ref().map(Values::get)) {
-                    (FramePointer::Absent, _) => {}
+                    (FramePointer::Absent | FramePointer::Unreached, _) => {}
                     (FramePointer::At(base), Some(&[step])) => self.frame.base = FramePointer::At(base - step),
                     _ => return Err(Refusal::UnfollowedFramePointerWrite(at).into()),
                 }
@@ -1197,7 +1195,7 @@ impl Arm64Reader<'_, '_> {
             31 => self.frame.depth,
             29 => match base_before {
                 FramePointer::At(base) => base,
-                FramePointer::Absent => return Ok(()),
+                FramePointer::Absent | FramePointer::Unreached => return Ok(()),
                 FramePointer::Mixed => return Err(Refusal::MixedFramePointer(at)),
             },
             _ => return Ok(()),
@@ -1537,7 +1535,9 @@ impl Arm64Reader<'_, '_> {
                 flags: false,
             } => match base_before {
                 FramePointer::At(base) => self.frame.depth = base - imm,
-                FramePointer::Absent | FramePointer::Mixed => self.phase = Phase::Restored { entry },
+                FramePointer::Unreached | FramePointer::Absent | FramePointer::Mixed => {
+                    self.phase = Phase::Restored { entry }
+                }
             },
             Ins::Add {
                 rd: 29,
@@ -1793,7 +1793,7 @@ fn read_x86(
         })
         .map(Instruction::ip)
         .collect();
-    let mut mixed = HashSet::new();
+    let mut bases = HashMap::new();
     let mut indirect = None;
     let mut assumed = HashMap::new();
     let mut passes = 0;
@@ -1804,7 +1804,7 @@ fn read_x86(
             targets: &targets,
             starts: &starts,
             pops: &pops,
-            mixed: &mixed,
+            bases: &bases,
             unsettled: &unsettled,
             heads: &heads,
             tables: &tables,
@@ -1869,10 +1869,13 @@ fn read_x86(
                 };
             }
             Some(Stop::Refused(refusal)) => return Err(refusal),
-            Some(Stop::Mixed(target)) => {
-                if !mixed.insert(target) {
+            Some(Stop::Mixed(target, base)) => {
+                let known = bases.entry(target).or_insert(FramePointer::Unreached);
+                let merged = known.merge(base);
+                if merged == *known {
                     return Err(Refusal::UnsettledFramePointer(target as usize));
                 }
+                *known = merged;
             }
             Some(Stop::Indirect(landing)) => indirect = Some(landing),
         }
@@ -2306,6 +2309,15 @@ mod tests {
         );
         let unread = [0x55, 0x31, 0xC0, 0x85, 0xFF, 0x74, 0x03, 0x48, 0x89, 0xE5, 0x5D, 0xC3];
         assert_eq!(read(&unread, 0x1000, Abi::SysV, no_probe), Ok(6));
+    }
+
+    #[test]
+    fn a_block_entered_only_by_a_branch_back_takes_its_frame_pointer() {
+        let padded = [
+            0x55, 0x31, 0xC0, 0x48, 0x89, 0xE5, 0xEB, 0x07, 0x0F, 0x1F, 0x00, 0x48, 0x8B, 0x45, 0x10, 0xFF, 0xC9, 0x75,
+            0xF8, 0x5D, 0xC3,
+        ];
+        assert_eq!(read(&padded, 0x1000, Abi::SysV, no_probe), Ok(7));
     }
 
     #[test]
