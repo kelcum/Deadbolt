@@ -4,9 +4,6 @@
 use core::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(all(windows, target_arch = "x86_64"))]
-use iced_x86::{Mnemonic, OpKind, Register};
-
 use crate::components::gpui::{self, Div, Gpui};
 use crate::plugin_api::header_bar::registry::Placement;
 use crate::plugin_api::notifications::card;
@@ -41,7 +38,7 @@ static TITLE: AtomicUsize = AtomicUsize::new(0);
 static TITLE_SCOPE: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-type TitleScope = extern "C-unwind" fn(usize, usize, *const *mut c_void, *mut c_void, usize) -> usize;
+type TitleScope = extern "C-unwind" fn(usize, usize, u32, *mut c_void, *const *mut c_void) -> usize;
 #[cfg(target_arch = "x86_64")]
 type Builder = extern "C-unwind" fn(*mut Div, *mut Div, usize, usize) -> *mut Div;
 
@@ -56,85 +53,23 @@ fn locate(image: &Image) -> Result<usize, String> {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn title_scope(image: &Image) -> Result<usize, String> {
-    let mut entry = locate(image)?;
-    let inbox: Vec<usize> = string_refs(image, b"notifications-inbox")
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    // The button builder is called by the title bar renderer (possibly via a buttons helper)
-    // and then by the workspace wrapper, which also renders the inbox.
-    let mut found = None;
-    for _ in 0..4 {
-        entry = unique(
-            image
-                .call_refs(entry)
-                .into_iter()
-                .filter_map(|site| image.function_start(site))
-                .collect(),
-            "title bar parent",
-        )?;
-        if inbox.contains(&entry) {
-            found = Some(entry);
-            break;
-        }
-    }
-    let entry = found.ok_or("title bar render does not reference the inbox")?;
-
-    let (_, end) = image.function_bounds(entry).ok_or("title bar render has no bounds")?;
-    let bytes = image.read(entry, end - entry).ok_or("title bar render is not mapped")?;
-    let mut code = iced_x86::Decoder::with_ip(64, bytes, entry as u64, iced_x86::DecoderOptions::NONE).into_iter();
-    let mut view = false;
-    let mut app_register = Register::None;
-    let mut window_register = Register::None;
-    for ins in code.by_ref() {
-        if ins.mnemonic() == Mnemonic::Call {
-            break;
-        }
-        if ins.mnemonic() != Mnemonic::Mov || ins.op0_kind() != OpKind::Register {
-            continue;
-        }
-        let target = ins.op0_register();
-        if target == Register::RCX {
-            view = ins.op1_register() == Register::RDX;
-        }
-        if ins.op1_kind() == OpKind::Register && ins.op1_register() == Register::R9 {
-            window_register = target;
-        }
-        if ins.op1_kind() == OpKind::Memory
-            && ins.memory_base() == Register::R8
-            && ins.memory_index() == Register::None
-            && ins.memory_displacement64() == 0
-            || app_register != Register::None && ins.op1_register() == app_register
-        {
-            app_register = target;
-        } else if target == app_register {
-            app_register = Register::None;
-        }
-    }
-    // The window is kept across the first call and handed on as a fourth argument.
-    let window = code.any(|ins| {
-        ins.mnemonic() == Mnemonic::Mov
-            && ins.op0_kind() == OpKind::Register
-            && ins.op0_register() == Register::R9
-            && ins.op1_kind() == OpKind::Register
-            && ins.op1_register() == window_register
-    });
-    if !view || !window || app_register != Register::RDX {
-        return Err("title bar wrapper does not forward the verified view, window and app".into());
-    }
-    arguments::forwards(image, entry, SCOPE_ARGUMENTS).map_err(|refusal| refusal.describe("title bar render"))?;
-    Ok(entry)
+    let builder = locate(image)?;
+    let render = unique(
+        image
+            .call_refs(builder)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .collect(),
+        "title bar render",
+    )?;
+    arguments::forwards(image, render, SCOPE_ARGUMENTS).map_err(|refusal| refusal.describe("title bar render"))?;
+    Ok(render)
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-extern "C-unwind" fn scope(
-    out: usize,
-    view: usize,
-    cx: *const *mut c_void,
-    window: *mut c_void,
-    state: usize,
-) -> usize {
-    // SAFETY: the locator verified the native title renderer's argument count
-    // and that it reads the App from the first word of its Context argument.
+extern "C-unwind" fn scope(out: usize, view: usize, flags: u32, window: *mut c_void, cx: *const *mut c_void) -> usize {
+    // SAFETY: the locator verified the title bar render's argument count, and its Context
+    // starts with the App.
     let (original, app) = unsafe {
         (
             std::mem::transmute::<usize, TitleScope>(TITLE_SCOPE.load(Ordering::Acquire)),
@@ -142,7 +77,7 @@ extern "C-unwind" fn scope(
         )
     };
     card::capture_title_view(window);
-    gpui::with_window(app, window, || original(out, view, cx, window, state))
+    gpui::with_window(app, window, || original(out, view, flags, window, cx))
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -151,7 +86,7 @@ fn install_title_scope(image: &Image) -> String {
         Ok(at) => at,
         Err(error) => return format!("title bar native inputs: {error}"),
     };
-    // SAFETY: title_scope checks the workspace render wrapper and scope forwards its ABI.
+    // SAFETY: title_scope checks the title bar render's arguments and scope forwards them.
     match unsafe { Hook::install(at, scope as *const () as usize, &TITLE_SCOPE) } {
         Ok(hook) => {
             std::mem::forget(hook);
@@ -258,7 +193,8 @@ mod tests {
         let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
             return;
         };
-        super::title_scope(&image).unwrap();
+        let render = super::title_scope(&image).unwrap();
+        Pins::open(&image, "title_bar_scope").pin("render", Some(Address(render - image.base)));
     }
 
     #[test]
