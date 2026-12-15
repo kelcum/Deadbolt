@@ -2,7 +2,7 @@ import { playAudio } from "@api/AudioPlayer";
 import { addContextMenuItem } from "@api/ContextMenu";
 import { showNotification } from "@api/Notifications";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, PresenceStore, UserStore } from "@api/Stores";
+import { ChannelStore, GuildStore, PresenceStore, SelectedChannelStore, UserStore, WindowStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openChannel } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -275,6 +275,7 @@ definePlugin({
             const myId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
             if (!myId || !msg || !msg.content || !msg.author?.id) return;
             if (msg.author.id === myId) return;
+            if (msg.channel_id === SelectedChannelStore.getChannelId() && WindowStore.isFocused()) return;
 
             const currentStatus = selfStatus || PresenceStore.getStatus()?.status;
             if (currentStatus !== settings.store.statusToUse) return;

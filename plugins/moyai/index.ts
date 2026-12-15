@@ -1,6 +1,6 @@
 import { playAudio } from "@api/AudioPlayer";
 import { definePluginSettings } from "@api/Settings";
-import { GuildStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
+import { GuildStore, RelationshipStore, SelectedChannelStore, UserStore, WindowStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -30,6 +30,7 @@ function isMoyaiEmoji(emoji: { name?: string; id?: string } | null | undefined):
 }
 
 function boom(): void {
+    if (!settings.store.triggerWhenUnfocused && !WindowStore.isFocused()) return;
     const url = settings.store.quality === "HD" ? MOYAI_URL_HD : MOYAI_URL;
     const parsed = Number(settings.store.volume);
     const vol = Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : 0.5;
