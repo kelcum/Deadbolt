@@ -18,6 +18,7 @@ const QUICK_CSS: &str = "useQuickCss";
 const ICON: &str = "equicord/toolbox.svg";
 const SHOW_PLUGINS: &str = "plugins.EquicordToolbox.showPluginMenu";
 const ROW_HEIGHT: f32 = 26.0;
+const WIDTH: f32 = 220.0;
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const PLUGIN_ROWS: &str = "equicord-toolbox-plugins";
 const SEARCH: &str = "toolbox-plugin-search";
@@ -208,7 +209,7 @@ fn theme_menu(g: &Gpui) -> Div {
     let enabled = settings_model::get_or(QUICK_CSS, true);
     let body = row(
         g,
-        g.menu_panel(176.0),
+        g.menu_panel(WIDTH),
         "quickcss-enabled",
         "Enable QuickCSS",
         MenuMark::Checkbox(enabled),
@@ -342,7 +343,7 @@ fn update_query(_: &'static str, text: &str) {
 }
 
 fn plugin_menu(g: &Gpui, enabled: &[&'static Plugin], selected: Option<&str>) -> PluginMenu {
-    let mut panel = g.menu_panel(180.0);
+    let mut panel = g.menu_panel(WIDTH);
     let query = lock(&QUERY).clone();
     let header_height = if let Some((input, compact)) = g.prepared_search_input(SEARCH, &query, update_query) {
         let height = if compact {
@@ -404,7 +405,7 @@ fn heading(g: &Gpui, label: &str) -> Div {
 fn plugin_menu_settings(g: &Gpui, plugin: &Plugin, selected: Option<&str>) -> (Div, Option<(Div, f32)>) {
     g.menu_navigation_panel(2, None);
     let heading = heading(g, plugin.name);
-    let mut body = g.child(g.menu_panel(194.0), heading);
+    let mut body = g.child(g.menu_panel(WIDTH), heading);
     let mut choices = None;
     let mut offset = ROW_HEIGHT;
     for setting in plugin.settings.iter().filter(|setting| shows_inline_setting(setting)) {
@@ -436,7 +437,7 @@ fn plugin_menu_settings(g: &Gpui, plugin: &Plugin, selected: Option<&str>) -> (D
                 );
             }
             let list = g.menu_scroll(options, setting.key, CHOICES_LIST_HEIGHT);
-            choices = Some((g.child(g.menu_panel(176.0), list), offset));
+            choices = Some((g.child(g.menu_panel(WIDTH), list), offset));
             g.menu_navigation_panel(2, None);
         }
         let item = if available {
@@ -482,7 +483,7 @@ fn menu(g: &Gpui) -> Div {
     enabled.retain(|plugin| plugin.enabled());
     enabled.sort_unstable_by_key(|plugin| plugin.name.to_ascii_lowercase());
     let mut main = g.child(
-        g.menu_panel(172.0),
+        g.menu_panel(WIDTH),
         g.menu_modal_row(
             "toolbox-notifications",
             "Open Notification Log",
@@ -580,7 +581,7 @@ fn menu(g: &Gpui) -> Div {
         Page::Actions(_) => {
             if let Some((plugin, top)) = action_submenu {
                 g.menu_navigation_panel(1, None);
-                let section = g.child(g.menu_panel(194.0), heading(g, plugin.name));
+                let section = g.child(g.menu_panel(WIDTH), heading(g, plugin.name));
                 panels = g.child(panels, column(g, actions(g, section, plugin), top));
             }
         }
