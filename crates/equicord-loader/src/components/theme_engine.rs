@@ -1221,7 +1221,7 @@ fn add_backdrop(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
         let g = Gpui;
         // A full length in both directions.
         let full = [(u64::from(1.0f32.to_bits()) << 32) | 2; 2];
-        let picture = g.style(g.cover_image(url, width, height), |style| {
+        let picture = g.style(g.cover_image(url, width / gpui::zoom(), height / gpui::zoom()), |style| {
             style.put(style.layout.position, 1u8);
             style.px::<1>(style.layout.inset, 0.0);
             style.px::<1>(style.layout.inset + 24, 0.0);

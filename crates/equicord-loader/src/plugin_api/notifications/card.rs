@@ -312,7 +312,7 @@ fn window_height() -> Option<f32> {
     }
     // SAFETY: the main window is live on this thread and holds its viewport size at the located offset.
     let height = unsafe { window.add(at + 4).cast::<f32>().read_unaligned() };
-    (100.0..100_000.0).contains(&height).then_some(height)
+    (100.0..100_000.0).contains(&height).then_some(height / crate::components::gpui::zoom())
 }
 
 pub fn overlay() -> Option<[u64; 4]> {

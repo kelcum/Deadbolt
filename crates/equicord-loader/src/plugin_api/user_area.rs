@@ -1231,8 +1231,8 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             style.put(
                 style.layout.corner_radii,
                 [
-                    u64::from(10.0f32.to_bits()) << 32,
-                    u64::from(10.0f32.to_bits()) << 32,
+                    u64::from((10.0 * crate::components::gpui::zoom()).to_bits()) << 32,
+                    u64::from((10.0 * crate::components::gpui::zoom()).to_bits()) << 32,
                     0u64,
                     0u64,
                 ],

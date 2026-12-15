@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use super::modal::RENDER_WINDOW;
 use super::{
     BASICS, BUTTON_FOR_CALLBACK, CONTROLS, CallbackVtable, DISMISS, DIV_VTABLE, Div, GROUP, Gpui, HOVER, OVERLAY,
-    ScrollOffset, SharedString, Style, drop_owned_arg,
+    ScrollOffset, SharedString, Style, drop_owned_arg, zoom,
 };
 use crate::utils::leaked_text;
 
@@ -164,7 +164,7 @@ unsafe extern "C-unwind" fn on_dismiss(
     // SAFETY: MouseDownEvent starts with its position, and the Hitbox has its bounds after its id.
     let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
     // The list hangs 44px below the top of its field, and both count as inside.
-    if (left..=left + width).contains(&x) && (top - 44.0..=top + height).contains(&y) {
+    if (left..=left + width).contains(&x) && (top - 44.0 * zoom()..=top + height).contains(&y) {
         return;
     }
     OPEN.lock().unwrap_or_else(|err| err.into_inner()).clear();
@@ -991,7 +991,7 @@ impl Gpui {
                     .cast::<*mut u8>()
                     .read_unaligned();
                 interactivity.add(field).cast::<*mut usize>().write_unaligned(rc);
-                ScrollOffset::new(rc.cast()).y()
+                ScrollOffset::new(rc.cast()).y() / zoom()
             };
             let content = 8.0 + OPTION * choices.len() as f32;
             if content > LIST {
@@ -1074,11 +1074,12 @@ impl Gpui {
 
     #[cfg(windows)]
     pub(crate) fn menu_scroll_offset(&self, key: &'static str) -> f32 {
-        self.menu_offset(key, |offset| *offset).unwrap_or(0.0)
+        self.menu_offset(key, |offset| *offset / zoom()).unwrap_or(0.0)
     }
 
     #[cfg(windows)]
     pub(crate) fn reveal_menu_row(&self, key: &'static str, height: f32, row: f32, index: usize) {
+        let (height, row) = (height * zoom(), row * zoom());
         self.menu_offset(key, |offset| {
             let top = row * index as f32;
             if top < -*offset {
@@ -1621,8 +1622,8 @@ impl Gpui {
                 let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
                 listener.write([
                     dismiss_fn as usize,
-                    trigger_size.to_bits() as usize,
-                    trigger_top.to_bits() as usize,
+                    (trigger_size * zoom()).to_bits() as usize,
+                    (trigger_top * zoom()).to_bits() as usize,
                 ]);
                 let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
                 boxed.write([

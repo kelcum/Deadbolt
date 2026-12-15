@@ -147,7 +147,7 @@ use locate::{BASICS, Basics, Builders, PREPARED, RasterArg, Style};
 pub use locate::{SectionView, abi};
 pub use locate::{
     SharedString, Sidebar, anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness,
-    sidebar,
+    sidebar, zoom,
 };
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 #[cfg(any(windows, target_os = "macos"))]
@@ -2334,7 +2334,7 @@ unsafe extern "C-unwind" fn on_header_dismiss(
             transmute::<usize, fn()>((*action)[0]),
         )
     };
-    if !(left..=left + width).contains(&x) || !(top - 32.0..=top + height).contains(&y) {
+    if !(left..=left + width).contains(&x) || !(top - 32.0 * zoom()..=top + height).contains(&y) {
         close();
         Gpui::notify_current_view(app);
     }

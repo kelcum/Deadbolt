@@ -573,8 +573,8 @@ pub fn outer_scroll() -> Option<(f32, f32)> {
     if !OUTER_SCROLL_VALID.load(Ordering::Acquire) {
         return None;
     }
-    let y = f32::from_bits(OUTER_SCROLL_Y.load(Ordering::Relaxed));
-    let h = f32::from_bits(OUTER_VIEWPORT_H.load(Ordering::Relaxed));
+    let y = f32::from_bits(OUTER_SCROLL_Y.load(Ordering::Relaxed)) / crate::components::gpui::zoom();
+    let h = f32::from_bits(OUTER_VIEWPORT_H.load(Ordering::Relaxed)) / crate::components::gpui::zoom();
     Some((y, h))
 }
 

@@ -510,7 +510,7 @@ unsafe fn draw(native: &Targets, status: *mut Child, icons: &[Icon], hide_text: 
         let element: extern "C-unwind" fn() -> usize = transmute(native.element);
         let scale = native.scale();
 
-        let mut list = native.styled(native.line(3.0 * scale), |style| style.flex_shrink(0.0));
+        let mut list = native.styled(native.line(3.0), |style| style.flex_shrink(0.0));
         for icon in icons {
             list = match icon {
                 Icon::Picture(url) => native.push_picture(list, SharedString::owned(url), size * scale),
@@ -531,7 +531,7 @@ unsafe fn draw(native: &Targets, status: *mut Child, icons: &[Icon], hide_text: 
                 style.px::<1>(style.layout.max_size, 0.0);
             }
         });
-        let gap = if hide_text { 0.0 } else { 5.0 * scale };
+        let gap = if hide_text { 0.0 } else { 5.0 };
         let line = native.styled(native.line(gap), |style| style.px::<1>(style.layout.min_size, 0.0));
         let line = native.push_element(native.push_element(line, text), list);
         status.write(Child([0, 0, line as u32, (line >> 32) as u32, 0, 0, 0, 0]));

@@ -105,17 +105,17 @@ fn shown(row: Row) -> Vec<Decoration> {
 }
 
 unsafe fn member_item(native: &better_activities::Targets, decoration: &Decoration, scale: f32) -> usize {
-    let mut item = native.styled(native.line(2.0 * scale), |style| {
+    let mut item = native.styled(native.line(2.0), |style| {
         style.flex_shrink(0.0);
-        style.px::<1>(style.layout.font_size, FONT_SIZE * scale);
+        style.px::<1>(style.layout.font_size, FONT_SIZE);
         style.put(style.layout.font_weight, 1u32);
         style.put(style.layout.font_weight + 4, FONT_WEIGHT);
         style.put(style.layout.text_color, 1u32);
         style.put(style.layout.text_color + 4, decoration.color);
         if let Some(background) = decoration.background {
-            style.px::<1>(style.layout.padding + 8, 4.0 * scale);
-            style.px::<1>(style.layout.padding + 24, 4.0 * scale);
-            style.px::<4>(style.layout.corner_radii, 4.0 * scale);
+            style.px::<1>(style.layout.padding + 8, 4.0);
+            style.px::<1>(style.layout.padding + 24, 4.0);
+            style.px::<4>(style.layout.corner_radii, 4.0);
             style.background(background);
         }
     });
@@ -172,7 +172,7 @@ extern "C-unwind" fn name_detour(
     // SAFETY: the name is an owned element, which the new line takes over and the row gets instead.
     unsafe {
         let scale = native.scale();
-        let mut line = native.styled(native.line(GAP * scale), |style| {
+        let mut line = native.styled(native.line(GAP), |style| {
             style.px::<1>(style.layout.min_size, 0.0);
         });
         line = native.push_element(line, element);

@@ -23,6 +23,11 @@ pub fn readiness() -> Result<(), &'static str> {
 
 pub use crate::api::SharedString;
 
+pub fn zoom() -> f32 {
+    // SAFETY: the getter was matched in the host's member row and reads a thread local that defaults to 1.0.
+    crate::patches::better_activities::native().map_or(1.0, |native| unsafe { native.scale() })
+}
+
 pub struct Style {
     pub(super) ptr: *mut u8,
     pub layout: &'static Layout,
@@ -35,7 +40,7 @@ impl Style {
     }
 
     pub fn px<const N: usize>(&self, at: usize, value: f32) {
-        self.put(at, [u64::from(value.to_bits()) << 32; N]);
+        self.put(at, [u64::from((value * zoom()).to_bits()) << 32; N]);
     }
 
     pub fn width(&self, width: f32) {
