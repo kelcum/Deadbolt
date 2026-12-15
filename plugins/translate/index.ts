@@ -359,7 +359,7 @@ definePlugin({
             addChatBarButton(BUTTON_ID, {
                 chat: "main",
                 ...buttonState(),
-                onClick: openTranslateModal,
+                onClick: event => event.shiftKey ? setAutoTranslate(!settings.store.autoTranslate) : openTranslateModal(),
                 onContextMenu: () => setAutoTranslate(!settings.store.autoTranslate),
             }),
             addContextMenuItem("message", { id: BUTTON_ID, icon: ICON, label: "Translate", after: "Copy Text", requires: "message", onClick: translateMessage }),

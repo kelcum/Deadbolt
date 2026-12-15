@@ -69,11 +69,11 @@ definePlugin({
     authors: [EquicordDevs.Tolgchu, Devs.thororen],
 
     start() {
-        const repeatTarget = (asReply: boolean) => async (event: Equicord.UiClickEvent) => {
+        const repeatTarget = async (event: Equicord.UiClickEvent) => {
             const channelId = event.channelId;
             if (!channelId) return;
             const target = await getContextMessage(event);
-            const body = target ? buildRepeatPayload(channelId, target, asReply) : null;
+            const body = target ? buildRepeatPayload(channelId, target, !!event.shiftKey) : null;
             if (!body) {
                 showToast?.("RepeatMessages: nothing repeatable on this message", "warning");
                 return;
@@ -87,14 +87,14 @@ definePlugin({
                 id: "vc-repeat",
                 label: "Repeat",
                 after: "Reply",
-                onClick: repeatTarget(false),
+                onClick: repeatTarget,
             }),
             addMessagePopoverButton("repeat-message", {
                 icon: "icons/Retry.svg",
-                tooltip: "Repeat Message",
+                tooltip: "Repeat (Click) / Repeat and Reply (Shift + Click)",
                 label: "Repeat",
                 color: "default",
-                onClick: repeatTarget(false),
+                onClick: repeatTarget,
             }),
         );
     },

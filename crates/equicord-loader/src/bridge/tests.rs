@@ -6011,6 +6011,9 @@ fn batch6_rest_action_plugins_repeat_embeds_and_last_active() {
 
     let on_message = json!({ "target": "message", "channelId": "c1", "messageId": "100000000000000001" });
     rig.click("context_menu", "RepeatMessages", "vc-repeat", on_message.clone());
+    let mut shift_click = on_message.clone();
+    shift_click["shiftKey"] = json!(true);
+    rig.click("context_menu", "RepeatMessages", "vc-repeat", shift_click);
     rig.click("context_menu", "ShowMessageEmbeds", "vc-sme-show", on_message);
     rig.click(
         "context_menu",
@@ -6025,6 +6028,12 @@ fn batch6_rest_action_plugins_repeat_embeds_and_last_active() {
             && r["path"] == "/channels/c1/messages"
             && r["body"]["content"] == "hello world https://example.com"
             && r["body"]["message_reference"].is_null()),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|r| r["method"] == "POST"
+            && r["path"] == "/channels/c1/messages"
+            && r["body"]["message_reference"]["message_id"] == "100000000000000001"),
         "{calls:?}"
     );
     assert!(
@@ -7614,6 +7623,27 @@ fn custom_sounds_and_notification_volume_change_the_sounds_of_discord_and_of_plu
     rig.disable("CustomSounds");
     assert_eq!(ask_off_thread(&mut rig, "message1", 0.4), None);
     settings_model::put("plugins.NotificationVolume.notificationVolume", json!(100));
+}
+
+#[test]
+fn a_shift_click_on_the_translate_button_toggles_auto_translate() {
+    let mut rig = Rig::new();
+    settings_model::put("plugins.Translate.dismissedAutoTranslateAlert", json!(true));
+    settings_model::put("plugins.Translate.autoTranslate", json!(false));
+    rig.builtin("Translate");
+    rig.click("chat_button", "Translate", "translate", json!({ "shiftKey": true }));
+    assert_eq!(
+        settings_model::value("plugins.Translate.autoTranslate"),
+        Some(json!(true))
+    );
+    rig.click("chat_button", "Translate", "translate", json!({ "shiftKey": false }));
+    assert_eq!(
+        settings_model::value("plugins.Translate.autoTranslate"),
+        Some(json!(true))
+    );
+    settings_model::put("plugins.Translate.autoTranslate", json!(false));
+    settings_model::put("plugins.Translate.dismissedAutoTranslateAlert", json!(false));
+    plugins::unregister("Translate");
 }
 
 #[test]

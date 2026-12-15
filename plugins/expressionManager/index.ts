@@ -321,13 +321,13 @@ function registerMenus(): void {
                     const target = items[0];
                     const exprName = target?.name || String(event.value || "expression");
                     const exprType = target?.kind === "stickers" ? "sticker" : "emoji";
+                    const onConfirm = () => showToast?.(`Removed "${exprName}" from recent ${exprType}s.`, "info");
+                    if (event.shiftKey) return onConfirm();
                     confirmAction({
                         title: "Remove From Recents",
                         body: `This will reset all usage history for this ${exprType} (${exprName}) and cannot be undone. Are you sure?`,
                         confirmText: "Do it",
-                        onConfirm() {
-                            showToast?.(`Removed "${exprName}" from recent ${exprType}s.`, "info");
-                        },
+                        onConfirm,
                     });
                 },
             }),
