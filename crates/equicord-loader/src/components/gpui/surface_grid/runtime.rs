@@ -2,14 +2,21 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use super::{GridConversion, storage, template::Template};
+use super::{GridConversion, Scale, storage, template::Template};
 use crate::utils::{hook::Hook, image::Image};
 
 type Templates = [Option<Arc<Template>>; 2];
 
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATOR: OnceLock<storage::HostAllocator> = OnceLock::new();
-static TEMPLATES: OnceLock<[usize; 2]> = OnceLock::new();
+static NATIVE: OnceLock<Native> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct Native {
+    style: [usize; 2],
+    input: [usize; 2],
+    scale: Scale,
+}
 
 struct Layout {
     identity: usize,
@@ -82,7 +89,7 @@ fn enter(identity: usize) -> LayoutScope {
 /// Adds a per-layout identifier to the initialized GPUI Style. Native layout
 /// copies this Style by value before calling the conversion.
 pub(in crate::components::gpui) unsafe fn remember(identity: usize, style: *mut u8, templates: Templates) {
-    let Some(&offsets) = TEMPLATES.get() else {
+    let Some(&Native { style: offsets, .. }) = NATIVE.get() else {
         return;
     };
     LAYOUT.with_borrow_mut(|active| {
@@ -99,7 +106,7 @@ pub(in crate::components::gpui) unsafe fn remember(identity: usize, style: *mut 
             .as_ref()
             .filter(|previous| current == [marker_option(previous.marker, 0), marker_option(previous.marker, 1)])
             .map_or(current, |previous| previous.original);
-        unsafe { mark(style, marker) };
+        unsafe { mark(style, marker, offsets) };
         layout.binding = Some(Binding {
             marker,
             original,
@@ -115,20 +122,30 @@ fn marker_option(marker: u16, axis: usize) -> GridOption {
     }
 }
 
-unsafe fn mark(style: *mut u8, marker: u16) {
-    let Some(&offsets) = TEMPLATES.get() else {
-        return;
-    };
+unsafe fn mark(style: *mut u8, marker: u16, offsets: [usize; 2]) {
     for (axis, offset) in offsets.into_iter().enumerate() {
         unsafe { marker_option(marker, axis).write(style, offset) };
     }
 }
 
-// The converter sees the original options in place. The caller puts the
-// marker back before the host reads the Style again.
-unsafe fn restore(style: *mut u8) -> Option<(Templates, u16)> {
-    let &offsets = TEMPLATES.get()?;
-    if style.is_null() {
+struct Marked {
+    input: *mut u8,
+    marker: u16,
+    offsets: [usize; 2],
+}
+
+impl Drop for Marked {
+    fn drop(&mut self) {
+        // SAFETY: restore took these fields from the input the hooked call still borrows.
+        unsafe { mark(self.input, self.marker, self.offsets) };
+    }
+}
+
+// The converter sees the original options in place. Dropping Marked puts the
+// marker back, also on unwind, before the host reads the input again.
+unsafe fn restore(input: *mut u8) -> Option<(Templates, Marked)> {
+    let &Native { input: offsets, .. } = NATIVE.get()?;
+    if input.is_null() {
         return None;
     }
     LAYOUT.with_borrow(|active| {
@@ -136,14 +153,21 @@ unsafe fn restore(style: *mut u8) -> Option<(Templates, u16)> {
         if !offsets
             .into_iter()
             .enumerate()
-            .all(|(axis, offset)| (unsafe { GridOption::read(style, offset) }) == marker_option(binding.marker, axis))
+            .all(|(axis, offset)| (unsafe { GridOption::read(input, offset) }) == marker_option(binding.marker, axis))
         {
             return None;
         }
         for (offset, original) in offsets.into_iter().zip(binding.original) {
-            unsafe { original.write(style, offset) };
+            unsafe { original.write(input, offset) };
         }
-        Some((binding.templates.clone(), binding.marker))
+        Some((
+            binding.templates.clone(),
+            Marked {
+                input,
+                marker: binding.marker,
+                offsets,
+            },
+        ))
     })
 }
 
@@ -163,22 +187,42 @@ pub(in crate::components::gpui) fn install(image: &Image) -> Result<(), String> 
     ALLOCATOR
         .set(allocator)
         .map_err(|_| "GPUI grid allocator already initialized")?;
-    TEMPLATES
-        .set(conversion.templates)
+    NATIVE
+        .set(Native {
+            style: conversion.marks,
+            input: conversion.templates,
+            scale: conversion.scale,
+        })
         .map_err(|_| "GPUI grid templates already initialized")?;
     #[cfg(target_arch = "x86_64")]
     let entry = convert as *const () as usize;
     #[cfg(target_arch = "aarch64")]
-    let entry = eq_grid_convert_entry as *const () as usize;
+    let entry = match conversion.scale {
+        Scale::Arguments => eq_grid_convert_entry as *const () as usize,
+        Scale::Field(_) => convert_copy as *const () as usize,
+    };
     // SAFETY: the locator found the host's GPUI-to-Taffy conversion.
     let hook = unsafe { Hook::install(conversion.style, entry, &ORIGINAL)? };
     std::mem::forget(hook);
     Ok(())
 }
 
-unsafe fn apply(out: *mut u8, templates: Option<Templates>, rem_size: f32, scale: f32) {
-    let (Some(allocator), Some(templates)) = (ALLOCATOR.get(), templates) else {
-        return;
+unsafe fn convert_with<R>(out: *mut u8, input: *const u8, arguments: [f32; 2], original: impl FnOnce() -> R) -> R {
+    let restored = unsafe { restore(input.cast_mut()) };
+    let [rem_size, scale] = match NATIVE.get().map(|native| native.scale) {
+        Some(Scale::Field(offset)) if restored.is_some() => {
+            // SAFETY: the locator found both f32 fields in the converter's input.
+            unsafe { input.add(offset).cast::<[f32; 2]>().read_unaligned() }
+        }
+        _ => arguments,
+    };
+    let result = original();
+    let Some((templates, marked)) = restored else {
+        return result;
+    };
+    drop(marked);
+    let Some(allocator) = ALLOCATOR.get() else {
+        return result;
     };
     let _ = std::panic::catch_unwind(|| {
         const VECTOR_SIZE: usize = 3 * size_of::<usize>();
@@ -191,22 +235,17 @@ unsafe fn apply(out: *mut u8, templates: Option<Templates>, rem_size: f32, scale
             }
         }
     });
+    result
 }
 
 #[cfg(target_arch = "x86_64")]
-unsafe extern "C-unwind" fn convert(out: *mut u8, style: *const u8, rem_size: f32, scale: f32) -> *mut u8 {
+unsafe extern "C-unwind" fn convert(out: *mut u8, input: *const u8, rem_size: f32, scale: f32) -> *mut u8 {
     type Convert = unsafe extern "C-unwind" fn(*mut u8, *const u8, f32, f32) -> *mut u8;
-    // SAFETY: the platform's C ABI places the indirect output, style and
-    // scale arguments in the registers used by the verified converter.
+    // SAFETY: the platform's C ABI places the output and input in the registers
+    // used by the verified converter. A converter that reads its scale from the
+    // input ignores the float registers, which pass through unchanged.
     let original: Convert = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
-    let restored = unsafe { restore(style.cast_mut()) };
-    let result = unsafe { original(out, style, rem_size, scale) };
-    let templates = restored.map(|(templates, marker)| {
-        unsafe { mark(style.cast_mut(), marker) };
-        templates
-    });
-    unsafe { apply(out, templates, rem_size, scale) };
-    result
+    unsafe { convert_with(out, input, [rem_size, scale], || original(out, input, rem_size, scale)) }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -242,41 +281,64 @@ unsafe extern "C-unwind" fn convert(
     scale: f32,
 ) -> crate::utils::arm64::Pair {
     // SAFETY: the tail-call shim restores the native indirect-result register.
-    let restored = unsafe { restore(style.cast_mut()) };
-    let result = unsafe { eq_grid_convert_original(style, out, ORIGINAL.load(Ordering::Acquire), rem_size, scale) };
-    let templates = restored.map(|(templates, marker)| {
-        unsafe { mark(style.cast_mut(), marker) };
-        templates
-    });
-    unsafe { apply(out, templates, rem_size, scale) };
-    result
+    unsafe {
+        convert_with(out, style, [rem_size, scale], || {
+            eq_grid_convert_original(style, out, ORIGINAL.load(Ordering::Acquire), rem_size, scale)
+        })
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C-unwind" fn convert_copy(
+    out: *mut u8,
+    input: *const u8,
+    rem_size: f32,
+    scale: f32,
+) -> crate::utils::arm64::Pair {
+    type Convert = unsafe extern "C-unwind" fn(*mut u8, *const u8, f32, f32) -> crate::utils::arm64::Pair;
+    // SAFETY: the verified converter takes its output in x0 and input in x1 and
+    // ignores the float registers, which pass through unchanged.
+    let original: Convert = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
+    unsafe { convert_with(out, input, [rem_size, scale], || original(out, input, rem_size, scale)) }
 }
 
 #[test]
 fn surface_grid_tracks_copied_styles_and_ignores_unrelated_layouts() {
-    TEMPLATES.get_or_init(|| [0x25c, 0x258]);
+    let native = *NATIVE.get_or_init(|| Native {
+        style: [0x25c, 0x258],
+        input: [0xe8, 0xec],
+        scale: Scale::Field(0xf0),
+    });
     let mut style = [0u8; 0x278];
+    let copy = |style: &[u8; 0x278]| {
+        let mut input = [0u8; 0x10c];
+        for (from, to) in native.style.into_iter().zip(native.input) {
+            input[to..to + 3].copy_from_slice(&style[from..from + 3]);
+        }
+        input
+    };
     let parent = Arc::new(Template::parse("[parent] 10px 1fr").unwrap());
     let child = Arc::new(Template::parse("[child] 20px 1fr").unwrap());
     let outer = enter(1);
-    let get = |style: &mut [u8; 0x278]| {
-        let (templates, marker) = unsafe { restore(style.as_mut_ptr()) }?;
-        assert_eq!(*style, [0u8; 0x278]);
-        unsafe { mark(style.as_mut_ptr(), marker) };
+    let get = |input: &mut [u8; 0x10c]| {
+        let before = *input;
+        let (templates, marked) = unsafe { restore(input.as_mut_ptr()) }?;
+        assert_eq!(*input, [0u8; 0x10c]);
+        drop(marked);
+        assert_eq!(*input, before);
         Some(templates)
     };
     unsafe { remember(1, style.as_mut_ptr(), [None, Some(parent.clone())]) };
     unsafe { remember(2, style.as_mut_ptr(), [None, Some(child.clone())]) };
-    let mut copied = style;
+    let mut copied = copy(&style);
     assert_eq!(get(&mut copied), Some([None, Some(parent.clone())]));
-    assert_eq!(copied, style);
-    assert!(get(&mut [0u8; 0x278]).is_none());
+    assert!(get(&mut [0u8; 0x10c]).is_none());
     {
         let _inner = enter(2);
         let mut own = [0u8; 0x278];
         unsafe { remember(2, own.as_mut_ptr(), [Some(child.clone()), None]) };
         assert!(get(&mut copied).is_none());
-        assert_eq!(get(&mut own), Some([Some(child), None]));
+        assert_eq!(get(&mut copy(&own)), Some([Some(child), None]));
     }
     assert_eq!(get(&mut copied), Some([None, Some(parent)]));
     drop(outer);

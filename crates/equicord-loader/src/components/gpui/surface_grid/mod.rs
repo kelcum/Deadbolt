@@ -9,7 +9,7 @@ use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAcc
 
 use super::{locate, surface_resolver::x64_function};
 use crate::utils::{
-    arm64::Ins,
+    arm64::{self, Addressing, Ins},
     image::{self, Image, Survivors},
 };
 
@@ -20,10 +20,18 @@ const ALIGNMENT: u32 = 8;
 const VECTOR_MOVE: (u32, u32) = (0xBFE0_FC00, 0x0EA0_1C00);
 const FLOAT_MOVE: (u32, u32) = (0xFF3F_FC00, 0x1E20_4000);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scale {
+    Arguments,
+    Field(usize),
+}
+
 #[derive(Debug, PartialEq)]
 struct GridConversion {
     style: usize,
     templates: [usize; 2],
+    marks: [usize; 2],
+    scale: Scale,
     allocate: usize,
     deallocate: usize,
 }
@@ -43,7 +51,7 @@ impl GridConversion {
             styles.extend(locate::direct_calls(image, start, end - start, false)?);
         }
         image::choose(styles, Survivors::One, |style| {
-            let (repeat, templates) = if image.arm64 {
+            let (repeat, templates, scale) = if image.arm64 {
                 arm64_conversion(image, style)
             } else {
                 x64_conversion(image, style)
@@ -52,6 +60,12 @@ impl GridConversion {
             if !uses_owned_line_names(image, style).ok_or("conversion unreadable")? {
                 return Err("no owned grid line names".into());
             }
+            let marks = match scale {
+                Scale::Arguments => Some(templates),
+                Scale::Field(_) if image.arm64 => arm64_copied_templates(image, style, templates),
+                Scale::Field(_) => x64_copied_templates(image, style, templates),
+            }
+            .ok_or("grid templates not copied from a GPUI Style")?;
             let (allocate, deallocate) = if image.arm64 {
                 arm64_grid_allocator(image, repeat).zip(arm64_grid_deallocator(image, repeat))
             } else {
@@ -69,6 +83,8 @@ impl GridConversion {
             Ok(Self {
                 style,
                 templates,
+                marks,
+                scale,
                 allocate,
                 deallocate,
             })
@@ -121,37 +137,63 @@ fn uses_owned_line_names(image: &Image, style: usize) -> Option<bool> {
     }))
 }
 
-// The hook forwards the rem size and scale, so the converter has to read both
-// float arguments first. GPUI converts the row and then the column template,
-// each an optional repeat count followed by a byte that is u8::MAX when absent.
-fn x64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2])> {
+// Older converters borrow the GPUI Style and read the rem size and scale from
+// their float arguments first. Newer ones read neither and take both from two
+// adjacent fields of a copied input. GPUI converts the row and then the column
+// template, each an optional repeat count followed by a byte that is u8::MAX when absent.
+fn x64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2], Scale)> {
     let body = x64_function(image, style)?;
     let (args, _) = locate::abi(image);
     let input = args[1];
+    let from_input = |base: Register| {
+        base == input
+            || body
+                .iter()
+                .any(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == base && ins.op1_register() == input)
+    };
     let mut floats = if args[0] == Register::RCX {
         vec![Register::ZMM2, Register::ZMM3]
     } else {
         vec![Register::ZMM0, Register::ZMM1]
     };
+    let mut read = 0;
+    let mut fields = BTreeSet::new();
     let mut info = InstructionInfoFactory::new();
     for ins in body.iter().take_while(|ins| ins.flow_control() == FlowControl::Next) {
+        if ins.op0_kind() == OpKind::Register
+            && ins.op0_register().is_xmm()
+            && ins.op1_kind() == OpKind::Memory
+            && ins.memory_index() == Register::None
+            && ins.memory_size().size() == size_of::<f32>()
+            && from_input(ins.memory_base())
+        {
+            fields.insert(ins.memory_displacement64() as usize);
+        }
         for used in info.info(ins).used_registers() {
             let register = used.register().full_register();
             if !floats.contains(&register) {
                 continue;
             }
-            if !matches!(
+            if matches!(
                 used.access(),
                 OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite
             ) {
-                return None;
+                read += 1;
             }
             floats.retain(|&float| float != register);
         }
     }
-    if !floats.is_empty() {
-        return None;
-    }
+    let scale = match read {
+        2 => Scale::Arguments,
+        0 => Scale::Field(sole(
+            fields
+                .iter()
+                .copied()
+                .filter(|&field| fields.contains(&(field + size_of::<f32>())))
+                .collect(),
+        )?),
+        _ => return None,
+    };
     let mut found = BTreeSet::new();
     let mut previous = None;
     for section in body.split_inclusive(|ins| ins.mnemonic() == Mnemonic::Call) {
@@ -197,26 +239,26 @@ fn x64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2])> {
         if let (Some((before, base, first)), Some((same, second))) = (previous, template)
             && before == call
             && base == same
-            && (base == input
-                || body.iter().any(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == base && ins.op1_register() == input
-                }))
+            && from_input(base)
         {
             found.insert((call, [first, second]));
         }
         previous = template.map(|(base, offset)| (call, base, offset));
     }
-    let mut found = found.into_iter();
-    found.next().filter(|_| found.next().is_none())
+    let (repeat, templates) = sole(found)?;
+    Some((repeat, templates, scale))
 }
 
-fn arm64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2])> {
+fn arm64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2], Scale)> {
     let (start, end) = image.function_bounds(style)?;
     if start != style {
         return None;
     }
     let body = locate::decode_arm64(image, style, end.checked_sub(start)?).ok()?;
+    let from_input = |rn: u8| rn == 1 || body.iter().any(|&(_, ins)| ins == (Ins::MovReg { rd: rn, rm: 1 }));
     let mut floats = vec![0, 1];
+    let mut read = 0;
+    let mut fields = BTreeSet::new();
     for &(pc, ins) in body.iter().take_while(|&&(_, ins)| {
         !matches!(
             ins,
@@ -235,21 +277,64 @@ fn arm64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2])> 
         let moved = word & VECTOR_MOVE.0 == VECTOR_MOVE.1 && (word >> 16) & 31 == (word >> 5) & 31
             || word & FLOAT_MOVE.0 == FLOAT_MOVE.1;
         match ins {
-            Ins::Load { rt, simd: true, .. } | Ins::LoadPair { rt, simd: true, .. } if floats.contains(&rt) => {
-                return None;
+            Ins::Load {
+                rn,
+                offset,
+                size: 4,
+                mode: Addressing::Offset,
+                simd: true,
+                ..
+            } if from_input(rn) => fields.extend(usize::try_from(offset)),
+            Ins::LoadPair {
+                rn,
+                offset,
+                size: 4,
+                mode: Addressing::Offset,
+                simd: true,
+                ..
+            } if from_input(rn) => {
+                fields.extend(usize::try_from(offset).into_iter().flat_map(|field| [field, field + 4]))
             }
-            Ins::LoadPair { rt2, simd: true, .. } if floats.contains(&rt2) => return None,
-            Ins::Store { rt, simd: true, .. } => floats.retain(|&float| float != rt),
-            Ins::StorePair {
-                rt, rt2, simd: true, ..
-            } => floats.retain(|&float| float != rt && float != rt2),
-            _ if moved => floats.retain(|&float| float != source),
             _ => {}
         }
+        match ins {
+            Ins::Load { rt, simd: true, .. } | Ins::LoadPair { rt, simd: true, .. } => {
+                floats.retain(|&float| float != rt)
+            }
+            Ins::Store { rt, simd: true, .. } => {
+                read += usize::from(floats.contains(&rt));
+                floats.retain(|&float| float != rt);
+            }
+            Ins::StorePair {
+                rt, rt2, simd: true, ..
+            } => {
+                read += floats.iter().filter(|&&float| float == rt || float == rt2).count();
+                floats.retain(|&float| float != rt && float != rt2);
+            }
+            _ if moved => {
+                read += usize::from(floats.contains(&source));
+                floats.retain(|&float| float != source);
+            }
+            _ => {}
+        }
+        if let Ins::LoadPair { rt2, simd: true, .. } = ins {
+            floats.retain(|&float| float != rt2);
+        }
     }
-    if !floats.is_empty() {
-        return None;
-    }
+    let (scale, input) = match read {
+        2 => (Scale::Arguments, 0),
+        0 => (
+            Scale::Field(sole(
+                fields
+                    .iter()
+                    .copied()
+                    .filter(|&field| fields.contains(&(field + size_of::<f32>())))
+                    .collect(),
+            )?),
+            1,
+        ),
+        _ => return None,
+    };
     let mut found = BTreeSet::new();
     let mut previous = None;
     for section in body.split_inclusive(|&(_, ins)| matches!(ins, Ins::Bl(_))) {
@@ -300,14 +385,179 @@ fn arm64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2])> 
         if let (Some((before, base, first)), Some((same, second))) = (previous, template)
             && before == call
             && base == same
-            && (base == 0 || body.iter().any(|&(_, ins)| ins == (Ins::MovReg { rd: base, rm: 0 })))
+            && (base == input
+                || body
+                    .iter()
+                    .any(|&(_, ins)| ins == (Ins::MovReg { rd: base, rm: input })))
         {
             found.insert((call, [first, second]));
         }
         previous = template.map(|(base, offset)| (call, base, offset));
     }
-    let mut found = found.into_iter();
-    found.next().filter(|_| found.next().is_none())
+    let (repeat, templates) = sole(found)?;
+    Some((repeat, templates, scale))
+}
+
+// A converter that takes a copied input is called from the layout request,
+// which copies each template's repeat count from the GPUI Style into the input.
+fn x64_copied_templates(image: &Image, conversion: usize, templates: [usize; 2]) -> Option<[usize; 2]> {
+    let (args, _) = locate::abi(image);
+    let mut info = InstructionInfoFactory::new();
+    let mut writes = |ins: &Instruction, register: Register| {
+        info.info(ins).used_registers().iter().any(|used| {
+            used.register().full_register() == register
+                && matches!(
+                    used.access(),
+                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+                )
+        })
+    };
+    let mut found = BTreeSet::new();
+    for site in image.callers(conversion) {
+        let body = x64_function(image, image.function_start(site)?)?;
+        let Some(at) = body
+            .iter()
+            .position(|ins| ins.ip() as usize == site && locate::call_target(image, ins) == Some(conversion))
+        else {
+            continue;
+        };
+        let previous = body[..at]
+            .iter()
+            .rposition(|ins| ins.mnemonic() == Mnemonic::Call)
+            .map_or(0, |call| call + 1);
+        let section = &body[previous..at];
+        let input = &section[section.iter().rposition(|ins| writes(ins, args[1]))?];
+        let (base, start) = match input.mnemonic() {
+            Mnemonic::Lea if input.memory_index() == Register::None => {
+                (input.memory_base(), input.memory_displacement64() as usize)
+            }
+            Mnemonic::Mov if input.op1_kind() == OpKind::Register => (input.op1_register(), 0),
+            _ => return None,
+        };
+        let mut sources = Vec::new();
+        for offset in templates {
+            let store = section.iter().rposition(|ins| {
+                ins.mnemonic() == Mnemonic::Mov
+                    && ins.op0_kind() == OpKind::Memory
+                    && ins.op1_kind() == OpKind::Register
+                    && ins.memory_base() == base
+                    && ins.memory_index() == Register::None
+                    && ins.memory_size().size() == size_of::<u16>()
+                    && ins.memory_displacement64() as usize == start.wrapping_add(offset)
+            })?;
+            let value = section[store].op1_register().full_register();
+            let load = &section[section[..store].iter().rposition(|ins| writes(ins, value))?];
+            if load.mnemonic() != Mnemonic::Movzx
+                || load.op1_kind() != OpKind::Memory
+                || load.memory_index() != Register::None
+                || load.memory_size().size() != size_of::<u16>()
+            {
+                return None;
+            }
+            sources.push((load.memory_base(), load.memory_displacement64() as usize));
+        }
+        let [(style, first), (same, second)] = sources[..] else {
+            return None;
+        };
+        if style != same || first == second {
+            return None;
+        }
+        found.insert([first, second]);
+    }
+    sole(found)
+}
+
+fn arm64_copied_templates(image: &Image, conversion: usize, templates: [usize; 2]) -> Option<[usize; 2]> {
+    let writes = |pc: usize, register: u8| {
+        image
+            .read_uint(pc, 4)
+            .and_then(|word| u32::try_from(word).ok())
+            .is_some_and(|word| arm64::writes_gpr(word, register))
+    };
+    let mut found = BTreeSet::new();
+    for site in image.callers(conversion) {
+        let (start, end) = image.function_bounds(site)?;
+        let body = locate::decode_arm64(image, start, end.checked_sub(start)?).ok()?;
+        let Some(at) = body.iter().position(|&(pc, ins)| {
+            pc == site
+                && matches!(ins, Ins::Bl(target) if locate::unwrap_arm64_call(image, pc, target) == Some(conversion))
+        }) else {
+            continue;
+        };
+        let previous = body[..at]
+            .iter()
+            .rposition(|&(_, ins)| matches!(ins, Ins::Bl(_) | Ins::Blr(_)))
+            .map_or(0, |call| call + 1);
+        let section = &body[previous..at];
+        let (defined, base, start) = section
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, &(_, ins))| match ins {
+                Ins::Add {
+                    rd: 1,
+                    rn,
+                    imm,
+                    flags: false,
+                } => Some((index, rn, imm)),
+                Ins::MovReg { rd: 1, rm } => Some((index, rm, 0)),
+                Ins::Store {
+                    rn: 1,
+                    mode: Addressing::PreIndex,
+                    ..
+                }
+                | Ins::StorePair {
+                    rn: 1,
+                    mode: Addressing::PreIndex,
+                    ..
+                } => Some((index, 1, 0)),
+                _ => None,
+            })?;
+        let mut sources = Vec::new();
+        for offset in templates {
+            let offset = i64::try_from(offset).ok()?;
+            let (store, rt) = section
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, &(_, ins))| match ins {
+                    Ins::Store {
+                        rt,
+                        rn,
+                        offset: field,
+                        size: 2,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    } if (rn == base && field == start + offset && index < defined)
+                        || (rn == 1 && field == offset && index > defined) =>
+                    {
+                        Some((index, rt))
+                    }
+                    _ => None,
+                })?;
+            let load = section[..store].iter().rposition(|&(pc, _)| writes(pc, rt))?;
+            let Ins::Load {
+                rn,
+                offset: field,
+                size: 2,
+                mode: Addressing::Offset,
+                simd: false,
+                ..
+            } = section[load].1
+            else {
+                return None;
+            };
+            sources.push((rn, usize::try_from(field).ok()?));
+        }
+        let [(style, first), (same, second)] = sources[..] else {
+            return None;
+        };
+        if style != same || first == second {
+            return None;
+        }
+        found.insert([first, second]);
+    }
+    sole(found)
 }
 
 // The repeat constructor allocates the component and its initial track using
@@ -443,7 +693,7 @@ fn agreed_allocator(sites: impl Iterator<Item = (u32, usize)>) -> Option<usize> 
     candidates.next().filter(|_| candidates.next().is_none())
 }
 
-fn sole(mut entries: BTreeSet<usize>) -> Option<usize> {
+fn sole<T: Ord>(mut entries: BTreeSet<T>) -> Option<T> {
     let entry = entries.pop_first()?;
     entries.is_empty().then_some(entry)
 }
@@ -460,5 +710,27 @@ fn surface_grid_locates_native_conversion_and_allocation() {
         assert_eq!(image.function_start(conversion.deallocate), Some(conversion.deallocate));
         assert_ne!(conversion.allocate, conversion.deallocate);
         assert_ne!(conversion.templates[0], conversion.templates[1]);
+        assert_ne!(conversion.marks[0], conversion.marks[1]);
+        if !image.arm64 {
+            let forwarded = match conversion.scale {
+                Scale::Arguments => 4,
+                Scale::Field(_) => 2,
+            };
+            crate::utils::arguments::forwards(&image, conversion.style, forwarded)
+                .unwrap_or_else(|error| panic!("{variable}: {}", error.describe("GPUI grid conversion")));
+        }
+        let mut pins = crate::utils::pins::Pins::open(&image, "surface.grid");
+        pins.address("conversion", conversion.style);
+        pins.address("allocator", conversion.allocate);
+        pins.address("deallocator", conversion.deallocate);
+        pins.list("input_offsets", conversion.templates.map(crate::utils::pins::Offset));
+        pins.list("style_offsets", conversion.marks.map(crate::utils::pins::Offset));
+        pins.pin(
+            "rem_size_offset",
+            match conversion.scale {
+                Scale::Arguments => None,
+                Scale::Field(offset) => Some(crate::utils::pins::Offset(offset)),
+            },
+        );
     }
 }
