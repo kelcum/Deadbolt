@@ -1,10 +1,11 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Register};
+use iced_x86::{Code, Decoder, DecoderOptions, Instruction};
 use serde_json::json;
 
 use crate::api::SharedString;
@@ -12,8 +13,10 @@ use crate::components::gpui::{self, Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_SM};
 use crate::plugin_api::badges::{self, ProfileBadge, Source};
 use crate::plugins::{self, natives};
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow::{self, Value};
 use crate::utils::image::{Callees, Image};
 use crate::utils::leaked_text;
+use crate::utils::ops::{Mem, Op, Reg};
 
 const ROW_ARGUMENTS: usize = 7;
 const ITEMS_ARGUMENTS: usize = 6;
@@ -185,37 +188,18 @@ pub fn locate(image: &Image) -> Result<Row, String> {
     let (start, end) = image
         .function_bounds(builder)
         .ok_or_else(|| format!("no bounds for the badge row builder at {builder:#x}"))?;
-    let code = image
-        .read(start, (end - start).min(0x100))
-        .ok_or_else(|| format!("badge row builder at {start:#x} outside the image"))?;
-    let profile_field = |offset: u64| (0x80..0x1000).contains(&offset).then_some(offset as usize);
-    let user_offset = if image.arm64 {
-        code.as_chunks::<4>().0.iter().enumerate().find_map(|(i, word)| {
-            match arm64::decode(u32::from_le_bytes(*word), start + i * 4) {
-                Ins::Load {
-                    rn,
-                    offset,
-                    size: 8,
-                    simd: false,
-                    ..
-                } if rn < 29 => profile_field(offset as u64),
-                _ => None,
-            }
-        })
-    } else {
-        Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-            .into_iter()
-            .find_map(|ins| {
-                (ins.code() == Code::Mov_r64_rm64
-                    && ins.memory_index() == Register::None
-                    && !matches!(
-                        ins.memory_base(),
-                        Register::None | Register::RSP | Register::RBP | Register::RIP
-                    ))
-                .then(|| profile_field(ins.memory_displacement64()))
-                .flatten()
-            })
-    }
+    let profile_field = |offset: i64| (0x80..0x1000).contains(&offset).then_some(offset as usize);
+    let user_offset = flow::walk(image, start, end.min(start + 0x100), |insn, state| match insn.op {
+        Op::Load {
+            dst,
+            pair: None,
+            mem: mem @ Mem { base: Some(base), .. },
+            size: 8,
+        } if dst.0 < Reg::SP.0 && base != Reg::SP && !matches!(state.value(base), Value::Stack(_)) => {
+            profile_field(mem.accessed()).map_or(ControlFlow::Continue(()), ControlFlow::Break)
+        }
+        _ => ControlFlow::Continue(()),
+    })
     .ok_or("the badge row builder reads no profile user")?;
     let items = match builds[..] {
         [build] => Some(Items {

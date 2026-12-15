@@ -7,14 +7,15 @@
 //! `equicord:extension-click`.
 
 use std::collections::{BTreeSet, HashSet};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Register};
 use serde_json::json;
 
 use crate::components::gpui::{self, Div, Gpui};
-use crate::utils::arm64::{self, Ins};
+use crate::utils::flow::{self, Value};
 use crate::utils::image::{Chosen, Image, Survivors, choose};
+use crate::utils::ops::{Mem, Op, Reg};
 
 static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MODAL_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -108,65 +109,34 @@ pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
     let (start, end) = image
         .function_bounds(footer)
         .ok_or_else(|| format!("no bounds for the card footer at {footer:#x}"))?;
-    let code = image
-        .read(start, end - start)
-        .ok_or_else(|| format!("card footer at {start:#x} outside the image"))?;
-    let plain_load = |ins: &Instruction| {
-        (ins.code() == Code::Mov_r64_rm64
-            && ins.memory_index() == Register::None
-            && !matches!(
-                ins.memory_base(),
-                Register::None | Register::RIP | Register::RSP | Register::RBP
-            ))
-        .then(|| (ins.memory_base(), ins.memory_displacement64() as usize))
-    };
-    let decoded: Vec<Instruction> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-        .into_iter()
+    let mut loads = Vec::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        loads.push(match insn.op {
+            Op::Load {
+                dst,
+                pair,
+                mem: mem @ Mem { base: Some(base), .. },
+                size: 8,
+            } if dst.0 < Reg::SP.0 && !matches!(state.value(base), Value::Stack(_)) => {
+                Some((base, mem.accessed(), dst, pair.is_some()))
+            }
+            _ => None,
+        });
+        ControlFlow::Continue(())
+    });
+    let mut offsets: Vec<usize> = loads
+        .windows(3)
+        .filter_map(|loads| match *loads {
+            [Some((card, user, dst, false)), Some((tag, 0, _, true)), _] if tag == card && dst != card => Some(user),
+            [
+                Some((card, user, dst, false)),
+                Some((tag, 0, _, false)),
+                Some((id, 8, _, false)),
+            ] if tag == card && id == card && dst != card => Some(user),
+            _ => None,
+        })
+        .filter_map(|user| usize::try_from(user).ok().filter(|&user| user >= 0x100))
         .collect();
-    let mut offsets: Vec<usize> = if image.arm64 {
-        let words: Vec<Ins> = code
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(i, bytes)| arm64::decode(u32::from_le_bytes(*bytes), start + i * 4))
-            .collect();
-        words
-            .windows(2)
-            .filter_map(|loads| match *loads {
-                [
-                    Ins::Load {
-                        rt,
-                        rn: card,
-                        offset: user,
-                        size: 8,
-                        simd: false,
-                        ..
-                    },
-                    Ins::LoadPair {
-                        rn: pair_base,
-                        offset: 0,
-                        size: 8,
-                        simd: false,
-                        ..
-                    },
-                ] if user >= 0x100 && rt != card && card == pair_base => Some(user as usize),
-                _ => None,
-            })
-            .collect()
-    } else {
-        decoded
-            .windows(3)
-            .filter_map(|loads| {
-                let [(card, user), (tag_base, 0), (id_base, 8)] =
-                    [plain_load(&loads[0])?, plain_load(&loads[1])?, plain_load(&loads[2])?]
-                else {
-                    return None;
-                };
-                (user >= 0x100 && card == tag_base && card == id_base).then_some(user)
-            })
-            .collect()
-    };
     offsets.sort_unstable();
     offsets.dedup();
     let [card_user] = offsets[..] else {

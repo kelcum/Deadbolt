@@ -1,16 +1,15 @@
 use std::collections::BTreeSet;
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::{Mnemonic, OpKind, Register};
-
-use super::locate::{read_u32, x86_code};
 use crate::api::settings_model;
-use crate::utils::arguments::{Abi, abi, forwards};
-use crate::utils::arm64::{self, Ins};
+use crate::utils::arguments::forwards;
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image, Reach, Survivors, choose};
+use crate::utils::ops::Op;
 
 static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TARGETS: OnceLock<Targets> = OnceLock::new();
@@ -86,57 +85,16 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     let (popout, user) = choose(formats, Survivors::Agree, |site| {
         let (popout, end) = image.function_bounds(site).ok_or("no bounds")?;
         let mut user = None;
-        let first_call = if image.arm64 {
-            let mut request = BTreeSet::from([1]);
-            (popout..end).step_by(4).find(|&pc| {
-                let Some(word) = read_u32(image, pc) else {
-                    return false;
-                };
-                match arm64::decode(word, pc) {
-                    Ins::Bl(_) | Ins::Blr(_) => return true,
-                    Ins::Add {
-                        rn, imm, flags: false, ..
-                    } if request.contains(&rn) && imm > 0 => {
-                        user = user.or(usize::try_from(imm).ok());
-                    }
-                    Ins::MovReg { rd, rm } if request.contains(&rm) => {
-                        request.insert(rd);
-                    }
-                    _ => request.retain(|&reg| !arm64::writes_gpr(word, reg)),
+        let first_call = flow::walk(image, popout, end, |insn, state| {
+            match insn.op {
+                Op::Call(_) => return ControlFlow::Break(insn.at),
+                Op::Add { src, imm, .. } if imm > 0 && state.value(src) == Value::Argument(1) => {
+                    user = user.or(usize::try_from(imm).ok());
                 }
-                false
-            })
-        } else {
-            let second = match abi(image) {
-                Ok(Abi::Win64) => Register::RDX,
-                _ => Register::RSI,
-            };
-            let mut request = BTreeSet::from([second]);
-            x86_code(image, popout, end).into_iter().find_map(|ins| {
-                if ins.mnemonic() == Mnemonic::Call {
-                    return Some(ins.ip() as usize);
-                }
-                if ins.op_count() == 0 || ins.op0_kind() != OpKind::Register {
-                    return None;
-                }
-                let to = ins.op0_register().full_register();
-                if ins.mnemonic() == Mnemonic::Lea
-                    && request.contains(&ins.memory_base())
-                    && ins.memory_index() == Register::None
-                    && ins.memory_displacement64() > 0
-                {
-                    user = user.or(usize::try_from(ins.memory_displacement64()).ok());
-                } else if ins.mnemonic() == Mnemonic::Mov
-                    && ins.op1_kind() == OpKind::Register
-                    && request.contains(&ins.op1_register().full_register())
-                {
-                    request.insert(to);
-                } else {
-                    request.remove(&to);
-                }
-                None
-            })
-        };
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
         let user = user
             .filter(|_| first_call.is_some_and(|call| site < call))
             .ok_or_else(|| format!("{popout:#x} does not start by formatting a request field"))?;
