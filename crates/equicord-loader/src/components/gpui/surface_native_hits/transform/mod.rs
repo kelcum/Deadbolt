@@ -670,7 +670,8 @@ fn surface_transform_projects_bounds_and_clip_in_the_native_hit_test_copy() {
         );
         crate::utils::arguments::forwards(&image, sites.records.reuse_prepaint, 5)
             .unwrap_or_else(|error| panic!("{fixture}: {}", error.describe("GPUI Window::reuse_prepaint")));
-        let insertion = insert::locate(&image, sites.hitboxes + sites.next, 0x2cd0)
+        let masks = MaskStack::resolve(&image).unwrap_or_else(|| panic!("{fixture}: content mask stack unavailable"));
+        let insertion = insert::locate(&image, sites.hitboxes + sites.next, masks.pointer())
             .unwrap_or_else(|| panic!("{fixture}: native hitbox insertion unavailable"));
         crate::utils::pins::Pins::open(&image, "surface.hitbox").address("insertion", insertion);
         let mut frame = vec![0u128; sites.frame_size.div_ceil(16)];
