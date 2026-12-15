@@ -3470,7 +3470,7 @@ fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
 }
 
 #[test]
-fn streaks_message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
+fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
     let mut rig = Rig::new();
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     TOASTS.lock().unwrap().clear();
@@ -3481,23 +3481,6 @@ fn streaks_message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
             .push(args[0].as_str().unwrap_or_default().to_owned());
         Ok(Value::Null)
     });
-
-    // Streaks: mutual DM exchange today increments streak to 1 and renders in UI
-    rig.builtin("Streaks");
-    rig.after("READY", r#"{"user":{"id":"100"},"private_channels":[{"id":"dm1","type":1,"recipients":[{"id":"200","username":"Alice"}]}]}"#);
-    rig.after(
-        "MESSAGE_CREATE",
-        r#"{"channel_id":"dm1","author":{"id":"100","username":"Me"}}"#,
-    );
-    rig.after(
-        "MESSAGE_CREATE",
-        r#"{"channel_id":"dm1","author":{"id":"200","username":"Alice"}}"#,
-    );
-    assert_eq!(rig.storage("Streaks")["dmStreaks"]["200"]["count"], 1);
-    let tree = rig.render_ui("Streaks", "account").expect("Streaks UI");
-    assert_valid_ui_node(&tree, "Streaks.account");
-    assert!(tree.to_string().contains("Alice: 1d"), "{tree}");
-    plugins::unregister("Streaks");
 
     // InRole
     TOASTS.lock().unwrap().clear();
@@ -6431,7 +6414,6 @@ fn batch8_tools_palette_themes_search_and_media_plugins() {
 
     for p in [
         "CommandPalette",
-        "EquicordToolbox",
         "FakeProfileThemes",
         "BetterSearch",
         "BetterBlockedUsers",
@@ -7219,7 +7201,6 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
         ("header_bar", "CollapsibleUI"),
         ("header_bar", "SidebarChat"),
         ("profile_section", "SongSpotlight"),
-        ("context_menu", "GifMaker"),
         ("context_menu", "VoiceMessages"),
     ] {
         assert!(

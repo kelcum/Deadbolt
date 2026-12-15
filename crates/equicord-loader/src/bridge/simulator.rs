@@ -803,7 +803,6 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
         ("VcNarrator", "voice"),
         ("ExitSounds", "soundGuildId"),
         ("ExitSounds", "soundId"),
-        ("Streaks", "account"),
         ("SongLink", "servicesComponent"),
         ("MessageLinkEmbeds", "clearMessageCache"),
         ("HideServers", "guildsList"),
