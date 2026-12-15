@@ -182,11 +182,12 @@ fn locate_stock_click(image: &Image, builders: impl IntoIterator<Item = usize>) 
                         (instruction.mnemonic() == Mnemonic::Lea && instruction.is_ip_rel_memory_operand())
                             .then(|| instruction.ip_rel_memory_address())
                     };
-                    once.iter().filter_map(call).any(|(_, target)| target == handler_call)
-                        && handler
-                            .iter()
-                            .filter_map(literal)
-                            .any(|location| once.iter().filter_map(literal).any(|candidate| candidate == location))
+                    once.iter().filter_map(call).any(|(_, target)| target == callback)
+                        || once.iter().filter_map(call).any(|(_, target)| target == handler_call)
+                            && handler
+                                .iter()
+                                .filter_map(literal)
+                                .any(|location| once.iter().filter_map(literal).any(|candidate| candidate == location))
                 })
             {
                 candidates.insert(callback);
@@ -239,24 +240,22 @@ fn locate(image: &Image) -> Result<Routes, String> {
                     && store.op1_register() == vtable.op0_register()
             })
     };
-    let nav_code = code(image, nav)?;
-    let output = nav_code
-        .iter()
-        .rev()
-        .find_map(|ins| {
-            (ins.code() == Code::Mov_rm64_r64 && ins.op0_register() == Register::RAX).then(|| ins.op1_register())
-        })
-        .ok_or("expression navigation return buffer unavailable")?;
+    let nav_id = one(
+        references(image, b"expression-picker-nav")
+            .into_iter()
+            .filter(|&site| image.function_start(site) == Some(nav)),
+        "refreshed expression navigation id unavailable",
+    )?;
     let tabs = one(
-        nav_code.windows(3).filter_map(|block| {
-            let [row, out, branch] = block else { return None };
+        code(image, nav)?.windows(3).filter_map(|block| {
+            let [first, second, branch] = block else { return None };
             let site = call(branch)?;
-            (row.mnemonic() == Mnemonic::Lea
-                && row.op0_register() == Register::RDX
-                && row.memory_base() == Register::RBP
-                && out.code() == Code::Mov_rm64_r64
-                && out.op0_register() == Register::RCX
-                && out.op1_register() == output
+            (site.0 > nav_id
+                && [first, second].iter().any(|row| {
+                    row.mnemonic() == Mnemonic::Lea
+                        && row.op0_register() == Register::RDX
+                        && row.memory_base() == Register::RBP
+                })
                 && is_div_conversion(site.1))
             .then_some(site)
         }),
@@ -283,12 +282,8 @@ fn locate(image: &Image) -> Result<Routes, String> {
         references(image, b"expression-picker-panel")
             .into_iter()
             .filter_map(|site| {
-                let (start, end) = image.function_bounds(site)?;
-                image
-                    .calls_in(start, end)
-                    .iter()
-                    .any(|&(_, target)| target == nav_thunk)
-                    .then_some((start, site))
+                let start = image.function_start(site)?;
+                (start == nav_thunk || calls_from(start).contains(&nav_thunk)).then_some((start, site))
             }),
         "composer expression panel unavailable",
     )?;
@@ -344,13 +339,6 @@ fn locate(image: &Image) -> Result<Routes, String> {
         }),
         "expression panel content wrapper unavailable",
     )?;
-    let root_fn = one(
-        image
-            .call_refs(panel_fn)
-            .into_iter()
-            .filter_map(|site| image.function_start(site)),
-        "expression picker root unavailable",
-    )?;
     // Canary can render either navigation layout under the same picker root.
     let compact_navs: std::collections::BTreeSet<_> =
         references(image, b"expression-picker-tabsExpression Picker Categories")
@@ -389,24 +377,30 @@ fn locate(image: &Image) -> Result<Routes, String> {
         }),
         "compact expression navigation unavailable",
     )?;
-    let compact_panel_fn = one(
-        references(image, b"expression-picker-panel")
+    let (compact_nav_site, compact_panel_fn) = one(
+        image
+            .call_refs(compact_thunk)
             .into_iter()
-            .filter_map(|site| {
-                let (entry, _) = image.function_bounds(site)?;
-                (entry != panel_fn
-                    && calls_from(entry).contains(&compact_thunk)
-                    && calls_from(root_fn).contains(&entry))
-                .then_some((entry, site))
-            }),
+            .filter_map(|site| Some((site, image.function_start(site)?))),
         "compact expression panel unavailable",
     )?;
+    let root_fn = one(
+        image
+            .call_refs(compact_panel_fn)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .filter(|&entry| {
+                let callees = calls_from(entry);
+                callees.contains(&panel_fn) || callees.into_iter().any(|target| calls_from(target).contains(&panel_fn))
+            }),
+        "expression picker root unavailable",
+    )?;
     let compact_panel = one(
-        code(image, compact_panel_fn.0)?
+        code(image, compact_panel_fn)?
             .iter()
             .filter_map(call)
             .filter(|&(site, target)| {
-                if site <= compact_panel_fn.1 {
+                if site <= compact_nav_site {
                     return false;
                 }
                 let Ok(body) = code(image, target) else { return false };
@@ -440,25 +434,29 @@ fn locate(image: &Image) -> Result<Routes, String> {
             }),
         "compact expression panel append unavailable",
     )?;
-    let compact_collect = one(
-        calls_from(compact_nav).into_iter().filter(|&entry| {
+    let collectors: std::collections::BTreeSet<_> = calls_from(compact_nav)
+        .into_iter()
+        .flat_map(|entry| std::iter::once(entry).chain(calls_from(entry)))
+        .filter(|&entry| {
             code(image, entry).is_ok_and(|body| {
                 body.windows(4).any(|ops| {
-                    let [count, dest, src, copy] = ops else { return false };
+                    let [count, .., copy] = ops else { return false };
                     count.code() == Code::Mov_r32_imm32
                         && count.op0_register() == Register::ECX
                         && count.immediate32() == 12
-                        && dest.op0_register() == Register::RDI
-                        && src.op0_register() == Register::RSI
-                        && src.op1_register() == Register::RDX
+                        && [Register::RDI, Register::RSI]
+                            .iter()
+                            .all(|&register| ops[1..3].iter().any(|ins| ins.op0_register() == register))
                         && copy.mnemonic() == Mnemonic::Movsq
                         && copy.has_rep_prefix()
                 })
             })
-        }),
-        "compact expression tab list collector unavailable",
-    )?;
-    let compact_click = locate_stock_click(image, calls_from(compact_collect).into_iter().flat_map(calls_from))?;
+        })
+        .collect();
+    if collectors.is_empty() {
+        return Err("compact expression tab list collector unavailable".into());
+    }
+    let compact_click = locate_stock_click(image, collectors.into_iter().flat_map(calls_from).flat_map(calls_from))?;
     arguments::forwards(image, compact_panel.1, 3).map_err(|err| err.describe("compact panel"))?;
     let root = one(
         image.call_refs(root_fn).into_iter().map(|site| (site, root_fn)),
