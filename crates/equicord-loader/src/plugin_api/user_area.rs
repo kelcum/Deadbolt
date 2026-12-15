@@ -1592,8 +1592,9 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
         } else {
             (color, hover)
         };
+        // Phoenix draws the native mute, deafen and settings icons 2px above the middle of their buttons.
         g.slot_icon_button_slashed(
-            arg, &tooltip, icon_path, slashed, 32.0, 20.0, 6.0, color, hover, bg, click,
+            arg, &tooltip, icon_path, slashed, 32.0, 20.0, 6.0, 2.0, color, hover, bg, click,
         )
     } else {
         let label = &short_label(entry, 16);

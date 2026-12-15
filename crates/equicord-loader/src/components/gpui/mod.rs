@@ -3293,16 +3293,21 @@ impl Gpui {
         box_size: f32,
         icon_size: f32,
         radius: f32,
+        lift: f32,
         color: [f32; 4],
         hover: [f32; 4],
         bg: Option<[f32; 4]>,
         click: fn(&'static str),
     ) -> Div {
-        let mut area = self.slot_icon_button(arg, tooltip, icon, box_size, icon_size, radius, color, hover, bg, click);
+        let glyph = self.style(self.hover_icon(icon, icon_size, color, hover), |style| {
+            style.px::<1>(style.layout.inset, -lift);
+        });
+        let mut area = self.slot_glyph_button(arg, tooltip, glyph, box_size, radius, bg, click);
         if slashed {
             let slash = self.style(self.hover_icon("icons/Slash.svg", icon_size, color, hover), |style| {
                 style.put(style.layout.position, 1u8);
                 style.px::<4>(style.layout.inset, (box_size - icon_size) * 0.5);
+                style.px::<1>(style.layout.inset, (box_size - icon_size) * 0.5 - lift);
             });
             area = self.child(area, slash);
         }
