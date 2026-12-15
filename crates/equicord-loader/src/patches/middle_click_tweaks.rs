@@ -34,6 +34,12 @@ const BUTTON: usize = 0x18;
 const MIDDLE: u8 = 4;
 #[cfg(windows)]
 const LEFT: u8 = 2;
+#[cfg(windows)]
+const KEY_DOWN: u32 = 7;
+#[cfg(windows)]
+const KEY_UP: u32 = 8;
+#[cfg(windows)]
+const MODIFIERS_CHANGED: u32 = 9;
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,7 +327,7 @@ extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx
         crate::components::gpui::request_surface_popup(window, false);
     }
     #[cfg(windows)]
-    if kind == 7 && (surface_focus || toolbox) {
+    if kind == KEY_DOWN && (surface_focus || toolbox) {
         // SAFETY: the validated dispatch entry receives a PlatformInput; key-down owns these String and modifier fields.
         let handled = std::panic::catch_unwind(|| unsafe {
             let key = event.add(0x10).cast::<*const u8>().read_unaligned();
@@ -357,6 +363,52 @@ extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx
         })
         .unwrap_or(false);
         if handled {
+            return (false, true);
+        }
+    }
+    #[cfg(windows)]
+    if matches!(kind, KEY_DOWN | KEY_UP | MODIFIERS_CHANGED) {
+        use crate::api::gateway::{self, Verdict};
+
+        // SAFETY: the validated dispatch entry receives a PlatformInput. Key events keep the key String at 0x08,
+        // key_char Option<String> at 0x20, modifiers at 0x38 and is_held at 0x40, modifiers_changed its modifiers at 0x04.
+        let prevented = std::panic::catch_unwind(|| unsafe {
+            let held = |at: usize| {
+                let flags = event.add(at).cast::<[u8; 4]>().read_unaligned();
+                serde_json::json!({ "ctrl": flags[0] != 0, "alt": flags[1] != 0, "shift": flags[2] != 0, "meta": flags[3] != 0 })
+            };
+            if kind == MODIFIERS_CHANGED {
+                gateway::emit("equicord:modifiers", &held(0x04).to_string());
+                return false;
+            }
+            let text = |at: usize| {
+                if event.add(at).cast::<usize>().read_unaligned() > isize::MAX as usize {
+                    return None;
+                }
+                let pointer = event.add(at + 8).cast::<*const u8>().read_unaligned();
+                let size = event.add(at + 16).cast::<usize>().read_unaligned();
+                if pointer.is_null() || !(1..=32).contains(&size) {
+                    return None;
+                }
+                std::str::from_utf8(std::slice::from_raw_parts(pointer, size)).ok()
+            };
+            let Some(key) = text(0x08) else { return false };
+            let mut data = held(0x38);
+            data["key"] = key.into();
+            data["keyChar"] = text(0x20).into();
+            if kind == KEY_UP {
+                gateway::emit("equicord:keyup", &data.to_string());
+                return false;
+            }
+            data["repeat"] = (event.add(0x40).read() != 0).into();
+            let data = data.to_string();
+            let verdict = gateway::local("equicord:keydown", data.clone());
+            gateway::emit("equicord:keydown", &data);
+            matches!(verdict, Some(Verdict::Drop))
+        })
+        .unwrap_or(false);
+        // The key strings of a prevented event are never freed, a few bytes per press.
+        if prevented {
             return (false, true);
         }
     }

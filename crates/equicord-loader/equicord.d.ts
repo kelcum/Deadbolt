@@ -257,7 +257,8 @@ declare namespace Equicord {
         start?(): void | Promise<void>;
         stop?(): void;
         /** Runs after Discord has handled the event. "*" matches every event.
-         * "equicord:notification" is sent with a MessageNotification when Phoenix notifies about a message. */
+         * "equicord:notification" is sent with a MessageNotification when Phoenix notifies about a message.
+         * "equicord:keydown" and "equicord:keyup" are sent with a KeyEvent, "equicord:modifiers" with Modifiers. */
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
         gatewayBefore?: Record<string, Interceptor>;
@@ -574,6 +575,25 @@ declare namespace Equicord {
         readonly focused: boolean;
     }
 
+    interface Modifiers {
+        ctrl: boolean;
+        alt: boolean;
+        shift: boolean;
+        /** The Windows or Command key. */
+        meta: boolean;
+    }
+
+    /** A key going down or up in a focused Phoenix window. A before handler of "equicord:keydown" that returns false
+     * keeps the key from Phoenix, so a text input does not type it either. Windows only for now. */
+    interface KeyEvent extends Modifiers {
+        /** GPUI's lowercase name: "k", "1", "f9", "escape", "enter", "space", "backspace", "up", "pageup". */
+        key: string;
+        /** The text the key types with the held modifiers, like "K" for shift+k. */
+        keyChar: string | null;
+        /** Only on "equicord:keydown". True for an auto repeat. */
+        repeat?: boolean;
+    }
+
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */
     interface Natives {
         setSilentTyping?(enabled: boolean, checkChannel?: boolean): void;
@@ -642,6 +662,8 @@ declare namespace Equicord {
             commandCount: number;
             summary: string;
         };
+        /** Restarts Phoenix the way the Restart buttons in Equicord's settings do. */
+        relaunch?(): void;
     }
 
     type DataStoreKey = string | number | Date | DataStoreKey[];

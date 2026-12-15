@@ -567,6 +567,22 @@ fn toggle_devtools(_args: &Value) -> Result<Value, String> {
     Ok(Value::Bool(crate::plugins::devtools::toggle()))
 }
 
+fn relaunch(_args: &Value) -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        use crate::plugin_api::notifications::{self, AppRefusal};
+
+        notifications::on_app(|_| crate::patches::relaunch::request()).map_err(|refusal| match refusal {
+            AppRefusal::NotHooked => "relaunch: the main thread hook is not installed".to_owned(),
+            AppRefusal::Full => "relaunch: too many tasks are waiting for the main thread".to_owned(),
+        })?;
+        notifications::wake();
+    }
+    #[cfg(not(windows))]
+    crate::patches::relaunch::request();
+    Ok(Value::Null)
+}
+
 fn get_spotify_state(_args: &Value) -> Result<Value, String> {
     Ok(crate::plugin_api::user_area::spotify_state_json())
 }
@@ -590,6 +606,7 @@ pub fn register_os() {
     register("copyToClipboard", copy_to_clipboard);
     register("readClipboard", read_clipboard);
     register("getDebugInfo", get_debug_info);
+    register("relaunch", relaunch);
     register("resolveTimeZone", resolve_time_zone);
     register("getSpotifyState", get_spotify_state);
     register("setMusicLyrics", set_music_lyrics);

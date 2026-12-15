@@ -14,3 +14,4 @@ export const setMusicLyrics = equicord.native.setMusicLyrics?.bind(equicord.nati
 export const setExternalMusicState = equicord.native.setExternalMusicState?.bind(equicord.native);
 export const setMicLoopback = equicord.native.setMicLoopback?.bind(equicord.native);
 export const getDebugInfo = equicord.native.getDebugInfo?.bind(equicord.native);
+export const relaunch = equicord.native.relaunch?.bind(equicord.native);
