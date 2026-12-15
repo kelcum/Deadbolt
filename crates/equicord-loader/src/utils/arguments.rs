@@ -1486,6 +1486,14 @@ impl Arm64Reader<'_, '_> {
                         self.frame.base = FramePointer::At(self.frame.depth - imm);
                         return Ok(1);
                     }
+                    Ins::Load {
+                        rt: 31,
+                        rn: 31,
+                        offset: 0,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    } => return Ok(1),
                     Ins::Add {
                         rd: 31,
                         rn: 31,
@@ -3159,6 +3167,27 @@ mod tests {
         let reg_only = arm64_bytes(&[0xA9BE_7BFD, 0x9100_03FD, 0xF940_07A0, 0xA8C2_7BFD, 0xD65F_03C0]);
         assert_eq!(read(&reg_only, 0x1000, Abi::Arm64, no_probe), Ok(8));
         assert_eq!(check(&reg_only, 0x1000, 6, Abi::Arm64, no_probe), Ok(()));
+    }
+
+    #[test]
+    fn arm64_counts_stack_arguments_past_inline_stack_probes() {
+        // ASM: stp x29, x30, [sp, #-0x10]!; mov x29, sp; sub sp, sp, #0x1, lsl #12; ldr xzr, [sp]; sub sp, sp, #0x20;
+        // ldr xzr, [sp]; cmp x0, #0x4; b.lo +8; ldr x9, [x29, #0x10]; mov sp, x29; ldp x29, x30, [sp], #0x10; ret
+        let probed = arm64_bytes(&[
+            0xA9BF_7BFD,
+            0x9100_03FD,
+            0xD140_07FF,
+            0xF940_03FF,
+            0xD100_83FF,
+            0xF940_03FF,
+            0xF100_101F,
+            0x5400_0043,
+            0xF940_0BA9,
+            0x9100_03BF,
+            0xA8C1_7BFD,
+            0xD65F_03C0,
+        ]);
+        assert_eq!(read(&probed, 0x1000, Abi::Arm64, no_probe), Ok(9));
     }
 
     #[test]

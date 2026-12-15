@@ -1712,15 +1712,20 @@ impl Drop for DeletedOverrideGuard {
 
 #[cfg(target_arch = "aarch64")]
 #[unsafe(no_mangle)]
-unsafe extern "C-unwind" fn eq_message_row_render_wrapper(out: *mut [u64; 4], args: *const [usize; 8]) {
+unsafe extern "C-unwind" fn eq_message_row_render_wrapper(
+    out: *mut [u64; 4],
+    args: *const [usize; 8],
+    stack: *const [usize; STACK_ARGUMENTS],
+) {
     let saved = unsafe { *args };
+    let stack = unsafe { *stack };
     let row_self = saved[0] as *const u8;
     let did_override = eq_message_row_pre(row_self);
     let override_guard = DeletedOverrideGuard(did_override);
     let tramp = MESSAGE_ROW_TRAMP.load(Ordering::Acquire);
-    // SAFETY: `tramp` is Phoenix's `MessageRow::render` (zero stack args, `x0..x7`, `x8` sret);
-    // `call_sret` tail-branches without pushing a frame, so unwinds drop `override_guard` cleanly.
-    let render = || unsafe { crate::utils::arm64::call_sret(tramp, out.cast(), saved) };
+    // SAFETY: `tramp` is Phoenix's `MessageRow::render` (`x0..x7`, at most `STACK_ARGUMENTS` stack
+    // words, `x8` sret). The call keeps a CFI frame, so unwinds drop `override_guard` cleanly.
+    let render = || unsafe { eq_message_row_call(tramp, out.cast(), &saved, &stack) };
     #[cfg(target_os = "macos")]
     let (_, native_placed) = native_accessories::during_row(row_self, render);
     #[cfg(not(target_os = "macos"))]
@@ -1732,6 +1737,16 @@ unsafe extern "C-unwind" fn eq_message_row_render_wrapper(out: *mut [u64; 4], ar
 #[cfg(target_arch = "aarch64")]
 unsafe extern "C" {
     fn eq_message_row_entry();
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C-unwind" {
+    fn eq_message_row_call(
+        target: usize,
+        out: *mut u8,
+        args: *const [usize; 8],
+        stack: *const [usize; STACK_ARGUMENTS],
+    ) -> usize;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1752,8 +1767,36 @@ core::arch::global_asm!(
     "    stp x6, x7, [sp, #64]",
     "    mov x0, x8",
     "    add x1, sp, #16",
+    "    add x2, sp, #80",
     "    bl {wrapper}",
     "    ldp x29, x30, [sp], #80",
+    "    .cfi_def_cfa sp, 0",
+    "    .cfi_restore x30",
+    "    .cfi_restore x29",
+    "    ret",
+    "    .cfi_endproc",
+    ".globl _eq_message_row_call",
+    ".p2align 2",
+    "_eq_message_row_call:",
+    "    .cfi_startproc",
+    "    stp x29, x30, [sp, #-16]!",
+    "    .cfi_def_cfa_offset 16",
+    "    .cfi_offset x29, -16",
+    "    .cfi_offset x30, -8",
+    "    mov x29, sp",
+    "    .cfi_def_cfa_register x29",
+    "    ldp x9, x10, [x3]",
+    "    stp x9, x10, [sp, #-16]!",
+    "    mov x16, x0",
+    "    mov x8, x1",
+    "    mov x17, x2",
+    "    ldp x0, x1, [x17]",
+    "    ldp x2, x3, [x17, #16]",
+    "    ldp x4, x5, [x17, #32]",
+    "    ldp x6, x7, [x17, #48]",
+    "    blr x16",
+    "    mov sp, x29",
+    "    ldp x29, x30, [sp], #16",
     "    .cfi_def_cfa sp, 0",
     "    .cfi_restore x30",
     "    .cfi_restore x29",
@@ -1763,6 +1806,7 @@ core::arch::global_asm!(
 );
 
 const ARGUMENTS: usize = 10;
+const STACK_ARGUMENTS: usize = 2;
 const THEME_ARGUMENTS: usize = 3;
 
 fn render_argument_count(image: &Image, target: usize) -> Result<usize, crate::utils::arguments::Refusal> {
@@ -1797,26 +1841,12 @@ render_detour!(render_nine, a2: usize, a3: usize, a4: usize, a5: usize, a6: usiz
 render_detour!(render_ten, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize, a8: usize, a9: usize);
 
 fn hookable(image: &Image, target: usize) -> Result<(), String> {
+    use crate::utils::arguments::{Refusal, forwards};
     if image.arm64 {
-        // The arm64 entry forwards only x0..x7, and the frame pointer sits right below the stack arguments.
-        let (start, end) = image
-            .function_bounds(target)
-            .ok_or("message_row: MessageRow::render bounds missing")?;
-        let code = image
-            .read(start, end - start)
-            .ok_or("message_row: MessageRow::render unreadable")?;
-        let reads_stack = code.as_chunks::<4>().0.iter().enumerate().any(|(i, word)| {
-            matches!(
-                arm64::decode(u32::from_le_bytes(*word), start + i * 4),
-                Ins::Load { rn: 29, offset, .. } | Ins::LoadPair { rn: 29, offset, .. } if offset >= 16
-            )
-        });
-        if reads_stack {
-            return Err(
-                "message_row: MessageRow::render reads a stack argument the arm64 entry does not forward".to_owned(),
-            );
-        }
-        return Ok(());
+        return match forwards(image, target, 8 + STACK_ARGUMENTS) {
+            Ok(()) | Err(Refusal::Fewer { .. }) => Ok(()),
+            Err(refusal) => Err(refusal.describe("message_row: MessageRow::render")),
+        };
     }
     render_argument_count(image, target)
         .map(|_| ())
@@ -1850,7 +1880,7 @@ pub fn install(image: &Image) -> String {
     } else {
         render_nine as *const () as usize
     };
-    // SAFETY: `target` is Phoenix's `MessageRow::render` (sret `AnyElement`, no stack arguments on
+    // SAFETY: `target` is Phoenix's `MessageRow::render` (sret `AnyElement`, at most two stack words on
     // arm64, at most ten arguments on x86_64, checked above); the entry forwards every argument.
     let hook = match unsafe { Hook::install(target, entry, &MESSAGE_ROW_TRAMP) } {
         Ok(h) => h,
@@ -2150,6 +2180,42 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_arch = "aarch64")]
+    fn the_arm64_row_call_passes_eight_registers_two_stack_words_and_the_sret() {
+        #[repr(C)]
+        struct Big([usize; 5]);
+
+        #[allow(clippy::too_many_arguments)]
+        extern "C-unwind" fn render(
+            a0: usize,
+            a1: usize,
+            a2: usize,
+            a3: usize,
+            a4: usize,
+            a5: usize,
+            a6: usize,
+            a7: usize,
+            s0: usize,
+            s1: usize,
+        ) -> Big {
+            Big([a0 + a7, a1 + a6, a2 + a5, a3 + a4, s0 * 10 + s1])
+        }
+
+        let mut out = std::mem::MaybeUninit::<Big>::uninit();
+        // SAFETY: `render` takes eight register arguments and two stack words and fills `out` through x8.
+        let out = unsafe {
+            eq_message_row_call(
+                render as *const () as usize,
+                out.as_mut_ptr().cast(),
+                &[1, 2, 3, 4, 5, 6, 7, 8],
+                &[3, 4],
+            );
+            out.assume_init()
+        };
+        assert_eq!(out.0, [9, 9, 9, 9, 34]);
+    }
+
+    #[test]
     fn locates_message_row_hook() {
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_mem, image)) = crate::utils::image::testing::load(variable) else {
@@ -2161,9 +2227,7 @@ mod tests {
             pins.address("render", target);
             pins.pin("message_offset", Offset(fields.message));
             pins.pin("id_offset", Offset(fields.id));
-            if !image.arm64 {
-                assert_eq!(hookable(&image, target), Ok(()), "{variable}");
-            }
+            assert_eq!(hookable(&image, target), Ok(()), "{variable}");
             locate_row_content_offset(&image, target, fields).unwrap_or_else(|err| panic!("{variable}: {err}"));
         }
     }
