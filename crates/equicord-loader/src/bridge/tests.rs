@@ -2513,10 +2513,7 @@ fn gateway_before_ready_stays_under_budget_with_all_plugins_enabled() {
         "plugin timed out on large READY:\n{log}"
     );
 
-    for name in names {
-        settings_model::set(&format!("plugins.{name}.enabled"), false);
-        plugins::unregister(&name);
-    }
+    rig.loaded = names;
 }
 
 #[test]
