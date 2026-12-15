@@ -66,7 +66,9 @@ pub fn locate_middle_click_tweaks(image: &Image) -> Result<MiddleClickTweaksTarg
         .collect();
     callers.sort_unstable();
     callers.dedup();
-    let gpui_refs = functions_referencing(image, b"gpui_macos::platform");
+    // 2.0.101700 renamed the crate to gpui_platform_macos.
+    let mut gpui_refs = functions_referencing(image, b"gpui_macos::platform");
+    gpui_refs.extend(functions_referencing(image, b"gpui_platform_macos::platform"));
     let plat_refs = functions_referencing(image, b"NSWorkspace found no application to open it");
     let mac_hits: Vec<usize> = callers.iter().copied().filter(|f| gpui_refs.contains(f)).collect();
     let plat_hits: Vec<usize> = callers.iter().copied().filter(|f| plat_refs.contains(f)).collect();
