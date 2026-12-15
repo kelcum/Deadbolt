@@ -161,10 +161,10 @@ pub use modal::{
 #[cfg(test)]
 pub use modal::{has_text_input, remember_text_input};
 pub(crate) use scroll_offset::ScrollOffset;
-pub use widgets::Choice;
 #[cfg(windows)]
 pub(crate) use widgets::MENU_SURFACE;
 pub(crate) use widgets::MenuMark;
+pub use widgets::{Choice, slider_value};
 
 #[repr(C, align(8))]
 pub struct Div([u8; 0x88]);

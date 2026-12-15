@@ -3,6 +3,7 @@ use core::mem::transmute;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::modal::RENDER_WINDOW;
 use super::{
@@ -118,13 +119,23 @@ static OWNED_LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable {
 static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event as *const c_void);
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
 static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
-static SLIDE_DOWN_CALLBACK: CallbackVtable = CallbackVtable::new(on_slide_down as *const c_void);
-static SLIDE_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_slide_move as *const c_void);
+static SLIDE_DOWN_CALLBACK: CallbackVtable = CallbackVtable {
+    drop: drop_owned_arg,
+    ..CallbackVtable::new(on_slide_down as *const c_void)
+};
+static SLIDE_MOVE_CALLBACK: CallbackVtable = CallbackVtable {
+    drop: drop_owned_arg,
+    ..CallbackVtable::new(on_slide_move as *const c_void)
+};
 static SLIDE_UP_CALLBACK: CallbackVtable = CallbackVtable::new(on_slide_up as *const c_void);
 static DIALOG_CALLBACK: CallbackVtable = CallbackVtable::new(on_dialog_press as *const c_void);
 static DIALOG_TOOK: AtomicBool = AtomicBool::new(false);
-// The handler of the slider being dragged.
-static SLIDING: AtomicUsize = AtomicUsize::new(0);
+// The handler, argument, track `[left, width]`, next call and held back fraction of the slider being dragged.
+type Sliding = (usize, String, [f32; 2], Instant, Option<f32>);
+static SLIDING: Mutex<Option<Sliding>> = Mutex::new(None);
+// Windows paints only once no input is queued, so a slow handler on every move holds the frames back until release.
+const SLIDE_GAP: Duration = Duration::from_millis(16);
+const SLIDER_THUMB: &str = "equicord-slider-thumb";
 static HOVER_ID_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_id_event as *const c_void);
 static OVERLAY_DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_overlay_dismiss as *const c_void);
 // The Rc<RefCell<Point<Pixels>>> scroll offset of open lists. It keeps one strong count of
@@ -327,16 +338,30 @@ unsafe extern "C-unwind" fn on_slide_down(
     event: *const [f32; 2],
     phase: u8,
     hitbox: *const u8,
-    window: *mut c_void,
+    _window: *mut c_void,
     app: *mut c_void,
 ) {
     // SAFETY: gpui passes the MouseDownEvent and the Hitbox of the listening element.
-    if unsafe { is_left_press_inside(event, phase, hitbox) } {
-        // SAFETY: `listener[0]` holds `fn(f32, *mut c_void)`.
-        SLIDING.store(unsafe { (*listener)[0] }, Ordering::Relaxed);
-        // SAFETY: the move callback takes the same arguments and listener.
-        unsafe { on_slide_move(listener, event, phase, hitbox, window, app) };
+    if !unsafe { is_left_press_inside(event, phase, hitbox) } {
+        return;
     }
+    // SAFETY: `attach_slider` fills the listener with the handler and a text it owns.
+    let (handler, arg) = unsafe {
+        let [handler, ptr, len] = *listener;
+        (
+            handler,
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)),
+        )
+    };
+    // SAFETY: MouseDownEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+    let ([x, _], [left, _, width, _]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    if width > 0.0 {
+        // SAFETY: `attach_slider` stores a `fn(&str, f32, *mut c_void)` in the first word.
+        let handler: fn(&str, f32, *mut c_void) = unsafe { transmute(handler) };
+        handler(arg, ((x - left) / width).clamp(0.0, 1.0), app);
+    }
+    *SLIDING.lock().unwrap_or_else(|err| err.into_inner()) =
+        Some((handler, arg.to_owned(), [left, width], Instant::now() + SLIDE_GAP, None));
 }
 
 unsafe extern "C-unwind" fn on_slide_move(
@@ -344,20 +369,50 @@ unsafe extern "C-unwind" fn on_slide_move(
     event: *const [f32; 2],
     phase: u8,
     hitbox: *const u8,
-    _window: *mut c_void,
+    window: *mut c_void,
     app: *mut c_void,
 ) {
-    // SAFETY: `listener[0]` holds `fn(f32, *mut c_void)`.
-    let handler = unsafe { (*listener)[0] };
-    if phase != 0 || SLIDING.load(Ordering::Relaxed) != handler {
+    if phase != 0 {
         return;
     }
-    // SAFETY: both mouse events start with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+    // SAFETY: `attach_slider` fills the listener with the handler and a text it owns.
+    let (handler, arg) = unsafe {
+        let [handler, ptr, len] = *listener;
+        (
+            handler,
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)),
+        )
+    };
+    // SAFETY: MouseMoveEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
     let ([x, _], [left, _, width, _]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
-    if width > 0.0 {
-        // SAFETY: as above.
-        let handler: fn(f32, *mut c_void) = unsafe { transmute(handler) };
-        handler(((x - left) / width).clamp(0.0, 1.0), app);
+    let mut sliding = SLIDING.lock().unwrap_or_else(|err| err.into_inner());
+    let Some((.., next, held)) = sliding
+        .as_mut()
+        .filter(|(sliding, text, track, ..)| *sliding == handler && text == arg && *track == [left, width])
+    else {
+        return;
+    };
+    // SAFETY: MouseMoveEvent keeps its pressed button at +8, where Left is 2.
+    if unsafe { event.cast::<u8>().add(8).read() } != 2 {
+        drop(sliding);
+        // SAFETY: the release callback reads only `app`.
+        unsafe { on_slide_up(listener, event, phase, hitbox, window, app) };
+        return;
+    }
+    if width <= 0.0 {
+        return;
+    }
+    let fraction = ((x - left) / width).clamp(0.0, 1.0);
+    if Instant::now() < *next {
+        *held = Some(fraction);
+        return;
+    }
+    drop(sliding);
+    // SAFETY: `attach_slider` stores a `fn(&str, f32, *mut c_void)` in the first word.
+    let handler: fn(&str, f32, *mut c_void) = unsafe { transmute(handler) };
+    handler(arg, fraction, app);
+    if let Some((.., next, held)) = SLIDING.lock().unwrap_or_else(|err| err.into_inner()).as_mut() {
+        (*next, *held) = (Instant::now() + SLIDE_GAP, None);
     }
 }
 
@@ -367,9 +422,38 @@ unsafe extern "C-unwind" fn on_slide_up(
     _phase: u8,
     _hitbox: *const u8,
     _window: *mut c_void,
-    _app: *mut c_void,
+    app: *mut c_void,
 ) {
-    SLIDING.store(0, Ordering::Relaxed);
+    let Some((handler, arg, .., held)) = SLIDING.lock().unwrap_or_else(|err| err.into_inner()).take() else {
+        return;
+    };
+    if let Some(fraction) = held {
+        // SAFETY: `attach_slider` stores a `fn(&str, f32, *mut c_void)` in the first word.
+        let handler: fn(&str, f32, *mut c_void) = unsafe { transmute(handler) };
+        handler(&arg, fraction, app);
+    }
+    let _ = super::redraw_view();
+}
+
+pub fn slider_value(markers: &[f64], stick: bool, fraction: f32) -> Option<f64> {
+    let (&min, &max) = (markers.first()?, markers.last()?);
+    let value = min + f64::from(fraction) * (max - min);
+    if stick {
+        return markers
+            .iter()
+            .copied()
+            .min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()));
+    }
+    let digits = ((max - min).abs() / 100.0).log10().floor();
+    if !digits.is_finite() {
+        return Some(min);
+    }
+    let scale = 10f64.powi(digits.abs() as i32);
+    Some(if digits < 0.0 {
+        (value * scale).round() / scale
+    } else {
+        (value / scale).round() * scale
+    })
 }
 
 unsafe extern "C-unwind" fn on_hover_move_event(
@@ -1266,21 +1350,26 @@ impl Gpui {
         self.attach_mouse_down(div, || [handler as usize, 0, 0], &SEEK_CLICK_CALLBACK)
     }
 
-    /// Call `handler` with the X fraction of a left press on `div`, and of every move until the button is released.
-    pub fn attach_slider(&self, div: Div, handler: fn(f32, *mut c_void)) -> Div {
-        let mut div = self.attach_mouse_down(div, || [handler as usize, 0, 0], &SLIDE_DOWN_CALLBACK);
+    /// Call `handler` with `arg` and the X fraction of a left press on `div`, and of every move until the button is
+    /// released.
+    pub fn attach_slider(&self, div: Div, arg: &str, handler: fn(&str, f32, *mut c_void)) -> Div {
+        let words = || {
+            let [arg, len] = leaked_text::leak(arg);
+            [handler as usize, arg, len]
+        };
+        let mut div = self.attach_mouse_down(div, words, &SLIDE_DOWN_CALLBACK);
         let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
             return div;
         };
         // The mouse_up and mouse_move listener Vecs follow mouse_down, 1 and 3 Vecs on.
-        for (vecs, callback) in [(1, &SLIDE_UP_CALLBACK), (3, &SLIDE_MOVE_CALLBACK)] {
+        for (vecs, words, callback) in [(1, [0; 3], &SLIDE_UP_CALLBACK), (3, words(), &SLIDE_MOVE_CALLBACK)] {
             // SAFETY: a fresh Div has empty listener Vecs, and gpui frees the boxed listener and its buffer with the
             // host allocator. Every mouse listener takes the same six arguments.
             unsafe {
                 let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                     transmute(CONTROLS.get().unwrap().builders.allocate);
                 let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-                listener.write([handler as usize, 0, 0]);
+                listener.write(words);
                 let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
                 boxed.write([listener as usize, callback as *const CallbackVtable as usize]);
                 let interactivity = div
@@ -1296,6 +1385,116 @@ impl Gpui {
             }
         }
         div
+    }
+
+    pub fn slider<S: AsRef<str>>(
+        &self,
+        value: f32,
+        marks: &[(f32, S)],
+        disabled: bool,
+        shown: &str,
+        arg: &str,
+        handler: fn(&str, f32, *mut c_void),
+    ) -> Div {
+        let (Some(&(min, _)), Some(&(max, _))) = (marks.first(), marks.last()) else {
+            return self.div();
+        };
+        let at = |value: f32| {
+            if max == min {
+                0.0
+            } else {
+                ((value - min) / (max - min)).clamp(0.0, 1.0)
+            }
+        };
+        let percent = |fraction: f32| (u64::from(fraction.to_bits()) << 32) | 2;
+        // A zero-width box at `fraction` of the width, so its child is centred on that point.
+        let pin = |fraction: f32, child: Div| {
+            let pin = self.style(self.flex(self.div()), |style| {
+                style.put(style.layout.position, 1u8);
+                style.px::<1>(style.layout.inset, 0.0);
+                style.put(style.layout.inset + 24, percent(fraction));
+                style.px::<1>(style.layout.size, 0.0);
+                style.put(style.layout.size + 8, percent(1.0));
+                style.put(style.layout.align_items, CENTER);
+                style.put(style.layout.justify_content, CENTER);
+            });
+            let child = self.style(child, |style| style.flex_shrink(0.0));
+            self.child(pin, child)
+        };
+        let bar = |width: f32, color: [f32; 4]| {
+            self.style(self.div(), |style| {
+                style.put(style.layout.position, 1u8);
+                style.px::<1>(style.layout.inset, 7.0);
+                style.px::<1>(style.layout.inset + 24, 0.0);
+                style.width(width);
+                style.px::<1>(style.layout.size + 8, 6.0);
+                style.px::<4>(style.layout.corner_radii, 3.0);
+                style.background(color);
+            })
+        };
+        let block = |width: f32, height: f32, radius: f32, color: [f32; 4]| {
+            self.style(self.div(), |style| {
+                style.px::<1>(style.layout.size, width);
+                style.px::<1>(style.layout.size + 8, height);
+                style.px::<4>(style.layout.corner_radii, radius);
+                style.background(color);
+            })
+        };
+        let mut labels = self.style(self.div(), |style| style.px::<1>(style.layout.size + 8, 16.0));
+        let mut track = self.style(self.div(), |style| style.px::<1>(style.layout.size + 8, 20.0));
+        track = self.child(track, bar(1.0, [0.0, 0.0, 0.35, 1.0]));
+        let fill = if disabled { [0.0, 0.0, 0.45, 1.0] } else { BRAND };
+        track = self.child(track, bar(at(value), fill));
+        for (mark, label) in marks {
+            let text = self.style(self.text(label.as_ref(), 12.0, 0.0, MUTED), |style| {
+                style.put(style.layout.white_space, 1u8);
+            });
+            labels = self.child(labels, pin(at(*mark), text));
+            track = self.child(track, pin(at(*mark), block(2.0, 16.0, 1.0, [0.0, 0.0, 0.55, 1.0])));
+        }
+        let mut thumb = block(16.0, 16.0, 8.0, if disabled { MUTED } else { TEXT });
+        if !disabled {
+            let dragging = SLIDING
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .as_ref()
+                .is_some_and(|(sliding, text, ..)| *sliding == handler as usize && text == arg);
+            let bubble = self.style(self.text(shown, 12.0, 600.0, TEXT), |style| {
+                style.put(style.layout.white_space, 1u8);
+                style.px::<4>(style.layout.padding, 4.0);
+                style.px::<1>(style.layout.padding + 8, 8.0);
+                style.px::<1>(style.layout.padding + 24, 8.0);
+                style.px::<4>(style.layout.corner_radii, 4.0);
+                style.background(MENU);
+            });
+            let mut tip = self.style(pin(0.5, bubble), |style| {
+                style.px::<1>(style.layout.inset, -30.0);
+                style.px::<1>(style.layout.size + 8, 24.0);
+                if !dragging {
+                    style.put(style.layout.opacity, 1u32);
+                    style.put(style.layout.opacity + 4, 0.0f32);
+                }
+            });
+            if !dragging {
+                tip = self.group_hover(tip, SLIDER_THUMB, |style| {
+                    style.put(style.layout.opacity, 1u32);
+                    style.put(style.layout.opacity + 4, 1.0f32);
+                });
+            }
+            thumb = self.child(self.group(thumb, SLIDER_THUMB), tip);
+        }
+        track = self.child(track, pin(at(value), thumb));
+        if !disabled {
+            // CursorStyle::PointingHand
+            track = self.style(track, |style| style.put(style.layout.mouse_cursor, 5u8));
+            track = self.attach_slider(track, arg, handler);
+        }
+        let slider = self.style(self.stack(4.0), |style| {
+            style.width(1.0);
+            style.px::<1>(style.layout.padding + 8, 8.0);
+            style.px::<1>(style.layout.padding + 24, 8.0);
+        });
+        self.child(self.child(slider, labels), track)
     }
 
     /// Track live pointer enter/leave across the full bounds of `div` into `state` via GPUI's
@@ -1901,5 +2100,89 @@ mod tests {
             dispatch(&LEFT_CLICK_CALLBACK, 0);
             assert_eq!(*CLICKED.lock().unwrap(), heard);
         }
+    }
+
+    static SLID: Mutex<Vec<(String, f32)>> = Mutex::new(Vec::new());
+
+    fn slide(arg: &str, fraction: f32, _: *mut c_void) {
+        SLID.lock().unwrap().push((arg.to_owned(), fraction));
+    }
+
+    #[test]
+    fn a_drag_moves_only_the_slider_it_started_on_until_the_button_is_released() {
+        let listener = |arg: &'static str| {
+            [
+                slide as fn(&str, f32, *mut c_void) as usize,
+                arg.as_ptr() as usize,
+                arg.len(),
+            ]
+        };
+        // Presses and moves on a 20 wide hitbox at `left`. The pressed MouseButton is at +0x10 and the held one of a
+        // move at +8, where Left is 2 and 5 is none.
+        let dispatch = |vtable: &CallbackVtable, listener: [usize; 3], x: f32, left: f32, held: u8| {
+            let event = [
+                x,
+                10.0,
+                f32::from_le_bytes([held, 0, 0, 0]),
+                0.0,
+                f32::from_le_bytes([2, 0, 0, 0]),
+                0.0,
+            ];
+            let mut hitbox = [0u8; 24];
+            hitbox[8..].copy_from_slice(&[left, 0.0, 20.0, 20.0].map(f32::to_ne_bytes).concat());
+            // SAFETY: every slider callback has this signature, and the listener and event outlive the call.
+            unsafe {
+                let call: unsafe extern "C-unwind" fn(
+                    *const [usize; 3],
+                    *const [f32; 2],
+                    u8,
+                    *const u8,
+                    *mut c_void,
+                    *mut c_void,
+                ) = transmute(vtable.call);
+                call(
+                    &listener,
+                    event.as_ptr().cast(),
+                    0,
+                    hitbox.as_ptr(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                );
+            }
+        };
+        let (volume, speed) = (listener("volume"), listener("speed"));
+        dispatch(&SLIDE_DOWN_CALLBACK, volume, 5.0, 0.0, 2);
+        dispatch(&SLIDE_MOVE_CALLBACK, speed, 15.0, 0.0, 2);
+        // The same slider drawn again elsewhere, as under a modal that shows it too.
+        dispatch(&SLIDE_MOVE_CALLBACK, volume, 115.0, 100.0, 2);
+        // A held move right after a call waits, so a burst of moves leaves Windows room to paint.
+        dispatch(&SLIDE_MOVE_CALLBACK, volume, 15.0, 0.0, 2);
+        assert_eq!(SLID.lock().unwrap().len(), 1);
+        std::thread::sleep(SLIDE_GAP);
+        dispatch(&SLIDE_MOVE_CALLBACK, volume, 20.0, 0.0, 2);
+        dispatch(&SLIDE_MOVE_CALLBACK, volume, 15.0, 0.0, 2);
+        // A move with the button up ends a drag whose release never arrived, at its last held position.
+        dispatch(&SLIDE_MOVE_CALLBACK, volume, 10.0, 0.0, 5);
+        dispatch(&SLIDE_MOVE_CALLBACK, volume, 5.0, 0.0, 2);
+        dispatch(&SLIDE_DOWN_CALLBACK, volume, 10.0, 0.0, 2);
+        dispatch(&SLIDE_MOVE_CALLBACK, volume, 5.0, 0.0, 2);
+        dispatch(&SLIDE_UP_CALLBACK, [0; 3], 10.0, 0.0, 5);
+        dispatch(&SLIDE_MOVE_CALLBACK, volume, 5.0, 0.0, 2);
+        assert_eq!(
+            *SLID.lock().unwrap(),
+            [0.25, 1.0, 0.75, 0.5, 0.25].map(|fraction| ("volume".to_owned(), fraction))
+        );
+    }
+
+    #[test]
+    fn a_slider_takes_the_nearest_marker_when_it_sticks_and_rounds_to_its_range_when_it_does_not() {
+        assert_eq!(slider_value(&[0.0, 50.0, 100.0], true, 0.3), Some(50.0));
+        assert_eq!(slider_value(&[0.0, 1.0, 5.0, 10.0], true, 0.22), Some(1.0));
+        assert_eq!(slider_value(&[0.0, 1.0], false, 0.333), Some(0.33));
+        assert_eq!(slider_value(&[1.0, 2.0, 30.0, 60.0], false, 0.0424), Some(3.5));
+        assert_eq!(slider_value(&[0.0, 50.0, 100.0], false, 0.473), Some(47.0));
+        assert_eq!(slider_value(&[0.0, 20000.0], false, 0.123), Some(2500.0));
+        assert_eq!(slider_value(&[5.0], false, 0.7), Some(5.0));
+        assert_eq!(slider_value(&[], true, 0.5), None);
     }
 }

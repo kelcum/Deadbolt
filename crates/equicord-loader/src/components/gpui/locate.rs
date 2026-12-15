@@ -387,6 +387,7 @@ pub struct Layout {
     pub flex_grow: usize,
     pub flex_shrink: usize,
     pub display: usize,
+    pub mouse_cursor: usize,
 }
 
 impl Layout {
@@ -626,6 +627,7 @@ impl Layout {
             flex_grow: at(b"flex_grow")?,
             flex_shrink: at(b"flex_shrink")?,
             display: at(b"display")?,
+            mouse_cursor: at(b"mouse_cursor")?,
         })
     }
 }

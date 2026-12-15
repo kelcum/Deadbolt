@@ -129,7 +129,7 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 
 | `type` | Value | Shown as |
 | --- | --- | --- |
-| `STRING`, `NUMBER`, `BOOLEAN`, `SELECT`, `SLIDER` | as in Equicord | a text input, a switch or buttons |
+| `STRING`, `NUMBER`, `BOOLEAN`, `SELECT`, `SLIDER` | as in Equicord | a text input, a switch, buttons or a slider |
 | `BIGINT` | a bigint, stored as a decimal string | a text input |
 | `CUSTOM` | any JSON | nothing |
 | `COMPONENT` | none | what its `render` returns, with clicks and input going to `onAction` |

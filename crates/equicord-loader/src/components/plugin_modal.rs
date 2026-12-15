@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::gpui::{
     Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, Places, close_view_modal,
-    forget_text_inputs, interned_placeholder, open_custom_view_modal, redraw_view, set_view_modal_meta,
+    forget_text_inputs, interned_placeholder, open_custom_view_modal, redraw_view, set_view_modal_meta, slider_value,
 };
 
 const MODAL_PLACE_PREFIX: &str = "modal\x1f";
@@ -229,9 +229,14 @@ fn on_modal_button(action: &str) {
     dispatch_modal_action(action, None);
 }
 
-fn on_modal_mark(token: &str) {
-    if let Some((action, marker)) = token.rsplit_once('\x1f') {
-        dispatch_modal_action(action, Some(marker));
+fn on_modal_slide(arg: &str, fraction: f32, _: *mut c_void) {
+    let mut parts = arg.splitn(4, '\x1f');
+    let (Some(stick), Some(markers), Some(action)) = (parts.next(), parts.next(), parts.next()) else {
+        return;
+    };
+    let markers: Vec<f64> = markers.split(',').filter_map(|marker| marker.parse().ok()).collect();
+    if let Some(value) = slider_value(&markers, stick == "true", fraction) {
+        dispatch_modal_action(action, Some(&value.to_string()));
     }
 }
 
@@ -981,35 +986,23 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
             let id = node["id"].as_str().filter(|id| !id.is_empty()).unwrap_or(action);
             let value = node["value"].as_f64().unwrap_or_default();
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            let mut marks = g.style(g.flex(g.div()), |style| {
-                style.put(style.layout.align_items, CENTER);
-                style.px::<2>(style.layout.gap, 6.0);
-                style.put(style.layout.flex_wrap, 1u8);
-            });
-            for marker in node["markers"]
+            let markers: Vec<f64> = node["markers"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_f64)
-            {
-                let Some(place) = place(PlaceKind::Button, &format!("{id}\x1f{marker}")) else {
-                    continue;
-                };
-                let variant = if marker == value { PRIMARY } else { SECONDARY };
-                let label = marker.to_string();
-                let button = if disabled {
-                    g.button_for_with(g.div(), place, &label, variant, SMALL, true, on_noop_button)
-                } else {
-                    let token = format!("{action}\x1f{marker}");
-                    g.button_for_icon_owned(g.div(), place, &token, &label, variant, SMALL, None, on_modal_mark)
-                };
-                marks = g.child(marks, button);
-            }
-            if disabled || node["stickToMarkers"] != false {
-                return marks;
-            }
-            let input = json!({ "type": "input", "id": id, "value": value.to_string(), "action": action });
-            g.child(g.child(g.stack(8.0), marks), render_node(g, &input, depth + 1))
+                .collect();
+            let marks: Vec<(f32, String)> = markers
+                .iter()
+                .map(|&marker| (marker as f32, marker.to_string()))
+                .collect();
+            let joined: Vec<String> = markers.iter().map(f64::to_string).collect();
+            let arg = format!(
+                "{}\x1f{}\x1f{action}\x1f{id}",
+                node["stickToMarkers"] != false,
+                joined.join(",")
+            );
+            g.slider(value as f32, &marks, disabled, &value.to_string(), &arg, on_modal_slide)
         }
         "color" => {
             let value = node["value"].as_str().unwrap_or_default();

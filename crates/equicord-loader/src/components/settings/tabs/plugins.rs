@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
 
@@ -16,7 +16,7 @@ use crate::bridge;
 use crate::components::artwork;
 use crate::components::gpui::{
     Ask, Choice, Div, Gpui, MODAL_SIZE_MD, Places, PoolFull, SwitchAction, forget_text_inputs, interned,
-    interned_placeholder, open_custom_view_modal, redraw_view,
+    interned_placeholder, open_custom_view_modal, redraw_view, slider_value,
 };
 #[cfg(any(windows, target_os = "macos"))]
 use crate::components::gpui::{ViewRefusal, interned_asset};
@@ -358,6 +358,22 @@ pub(crate) fn choose(arg: &'static str) {
     change(key, |setting| {
         Some(setting.choices.list().get(index.parse::<usize>().ok()?)?.value.value())
     });
+}
+
+fn slide(key: &str, fraction: f32, _: *mut c_void) {
+    change(key, |setting| {
+        let markers: Vec<f64> = setting
+            .choices
+            .list()
+            .iter()
+            .filter_map(|choice| match choice.value {
+                Literal::Number(value) => Some(value),
+                _ => None,
+            })
+            .collect();
+        slider_value(&markers, matches!(setting.choices, Choices::Steps(_)), fraction).map(Value::from)
+    });
+    let _ = redraw_view();
 }
 
 fn step(arg: &'static str) {
@@ -968,10 +984,20 @@ fn component_input(token: &'static str, text: &str) {
     }
 }
 
-fn component_mark(token: &'static str) {
-    if let Some((token, marker)) = token.rsplit_once('\x1f') {
-        component_input(token, marker);
-    }
+fn component_slide(arg: &str, fraction: f32, _: *mut c_void) {
+    let mut parts = arg.splitn(6, '\x1f');
+    let (Some(plugin), Some(key), Some(action), Some(stick), Some(markers)) =
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return;
+    };
+    let markers: Vec<f64> = markers.split(',').filter_map(|marker| marker.parse().ok()).collect();
+    let Some(value) = slider_value(&markers, stick == "true", fraction) else {
+        return;
+    };
+    bridge::ui_action(plugin, key, action, Some(value.to_string()));
+    maybe_mark_component_restart(plugin, key);
+    let _ = redraw_view();
 }
 
 fn component_select(place: &'static str) {
@@ -1481,36 +1507,30 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
             let action = node["action"].as_str().unwrap_or_default();
             let value = node["value"].as_f64().unwrap_or_default();
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            let Ok(token) = node_token(plugin, key, action, node) else {
-                return g.div();
-            };
-            let mut marks = g.style(row(g, 6.0, START), |style| {
-                style.put(style.layout.flex_wrap, 1u8);
-            });
-            for marker in node["markers"]
+            let markers: Vec<f64> = node["markers"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_f64)
-            {
-                let Ok(arg) = interned(&format!("{token}\x1f{marker}")) else {
-                    continue;
-                };
-                let variant = if marker == value { PRIMARY } else { SECONDARY };
-                let label = marker.to_string();
-                marks = g.child(
-                    marks,
-                    g.button_for_with(g.div(), arg, &label, variant, SMALL, disabled, component_mark),
-                );
-            }
-            if disabled || node["stickToMarkers"] != false {
-                return marks;
-            }
-            let input =
-                serde_json::json!({ "type": "input", "id": node["id"], "value": value.to_string(), "action": action });
-            g.child(
-                g.child(g.stack(8.0), marks),
-                render_ui_node(g, plugin, key, &input, depth + 1),
+                .collect();
+            let marks: Vec<(f32, String)> = markers
+                .iter()
+                .map(|&marker| (marker as f32, marker.to_string()))
+                .collect();
+            let joined: Vec<String> = markers.iter().map(f64::to_string).collect();
+            let arg = format!(
+                "{plugin}\x1f{key}\x1f{action}\x1f{}\x1f{}\x1f{}",
+                node["stickToMarkers"] != false,
+                joined.join(","),
+                node["id"].as_str().unwrap_or_default()
+            );
+            g.slider(
+                value as f32,
+                &marks,
+                disabled,
+                &value.to_string(),
+                &arg,
+                component_slide,
             )
         }
         "color" => {
@@ -1704,37 +1724,19 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting, p
             return g.child(content, controls);
         }
         Choices::Marks(_) | Choices::Steps(_) if !list.is_empty() => {
-            let mut marks = g.style(row(g, 6.0, START), |style| {
-                style.put(style.layout.flex_wrap, 1u8);
-            });
-            for (index, choice) in list.iter().enumerate() {
-                let variant = if choice.value.is(&value) { PRIMARY } else { SECONDARY };
-                let Ok(arg) = interned(&format!("{} {index}", setting.key)) else {
-                    continue;
-                };
-                marks = g.child(marks, g.button_for(g.div(), arg, choice.label, variant, choose));
-            }
-            content = g.child(content, marks);
-            if matches!(setting.choices, Choices::Steps(_)) {
-                return content;
-            }
-            let current_num = value.as_f64().unwrap_or_default();
-            let current_str = current_num.to_string();
-            let mut fine = row(g, 8.0, START);
-            let input_holder = || {
-                g.style(g.div(), |style| {
-                    style.flex_grow(1.0);
+            let marks: Vec<(f32, &str)> = list
+                .iter()
+                .filter_map(|choice| match choice.value {
+                    Literal::Number(value) => Some((value as f32, choice.label)),
+                    _ => None,
                 })
-            };
-            if let Some(input) = g.text_input(input_holder, setting.key, &current_str, placeholder, edit) {
-                fine = g.child(fine, input);
-            } else {
-                fine = g.child(fine, g.text(&format!("Current: {current_str}"), 12.0, 0.0, MUTED));
-            }
-            if let Ok(id) = interned(&format!("{} reset", setting.key)) {
-                fine = g.child(fine, g.button_for(g.div(), id, "Reset", SECONDARY, reset));
-            }
-            return g.child(content, fine);
+                .collect();
+            let shown = list
+                .iter()
+                .find(|choice| choice.value.is(&value))
+                .map_or_else(|| value.to_string(), |choice| choice.label.to_owned());
+            let value = value.as_f64().unwrap_or_default() as f32;
+            return g.child(content, g.slider(value, &marks, false, &shown, setting.key, slide));
         }
         _ => {}
     }

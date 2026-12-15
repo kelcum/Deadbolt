@@ -277,13 +277,13 @@ fn set_notification_position(val: &'static str) {
 const TIMEOUT_MARKERS: [f32; 6] = [0.0, 1000.0, 2500.0, 5000.0, 10000.0, 20000.0];
 const LOG_LIMIT_MARKERS: [f32; 6] = [0.0, 25.0, 50.0, 75.0, 100.0, 200.0];
 
-fn drag_notification_timeout(fraction: f32, _: *mut c_void) {
+fn drag_notification_timeout(_: &str, fraction: f32, _: *mut c_void) {
     let millis = (fraction * 400.0).round() as u64 * 50;
     settings_model::put("notifications.timeout", serde_json::json!(millis));
     let _ = redraw_view();
 }
 
-fn drag_log_limit(fraction: f32, _: *mut c_void) {
+fn drag_log_limit(_: &str, fraction: f32, _: *mut c_void) {
     let value = fraction * 200.0;
     let nearest = LOG_LIMIT_MARKERS
         .into_iter()
@@ -291,61 +291,6 @@ fn drag_log_limit(fraction: f32, _: *mut c_void) {
         .unwrap_or_default();
     settings_model::put("notifications.logLimit", serde_json::json!(nearest as u64));
     let _ = redraw_view();
-}
-
-// A marker labelled after the maximum of 200 reads as unlimited.
-fn slider(
-    g: &Gpui,
-    value: f32,
-    markers: [f32; 6],
-    label: fn(f32) -> String,
-    disabled: bool,
-    drag: fn(f32, *mut c_void),
-) -> Div {
-    const WIDTH: f32 = 380.0;
-    let max = markers[markers.len() - 1];
-    let at = |value: f32| (value / max).clamp(0.0, 1.0) * WIDTH;
-    let bar = |left: f32, top: f32, width: f32, height: f32, color: [f32; 4]| {
-        g.style(g.div(), |style| {
-            style.put(style.layout.position, 1u8);
-            style.px::<1>(style.layout.inset, top);
-            style.px::<1>(style.layout.inset + 24, left);
-            style.px::<1>(style.layout.size, width);
-            style.px::<1>(style.layout.size + 8, height);
-            style.px::<4>(style.layout.corner_radii, 3.0);
-            style.background(color);
-        })
-    };
-    let fill = if disabled { [0.0, 0.0, 0.45, 1.0] } else { BLUE };
-    let mut track = g.style(g.div(), |style| {
-        style.px::<1>(style.layout.size, WIDTH);
-        style.px::<1>(style.layout.size + 8, 20.0);
-    });
-    track = g.child(track, bar(0.0, 7.0, WIDTH, 6.0, [0.0, 0.0, 0.35, 1.0]));
-    track = g.child(track, bar(0.0, 7.0, at(value), 6.0, fill));
-    for marker in markers {
-        track = g.child(
-            track,
-            bar(at(marker).min(WIDTH - 2.0), 5.0, 2.0, 10.0, [0.0, 0.0, 0.55, 1.0]),
-        );
-    }
-    let knob = if disabled { MUTED } else { TEXT };
-    track = g.child(track, bar(at(value).min(WIDTH - 8.0), 0.0, 8.0, 20.0, knob));
-    if !disabled {
-        track = g.attach_slider(track, drag);
-    }
-    let mut labels = g.style(g.div(), |style| {
-        style.px::<1>(style.layout.size, WIDTH);
-        style.px::<1>(style.layout.size + 8, 16.0);
-    });
-    for marker in markers {
-        let text = g.style(g.text(&label(marker), 11.0, 0.0, MUTED), |style| {
-            style.put(style.layout.position, 1u8);
-            style.px::<1>(style.layout.inset + 24, (at(marker) - 6.0).clamp(0.0, WIDTH - 22.0));
-        });
-        labels = g.child(labels, text);
-    }
-    g.child(g.child(g.stack(4.0), labels), track)
 }
 
 fn set_missed(key: &'static str, enabled: bool) {
@@ -412,17 +357,19 @@ fn notification_settings(g: &Gpui) -> Div {
         notif,
         g.text("Set to 0s to never automatically time out", 13.0, 0.0, MUTED),
     );
+    let marks = TIMEOUT_MARKERS.map(|millis| (millis, format!("{}s", millis / 1000.0)));
     notif = g.child(
         notif,
-        slider(
-            g,
+        g.slider(
             timeout,
-            TIMEOUT_MARKERS,
-            |millis| format!("{}s", millis / 1000.0),
+            &marks,
             desktop_only,
+            &format!("{}s", timeout / 1000.0),
+            "notifications.timeout",
             drag_notification_timeout,
         ),
     );
+    // A marker labelled after the maximum of 200 reads as unlimited.
     let shown = |limit: f32| {
         if limit == 200.0 {
             "\u{221e}".to_owned()
@@ -434,7 +381,18 @@ fn notification_settings(g: &Gpui) -> Div {
         notif,
         g.text(&format!("Notification Log Limit: {}", shown(limit)), 14.0, 600.0, TEXT),
     );
-    g.child(notif, slider(g, limit, LOG_LIMIT_MARKERS, shown, false, drag_log_limit))
+    let marks = LOG_LIMIT_MARKERS.map(|limit| (limit, shown(limit)));
+    g.child(
+        notif,
+        g.slider(
+            limit,
+            &marks,
+            false,
+            &shown(limit),
+            "notifications.logLimit",
+            drag_log_limit,
+        ),
+    )
 }
 
 fn notification_settings_modal(g: &Gpui, _: &str) -> Div {
