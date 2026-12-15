@@ -192,17 +192,24 @@ fn arm_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
             return None;
         }
         lookup
-            .windows(5)
-            .any(|ops| {
-                let (_, bounds) = ops[0];
-                let (_, clip) = ops[4];
-                matches!(
-                    (bounds, clip),
-                    (
-                        Ins::LoadPair { rn: record, offset: 8, size: 4, mode: Addressing::Offset, simd: false, .. },
-                        Ins::LoadPair { rn: same, offset: 24, size: 4, mode: Addressing::Offset, simd: false, .. },
-                    ) if record == same
-                )
+            .iter()
+            .enumerate()
+            .any(|(at, &(_, bounds))| {
+                let Ins::LoadPair {
+                    rn: record,
+                    offset: 8,
+                    size: 4,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                } = bounds
+                else {
+                    return false;
+                };
+                lookup[at + 1..].iter().take(4).any(|&(_, clip)| {
+                    matches!(clip, Ins::LoadPair { rn, offset: 24, size: 4, mode: Addressing::Offset, simd: false, .. }
+                        if rn == record)
+                })
             })
             .then_some((entry, frame_offset))
     });
@@ -253,37 +260,43 @@ pub(super) const CACHE_RANGE_END: usize = 0x50;
 fn observes_arm_cache_range(code: &[(usize, Ins)]) -> bool {
     // GPUI takes the two indices from the start and end snapshots, then
     // subtracts them to count the hitboxes it is about to copy.
-    let Some(start) = code.iter().take(32).find_map(|&(_, op)| match op {
-        Ins::LoadPair {
-            rt,
-            rn: 2,
-            offset: 0,
-            size: 8,
-            mode: Addressing::Offset,
-            simd: false,
-            ..
-        } => Some(rt),
-        _ => None,
-    }) else {
-        return false;
+    let copies: Vec<u8> = code
+        .iter()
+        .take(32)
+        .filter_map(|&(_, op)| match op {
+            Ins::MovReg { rd: rd @ 19..=28, rm: 2 } => Some(rd),
+            _ => None,
+        })
+        .collect();
+    let loaded = |field: usize| -> Vec<u8> {
+        code.iter()
+            .enumerate()
+            .filter_map(|(at, &(_, op))| match op {
+                Ins::LoadPair {
+                    rt,
+                    rn,
+                    offset,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                }
+                | Ins::Load {
+                    rt,
+                    rn,
+                    offset,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                } if (rn == 2 && at < 32 || copies.contains(&rn)) && offset as usize == field => Some(rt),
+                _ => None,
+            })
+            .collect()
     };
-    let Some(end) = code.iter().take(32).find_map(|&(_, op)| match op {
-        Ins::LoadPair {
-            rt,
-            rn: 2,
-            offset,
-            size: 8,
-            mode: Addressing::Offset,
-            simd: false,
-            ..
-        } if offset as usize == CACHE_RANGE_END => Some(rt),
-        _ => None,
-    }) else {
-        return false;
-    };
+    let (start, end) = (loaded(0), loaded(CACHE_RANGE_END));
     code.iter().any(|&(_, op)| {
         matches!(op, Ins::AddReg { rn, rm, sub: true, flags: true, .. }
-        if rn == end && rm == start)
+        if end.contains(&rn) && start.contains(&rm))
     })
 }
 
