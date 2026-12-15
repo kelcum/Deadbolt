@@ -358,26 +358,36 @@ fn locate(image: &Image) -> Result<Routes, String> {
             .filter_map(|site| image.function_start(site))
             .filter(|&entry| entry != nav)
             .collect();
-    let nav_ids = references(image, b"expression-picker-nav");
-    let compact_thunk = one(
-        nav_ids
-            .iter()
-            .filter_map(|&site| image.function_start(site))
-            .filter(|&entry| entry != nav && calls_from(entry).iter().any(|target| compact_navs.contains(target))),
-        "compact expression navigation caller unavailable",
-    )?;
-    let compact_nav = one(
-        calls_from(compact_thunk)
-            .into_iter()
-            .filter(|target| compact_navs.contains(target)),
+    let nav_ids: std::collections::BTreeSet<_> = references(image, b"expression-picker-nav")
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+        .filter(|&entry| entry != nav)
+        .collect();
+    // Newer builds inline the compact navigation into the caller that names it.
+    let (compact_thunk, compact_nav, compact_tabs) = one(
+        nav_ids.into_iter().filter_map(|entry| {
+            let compact_nav = match compact_navs.contains(&entry) {
+                true => entry,
+                false => one(
+                    calls_from(entry)
+                        .into_iter()
+                        .filter(|target| compact_navs.contains(target)),
+                    "",
+                )
+                .ok()?,
+            };
+            let compact_tabs = one(
+                code(image, compact_nav)
+                    .ok()?
+                    .iter()
+                    .filter_map(call)
+                    .filter(|&(_, target)| target == tabs.1),
+                "",
+            )
+            .ok()?;
+            Some((entry, compact_nav, compact_tabs))
+        }),
         "compact expression navigation unavailable",
-    )?;
-    let compact_tabs = one(
-        code(image, compact_nav)?
-            .iter()
-            .filter_map(call)
-            .filter(|&(_, target)| target == tabs.1),
-        "compact expression navigation conversion unavailable",
     )?;
     let compact_panel_fn = one(
         references(image, b"expression-picker-panel")
