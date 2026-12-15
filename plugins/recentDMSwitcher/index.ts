@@ -1,40 +1,11 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, stores, native, styles } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, stores, native } = equicord;
 
-const STORAGE_KEY = "RecentDMSwitcher_history";
-const LEGACY_STORAGE_KEY = "RDMSwitch_history";
-const STYLE_ID = "recent-dm-switcher";
-const STYLE_CSS = `.vc-rdms-background {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    width: 168px;
-    height: 95px;
-    border-radius: 10px;
-    background: var(--background-floating);
-}
-.vc-rdms-avatar {
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    background-size: cover;
-}
-.vc-rdms-name {
-    margin-top: 8px;
-    color: var(--text-strong);
-    font-size: 12px;
-    max-width: 152px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    text-align: center;
-}`;
+const STORAGE_KEY = "RDMSwitch_history";
+const LEGACY_STORAGE_KEY = "RecentDMSwitcher_history";
 
 let recentDmIds: string[] = [];
 let cycleIndex = -1;
 let running = false;
-let removeStyle: (() => void) | undefined;
 
 const settings = definePluginSettings({
     visualStyle: {
@@ -135,7 +106,6 @@ definePlugin({
 
     async start() {
         running = true;
-        removeStyle = styles.register(STYLE_ID, STYLE_CSS);
         const saved = (await dataStore.get<string[]>(STORAGE_KEY)) ?? (await dataStore.get<string[]>(LEGACY_STORAGE_KEY));
         if (!running) return;
         if (Array.isArray(saved)) {
@@ -146,8 +116,6 @@ definePlugin({
 
     stop() {
         running = false;
-        removeStyle?.();
-        removeStyle = undefined;
         recentDmIds = [];
         cycleIndex = -1;
     },

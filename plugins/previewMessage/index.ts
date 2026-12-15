@@ -2,21 +2,9 @@ const { definePlugin, ui, native, stores, messages } = equicord;
 
 let removeBtn: (() => void) | undefined;
 
-function preview(text?: string, channelId?: string) {
-    const content = text?.trim();
-    if (!content) {
-        ui.modals.alert("Message Preview", "Copy draft text to your clipboard to preview it.");
-        return;
-    }
-    const me = stores.me();
-    const authorName = me?.global_name || me?.username || "You";
-    const ch = channelId ? stores.channel(channelId) : undefined;
-    const channelLabel = ch?.name ? ` in #${ch.name}` : "";
-    const title = `Message Preview — ${authorName}${channelLabel}`;
-    if (channelId) {
-        messages.sendBotMessage(channelId, { title, content });
-    }
-    ui.modals.alert(title, `${content}\n\n(${content.length} chars)`);
+function preview(content?: string, channelId?: string) {
+    if (!content || !channelId) return;
+    messages.sendBotMessage(channelId, { content, author: stores.me() });
 }
 
 definePlugin({

@@ -1,4 +1,4 @@
-const { definePlugin, messages, stores } = equicord;
+const { definePlugin, messages, stores, commands } = equicord;
 
 interface SpotifyTrackInfo {
     syncId: string | null;
@@ -42,30 +42,30 @@ function getActiveTrack(): SpotifyTrackInfo | null {
     return fromStore;
 }
 
-function makeCommand(name: string, formatUrl: (track: SpotifyTrackInfo & { syncId: string }) => string): Equicord.SlashCommand {
+function makeCommand(name: string, formatUrl: (track: SpotifyTrackInfo & { syncId: string }) => string): Equicord.Command {
     return {
         name,
         description: `Share your current Spotify ${name} in chat`,
-        usage: "[message]",
-        execute(ctx) {
+        options: [commands.OptionalMessageOption],
+        execute(options, { channel }) {
             const track = getActiveTrack();
             if (!track) {
-                messages.sendBotMessage(ctx.channelId, {
+                messages.sendBotMessage(channel.id, {
                     content: "You're not listening to any music.",
                 });
-                return { cancel: true };
+                return;
             }
 
             if (track.syncId == null) {
-                messages.sendBotMessage(ctx.channelId, {
+                messages.sendBotMessage(channel.id, {
                     content: "Failed to find the track on spotify.",
                 });
-                return { cancel: true };
+                return;
             }
 
             const data = formatUrl(track as SpotifyTrackInfo & { syncId: string });
-            const prefix = ctx.rawArgs.trim();
-            return { content: prefix ? `${prefix} ${data}` : data };
+            const message = commands.findOption<string>(options, "message");
+            return { content: message ? `${message} ${data}` : data };
         },
     };
 }

@@ -1,29 +1,7 @@
-const { OptionType, definePlugin, definePluginSettings, storage, styles } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage } = equicord;
 
 const HOTKEY_KEY = "hotkey";
 const DEFAULT_HOTKEY = ["Control", "Shift", "P"];
-const PALETTE_CSS = `.vc-command-palette-root {
-    border-radius: 10px;
-    overflow: hidden;
-    background-color: var(--background-base-low);
-}
-.vc-command-palette-option {
-    padding: 5px 5px 5px 0.8rem;
-    background-color: var(--background-base-low);
-    color: var(--white-500);
-    text-align: left;
-}
-.vc-command-palette-key-hover {
-    padding: 5px 5px 5px 0.8rem;
-    background-color: var(--background-mod-strong);
-    border-radius: 3px;
-}
-.vc-command-palette-option-container {
-    display: grid;
-    gap: 2px;
-    margin: 0 0.8rem;
-}`;
-let removePaletteStyle: (() => void) | null = null;
 
 function getHotkey(): string[] {
     const keys = storage.get<string[]>(HOTKEY_KEY, DEFAULT_HOTKEY);
@@ -79,13 +57,4 @@ definePlugin({
     tags: ["Accessibility", "Shortcuts"],
     authors: [{ name: "Ethan", id: "721717126523781240" }],
     settings,
-
-    start() {
-        removePaletteStyle = styles.register("vc-command-palette", PALETTE_CSS);
-    },
-
-    stop() {
-        removePaletteStyle?.();
-        removePaletteStyle = null;
-    },
 });

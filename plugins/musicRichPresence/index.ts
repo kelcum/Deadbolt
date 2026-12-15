@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, gateway, stores, RestAPI } = equicord;
+const { OptionType, definePlugin, definePluginSettings, migratePluginSetting, migratePluginSettings, gateway, stores, RestAPI } = equicord;
 
 const DISCORD_APP_ID = "1108588077900898414";
 const LASTFM_PLACEHOLDER_IMAGE_HASH = "2a96cbd8b46e442fc41c2b86b821562f";
@@ -149,11 +149,14 @@ const settings = definePluginSettings({
     },
     showLogo: { displayName: "Show Scrobbler Logo", description: "Show the scrobbler service logo by the album cover", type: OptionType.BOOLEAN, default: true, onChange: triggerRefresh },
     showAlbumCover: { description: "Show album cover. Disabling this will display a placeholder. Useful if your music has inappropriate art", type: OptionType.BOOLEAN, default: true, onChange: triggerRefresh },
+}, {
+    apiKey: { hidden() { return this.store.scrobblerBackend !== "lastfm"; } },
+    instanceBaseURL: { hidden() { return this.store.scrobblerBackend !== "listenbrainz-compatible"; } },
+    instanceAPIBaseUrl: { hidden() { return this.store.scrobblerBackend !== "listenbrainz-compatible"; } },
 });
 
 let unusableUserApiKey: string | null = null;
 let updateInterval: number | undefined;
-let manualOverride: TrackData | null = null;
 let lastSentSignature = "";
 let running = false;
 
@@ -547,10 +550,6 @@ function pushPresence(activity: Record<string, any> | null, force = false): void
 
 async function updatePresence(): Promise<void> {
     if (!running) return;
-    if (manualOverride) {
-        pushPresence(await buildActivity(manualOverride));
-        return;
-    }
     if (!settings.store.username.trim() || hasInvalidCustomInstance()) return;
 
     const existing = Array.isArray(stores.status()?.activities) ? stores.status()!.activities : [];
@@ -572,6 +571,8 @@ async function updatePresence(): Promise<void> {
     pushPresence(activity);
 }
 
+migratePluginSettings("MusicRichPresence", "LastFMRichPresence");
+migratePluginSetting("MusicRichPresence", "showLogo", "showLastFmLogo");
 definePlugin({
     name: "MusicRichPresence",
     description: "Rich Presence for Last.FM/Listenbrainz",
@@ -604,7 +605,6 @@ definePlugin({
         if (lastSentSignature && lastSentSignature !== "null") {
             pushPresence(null, true);
         }
-        manualOverride = null;
         lastSentSignature = "";
         unusableUserApiKey = null;
         invalidateListenBrainzCache();

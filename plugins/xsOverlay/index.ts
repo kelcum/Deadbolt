@@ -93,7 +93,7 @@ const settings = definePluginSettings({
             };
         },
         onAction(action: string) {
-            if (action === "test") forward("Hello from Equicord!", "This is a test notification!");
+            if (action === "test") forward("Hello from Vendor!", "This is a test notification! explode");
         },
     },
 });
@@ -149,7 +149,7 @@ function sendPacket(state: SocketState, packet: OverlayPacket) {
     }
 }
 
-function forward(title: string, content: string) {
+function forward(title: string, content: string, icon?: string) {
     if (!active) return;
     const size = content.length <= 100 ? 0 : content.length <= 200 ? 1 : content.length <= 300 ? 2 : 3;
     const rawTimeout = Number(settings.store.timeout);
@@ -163,9 +163,9 @@ function forward(title: string, content: string) {
         audioPath: settings.store.soundPath,
         title,
         content,
-        useBase64Icon: false,
-        icon: "default",
-        sourceApp: "Equicord",
+        useBase64Icon: Boolean(icon),
+        icon: icon ?? "default",
+        sourceApp: icon ? "Vencord" : "Equicord",
     };
     if (settings.store.preferUDP) {
         try {
@@ -303,7 +303,18 @@ function onMessage(msg: Record<string, any>) {
         const kind = attachment.content_type?.startsWith("image/") ? "image" : "attachment";
         content += ` [${kind}: ${safeText(attachment.filename)}]`;
     }
-    if (content.trim()) forward(title, content.trim());
+    if (!content.trim()) return;
+    const avatarUrl = author.avatar
+        ? `https://cdn.discordapp.com/avatars/${author.id}/${author.avatar}.png?size=128`
+        : `https://cdn.discordapp.com/embed/avatars/${(BigInt(author.id) >> BigInt(22)) % BigInt(6)}.png`;
+    void fetch(avatarUrl)
+        .then(res => res.bytes())
+        .then(bytes => {
+            let binary = "";
+            for (const byte of bytes) binary += String.fromCharCode(byte);
+            forward(title, content.trim(), btoa(binary));
+        })
+        .catch(() => forward(title, content.trim()));
 }
 
 definePlugin({

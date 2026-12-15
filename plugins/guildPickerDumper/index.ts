@@ -1,4 +1,4 @@
-const { definePlugin, ui, stores, native, RestAPI, files } = equicord;
+const { definePlugin, ui, stores, native, RestAPI } = equicord;
 
 const STICKER_EXT: Record<number, string> = {
     1: "png",
@@ -96,18 +96,6 @@ async function resolveGuildAssets(guildId: string, kind: "emojis" | "stickers" |
     return out;
 }
 
-async function saveAssetsManifest(guildId: string, guildName: string, kind: string, assets: DumpedAsset[]): Promise<boolean> {
-    const safeGuild = sanitizeName(guildName, guildId);
-    const payload = JSON.stringify({
-        guildId,
-        guildName,
-        type: kind,
-        count: assets.length,
-        assets,
-    }, null, 2);
-    return files.saveJson(`${safeGuild}-${kind}.json`, payload);
-}
-
 let active = false;
 const cleanups: (() => void)[] = [];
 
@@ -126,31 +114,10 @@ definePlugin({
         active = true;
         const dumpFromEvent = (kind: "emojis" | "stickers") => async (event: Equicord.UiClickEvent) => {
             const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined) || "";
-            if (!guildId) {
-                native.showToast?.("GuildPickerDumper: no server in context", "warning");
-                return;
-            }
+            if (!guildId) return;
             const assets = await resolveGuildAssets(guildId, kind, true);
             if (!active) return;
-            const guildName = stores.guild(guildId)?.name || guildId;
-            if (assets.length === 0) {
-                native.showToast?.(`GuildPickerDumper: no ${kind} found in ${guildName}`, "info");
-                return;
-            }
-            const urls = assets.map(a => a.url);
-            native.copyToClipboard?.(urls.join("\n"));
-            native.showToast?.(`GuildPickerDumper: copied ${urls.length} ${kind} URL(s) from ${guildName}`, "success");
-            ui.modals.confirm({
-                title: `${guildName} · ${assets.length} ${kind}`,
-                body: `Copied ${assets.length} ${kind} URL(s) to clipboard.\n\nSave a JSON manifest with filenames & CDN links?`,
-                confirmText: "Save JSON",
-                onConfirm() {
-                    if (!active) return;
-                    void saveAssetsManifest(guildId, guildName, kind, assets).then(saved => {
-                        if (active && saved) native.showToast?.(`Saved ${guildName}-${kind}.json`, "success");
-                    });
-                },
-            });
+            for (const asset of assets) native.downloadToDownloads?.(asset.url, asset.filename);
         };
 
         for (const navId of ["guild-context", "guild-header-popout"] as const) {
@@ -159,14 +126,12 @@ definePlugin({
                     icon: "icons/Download.svg",
                     id: "emoji.download",
                     label: "Download Emojis",
-                    subtext: "Copy emoji CDN links",
                     onClick: dumpFromEvent("emojis"),
                 }),
                 ui.contextMenus.add(navId, {
                     icon: "icons/Download.svg",
                     id: "sticker.download",
                     label: "Download Stickers",
-                    subtext: "Copy sticker CDN links",
                     onClick: dumpFromEvent("stickers"),
                 }),
             );

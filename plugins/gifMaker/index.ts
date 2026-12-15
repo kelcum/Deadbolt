@@ -20,7 +20,7 @@ import {
     stripDiscordFormatParam,
 } from "./utils/gifPicker";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, native, RestAPI } = equicord;
+const { OptionType, definePlugin, definePluginSettings, migratePluginSettings, ui, stores, native, RestAPI } = equicord;
 
 const settings = definePluginSettings({
     lastWidth: {
@@ -259,6 +259,7 @@ async function openGifMakerModal(modeLabel: string, event: Equicord.UiClickEvent
     });
 }
 
+migratePluginSettings("GifMaker", "gifMaker");
 definePlugin({
     name: "GifMaker",
     description: "Create and caption GIFs from any media in chat or the GIF picker.",

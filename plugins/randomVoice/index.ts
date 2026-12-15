@@ -1,11 +1,10 @@
-const { OptionType, definePlugin, definePluginSettings, ui, gateway, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, gateway, stores, native } = equicord;
 
 const NO_SERVERS = "__NONE__";
 
 const settings = definePluginSettings({
     keybind: {
         type: OptionType.COMPONENT,
-        description: "RandomVoice keybind",
         render(): Equicord.UiNode {
             return {
                 type: "stack",
@@ -14,8 +13,7 @@ const settings = definePluginSettings({
                     {
                         type: "switch",
                         id: "rv-keybind-enabled",
-                        label: "Enable RandomVoice keybind",
-                        description: "Use the user area button to join a matching voice channel.",
+                        label: "Keybind",
                         value: Boolean(settings.store.keybindEnabled),
                         action: "toggle-keybind",
                     },
@@ -126,7 +124,7 @@ function matchesChannelFilters(ch: Record<string, any>, users: Record<string, an
     return true;
 }
 
-function joinRandomVoice(replyChannelId?: string) {
+function joinRandomVoice() {
     const allowedServers = parseAllowedServers(settings.store.Servers);
     const meId = String(stores.me()?.id ?? "");
     const currentChannelId = meId ? String(stores.voiceState(meId)?.channel_id ?? "") : "";
@@ -149,13 +147,13 @@ function joinRandomVoice(replyChannelId?: string) {
         return true;
     });
 
-    const anyOccupied = joinable.some(ch => stores.voiceChannelUsers(String(ch.id)).length > 0);
-    const filtered = joinable.filter(ch => matchesChannelFilters(ch, stores.voiceChannelUsers(String(ch.id))));
-    const candidates = filtered.length > 0 ? filtered : (anyOccupied ? [] : joinable);
+    const candidates = joinable.filter(ch => {
+        const users = stores.voiceChannelUsers(String(ch.id));
+        return users.length > 0 && matchesChannelFilters(ch, users);
+    });
 
     if (!candidates.length) {
-        if (replyChannelId) messages.sendBotMessage(replyChannelId, "RandomVoice: failed to find a voice channel.");
-        else native.showToast?.("Failed to find a voice channel.", "warning");
+        native.showToast?.("Failed to find a voice channel.");
         return;
     }
 
@@ -175,7 +173,7 @@ function joinRandomVoice(replyChannelId?: string) {
         self_deaf: Boolean(settings.store.selfDeafen),
         self_video: Boolean(settings.store.autoCamera),
     });
-    native.showToast?.(`RandomVoice: joining #${picked.name || picked.id}`, "success");
+    if (settings.store.autoNavigate) native.openChannel?.(String(picked.id), picked.guild_id ? String(picked.guild_id) : null);
 }
 
 definePlugin({

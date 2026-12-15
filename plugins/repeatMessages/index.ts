@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { definePlugin, ui, RestAPI, native } = equicord;
+const { definePlugin, migratePluginSettings, ui, RestAPI, native } = equicord;
 
 const cleanups: (() => void)[] = [];
 
@@ -56,6 +56,7 @@ function buildRepeatPayload(channelId: string, target: Record<string, any>, asRe
     return body;
 }
 
+migratePluginSettings("RepeatMessages", "RepeatMessage");
 definePlugin({
     name: "RepeatMessages",
     description: "Allows you to repeat messages quickly. If you hold shift while clicking the Repeat option, it will reply to the message.",
@@ -76,7 +77,6 @@ definePlugin({
                 return;
             }
             void RestAPI.post({ url: `/channels/${channelId}/messages`, body })
-                .then(() => native.showToast?.(asReply ? "Repeated and replied to message" : "Repeated message", "success"))
                 .catch(() => native.showToast?.("RepeatMessages: failed to send", "danger"));
         };
         cleanups.push(
@@ -84,13 +84,8 @@ definePlugin({
                 icon: "icons/Retry.svg",
                 id: "vc-repeat",
                 label: "Repeat",
+                after: "Reply",
                 onClick: repeatTarget(false),
-            }),
-            ui.contextMenus.add("message", {
-                icon: "icons/Retry.svg",
-                id: "vc-repeat-reply",
-                label: "Repeat and Reply",
-                onClick: repeatTarget(true),
             }),
             ui.messagePopover.add("repeat-message", {
                 icon: "icons/Retry.svg",

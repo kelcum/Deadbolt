@@ -16,16 +16,9 @@ definePlugin({
             icon: "icons/At.svg",
             id: "vc-copy-user-mention",
             label: "Copy User Mention",
+            requires: "user",
             onClick(event) {
-                const id = event.userId;
-                if (!id) {
-                    native.showToast?.("CopyUserMention: no user selected", "warning");
-                    return;
-                }
-                const mention = `<@${id}>`;
-                if (native.copyToClipboard?.(mention)) {
-                    native.showToast?.(`Copied mention ${mention}`, "success");
-                }
+                if (event.userId) native.copyToClipboard?.(`<@${event.userId}>`);
             },
         });
     },

@@ -326,6 +326,13 @@ definePlugin({
     tags: ["Servers", "Utility", "Voice"],
     settings,
 
+    toolboxActions: {
+        "Voice Channel Logs"() {
+            const channelId = selfId ? stores.voiceState(selfId)?.channel_id : undefined;
+            if (channelId) openVoiceChannelLogModal(String(channelId));
+        },
+    },
+
     start() {
         active = true;
         const me = stores.me();
@@ -358,10 +365,11 @@ definePlugin({
             icon: "icons/Transcript.svg",
             tooltip: "Voice Channel Logs",
             color: "default",
-            onClick(event) {
-                openVoiceChannelLogModal(event.channelId);
+            onClick() {
+                openVoiceChannelLogModal();
             },
         });
+        ui.setHidden("header_bar", "voice-channel-logs", !callStartTime);
 
         unregContextMenu = ui.contextMenus.add("channel-context", {
             id: "vc-view-voice-channel-logs",
@@ -416,6 +424,7 @@ definePlugin({
         VOICE_STATE_UPDATE(vs: Record<string, any>) {
             const uid = vs?.user_id;
             if (typeof uid !== "string") return;
+            if (uid === selfId) ui.setHidden("header_bar", "voice-channel-logs", typeof vs.channel_id !== "string");
             if (isBlocked(uid)) return;
             if (vs.member?.user) {
                 userNames.set(uid, vs.member.nick || vs.member.user.global_name || vs.member.user.username || uid);

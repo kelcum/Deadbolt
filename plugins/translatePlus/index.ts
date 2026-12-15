@@ -1,7 +1,7 @@
 import { GoogleLanguages } from "../translate/languages";
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, migratePluginSettings, ui, native } = equicord;
 
 const EXTRA_LANGUAGES: Record<string, string> = {
     tp: "Toki Pona",
@@ -287,15 +287,6 @@ async function handleTranslateClick(event: Equicord.UiClickEvent): Promise<void>
             if (event.messageId) {
                 attachTranslationAccessory(event.messageId, label, output);
             }
-            ui.modals.confirm({
-                title: `Translate+ (${label})`,
-                body: output,
-                confirmText: "Copy Translation",
-                onConfirm() {
-                    native.copyToClipboard?.(output);
-                    native.showToast?.("Translate+: copied translation to clipboard.", "success");
-                },
-            });
         })
         .catch(() => {
             if (!running) return;
@@ -305,6 +296,7 @@ async function handleTranslateClick(event: Equicord.UiClickEvent): Promise<void>
 
 const cleanups: (() => void)[] = [];
 
+migratePluginSettings("TranslatePlus", "Translate+");
 definePlugin({
     name: "TranslatePlus",
     description: "Vencord's translate plugin but with support for artistic languages!",
@@ -318,7 +310,7 @@ definePlugin({
     start() {
         running = true;
         cleanups.push(
-            ui.contextMenus.add("message", { icon: "icons/Language.svg", id: "ec-trans", label: "Translate+", onClick: handleTranslateClick }),
+            ui.contextMenus.add("message", { icon: "icons/Language.svg", id: "ec-trans", label: "Translate", after: "Copy Text", onClick: handleTranslateClick }),
             ui.messagePopover.add("translate-plus", { icon: "icons/Language.svg", tooltip: "Translate+", label: "Translate+", onClick: handleTranslateClick }),
         );
     },
@@ -355,23 +347,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "translateplus",
-            description: "Translate text (including Toki Pona, Sitelen Pona, and Shavian)",
-            usage: "/translateplus <text>",
-            execute(ctx) {
-                const text = ctx.rawArgs.trim();
-                if (!text) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /translateplus <text>");
-                    return { cancel: true };
-                }
-                void translateText(text)
-                    .then(({ output }) => messages.sendBotMessage(ctx.channelId, output || "Translate+: empty translation response."))
-                    .catch(() => messages.sendBotMessage(ctx.channelId, "Translate+: translation request failed."));
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -151,14 +151,12 @@ definePlugin({
     settings,
 
     start() {
-        for (const nav of ["expression-picker", "message"]) {
-            cleanups.push(ui.contextMenus.add(nav, {
-                icon: "icons/Copy.svg",
-                id: "vc-copy-emoji-markdown",
-                label: "Copy Emoji Markdown",
-                onClick: copySelectedEmoji,
-            }));
-        }
+        cleanups.push(ui.contextMenus.add("expression-picker", {
+            icon: "icons/Copy.svg",
+            id: "vc-copy-emoji-markdown",
+            label: "Copy Emoji Markdown",
+            onClick: copySelectedEmoji,
+        }));
     },
 
     stop() {

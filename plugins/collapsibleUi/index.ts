@@ -327,13 +327,9 @@ function syncUiState(): void {
     }
     if (!settings.store.detachUserArea || settings.store.userAreaCollapsed) endDrag();
     const anyCollapsed = hasAnyCollapsed();
-    const collapsedCount = PANEL_ORDER.filter(p => Boolean(settings.store[p.key])).length;
 
     ui.headerBar.update("collapsible-ui", {
         icon: anyCollapsed ? "icons/PanelClosed.svg" : "icons/PanelOpen.svg",
-        tooltip: anyCollapsed
-            ? `Collapsible UI (${collapsedCount} panel${collapsedCount === 1 ? "" : "s"} collapsed)`
-            : "Collapsible UI",
         active: anyCollapsed,
         color: anyCollapsed ? "brand" : "default",
     });

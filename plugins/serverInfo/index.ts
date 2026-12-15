@@ -96,11 +96,8 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
     const verificationLevel = VERIFICATION_LEVELS[guild.verification_level ?? cachedGuild?.verification_level] ?? "?";
     const boostCount = guild.premium_subscription_count ?? cachedGuild?.premium_subscription_count ?? 0;
     const boostTier = guild.premium_tier ?? cachedGuild?.premium_tier ?? 0;
-    const memberCount = cachedGuild?.member_count ?? guild.approximate_member_count;
     const channels = stores.channels(guildId);
     const roles: Record<string, any>[] = guild.roles ?? cachedGuild?.roles ?? [];
-    const emojis: Record<string, any>[] = guild.emojis ?? cachedGuild?.emojis ?? [];
-    const stickers: Record<string, any>[] = guild.stickers ?? cachedGuild?.stickers ?? [];
 
     const members: Record<string, any>[] = Array.isArray(cachedGuild?.members) ? cachedGuild.members : [];
     const memberIds = new Set(members.map(identifyMember).filter(Boolean));
@@ -250,16 +247,8 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                         type: "row",
                         gap: 16,
                         children: [
-                            statField("Members", `${memberCount ?? "Unknown"}${cachedGuild?.member_count == null && memberCount != null ? " (approx)" : ""}`),
                             statField("Channels", String(channels.length)),
-                        ],
-                    },
-                    {
-                        type: "row",
-                        gap: 16,
-                        children: [
                             statField("Roles", String(Math.max(0, roles.length - 1))),
-                            statField("Emojis & Stickers", `${emojis.length} Emojis · ${stickers.length} Stickers`),
                         ],
                     },
                 ],
@@ -287,9 +276,9 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                     items: [
                         { id: "info", label: "Server Info" },
                         { id: "friends", label: `Friends (${friendsList.length})` },
-                        { id: "mutual", label: `Mutual (${mutualMembers.length})` },
-                        { id: "blocked", label: `Blocked (${blockedList.length})` },
-                        { id: "ignored", label: `Ignored (${ignoredList.length})` },
+                        { id: "mutual", label: `Mutual Users (${mutualMembers.length})` },
+                        { id: "blocked", label: `Blocked Users (${blockedList.length})` },
+                        { id: "ignored", label: `Ignored Users (${ignoredList.length})` },
                     ],
                 },
                 tabContent,

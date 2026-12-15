@@ -1,17 +1,8 @@
-const { definePlugin, ui, stores, messages, RestAPI, native, log } = equicord;
+const { definePlugin, ui, stores, RestAPI, native, log } = equicord;
 
 const cleanups: (() => void)[] = [];
 
-function buildLink(guildId: string | null | undefined, channelId: string, messageId: string): string {
-    return `https://discord.com/channels/${guildId && guildId !== "@me" ? guildId : "@me"}/${channelId}/${messageId}`;
-}
-
-async function findLastActive(
-    userId: string,
-    channelId: string | undefined,
-    guildId: string | null | undefined,
-    replyToChannel?: string,
-) {
+async function findLastActive(userId: string, channelId: string | undefined, guildId: string | null | undefined) {
     if (!userId) {
         native.showToast?.("Channel information not available.", "critical");
         return;
@@ -26,8 +17,7 @@ async function findLastActive(
         : `/guilds/${resolvedGuildId}/messages/search`;
 
     if (!searchUrl) {
-        if (replyToChannel) messages.sendBotMessage(replyToChannel, "Channel information not available.");
-        else native.showToast?.("Channel information not available.", "critical");
+        native.showToast?.("Channel information not available.", "critical");
         return;
     }
 
@@ -45,22 +35,14 @@ async function findLastActive(
 
         const msg = res.body?.messages?.flat().find((item: any) => item?.author?.id === userId);
         if (!msg?.id) {
-            if (replyToChannel) messages.sendBotMessage(replyToChannel, `Couldn't find any recent messages from user ${userId}.`);
-            else native.showToast?.("Couldn't find any recent messages from this user.", "critical");
+            native.showToast?.("Couldn't find any recent messages from this user.", "critical");
             return;
         }
 
-        const targetChannelId = String(msg.channel_id || channelId || "");
-        const url = buildLink(resolvedGuildId, targetChannelId, String(msg.id));
-        if (replyToChannel) {
-            messages.sendBotMessage(replyToChannel, `Last active message by ${userId}: ${url}`);
-        } else {
-            native.openExternal?.(url.replace("https://discord.com", "discord://-"));
-        }
+        native.openChannel?.(String(msg.channel_id || channelId || ""), isDM ? null : resolvedGuildId, String(msg.id));
     } catch (error) {
         log.error("Error finding last message:", error);
-        if (replyToChannel) messages.sendBotMessage(replyToChannel, `Failed to find messages for ${userId}.`);
-        else native.showToast?.("Failed to find messages. Check console for details.", "critical");
+        native.showToast?.("Failed to find messages. Check console for details.", "critical");
     }
 }
 

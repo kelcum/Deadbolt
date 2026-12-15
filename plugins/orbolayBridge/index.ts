@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, native, localSocket, stores, gateway } = equicord;
+const { OptionType, Settings, definePlugin, definePluginSettings, native, localSocket, stores, gateway, dataStore } = equicord;
 
 interface SoundboardSoundPayload {
     sound_id: string;
@@ -99,14 +99,11 @@ const settings = definePluginSettings({
     },
     openConfig: {
         type: OptionType.COMPONENT,
-        description: "Open Orbolay settings",
         render(): Equicord.UiNode {
             return {
                 type: "button",
                 id: "orbolay-cfg",
                 label: "Open Orbolay settings",
-                tooltip: "Open Orbolay overlay settings",
-                icon: "icons/Settings.svg",
                 action: "open-config",
             };
         },
@@ -116,9 +113,20 @@ const settings = definePluginSettings({
     },
 });
 
+function smynInVoice(): boolean {
+    const smyn = Settings.plugins.ShowMeYourName;
+    return Boolean(smyn?.enabled) && smyn.voiceChannels !== false;
+}
+
+async function customNameFor(guildId: string | null, userId: string): Promise<string | undefined> {
+    if (!guildId || !smynInVoice() || Settings.plugins.ShowMeYourName.customNameOnlyInDirectMessages) return;
+    return (await dataStore.get<Record<string, string>>("SMYNCustomNicknames"))?.[userId];
+}
+
 function resolveUsername(guildId: string | null, userId: string): string | undefined {
     const rel = stores.relationship(userId);
-    if (!guildId && typeof rel?.nickname === "string" && rel.nickname) return rel.nickname;
+    const showFriendName = !guildId || smynInVoice() && !Settings.plugins.ShowMeYourName.friendNameOnlyInDirectMessages;
+    if (showFriendName && typeof rel?.nickname === "string" && rel.nickname) return rel.nickname;
     if (guildId) {
         const guild = stores.guild(guildId);
         const member = Array.isArray(guild?.members)
@@ -130,12 +138,12 @@ function resolveUsername(guildId: string | null, userId: string): string | undef
     return user?.global_name || user?.globalName || user?.username;
 }
 
-function stateToPayload(guildId: string | null, state: Record<string, any>) {
+async function stateToPayload(guildId: string | null, state: Record<string, any>) {
     const userId = String(state.user_id ?? state.userId ?? "");
     const user = stores.user(userId);
     return {
         userId,
-        username: resolveUsername(guildId, userId) ?? userId,
+        username: await customNameFor(guildId, userId) || resolveUsername(guildId, userId) || userId,
         avatarUrl: user?.avatar ?? null,
         channelId: state.channel_id ?? state.channelId ?? null,
         deaf: Boolean(state.deaf || state.self_deaf || state.selfDeaf),
@@ -193,7 +201,7 @@ function handleIncoming(msg: Record<string, any>) {
         }
         case "NAVIGATE": {
             if (!msg.guild_id || !msg.channel_id || !msg.message_id) break;
-            native.openExternal?.(`discord://-/channels/${String(msg.guild_id)}/${String(msg.channel_id)}/${String(msg.message_id)}`);
+            native.openChannel?.(String(msg.channel_id), String(msg.guild_id), String(msg.message_id));
             break;
         }
         case "SET_VOICE_CHANNEL_CHAT":
@@ -214,7 +222,7 @@ function connectWebsocket() {
     try {
         let socket: ReturnType<typeof localSocket.connectWs> | null = null;
         socket = localSocket.connectWs(`ws://127.0.0.1:${port}/`, {
-            onOpen() {
+            async onOpen() {
                 if (stopped || ws !== socket) return;
                 wsOpen = true;
                 const userId = stores.me()?.id;
@@ -228,7 +236,7 @@ function connectWebsocket() {
                     hydrateChannelMembers(currentChannelId, states);
                     sendOrbolay({
                         cmd: "CHANNEL_JOINED",
-                        states: states.map(s => stateToPayload(currentGuildId, s)),
+                        states: await Promise.all(states.map(s => stateToPayload(currentGuildId, s))),
                     });
                     sendSoundboardUpdate();
                 }
@@ -375,7 +383,7 @@ definePlugin({
             guildSounds.get(key)?.delete(String(data.sound_id));
             if (currentChannelId) sendSoundboardUpdate();
         },
-        VOICE_STATE_UPDATE(data: Record<string, any>) {
+        async VOICE_STATE_UPDATE(data: Record<string, any>) {
             const me = stores.me()?.id ? String(stores.me()!.id) : null;
             const uid = String(data?.user_id ?? "");
             if (!uid) return;
@@ -399,7 +407,7 @@ definePlugin({
                     hydrateChannelMembers(channelId, allStates);
                     sendOrbolay({
                         cmd: "CHANNEL_JOINED",
-                        states: allStates.map(s => stateToPayload(guildId, s)),
+                        states: await Promise.all(allStates.map(s => stateToPayload(guildId, s))),
                     });
                     sendSoundboardUpdate();
                     return;
@@ -413,11 +421,28 @@ definePlugin({
             if (currentChannelId && (channelId === currentChannelId || oldChannelId === currentChannelId)) {
                 sendOrbolay({
                     cmd: "VOICE_STATE_UPDATE",
-                    state: stateToPayload(guildId, data),
+                    state: await stateToPayload(guildId, data),
                 });
             }
         },
-        MESSAGE_CREATE(data: Record<string, any>) {
+        "equicord:notification"({ channelId, messageId }: Equicord.MessageNotification) {
+            const message = stores.message(channelId, messageId);
+            if (!message?.author?.id) return;
+            const guildId = message.guild_id ?? stores.channel(channelId)?.guild_id ?? null;
+            const authorId = String(message.author.id);
+            sendOrbolay({
+                cmd: "MESSAGE_NOTIFICATION",
+                message: {
+                    title: resolveUsername(guildId, authorId) ?? message.author.username,
+                    body: message.content,
+                    icon: message.author.avatar ? `https://cdn.discordapp.com/avatars/${authorId}/${message.author.avatar}.png` : undefined,
+                    guildId,
+                    channelId,
+                    messageId,
+                },
+            });
+        },
+        async MESSAGE_CREATE(data: Record<string, any>) {
             if (!voiceChatEnabled || !currentChannelId || !data?.channel_id || !data?.guild_id) return;
             const channelId = String(data.channel_id);
             if (channelId !== currentChannelId) return;
@@ -427,7 +452,7 @@ definePlugin({
             const guildId = String(data.guild_id);
             const rel = stores.relationship(String(author.id));
             const blocked = rel?.type === 2 || Boolean(rel?.user_ignored);
-            const nick = resolveUsername(guildId, String(author.id)) ?? null;
+            const nick = await customNameFor(guildId, String(author.id)) || resolveUsername(guildId, String(author.id)) || null;
 
             sendOrbolay({
                 cmd: "VOICE_CHANNEL_MESSAGE",
