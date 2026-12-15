@@ -141,163 +141,54 @@ fn arm_insert(image: &Image, entry: usize, hitboxes: usize, mask: usize) -> bool
         rn, offset, size: 8, simd: false, mode: Addressing::Offset, ..
     } if offset == field as i64 && (rn == 0 || rn == window))
     };
-    if !code
-        .windows(2)
-        .take(18)
-        .any(|pair| read(pair[0].1, mask) && read(pair[1].1, mask + 8))
-    {
+    let head = || code.iter().take(24);
+    if !head().any(|&(_, op)| read(op, mask)) || !head().any(|&(_, op)| read(op, mask + 8)) {
         return false;
     }
-    let output = code.windows(6).find_map(|ops| {
-        let [
-            (
-                _,
+    let written = |base: u8, from: &[(usize, Ins)]| {
+        let field = |wanted: i64, width: u8| {
+            from.iter().find_map(|&(_, op)| match op {
                 Ins::Store {
-                    rt: id,
-                    rn: 8,
-                    offset: 0,
-                    size: 8,
+                    rt,
+                    rn,
+                    offset,
+                    size,
                     simd: false,
                     ..
-                },
-            ),
-            (
-                _,
-                Ins::Load {
-                    rt: rect,
-                    rn: 1,
-                    offset: 0,
-                    size: 16,
-                    simd: true,
-                    ..
-                },
-            ),
-            (
-                _,
-                Ins::Store {
-                    rt: out,
-                    rn: 8,
-                    offset: 8,
-                    size: 16,
-                    simd: true,
-                    ..
-                },
-            ),
-            (
-                _,
-                Ins::StorePair {
-                    rt: left,
-                    rt2: right,
-                    rn: 8,
-                    offset: 24,
-                    size: 8,
-                    simd: true,
-                    ..
-                },
-            ),
-            (
-                _,
-                Ins::Store {
-                    rt: behavior,
-                    rn: 8,
-                    offset: 40,
-                    size: 1,
-                    simd: false,
-                    ..
-                },
-            ),
-            (_, next),
-        ] = *ops
-        else {
-            return None;
+                } if rn == base && offset == wanted && size == width => Some(rt),
+                _ => None,
+            })
         };
-        (rect == out && read(next, hitboxes + 8)).then_some((id, rect, left, right, behavior))
-    });
-    let Some((id, rect, left, right, behavior)) = output else {
+        Some((field(0, 8)?, field(40, 1)?))
+    };
+    let Some((id, behavior)) = written(8, &code) else {
         return false;
     };
-    code.windows(9).any(|ops| {
-        let [
-            (_, data),
-            (_, Ins::Mov { rd: _, imm }),
-            _, // Multiply the cursor by the record size and add the data pointer.
-            (
-                _,
-                Ins::Store {
-                    rt: a,
-                    rn,
-                    offset: 0,
-                    size: 8,
-                    simd: false,
-                    ..
-                },
-            ),
-            (
-                _,
-                Ins::Store {
-                    rt: b,
-                    rn: rect_base,
-                    offset: 8,
-                    size: 16,
-                    simd: true,
-                    ..
-                },
-            ),
-            (
-                _,
-                Ins::StorePair {
-                    rt: c,
-                    rt2: d,
-                    rn: clip_base,
-                    offset: 24,
-                    size: 8,
-                    simd: true,
-                    ..
-                },
-            ),
-            (
-                _,
-                Ins::Store {
-                    rt: e,
-                    rn: behavior_base,
-                    offset: 40,
-                    size: 1,
-                    simd: false,
-                    ..
-                },
-            ),
-            (
-                _,
-                Ins::Add {
-                    rd: cursor,
-                    imm: 1,
-                    flags: false,
-                    ..
-                },
-            ),
-            (
-                _,
-                Ins::Store {
-                    rt: length,
-                    rn: owner,
-                    offset,
-                    size: 8,
-                    simd: false,
-                    ..
-                },
-            ),
-        ] = *ops
-        else {
-            return false;
-        };
+    code.iter().enumerate().any(|(at, &(_, data))| {
+        let after = &code[at + 1..(at + 13).min(code.len())];
         read(data, hitboxes)
-            && imm == super::STRIDE as u64
-            && (a, b, c, d, e) == (id, rect, left, right, behavior)
-            && rn == rect_base
-            && rn == clip_base
-            && rn == behavior_base
-            && cursor == length
-            && owner == window
-            && offset == hitboxes as i64 + 8
+            && after
+                .iter()
+                .take(2)
+                .any(|&(_, op)| matches!(op, Ins::Mov { imm, .. } if imm == super::STRIDE as u64))
+            && after
+                .iter()
+                .find_map(|&(_, op)| match op {
+                    Ins::Store {
+                        rt,
+                        rn,
+                        offset: 0,
+                        size: 8,
+                        simd: false,
+                        ..
+                    } if rt == id => Some(rn),
+                    _ => None,
+                })
+                .is_some_and(|record| written(record, after) == Some((id, behavior)))
+            && after.iter().any(|&(_, op)| {
+                matches!(op, Ins::Store { rn, offset, size: 8, simd: false, .. }
+                    if rn == window && offset == hitboxes as i64 + 8)
+            })
     })
+
 }
