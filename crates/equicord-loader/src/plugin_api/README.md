@@ -18,9 +18,6 @@
 - thororen
   - ProfileSections
 
-- benjii
-  - NicknameIcons
-
 ### Needs Tested
 
 - NicknameIcons
@@ -30,8 +27,10 @@
 - UserArea
   - orangeGlow
   - removeButtonTooltips on Linux and macOS
+
 - ChatButtons
   - action row on Linux and macOS
+
 - Notifications
   - timeout and log limit sliders
   - bottom right and a card appearing while Phoenix is idle on Linux and macOS
