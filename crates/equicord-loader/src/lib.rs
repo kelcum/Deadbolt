@@ -103,7 +103,7 @@ fn on_attach() {
         host.as_ref()
             .map_or_else(|| "gateway: host image not found".to_owned(), patches::gateway::install),
     );
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
     status.push(
         host.as_ref()
             .map_or_else(|| "rest: host image not found".to_owned(), api::rest::install),
@@ -117,6 +117,11 @@ fn on_attach() {
     status.push(host.as_ref().map_or_else(
         || "notifications: host image not found".to_owned(),
         crate::plugin_api::notifications::install,
+    ));
+    #[cfg(target_os = "linux")]
+    status.push(host.as_ref().map_or_else(
+        || "app tasks: host image not found".to_owned(),
+        crate::plugin_api::notifications::install_app_tasks,
     ));
     status.push(host.as_ref().map_or_else(
         || "context_menu: host image not found".to_owned(),
@@ -203,6 +208,8 @@ fn on_attach() {
         status.push(patches::middle_click_tweaks::install(host));
         status.push(patches::blur_nsfw::install(host));
         status.push(patches::better_gif_picker::install(host));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        status.push(components::gif_picker::install(host));
         status.push(patches::cleaner_channel_groups::install(host));
         status.push(patches::plain_folder_icon::install(host));
         status.push(patches::color_sighted::install(host));
@@ -320,19 +327,20 @@ fn on_attach() {
                 taskbar_icon::start();
             });
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            if let Some(host) = host
-                .as_ref()
-                .filter(|_| cfg!(all(windows, target_arch = "x86_64")) || matches!(&settings, Some(Ok(_))))
-            {
+            if let Some(host) = &host {
                 timings.run(StartupStep::GpuiPrepare, || {
                     if let Err(err) = components::gpui::prepare(host) {
-                        log(&format!("settings: GPUI controls unavailable: {err}"));
+                        log(&format!("GPUI controls unavailable: {err}"));
                     }
                 });
             }
             #[cfg(any(windows, target_os = "macos"))]
             if let Some(host) = &host {
                 timings.run(StartupStep::UsersPrepare, || api::users::prepare(host));
+            }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if let Some(host) = &host {
+                components::gif_picker::prepare(host);
             }
             timings.run(StartupStep::BridgeStart, bridge::start);
             if let Some(host) = &host {

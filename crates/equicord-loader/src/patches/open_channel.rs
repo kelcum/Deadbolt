@@ -150,6 +150,11 @@ pub unsafe fn remember(entity: *const u64, name: *const u8, len: usize, data: *c
     }
 }
 
+#[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
+pub(crate) fn workspace_accessory_id() -> u64 {
+    HANDLE.lock().unwrap_or_else(|error| error.into_inner())[0]
+}
+
 type Show = extern "C-unwind" fn(*mut c_void, u64, u64, u64, *const [u64; 5]);
 
 extern "C-unwind" fn show_detour(workspace: *mut c_void, channel: u64, tag: u64, message: u64, cx: *const [u64; 5]) {

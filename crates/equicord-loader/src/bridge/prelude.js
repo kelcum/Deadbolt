@@ -9,6 +9,8 @@
     const localWsCallbacks = new Map();
     const contextMenuHandlers = new Map();
     const extensionHandlers = new Map();
+    const accessoryFactories = new Map();
+    let stopRenderingAccessories;
     const buttonMenus = new Map();
     const modalConfirmHandlers = new Map();
     const noticeCallbacks = new Map();
@@ -1772,6 +1774,12 @@
                 if (typeof item?.action === "function") guard(`ui-menu:${payload.slot}:${payload.id}`, () => item.action(enrichClick(payload)));
                 if (payload.open && typeof items === "function") sendMenu(payload.slot, target, payload.id, items);
             };
+            const clearExtensionHandler = key => {
+                const unsubscribe = extensionHandlers.get(key);
+                if (!unsubscribe) return;
+                unsubscribe();
+                extensionHandlers.delete(key);
+            };
             const makeSlot = slot => Object.freeze({
                 add(id, meta = {}, target = "") {
                     const itemId = String(id);
@@ -1787,11 +1795,7 @@
                         meta: typeof meta?.onContextMenu === "function" ? { ...meta, contextMenu: true } : meta ?? {},
                     })));
                     if (res.error !== undefined) throw new Error(res.error);
-                    const prev = extensionHandlers.get(key);
-                    if (prev) {
-                        prev();
-                        extensionHandlers.delete(key);
-                    }
+                    clearExtensionHandler(key);
                     const unsubs = [];
                     if (typeof meta?.onClick === "function") {
                         const handler = meta.onClick;
@@ -1851,11 +1855,7 @@
                         });
                     }
                     return () => {
-                        const unsub = extensionHandlers.get(key);
-                        if (unsub) {
-                            unsub();
-                            extensionHandlers.delete(key);
-                        }
+                        clearExtensionHandler(key);
                         host.extensionOp("unregister", JSON.stringify({ slot, target: tgt, id: itemId }));
                     };
                 },
@@ -1874,11 +1874,7 @@
                     const itemId = String(id);
                     const tgt = String(target ?? "");
                     const key = `${slot}\0${tgt}\0${itemId}`;
-                    const unsub = extensionHandlers.get(key);
-                    if (unsub) {
-                        unsub();
-                        extensionHandlers.delete(key);
-                    }
+                    clearExtensionHandler(key);
                     const res = JSON.parse(host.extensionOp("unregister", JSON.stringify({
                         slot,
                         target: tgt,
@@ -1898,6 +1894,80 @@
                         listen("after")("equicord:extension-menu", clickMenu);
                     }
                     return sendMenu(slot, tgt, itemId, items);
+                },
+            });
+            const accessorySlot = makeSlot("message_accessory");
+            function accessoryNode(value) {
+                if (Array.isArray(value)) {
+                    const children = value.map(accessoryNode).filter(Boolean);
+                    return children.length ? { type: "stack", children } : null;
+                }
+                if (typeof value === "string" || typeof value === "number") {
+                    return { type: "text", text: String(value) };
+                }
+                return typeof value?.type === "string" ? value : null;
+            }
+            function renderAccessories({ channelId, messageId, request, factories, renderedContent }) {
+                let props;
+                for (const [owner, id] of factories) {
+                    if (owner !== manifest.name) continue;
+                    const render = accessoryFactories.get(id);
+                    if (!render) continue;
+                    props ??= {
+                        channelId,
+                        messageId,
+                        message: {
+                            id: messageId, channel_id: channelId, content: renderedContent,
+                            ...stores.message(channelId, messageId),
+                        },
+                        channel: stores.channel(channelId),
+                    };
+                    const serialized = guard(`messageAccessory:${id}`, () => {
+                        const result = guard(`renderMessageAccessory:${id}`, () => render(props));
+                        return JSON.stringify(accessoryNode(result));
+                    });
+                    host.extensionOp("messageAccessoryResult", JSON.stringify({
+                        channelId, messageId, request, id,
+                        node: serialized ? JSON.parse(serialized) : null,
+                    }));
+                }
+            }
+            function forgetAccessoryFactory(id) {
+                if (!accessoryFactories.delete(id)) return;
+                clearExtensionHandler(`message_accessory\0\0${id}`);
+                if (!accessoryFactories.size) {
+                    stopRenderingAccessories?.();
+                    stopRenderingAccessories = undefined;
+                }
+            }
+            function retireAccessoryFactory({ owner, id }) {
+                if (owner !== manifest.name || !accessoryFactories.has(id)) return;
+                // A later registration may already have reclaimed the identifier.
+                const stillOwned = accessorySlot.list().some(entry =>
+                    entry.owner === owner && entry.id === id && !entry.target && entry.meta?.messageAccessoryFactory);
+                if (!stillOwned) forgetAccessoryFactory(id);
+            }
+            const messageAccessories = Object.freeze({
+                ...accessorySlot,
+                addMessageAccessory(id, render, position, onAction) {
+                    if (typeof render !== "function") throw new TypeError("expected a message accessory renderer");
+                    const key = String(id);
+                    const splicePosition = Number.isNaN(position) || position === -Infinity ? 0 : position;
+                    accessorySlot.add(key, { messageAccessoryFactory: true, position: splicePosition, onAction });
+                    accessoryFactories.set(key, render);
+                    if (!stopRenderingAccessories) {
+                        const stopRender = listen("after")("equicord:render-message-accessories", renderAccessories);
+                        const stopRetired = listen("after")("equicord:message-accessory-retired", retireAccessoryFactory);
+                        stopRenderingAccessories = () => {
+                            stopRender();
+                            stopRetired();
+                        };
+                    }
+                },
+                removeMessageAccessory(id) {
+                    const key = String(id);
+                    host.extensionOp("removeMessageAccessory", JSON.stringify({ id: key }));
+                    forgetAccessoryFactory(key);
                 },
             });
             const bindContextMenu = (key, target, itemId, parentHandler, childHandlers) => {
@@ -2030,10 +2100,11 @@
                     },
                 }),
                 messageDecorations: makeSlot("message_decoration"),
-                messageAccessories: makeSlot("message_accessory"),
+                messageAccessories,
                 messagePopover: makeSlot("message_popover"),
                 chatBox: makeSlot("chat_button"),
                 expressionPicker: makeSlot("expression_picker"),
+                gifPicker: makeSlot("gif_picker"),
                 chatButtons: makeSlot("chat_button"),
                 userArea: makeSlot("user_area"),
                 headerBar: makeSlot("header_bar"),
@@ -2680,6 +2751,9 @@
             }
             if (plugin.onBeforeMessageSend) equicord.messages.onBeforeSend(plugin.onBeforeMessageSend.bind(plugin));
             if (plugin.onBeforeMessageEdit) equicord.messages.onBeforeEdit(plugin.onBeforeMessageEdit.bind(plugin));
+            if (plugin.renderMessageAccessory) {
+                equicord.ui.messageAccessories.addMessageAccessory(manifest.name, plugin.renderMessageAccessory.bind(plugin));
+            }
             if (plugin.onBeforeRestRequest) equicord.RestAPI.onBeforeRequest(plugin.onBeforeRestRequest.bind(plugin));
             if (plugin.gatewaySendBefore) {
                 for (const [op, handler] of Object.entries(plugin.gatewaySendBefore)) {
@@ -2719,6 +2793,8 @@
             localWsCallbacks.clear();
             contextMenuHandlers.clear();
             extensionHandlers.clear();
+            accessoryFactories.clear();
+            stopRenderingAccessories = undefined;
             buttonMenus.clear();
             menusListening = false;
             modalConfirmHandlers.clear();

@@ -362,6 +362,27 @@ fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<()
 }
 
 // One per member row builder, in the order `force_owner_crown` hooks them.
+pub(crate) fn locate_element_builders(image: &Image) -> Result<(usize, usize), String> {
+    let builders: Vec<_> = force_owner_crown::member_row_calls(image)?
+        .into_iter()
+        .filter_map(|(row, _)| status_line(image, row).ok())
+        .collect();
+    let first = builders.first().ok_or("Leyline Box constructor missing")?;
+    // The compiler can emit a separate constructor at each member row.
+    // Every row must still pass its boxes to the same child builder.
+    if builders.iter().any(|line| line.push != first.push) {
+        return Err("the member rows disagree on the Leyline child builder".to_owned());
+    }
+    use crate::utils::arguments::forwards_leaf;
+    forwards_leaf(image, first.push, 2).map_err(|error| error.describe("Leyline child builder"))?;
+    let element = builders
+        .iter()
+        .map(|line| line.element)
+        .find(|&target| forwards_leaf(image, target, 0).is_ok())
+        .ok_or("Leyline Box constructor ABI could not be verified")?;
+    Ok((element, first.push))
+}
+
 pub fn locate(image: &Image) -> Result<Vec<Targets>, String> {
     let rows = force_owner_crown::locate(image)?.rows;
     let mut lines = Vec::new();

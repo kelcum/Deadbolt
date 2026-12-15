@@ -241,6 +241,8 @@ declare namespace Equicord {
         audioProcessor?: Equicord.AudioProcessor;
         /** Runs before a message edit is saved. Change message.content to rewrite it, return { cancel: true } to stop it. */
         onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel;
+        /** Renders an accessory for each message. Return null to skip that message. */
+        renderMessageAccessory?: Equicord.MessageAccessoryFactory;
         /** Labelled quick actions shown in Equicord Toolbox. */
         toolboxActions?: Record<string, () => void>;
         /** Runs before any Discord REST request is sent. Mutate request.body to rewrite JSON, return { cancel: true } to cancel. */
@@ -830,6 +832,20 @@ declare namespace Equicord {
         dismiss(): void;
     }
 
+    interface MessageAccessoryProps {
+        readonly channelId: string;
+        readonly messageId: string;
+        readonly message: Readonly<{ id: string; channel_id: string; [key: string]: any }>;
+        readonly channel?: Readonly<Record<string, any>>;
+    }
+
+    type MessageAccessoryFactory = (props: MessageAccessoryProps) => UiNode | readonly UiNode[] | string | number | boolean | null | undefined;
+
+    interface MessageAccessoryRegistry extends UiSlotRegistry {
+        addMessageAccessory(id: string, render: MessageAccessoryFactory, position?: number, onAction?: UiSlotMeta["onAction"]): void;
+        removeMessageAccessory(id: string): void;
+    }
+
     interface AppNotice {
         readonly id: string;
         readonly owner: string;
@@ -1020,11 +1036,12 @@ declare const equicord: {
             list(navId?: string): Equicord.UiExtensionEntry[];
         };
         readonly messageDecorations: Equicord.UiSlotRegistry;
-        readonly messageAccessories: Equicord.UiSlotRegistry;
+        readonly messageAccessories: Equicord.MessageAccessoryRegistry;
         readonly messagePopover: Equicord.UiSlotRegistry;
         /** Buttons in the native composer action row. */
         readonly chatBox: Equicord.UiSlotRegistry;
         readonly expressionPicker: Equicord.UiSlotRegistry;
+        readonly gifPicker: Equicord.UiSlotRegistry;
         /** @deprecated Use chatBox. */
         readonly chatButtons: Equicord.UiSlotRegistry;
         readonly userArea: Equicord.UiSlotRegistry;
@@ -1180,7 +1197,7 @@ declare const equicord: {
         /** Shows a message only this client sees. A title is put in bold above the content. */
         sendBotMessage(channelId: string, message: string | Record<string, any>): Record<string, any>;
         /** Patches a cached message in shared stores and notifies local MESSAGE_UPDATE listeners. */
-        updateMessage(channelId: string, messageId: string, patch: Record<string, any>): boolean;
+        updateMessage(channelId: string, messageId: string, patch?: Record<string, any>): boolean;
     };
     /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
     readonly users: {

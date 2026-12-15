@@ -143,6 +143,16 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
     })
 }
 
+/// # Safety
+/// The caller supplies a live, exclusively borrowed GifPicker and its located mode field.
+pub(crate) unsafe fn set_favorites_mode(view: *mut u8, mode_offset: usize) {
+    // SAFETY: the caller validated the view and mode field. The pair matches select_favorites.
+    unsafe {
+        view.add(mode_offset).write(4);
+        view.add(mode_offset + 1).write(1);
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn eq_gif_load_favs_detour(
     this: *mut u8,
@@ -164,10 +174,7 @@ extern "C" fn eq_gif_load_favs_detour(
         // SAFETY: `this` is a live `&mut GifPicker` inside `GifPicker::new`,
         // `mode_off` was dynamically decoded from `GifPicker::on_search_changed`,
         // and `[4, 1]` matches `GifPicker::select_favorites` (`Favorites` + active flag).
-        unsafe {
-            *this.add(mode_off) = 4;
-            *this.add(mode_off + 1) = 1;
-        }
+        unsafe { set_favorites_mode(this, mode_off) };
         track_viewed = 1;
     }
     let orig = GIF_LOAD_FAVS_TRAMP.load(Ordering::Acquire);

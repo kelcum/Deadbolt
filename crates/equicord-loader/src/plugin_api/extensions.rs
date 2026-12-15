@@ -111,6 +111,7 @@ pub const VALID_SLOTS: &[&str] = &[
     "nickname_icon",
     "profile_section",
     "expression_picker",
+    "gif_picker",
 ];
 
 #[derive(Clone, Debug)]
@@ -141,6 +142,7 @@ fn slot_bit(slot: &str) -> u32 {
         "nickname_icon" => 1 << 9,
         "profile_section" => 1 << 10,
         "expression_picker" => 1 << 11,
+        "gif_picker" => 1 << 12,
         _ => 0,
     }
 }
@@ -159,12 +161,44 @@ pub fn register(owner: &str, slot: &str, target: &str, id: &str, meta: Value) ->
     if !VALID_SLOTS.contains(&slot) {
         return Err(format!("unknown UI extension slot: {slot}"));
     }
-    let id = id.trim();
-    if id.is_empty() {
+    let accessory_factory =
+        slot == "message_accessory" && meta[super::message_accessories::FACTORY].as_bool() == Some(true);
+    let global_factory = accessory_factory && target.is_empty();
+    let id = if global_factory { id } else { id.trim() };
+    if id.is_empty() && !global_factory {
         return Err("extension id is required".to_owned());
     }
     let hidden = is_hidden(slot, owner, id);
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
+    if slot == "message_accessory" {
+        let scoped = reg
+            .iter()
+            .position(|entry| entry.owner == owner && entry.slot == slot && entry.target == target && entry.id == id);
+        // Factory identifiers share one namespace. Replace the entry in place,
+        // since changing its order also changes successive splice positions.
+        let factory = if global_factory {
+            reg.iter().position(|entry| is_global_accessory_factory(entry, id))
+        } else {
+            None
+        };
+        if let Some(index) = factory.or(scoped) {
+            let entry = &mut reg[index];
+            let factory_changed = accessory_factory || super::message_accessories::is_factory(entry);
+            let previous_owner = std::mem::replace(&mut entry.owner, owner.to_owned());
+            entry.meta = meta;
+            entry.hidden = hidden;
+            if let Some(scoped) = scoped.filter(|&scoped| scoped != index) {
+                reg.remove(scoped);
+            }
+            recompute_active_slots(&reg);
+            drop(reg);
+            redraw_accessories(factory_changed);
+            if factory == Some(index) && previous_owner != owner {
+                retire_accessory_factory(previous_owner, id.to_owned());
+            }
+            return Ok(());
+        }
+    }
     reg.retain(|e| !(e.owner == owner && e.slot == slot && e.target == target && e.id == id));
     reg.push(ExtensionEntry {
         slot: slot.to_owned(),
@@ -179,13 +213,48 @@ pub fn register(owner: &str, slot: &str, target: &str, id: &str, meta: Value) ->
     if slot == "chat_button" {
         crate::plugin_api::chat_buttons::sync_menu();
     }
+    if slot == "message_accessory" {
+        redraw_accessories(accessory_factory);
+    }
     Ok(())
+}
+
+fn is_global_accessory_factory(entry: &ExtensionEntry, id: &str) -> bool {
+    entry.slot == "message_accessory"
+        && entry.target.is_empty()
+        && entry.id == id
+        && super::message_accessories::is_factory(entry)
+}
+
+pub(crate) fn unregister_accessory_factory(id: &str) -> bool {
+    let mut reg = REGISTRY.write().unwrap_or_else(|error| error.into_inner());
+    let Some(index) = reg.iter().position(|entry| is_global_accessory_factory(entry, id)) else {
+        return false;
+    };
+    let entry = reg.remove(index);
+    recompute_active_slots(&reg);
+    drop(reg);
+    redraw_accessories(true);
+    retire_accessory_factory(entry.owner, entry.id);
+    true
+}
+
+fn retire_accessory_factory(owner: String, id: String) {
+    crate::bridge::dispatch_event(
+        "equicord:message-accessory-retired",
+        json!({ "owner": owner, "id": id }),
+    );
 }
 
 pub fn unregister(owner: &str, slot: &str, target: &str, id: &str) -> bool {
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
     let before = reg.len();
-    reg.retain(|e| !(e.owner == owner && e.slot == slot && e.target == target && e.id == id));
+    let mut factory_removed = false;
+    reg.retain(|entry| {
+        let remove = entry.owner == owner && entry.slot == slot && entry.target == target && entry.id == id;
+        factory_removed |= remove && slot == "message_accessory" && super::message_accessories::is_factory(entry);
+        !remove
+    });
     let changed = reg.len() != before;
     if changed {
         recompute_active_slots(&reg);
@@ -193,6 +262,9 @@ pub fn unregister(owner: &str, slot: &str, target: &str, id: &str) -> bool {
     drop(reg);
     if changed && slot == "chat_button" {
         crate::plugin_api::chat_buttons::sync_menu();
+    }
+    if changed && slot == "message_accessory" {
+        redraw_accessories(factory_removed);
     }
     changed
 }
@@ -217,8 +289,15 @@ pub fn update(owner: &str, slot: &str, target: &str, id: &str, patch: Value) -> 
         entry.meta = patch;
     }
     drop(reg);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if slot == "gif_picker" {
+        crate::components::gif_picker::redraw();
+    }
     if slot == "expression_picker" {
         crate::components::expression_picker::redraw();
+    }
+    if slot == "message_accessory" {
+        redraw_accessories(false);
     }
     if menu {
         crate::components::gpui::redraw_workspace();
@@ -229,11 +308,33 @@ pub fn update(owner: &str, slot: &str, target: &str, id: &str, patch: Value) -> 
 pub fn clear_owner(owner: &str) {
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
     let before = reg.len();
-    reg.retain(|e| e.owner != owner);
+    let mut accessories_removed = false;
+    let mut factory_removed = false;
+    reg.retain(|entry| {
+        if entry.owner != owner {
+            return true;
+        }
+        if entry.slot == "message_accessory" {
+            accessories_removed = true;
+            factory_removed |= super::message_accessories::is_factory(entry);
+        }
+        false
+    });
     if reg.len() != before {
         recompute_active_slots(&reg);
         drop(reg);
         crate::plugin_api::chat_buttons::sync_menu();
+        if accessories_removed {
+            redraw_accessories(factory_removed);
+        }
+    }
+}
+
+fn redraw_accessories(factory_changed: bool) {
+    if factory_changed {
+        super::message_accessories::registry_changed();
+    } else {
+        super::message_decorations::request_redraw();
     }
 }
 
@@ -290,8 +391,11 @@ pub fn set_hidden(slot: &str, owner: &str, id: &str, hidden: bool) {
         }
     }
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
+    let mut factory_changed = false;
     for e in reg.iter_mut() {
         if e.slot == slot && e.owner == owner && e.id == id {
+            factory_changed |=
+                slot == "message_accessory" && e.hidden != hidden && super::message_accessories::is_factory(e);
             e.hidden = hidden;
         }
     }
@@ -299,6 +403,9 @@ pub fn set_hidden(slot: &str, owner: &str, id: &str, hidden: bool) {
     drop(reg);
     if slot == "chat_button" {
         crate::plugin_api::chat_buttons::sync_menu();
+    }
+    if slot == "message_accessory" {
+        redraw_accessories(factory_changed);
     }
 }
 

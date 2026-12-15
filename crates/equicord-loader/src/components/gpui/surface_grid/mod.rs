@@ -65,6 +65,11 @@ impl GridConversion {
     }
 }
 
+pub(crate) fn locate_host_allocator(image: &Image) -> Option<(usize, usize)> {
+    let conversion = GridConversion::locate(image)?;
+    Some((conversion.allocate, conversion.deallocate))
+}
+
 // Each grid placement is a tag and a line number followed by the optional
 // owned String. A different native string type changes the placement stride.
 fn uses_owned_line_names(image: &Image, style: usize) -> Option<bool> {

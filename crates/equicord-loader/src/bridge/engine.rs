@@ -805,15 +805,20 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         Function::new(
             ctx.clone(),
             |channel_id: String, message_id: String, patch_json: String| {
-                let patch: Value = serde_json::from_str(&patch_json).unwrap_or_default();
-                let updated = crate::api::state::patch_message(&channel_id, &message_id, &patch);
-                let mut event_payload = patch;
-                if let Some(obj) = event_payload.as_object_mut() {
-                    obj.insert("id".to_owned(), Value::from(message_id));
-                    obj.insert("channel_id".to_owned(), Value::from(channel_id));
+                let Ok(patch @ Value::Object(_)) = serde_json::from_str(&patch_json) else {
+                    return false;
+                };
+                if !crate::api::state::patch_message(&channel_id, &message_id, &patch) {
+                    return false;
                 }
-                super::send_after("MESSAGE_UPDATE", &event_payload.to_string());
-                updated
+                if let Value::Object(mut fields) = patch
+                    && !fields.is_empty()
+                {
+                    fields.insert("id".to_owned(), Value::from(message_id));
+                    fields.insert("channel_id".to_owned(), Value::from(channel_id));
+                    super::send_after("MESSAGE_UPDATE", &Value::Object(fields).to_string());
+                }
+                true
             },
         )?,
     )?;
@@ -851,6 +856,12 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     payload["target"].as_str().filter(|s| !s.is_empty()),
                 ),
                 "counts" => crate::plugin_api::extensions::counts(),
+                "removeMessageAccessory" => json!({
+                    "ok": crate::plugin_api::extensions::unregister_accessory_factory(payload["id"].as_str().unwrap_or_default())
+                }),
+                "messageAccessoryResult" => json!({
+                    "ok": crate::plugin_api::message_accessories::accept(&owner, &payload)
+                }),
                 "setHidden" => {
                     let slot = payload["slot"].as_str().unwrap_or_default();
                     let target_owner = payload["owner"].as_str().unwrap_or(&owner);

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use serde_json::value::RawValue;
+use serde_json::{Map, Value, value::RawValue};
 
 use crate::log;
 
@@ -183,14 +183,44 @@ pub const LOCAL_EVENTS: [&str; 8] = [
     "TYPING_START",
     "PRESENCE_UPDATE",
 ];
-const LOCAL_QUEUE: usize = 64;
+pub(crate) const LOCAL_QUEUE: usize = 64;
 
-static LOCAL: Mutex<VecDeque<(&'static str, String)>> = Mutex::new(VecDeque::new());
+enum LocalEvent {
+    Gateway(&'static str, String),
+    MessagePatch {
+        channel_id: String,
+        message_id: String,
+        guild_id: Option<String>,
+        fields: Map<String, Value>,
+        refresh_accessories: bool,
+    },
+}
+
+pub(crate) struct LocalFrame {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) updated_message: Option<LocalMessageUpdate>,
+}
+
+pub(crate) struct LocalMessageUpdate {
+    pub(crate) channel_id: String,
+    pub(crate) message_id: String,
+    pub(crate) refresh_accessories: bool,
+}
+
+static LOCAL: Mutex<VecDeque<LocalEvent>> = Mutex::new(VecDeque::new());
 static LOCAL_READY: AtomicBool = AtomicBool::new(false);
 static LOCAL_PENDING: AtomicBool = AtomicBool::new(false);
 
 pub fn enable_local() {
-    LOCAL_READY.store(true, Ordering::Relaxed);
+    LOCAL_READY.store(true, Ordering::Release);
+}
+
+pub fn disable_local() {
+    if let Ok(mut queue) = LOCAL.lock() {
+        LOCAL_READY.store(false, Ordering::Release);
+        queue.clear();
+        LOCAL_PENDING.store(false, Ordering::Release);
+    }
 }
 
 pub fn has_local_frames() -> bool {
@@ -198,33 +228,125 @@ pub fn has_local_frames() -> bool {
 }
 
 pub fn dispatch_local(event: &str, data: &str) -> Result<(), String> {
-    if !LOCAL_READY.load(Ordering::Relaxed) {
-        return Err("local events are not available, the gateway hook is not installed".to_owned());
-    }
     let Some(event) = LOCAL_EVENTS.into_iter().find(|known| *known == event) else {
         return Err(format!("{event} cannot be dispatched locally"));
     };
     if !serde_json::from_str::<&RawValue>(data).is_ok_and(|raw| raw.get().starts_with('{')) {
         return Err("the data must be a JSON object".to_owned());
     }
+    enqueue_local_event(LocalEvent::Gateway(event, data.to_owned()))
+}
+
+fn enqueue_local_event(event: LocalEvent) -> Result<(), String> {
     let mut local = LOCAL.lock().map_err(|_| "local events are not available".to_owned())?;
+    if !LOCAL_READY.load(Ordering::Acquire) {
+        return Err("local events are not available".to_owned());
+    }
     if local.len() >= LOCAL_QUEUE {
         return Err(format!("{LOCAL_QUEUE} local events are already waiting"));
     }
-    local.push_back((event, data.to_owned()));
+    local.push_back(event);
     LOCAL_PENDING.store(true, Ordering::Release);
     Ok(())
 }
 
-pub fn local_frames() -> Vec<Vec<u8>> {
-    let Ok(mut local) = LOCAL.lock() else {
-        return Vec::new();
+pub(crate) fn is_message_patch_field(key: &str) -> bool {
+    !key.starts_with("__equicord") && !matches!(key, "id" | "channel_id" | "guild_id")
+}
+
+pub fn queue_message_patch(
+    channel_id: &str,
+    message_id: &str,
+    guild_id: Option<&str>,
+    fields: &Map<String, Value>,
+    refresh_accessories: bool,
+) -> bool {
+    if !LOCAL_READY.load(Ordering::Acquire)
+        || ![channel_id, message_id]
+            .into_iter()
+            .all(|id| id.parse::<u64>().is_ok_and(crate::plugin_api::extensions::is_snowflake))
+    {
+        return false;
+    }
+    let fields: Map<_, _> = fields
+        .iter()
+        .filter(|(key, _)| is_message_patch_field(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    !fields.is_empty()
+        && enqueue_local_event(LocalEvent::MessagePatch {
+            channel_id: channel_id.to_owned(),
+            message_id: message_id.to_owned(),
+            guild_id: guild_id.map(str::to_owned),
+            fields,
+            refresh_accessories,
+        })
+        .is_ok()
+}
+
+// If Phoenix has just received a newer update, only pass through local fields
+// which it did not replace. Deletions invalidate the whole pending update.
+pub fn supersede_message_patch(channel_id: &str, message_id: &str, newer: Option<&Map<String, Value>>) {
+    if !has_local_frames() {
+        return;
+    }
+    let Ok(mut queue) = LOCAL.lock() else { return };
+    queue.retain_mut(|event| {
+        let LocalEvent::MessagePatch {
+            channel_id: channel,
+            message_id: message,
+            fields,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        if channel != channel_id || message != message_id {
+            return true;
+        }
+        let Some(newer) = newer else { return false };
+        fields.retain(|key, _| !newer.contains_key(key));
+        !fields.is_empty()
+    });
+    LOCAL_PENDING.store(!queue.is_empty(), Ordering::Release);
+}
+
+pub(crate) fn next_local_frame() -> Option<LocalFrame> {
+    let event = {
+        let mut local = LOCAL.lock().ok()?;
+        let event = local.pop_front();
+        LOCAL_PENDING.store(!local.is_empty(), Ordering::Release);
+        event?
     };
-    LOCAL_PENDING.store(false, Ordering::Release);
-    local
-        .drain(..)
-        .map(|(event, data)| format!(r#"{{"op":0,"s":null,"t":"{event}","d":{data}}}"#).into_bytes())
-        .collect()
+    let (event, data, updated_message) = match event {
+        LocalEvent::Gateway(event, data) => (event, data, None),
+        LocalEvent::MessagePatch {
+            channel_id,
+            message_id,
+            guild_id,
+            mut fields,
+            refresh_accessories,
+        } => {
+            fields.insert("channel_id".into(), Value::String(channel_id.clone()));
+            fields.insert("id".into(), Value::String(message_id.clone()));
+            if let Some(guild_id) = guild_id {
+                fields.insert("guild_id".into(), Value::String(guild_id));
+            }
+            (
+                "MESSAGE_UPDATE",
+                Value::Object(fields).to_string(),
+                Some(LocalMessageUpdate {
+                    channel_id,
+                    message_id,
+                    refresh_accessories,
+                }),
+            )
+        }
+    };
+    Some(LocalFrame {
+        bytes: format!(r#"{{"op":0,"s":null,"t":"{event}","d":{data}}}"#).into_bytes(),
+        updated_message,
+    })
 }
 
 pub fn emit(event: &str, data: &str) {

@@ -1389,6 +1389,9 @@ fn callback_layout_arm64(image: &Image, setter: usize) -> Result<(usize, usize),
 }
 
 pub fn install(image: &Image) -> Result<(), String> {
+    if BASICS.get().is_some() {
+        return Ok(());
+    }
     let basics = basics(image)?;
     BASICS
         .set(basics)
@@ -1845,10 +1848,15 @@ fn row_last_section_tests(code: &[Instruction]) -> Vec<usize> {
         .collect()
 }
 
+pub(super) fn section_renderer(image: &Image) -> Result<usize, String> {
+    match image.functions_at_column(b"settings/user/host/section.rs", 38)[..] {
+        [(render, _)] => Ok(render),
+        _ => Err("settings section renderer missing".to_owned()),
+    }
+}
+
 pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
-    let [(render, _)] = image.functions_at_column(b"settings/user/host/section.rs", 38)[..] else {
-        return Err("settings section renderer missing".to_owned());
-    };
+    let render = section_renderer(image)?;
     if image.arm64 {
         return sidebar_arm64(image, render, icons);
     }

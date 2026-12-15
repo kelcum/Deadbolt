@@ -164,7 +164,7 @@ fn arm64_offsets(image: &Image, start: usize, site: usize) -> Option<(usize, usi
     Some((user_id?, flag))
 }
 
-pub fn locate(image: &Image) -> Result<Targets, String> {
+pub(super) fn member_row_calls(image: &Image) -> Result<Vec<(usize, usize)>, String> {
     let helpers = functions_referencing(image, b"GROUP_OWNER");
     let [helper] = helpers.iter().copied().collect::<Vec<_>>()[..] else {
         return Err(format!("owner crown not unique ({} matches)", helpers.len()));
@@ -177,13 +177,23 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     if sites.is_empty() || sites.len() > TRAMPOLINES.len() {
         return Err(format!("owner crown has {} callers", sites.len()));
     }
+    sites
+        .into_iter()
+        .map(|site| {
+            let row = image
+                .function_start(site)
+                .ok_or_else(|| format!("owner crown call at {:#x} has no function", site - image.base))?;
+            Ok((row, site))
+        })
+        .collect()
+}
+
+pub fn locate(image: &Image) -> Result<Targets, String> {
+    let sites = member_row_calls(image)?;
     let abi = arguments::abi(image).map_err(|r| r.describe("owner crown"))?;
     let mut rows = Vec::new();
     let mut order = None;
-    for site in sites {
-        let row = image
-            .function_start(site)
-            .ok_or_else(|| format!("owner crown call at {:#x} has no function", site - image.base))?;
+    for (row, site) in sites {
         let found = match abi {
             Abi::Arm64 => arm64_offsets(image, row, site).map(|found| (found, false)),
             Abi::Win64 => x86_offsets(image, Register::RDX, row, site)

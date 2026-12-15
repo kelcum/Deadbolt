@@ -410,9 +410,8 @@ pub fn clear_log() {
     let _ = datastore::set(None, LOG_KEY.to_owned(), Value::Array(Vec::new()));
 }
 
-// The boot warning shows a warning toast, kind 2 in the fourth argument. flush_effects owns one of app.rs's
-// panic Locations.
-fn locate(image: &Image) -> Result<[usize; 2], String> {
+// The boot warning shows a warning toast, kind 2 in the fourth argument.
+fn locate_toast(image: &Image) -> Result<usize, String> {
     let sites: Vec<usize> = image
         .find(b"DESKTOP_SECRETS_SESSION_ONLY_WARNING")
         .into_iter()
@@ -431,7 +430,7 @@ fn locate(image: &Image) -> Result<[usize; 2], String> {
         ..Callees::DIRECT
     };
     let mut from = site;
-    let toast = image
+    image
         .branches(site, end, rule)
         .into_iter()
         .find_map(|(call_at, target)| {
@@ -463,7 +462,10 @@ fn locate(image: &Image) -> Result<[usize; 2], String> {
             };
             warns.then_some(target)
         })
-        .ok_or("toast helper not found")?;
+        .ok_or_else(|| "toast helper not found".to_owned())
+}
+
+fn locate_app_flush(image: &Image) -> Result<usize, String> {
     // 2.0.101700 renamed the vendored gpui-pre crate to gpui.
     let mut flushes: Vec<(usize, usize)> = [&b"gpui-pre/src/app.rs"[..], b"gpui/src/app.rs"]
         .into_iter()
@@ -474,32 +476,49 @@ fn locate(image: &Image) -> Result<[usize; 2], String> {
     let [(flush, _)] = flushes[..] else {
         return Err(format!("App::flush_effects not unique ({} matches)", flushes.len()));
     };
-    Ok([toast, flush])
+    crate::utils::arguments::forwards(image, flush, 1).map_err(|error| error.describe("App::flush_effects"))?;
+    Ok(flush)
+}
+
+fn hook_app_tasks(image: &Image) -> Result<usize, String> {
+    let flush = locate_app_flush(image)?;
+    // SAFETY: the target starts App::flush_effects(&mut App), and the detour matches its ABI.
+    unsafe { Hook::install(flush, detour as *const () as usize, &TRAMPOLINE) }
+        .map_err(|error| format!("App::flush_effects hook failed: {error}"))?;
+    Ok(flush)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn install_app_tasks(image: &Image) -> String {
+    match hook_app_tasks(image) {
+        Ok(flush) => format!("app tasks: hooked App::flush_effects at {flush:#x}"),
+        Err(error) => format!("app tasks: {error}"),
+    }
 }
 
 pub fn install(image: &Image) -> String {
-    let [toast, flush] = match locate(image) {
-        Ok(found) => found,
+    let flush = match hook_app_tasks(image) {
+        Ok(flush) => flush,
         Err(err) => return format!("notifications: {err}"),
     };
-    TOAST.store(toast, Ordering::Relaxed);
-    // SAFETY: the target starts App::flush_effects(&mut App), and the detour matches its ABI.
-    match unsafe { Hook::install(flush, detour as *const () as usize, &TRAMPOLINE) } {
-        Ok(_) => {
-            natives::register("showToast", |args| {
-                let text = args[0].as_str().ok_or("expected a string")?;
-                let kind = parse_kind(&args[1]);
-                show_with_kind(text, kind);
-                Ok(Value::Null)
-            });
-            format!(
-                "notifications: hooked at {flush:#x}, {}, {}",
-                card::install(image),
-                desktop::install(image)
-            )
+    let toast = match locate_toast(image) {
+        Ok(toast) => toast,
+        Err(err) => {
+            return format!("app tasks: hooked App::flush_effects at {flush:#x}, notifications unavailable: {err}");
         }
-        Err(err) => format!("notifications: hook failed: {err}"),
-    }
+    };
+    TOAST.store(toast, Ordering::Relaxed);
+    natives::register("showToast", |args| {
+        let text = args[0].as_str().ok_or("expected a string")?;
+        let kind = parse_kind(&args[1]);
+        show_with_kind(text, kind);
+        Ok(Value::Null)
+    });
+    format!(
+        "notifications: hooked at {flush:#x}, {}, {}",
+        card::install(image),
+        desktop::install(image)
+    )
 }
 
 #[cfg(test)]
@@ -547,12 +566,24 @@ mod tests {
     }
 
     #[test]
+    fn locates_the_app_tasks_scheduler_for_each_platform() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            super::locate_app_flush(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+        }
+    }
+
+    #[test]
     fn locates_the_toast_path() {
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            let found = super::locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let flush = super::locate_app_flush(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let toast = super::locate_toast(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let found = [toast, flush];
             Pins::open(&image, "notifications").addresses("toast_path", found);
         }
     }

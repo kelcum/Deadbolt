@@ -17,6 +17,8 @@ pub struct Response {
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use native::install;
 #[cfg(any(windows, target_os = "macos"))]
 pub use native::{Layout, StaticBytesVtable, core, defaults, install, put_body, resolved, take_bytes};
 
@@ -60,6 +62,18 @@ pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 
     done(Err("RestAPI is not available on this platform yet".to_owned()));
 }
 
+#[cfg(all(
+    not(test),
+    any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))
+))]
+pub(crate) fn send_history(channel: u64, message: u64, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
+    let request = serde_json::json!({
+        "method": "GET",
+        "path": format!("/channels/{channel}/messages?around={message}&limit=50"),
+    });
+    native::send(&request, false, Box::new(done));
+}
+
 // Our own calls to other hosts, straight to Phoenix's HTTP transport. Only our headers go out.
 pub fn external(request: &Value, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
     let body = (!request["body"].is_null()).then(|| (request["body"].to_string().into_bytes(), "application/json"));
@@ -93,11 +107,117 @@ fn fetch(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
         }
     }
     #[cfg(windows)]
-    native::external(request, body, done);
+    {
+        let url = request["path"].as_str().unwrap_or_default();
+        if body.is_none()
+            && request["method"].as_str() == Some("GET")
+            && request["headers"].as_object().is_none_or(|headers| headers.is_empty())
+            && !url.contains(['\r', '\n', '\0', '"', '\\'])
+            && (url.starts_with("https://api.tenor.com/v1/") || url.starts_with("https://api.giphy.com/v1/gifs/"))
+        {
+            let url = url.to_owned();
+            native::external(
+                request,
+                body,
+                Box::new(move |result| match result {
+                    Ok(response) => done(Ok(response)),
+                    Err(error)
+                        if matches!(
+                            error.as_str(),
+                            "RestAPI is not available on this Discord build" | "Discord is not ready yet"
+                        ) =>
+                    {
+                        public_gif_get(url, done)
+                    }
+                    Err(error) => done(Err(error)),
+                }),
+            );
+        } else {
+            native::external(request, body, done);
+        }
+    }
     #[cfg(target_os = "macos")]
     macos_http::external(request, body, done);
     #[cfg(not(any(windows, target_os = "macos")))]
     done(Err("RestAPI is not available on this platform yet".to_owned()));
+}
+
+#[cfg(windows)]
+fn public_gif_get(url: String, done: Done) {
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const LIMIT: usize = 4 << 20;
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    if ACTIVE
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            (count < 8).then_some(count + 1)
+        })
+        .is_err()
+    {
+        return done(Err("too many GIF provider requests".to_owned()));
+    }
+
+    std::thread::spawn(move || {
+        let result = (|| {
+            let curl = std::env::var_os("SystemRoot")
+                .map(std::path::PathBuf::from)
+                .ok_or("Windows system directory is unavailable")?
+                .join("System32")
+                .join("curl.exe");
+            let limit = LIMIT.to_string();
+            let mut process = Command::new(curl)
+                .creation_flags(0x08000000)
+                .args([
+                    "-q",
+                    "--silent",
+                    "--proto",
+                    "=https",
+                    "--max-time",
+                    "12",
+                    "--max-filesize",
+                    &limit,
+                    "--write-out",
+                    "%{http_code}",
+                    "--config",
+                    "-",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|error| format!("GIF provider HTTP client: {error}"))?;
+            // Keep search terms out of the child process command line.
+            if let Some(mut input) = process.stdin.take() {
+                if writeln!(input, "url = \"{url}\"").is_err() {
+                    let _ = process.kill();
+                }
+            }
+            let response = process
+                .wait_with_output()
+                .map_err(|error| format!("GIF provider HTTP client: {error}"))?;
+            if !response.status.success() || !(3..=LIMIT + 3).contains(&response.stdout.len()) {
+                return Err("GIF provider HTTP request failed".to_owned());
+            }
+            let split = response.stdout.len() - 3;
+            let status = std::str::from_utf8(&response.stdout[split..])
+                .ok()
+                .and_then(|status| status.parse().ok())
+                .ok_or("GIF provider HTTP status is missing")?;
+            let mut bytes = response.stdout;
+            bytes.truncate(split);
+            Ok(Response {
+                status,
+                headers: BTreeMap::new(),
+                text: String::from_utf8_lossy(&bytes).into_owned(),
+                bytes,
+            })
+        })();
+        ACTIVE.fetch_sub(1, Ordering::Release);
+        done(result);
+    });
 }
 
 pub fn download_https(url: &str) -> Option<Vec<u8>> {
@@ -395,7 +515,7 @@ mod macos_http {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
 mod native {
     use std::collections::BTreeMap;
     use std::ffi::c_void;
@@ -413,7 +533,7 @@ mod native {
     use crate::utils::arguments;
     use crate::utils::arm64::{self, Addressing, Ins};
     use crate::utils::hook::Hook;
-    use crate::utils::image::{Arm64Rule, Arm64Thunks, Callees, Image};
+    use crate::utils::image::{Arm64Rule, Arm64Thunks, Callees, Image, Slots, Survivors, choose};
 
     const OPTIONS_LIMIT: usize = 0x1000;
     const SPAWN_ARGUMENTS: usize = 6;
@@ -790,6 +910,8 @@ mod native {
 
     pub(crate) struct Native {
         pub(crate) send_bytes: usize,
+        #[cfg_attr(target_os = "linux", allow(dead_code))]
+        send_vtable: Option<usize>,
         pub(crate) join_drop: usize,
         pub(crate) box_drop: usize,
         pub(crate) error_drop: usize,
@@ -833,10 +955,12 @@ mod native {
     static REFUSAL_LOGGED: OnceLock<()> = OnceLock::new();
     static FIRST_ANSWER: OnceLock<()> = OnceLock::new();
 
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn core() -> usize {
         CORE.load(Ordering::Acquire)
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn resolved(image: &Image) -> Result<&'static Native, String> {
         NATIVE.get_or_init(|| resolve(image)).as_ref().map_err(Clone::clone)
     }
@@ -913,13 +1037,13 @@ mod native {
         done: Option<Done>,
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(target_os = "linux")))]
     unsafe extern "C" {
         fn eq_call_fat(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, target: usize, out: *mut [usize; 2]);
     }
 
     // Calls a six argument function that returns a fat pointer in rax:rdx.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(target_os = "linux")))]
     core::arch::global_asm!(
         ".globl eq_call_fat",
         ".p2align 4",
@@ -1182,7 +1306,7 @@ mod native {
             .windows(2)
             .map(|pair| (&pair[0], &pair[1]))
             .find(|(compare, set)| {
-                compare.code() == Code::Cmp_rm8_imm8
+                matches!(compare.code(), Code::Cmp_rm8_imm8 | Code::Cmp_AL_imm8)
                     && compare.immediate8() == 0xff
                     && set.mnemonic() == Mnemonic::Setne
             })?;
@@ -1242,23 +1366,31 @@ mod native {
                 continue;
             }
             let code = decoded(image, start, end);
+            let first_arg = if matches!(arguments::abi(image), Ok(arguments::Abi::SysV)) {
+                Register::RDI
+            } else {
+                Register::RCX
+            };
             for (at, ins) in code.iter().enumerate() {
-                if ins.code() != Code::Call_rel32_64 {
+                if ins.mnemonic() != Mnemonic::Call {
                     continue;
                 }
-                let Some(no_token) = no_token_check(image, ins.near_branch_target() as usize) else {
+                let Some(no_token) = image
+                    .branch_target(ins, Slots::InImage)
+                    .and_then(|target| no_token_check(image, target))
+                else {
                     continue;
                 };
-                let window = &code[at.saturating_sub(3)..at];
+                let window = &code[at.saturating_sub(6)..at];
                 let argument = window
                     .iter()
                     .rev()
                     .find(|ins| {
                         matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
-                            && ins.op0_register() == Register::RCX
+                            && ins.op0_register() == first_arg
                             && ins.op1_kind() == OpKind::Register
                     })
-                    .map_or(Register::RCX, |ins| ins.op1_register());
+                    .map_or(first_arg, |ins| ins.op1_register());
                 let client = window.iter().rev().find(|ins| {
                     ins.code() == Code::Lea_r64_m
                         && ins.op0_register() == argument
@@ -1341,6 +1473,32 @@ mod native {
             };
         }
         let code = decoded(image, site, end.min(site + 0x40));
+        if matches!(arguments::abi(image), Ok(arguments::Abi::SysV)) {
+            let Some(location) = code
+                .first()
+                .filter(|ins| ins.code() == Code::Lea_r64_m && ins.is_ip_rel_memory_operand())
+            else {
+                return Err("spawn Location argument not found".to_owned());
+            };
+            let (call, _) = image
+                .calls_in(site, end)
+                .into_iter()
+                .next()
+                .ok_or("spawn call not found")?;
+            return match location.op0_register() {
+                Register::R8 => Ok(SpawnArgs::LocationFifth),
+                Register::R9
+                    if code.iter().take_while(|ins| (ins.ip() as usize) < call).any(|ins| {
+                        ins.mnemonic() == Mnemonic::Xor
+                            && ins.op0_register() == Register::R8D
+                            && ins.op1_register() == Register::R8D
+                    }) =>
+                {
+                    Ok(SpawnArgs::ZeroThenLocation)
+                }
+                _ => Err("spawn Location argument not found".to_owned()),
+            };
+        }
         let call = code
             .iter()
             .position(|ins| ins.code() == Code::Call_rel32_64)
@@ -2394,6 +2552,155 @@ mod native {
         default_fill(&functions, size, arguments)
     }
 
+    // Newer ARM64 builds split the raw request from the typed wrappers. The
+    // raw helper takes a caller-supplied method and options and returns only
+    // the boxed data pointer. The saved-messages route identifies its vtable.
+    fn returns_raw_future_data(image: &Image, send: usize) -> bool {
+        let Some((start, end)) = image.function_bounds(send).filter(|&(start, _)| start == send) else {
+            return false;
+        };
+        let instructions = decoded_arm64(image, start, end);
+        let Some(call) = instructions.iter().position(|&(_, _, ins)| matches!(ins, Ins::Bl(_))) else {
+            return false;
+        };
+        let before = &instructions[..call];
+        let after = &instructions[call + 1..];
+        let reads_method = before.iter().any(|&(_, _, ins)| {
+            matches!(
+                ins,
+                Ins::Load {
+                    rn: 1,
+                    offset: 16,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                }
+            )
+        });
+        let saves_options = before.iter().any(|&(_, _, ins)| {
+            matches!(
+                ins,
+                Ins::Store {
+                    rt: 5,
+                    rn: 31,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                }
+            )
+        });
+        reads_method
+            && saves_options
+            && matches!(after.last(), Some((_, _, Ins::Ret)))
+            && after.iter().all(|&(_, word, ins)| {
+                matches!(
+                    ins,
+                    Ins::LoadPair { rn: 31, .. } | Ins::Add { rd: 31, rn: 31, .. } | Ins::Ret
+                ) && !arm64::writes_gpr(word, 0)
+            })
+    }
+    // The SysV saved-messages route builds the future inline. Its vtable is
+    // also stored by the out-of-line wrapper taking the full request method.
+    fn sysv_request_wrappers(image: &Image, routes: &[usize], polls: &[usize]) -> Vec<(usize, usize)> {
+        let mut vtables = Vec::new();
+        for &route in routes {
+            let Some((_, end)) = image.function_bounds(route) else {
+                continue;
+            };
+            for ins in decoded(image, route, end).into_iter().take(20) {
+                if ins.code() != Code::Lea_r64_m || !ins.is_ip_rel_memory_operand() {
+                    continue;
+                }
+                let address = ins.ip_rel_memory_address() as usize;
+                let Some(bytes) = image.read(address + 0x18, 8) else {
+                    continue;
+                };
+                let poll = usize::from_le_bytes(bytes.try_into().unwrap());
+                if let Some((start, end)) = image.function_bounds(poll).filter(|&(start, _)| start == poll)
+                    && polls.iter().any(|site| (start..end).contains(site))
+                {
+                    vtables.push(address);
+                }
+            }
+        }
+        vtables.sort_unstable();
+        vtables.dedup();
+        let mut wrappers = Vec::new();
+        for vtable in vtables {
+            for site in image.lea_refs(vtable) {
+                let Some((start, end)) = image.function_bounds(site) else {
+                    continue;
+                };
+                let code = decoded(image, start, end);
+                let Some(index) = code.iter().position(|ins| ins.ip() as usize == site) else {
+                    continue;
+                };
+                let Some(store) = code.get(index + 1) else { continue };
+                let output = store.memory_base();
+                let reads_method = code[..index].iter().any(|ins| {
+                    ins.code() == Code::Mov_r64_rm64
+                        && ins.memory_base() == Register::RDX
+                        && ins.memory_displacement64() == 0x10
+                });
+                let stores_data = code[..index].iter().rev().take(3).any(|ins| {
+                    ins.code() == Code::Mov_rm64_r64
+                        && ins.memory_base() == output
+                        && ins.memory_displacement64() == 0
+                        && ins.op1_register() == Register::RAX
+                });
+                if reads_method
+                    && stores_data
+                    && store.code() == Code::Mov_rm64_r64
+                    && store.memory_displacement64() == 8
+                    && store.op1_register() == code[index].op0_register()
+                    && arguments::forwards(image, start, 7).is_ok()
+                {
+                    wrappers.push((start, vtable));
+                }
+            }
+        }
+        wrappers
+    }
+
+    fn sysv_box_drop(image: &Image, routes: &[usize]) -> Result<usize, String> {
+        let mut candidates: Vec<_> = routes.iter().flat_map(|&route| image.callees(route, CALLEES)).collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        choose(candidates, Survivors::One, |candidate| {
+            let (start, end) = image.function_bounds(candidate).ok_or("Box drop outside image")?;
+            let code = decoded(image, start, end.min(start + 0x50));
+            let load = |ins: &Instruction, base: Register, offset| {
+                ins.code() == Code::Mov_r64_rm64
+                    && ins.memory_base() == base
+                    && ins.memory_index() == Register::None
+                    && ins.memory_displacement64() == offset
+            };
+            let vtable = code
+                .iter()
+                .find(|ins| load(ins, Register::RDI, 8))
+                .ok_or("Box drop does not load its vtable")?
+                .op0_register();
+            let destructor = code
+                .iter()
+                .find(|ins| load(ins, vtable, 0))
+                .ok_or("Box drop does not load its destructor")?
+                .op0_register();
+            if code
+                .iter()
+                .any(|ins| ins.mnemonic() == Mnemonic::Call && ins.op0_register() == destructor)
+                && code.iter().any(|ins| load(ins, vtable, 8))
+                && code.iter().any(|ins| load(ins, vtable, 16))
+            {
+                Ok(candidate)
+            } else {
+                Err("Box drop does not invoke the destructor and load the allocation layout".to_owned())
+            }
+        })
+        .named("Box drop")
+    }
+
     pub(super) fn resolve(image: &Image) -> Result<Native, String> {
         let code = image.code().ok_or("executable code range missing")?;
         let word = |at: usize| {
@@ -2521,10 +2828,20 @@ mod native {
                 .into_iter()
                 .any(|site| image.function_start(site) == Some(send_bytes))
         });
+        if matches!(arguments::abi(image), Ok(arguments::Abi::SysV)) {
+            boxed.extend(sysv_request_wrappers(image, &routes, &poll_sites));
+        }
         boxed.sort_unstable();
         boxed.dedup();
-        let [(send_bytes, vtable)] = boxed[..] else {
-            return Err(format!("send_bytes not unique ({} matches)", boxed.len()));
+        let raw: Vec<_> = boxed
+            .iter()
+            .copied()
+            .filter(|&(send, _)| image.arm64 && returns_raw_future_data(image, send))
+            .collect();
+        let ((send_bytes, vtable), send_vtable) = match (raw.as_slice(), boxed.as_slice()) {
+            ([raw], _) => (*raw, Some(raw.1)),
+            ([], [only]) => (*only, None),
+            _ => return Err(format!("send_bytes not unique ({} matches)", boxed.len())),
         };
         let poll = word(vtable + 0x18).ok_or_else(|| format!("reply poll unreadable in vtable {vtable:#x}"))?;
         let reply = reply_field(image, poll)?;
@@ -2561,6 +2878,8 @@ mod native {
                 [box_drop] => box_drop,
                 _ => return Err(format!("Box drop not unique ({} matches)", found.len())),
             }
+        } else if matches!(arguments::abi(image), Ok(arguments::Abi::SysV)) {
+            sysv_box_drop(image, &routes)?
         } else {
             match image.callees(word(vtable).unwrap_or_default(), CALLEES)[..] {
                 [box_drop, _] => box_drop,
@@ -2621,6 +2940,7 @@ mod native {
         let (body, layout) = request_options(image, &routes)?;
         Ok(Native {
             send_bytes,
+            send_vtable,
             join_drop: spawn(image)?[1],
             box_drop,
             error_drop,
@@ -2920,6 +3240,7 @@ mod native {
         options[at / 8..at / 8 + words.len()].copy_from_slice(words);
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn put_body(
         options: &mut [u64],
         layout: &Layout,
@@ -3059,16 +3380,28 @@ mod native {
                     return 0;
                 }
                 let mut future = [0usize; 2];
-                eq_call_fat(
-                    client,
-                    request.method.as_mut_ptr() as usize,
-                    request.route.as_ptr() as usize,
-                    request.route.len(),
-                    0,
-                    request.options.as_ptr() as usize,
-                    native.send_bytes,
-                    &mut future,
-                );
+                let method = request.method.as_mut_ptr() as usize;
+                let route = request.route.as_ptr() as usize;
+                let len = request.route.len();
+                let options = request.options.as_ptr() as usize;
+                #[cfg(target_os = "linux")]
+                {
+                    // SAFETY: the Linux locator verifies the indirect return and
+                    // the six request inputs. The third output word is a typed
+                    // response projection, which the raw response poll does not use.
+                    let send: extern "C-unwind" fn(*mut [usize; 3], usize, usize, usize, usize, usize, usize) =
+                        std::mem::transmute(native.send_bytes);
+                    let mut returned = [0; 3];
+                    send(&mut returned, client, method, route, len, 0, options);
+                    future.copy_from_slice(&returned[..2]);
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    eq_call_fat(client, method, route, len, 0, options, native.send_bytes, &mut future);
+                    if let Some(vtable) = native.send_vtable {
+                        future[1] = vtable;
+                    }
+                }
                 request.future = Some(future);
                 future
             }
@@ -3812,7 +4145,7 @@ mod tests {
     #[test]
     fn spawn_reads_no_argument_past_the_six_its_detour_forwards() {
         use crate::utils::arguments::{Refusal, forwards};
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_MACHO"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
@@ -3827,7 +4160,7 @@ mod tests {
 
     #[test]
     fn locates_rest_functions() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_MACHO"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };

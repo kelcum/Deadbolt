@@ -1030,6 +1030,11 @@ impl Gpui {
 
     /// Attach a native GPUI vertical scroll container with an independent per-`id` scroll offset
     /// (powered by GPUI's `Interactivity::scroll_offset` + `overflow: [Hidden, Scroll]`).
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn tracks_scroll_offsets(&self) -> bool {
+        matches!(HOVER.get(), Some((_, _, _, Some(_), _))) && OVERLAY.get().is_some()
+    }
+
     #[cfg(windows)]
     pub(crate) fn menu_scroll(&self, content: Div, key: &'static str, height: f32) -> Div {
         self.scroll_box(key, Some(height), None, None, false, content)

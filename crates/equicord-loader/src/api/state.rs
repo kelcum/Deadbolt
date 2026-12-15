@@ -10,16 +10,21 @@
 use std::collections::{HashMap, VecDeque};
 #[cfg(not(test))]
 use std::sync::Mutex;
-use std::sync::RwLock;
-#[cfg(not(test))]
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 const MAX_USERS: usize = 4096;
 const MAX_PRESENCES: usize = 2048;
 const MAX_CHANNELS_TRACKED: usize = 128;
 const MAX_MESSAGES_PER_CHANNEL: usize = 100;
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+const MAX_HISTORY_MESSAGES: usize = 256;
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+const HISTORY_READ_INTERVAL: Duration = Duration::from_secs(4);
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+const MAX_HISTORY_REQUESTS: usize = 128;
 const MAX_GUILD_MEMBERS: usize = 200;
 const MAX_MESSAGE_OVERRIDES: usize = 4096;
 #[cfg(not(test))]
@@ -43,6 +48,7 @@ pub struct EditHistoryLine {
 pub struct MessageRowOverride {
     pub hidden: bool,
     pub hide_media: bool,
+    pub media_removed: bool,
     pub content: Option<String>,
     pub embed_title: Option<String>,
     pub embed_description: Option<String>,
@@ -56,12 +62,14 @@ pub struct MessageRowOverride {
     pub has_history: bool,
     pub diff_disabled: bool,
     pub show_edit_diffs: bool,
+    historical_fields: Arc<Map<String, Value>>,
 }
 
 impl MessageRowOverride {
     fn is_empty(&self) -> bool {
         !self.hidden
             && !self.hide_media
+            && !self.media_removed
             && self.content.is_none()
             && self.embed_title.is_none()
             && self.embed_description.is_none()
@@ -74,6 +82,7 @@ impl MessageRowOverride {
             && !self.diff_disabled
             && !self.show_edit_diffs
             && self.edit_lines.is_empty()
+            && self.historical_fields.is_empty()
     }
 }
 
@@ -81,6 +90,13 @@ impl MessageRowOverride {
 struct OverrideCache {
     map: HashMap<u64, MessageRowOverride>,
     order: VecDeque<u64>,
+}
+
+impl OverrideCache {
+    fn remove(&mut self, id: u64) {
+        self.map.remove(&id);
+        self.order.retain(|&existing| existing != id);
+    }
 }
 
 static MESSAGE_OVERRIDES: RwLock<Option<OverrideCache>> = RwLock::new(None);
@@ -107,6 +123,25 @@ struct ClientState {
     presence_order: VecDeque<String>,
     messages: HashMap<String, VecDeque<CachedMessage>>,
     message_channel_order: VecDeque<String>,
+    history: VecDeque<(String, CachedMessage)>,
+    history_read: Option<HistoryRead>,
+    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+    history_read_started: Option<Instant>,
+    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+    history_queue: VecDeque<(u64, u64)>,
+    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+    history_worker: Option<Instant>,
+}
+
+struct HistoryRead {
+    channel: String,
+    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+    started: Instant,
+    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+    message: u64,
+    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+    changed: HashMap<String, Option<Map<String, Value>>>,
+    stale: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +186,95 @@ impl Default for ClientState {
             presence_order: VecDeque::new(),
             messages: HashMap::new(),
             message_channel_order: VecDeque::new(),
+            history: VecDeque::new(),
+            history_read: None,
+            #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+            history_read_started: None,
+            #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+            history_queue: VecDeque::new(),
+            #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+            history_worker: None,
+        }
+    }
+}
+
+impl ClientState {
+    fn message(&self, channel: &str, id: &str) -> Option<&CachedMessage> {
+        self.messages
+            .get(channel)
+            .and_then(|messages| messages.iter().find(|message| message.id == id))
+            .or_else(|| {
+                self.history
+                    .iter()
+                    .find_map(|(ch, message)| (ch == channel && message.id == id).then_some(message))
+            })
+    }
+
+    fn message_mut(&mut self, channel: &str, id: &str) -> Option<&mut CachedMessage> {
+        self.messages
+            .get_mut(channel)
+            .and_then(|messages| messages.iter_mut().find(|message| message.id == id))
+            .or_else(|| {
+                self.history
+                    .iter_mut()
+                    .find_map(|(ch, message)| (ch == channel && message.id == id).then_some(message))
+            })
+    }
+
+    fn remove_channel_messages(&mut self, channel: &str) {
+        self.messages.remove(channel);
+        self.message_channel_order.retain(|id| id != channel);
+        self.history.retain(|(id, _)| id != channel);
+        #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+        if let Ok(channel) = channel.parse::<u64>() {
+            self.history_queue.retain(|&(id, _)| id != channel);
+        }
+        self.supersede_history_read(channel);
+    }
+
+    fn update_history_read(&mut self, channel: &str, message: &str, fields: Option<&Map<String, Value>>) {
+        #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+        {
+            if fields.is_none()
+                && let (Ok(channel), Ok(message)) = (channel.parse::<u64>(), message.parse::<u64>())
+            {
+                self.history_queue.retain(|&row| row != (channel, message));
+            }
+            let Some(read) = self
+                .history_read
+                .as_mut()
+                .filter(|read| read.channel == channel && !read.stale)
+            else {
+                return;
+            };
+            if read.changed.len() == MAX_HISTORY_REQUESTS && !read.changed.contains_key(message) {
+                read.stale = true;
+                return;
+            }
+            if let Some(fields) = fields {
+                if let Some(current) = read
+                    .changed
+                    .entry(message.to_owned())
+                    .or_insert_with(|| Some(Map::new()))
+                {
+                    current.extend(
+                        fields
+                            .iter()
+                            .filter(|(key, _)| crate::api::gateway::is_message_patch_field(key))
+                            .map(|(key, value)| (key.clone(), value.clone())),
+                    );
+                }
+            } else {
+                read.changed.insert(message.to_owned(), None);
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test)))]
+        let _ = (channel, message, fields);
+    }
+
+    fn supersede_history_read(&mut self, channel: &str) {
+        if let Some(read) = self.history_read.as_mut().filter(|read| read.channel == channel) {
+            read.stale = true;
         }
     }
 }
@@ -540,6 +664,9 @@ fn record_message(state: &mut ClientState, msg: &Value) {
         }
         state.message_channel_order.push_back(ch.to_owned());
     }
+    state
+        .history
+        .retain(|(channel, message)| channel != ch || message.id != id);
     let list = state.messages.entry(ch.to_owned()).or_default();
     if let Some(existing) = list.iter_mut().find(|m| m.id == id) {
         existing.set(msg);
@@ -548,6 +675,9 @@ fn record_message(state: &mut ClientState, msg: &Value) {
             list.pop_front();
         }
         list.push_back(CachedMessage::new(id, msg));
+    }
+    if crate::plugin_api::message_accessories::invalidate(ch, id) {
+        crate::plugin_api::message_decorations::request_redraw();
     }
 }
 
@@ -751,8 +881,7 @@ pub fn ingest(event: &str, data_json: &str) {
                     .collect();
                 for cid in &removed_channels {
                     state.channels.remove(cid);
-                    state.messages.remove(cid);
-                    state.message_channel_order.retain(|c| c != cid);
+                    state.remove_channel_messages(cid);
                 }
                 state.voice_states.retain(|_, (cid, raw)| {
                     if removed_channels.iter().any(|c| c == cid) {
@@ -782,8 +911,7 @@ pub fn ingest(event: &str, data_json: &str) {
         "CHANNEL_DELETE" | "THREAD_DELETE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
                 let cached_gid = state.channels.remove(id).and_then(|(gid, _)| gid);
-                state.messages.remove(id);
-                state.message_channel_order.retain(|c| c != id);
+                state.remove_channel_messages(id);
                 let gid = data
                     .get("guild_id")
                     .and_then(Value::as_str)
@@ -834,33 +962,60 @@ pub fn ingest(event: &str, data_json: &str) {
             if let (Some(ch), Some(id)) = (
                 data.get("channel_id").and_then(Value::as_str),
                 data.get("id").and_then(Value::as_str),
-            ) && let Some(list) = state.messages.get_mut(ch)
-                && let Some(existing) = list.iter_mut().find(|m| m.id == id)
-                && let Ok(mut parsed) = serde_json::from_str::<Value>(&existing.json)
-                && let (Some(dst), Some(src)) = (parsed.as_object_mut(), data.as_object())
-            {
-                for (k, v) in src {
-                    dst.insert(k.clone(), v.clone());
+            ) {
+                state.update_history_read(ch, id, data.as_object());
+                let cached = state.message_mut(ch, id);
+                if let Some(existing) = cached {
+                    if let Ok(mut parsed) = serde_json::from_str::<Value>(&existing.json)
+                        && let (Some(dst), Some(src)) = (parsed.as_object_mut(), data.as_object())
+                    {
+                        dst.extend(src.iter().map(|(key, value)| (key.clone(), value.clone())));
+                        existing.set(&parsed);
+                    }
+                    clear_historical_message_fields(id, data.as_object());
+                } else if let Some(fields) = data.as_object() {
+                    reconcile_historical_message_fields(id, fields);
                 }
-                existing.set(&parsed);
+                crate::api::gateway::supersede_message_patch(ch, id, data.as_object());
+                let cleared = clear_rendered_message_fields(id, &data);
+                if crate::plugin_api::message_accessories::invalidate(ch, id) || cleared {
+                    crate::plugin_api::message_decorations::request_redraw();
+                }
             }
         }
         "MESSAGE_DELETE" => {
             if let (Some(ch), Some(id)) = (
                 data.get("channel_id").and_then(Value::as_str),
                 data.get("id").and_then(Value::as_str),
-            ) && let Some(list) = state.messages.get_mut(ch)
-            {
-                list.retain(|m| m.id != id);
+            ) {
+                crate::api::gateway::supersede_message_patch(ch, id, None);
+                clear_historical_message_fields(id, None);
+                state.update_history_read(ch, id, None);
+                state
+                    .history
+                    .retain(|(channel, message)| channel != ch || message.id != id);
+                if let Some(list) = state.messages.get_mut(ch) {
+                    list.retain(|m| m.id != id);
+                }
             }
         }
         "MESSAGE_DELETE_BULK" => {
             if let (Some(ch), Some(ids)) = (
                 data.get("channel_id").and_then(Value::as_str),
                 data.get("ids").and_then(Value::as_array),
-            ) && let Some(list) = state.messages.get_mut(ch)
-            {
-                list.retain(|m| !ids.iter().any(|x| x.as_str() == Some(m.id.as_str())));
+            ) {
+                for id in ids.iter().filter_map(Value::as_str) {
+                    crate::api::gateway::supersede_message_patch(ch, id, None);
+                    clear_historical_message_fields(id, None);
+                    state.update_history_read(ch, id, None);
+                }
+                let was_deleted = |message: &CachedMessage| ids.iter().any(|id| id.as_str() == Some(&message.id));
+                state
+                    .history
+                    .retain(|(channel, message)| channel != ch || !was_deleted(message));
+                if let Some(list) = state.messages.get_mut(ch) {
+                    list.retain(|message| !was_deleted(message));
+                }
             }
         }
         _ => {}
@@ -937,11 +1092,20 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         })
         .unwrap_or_else(|| "[]".to_owned()),
         "message" => with_state(|s| {
-            s.messages
-                .get(arg1)
-                .and_then(|list| list.iter().find(|m| m.id == arg2))
-                .map_or("null", |m| m.json.as_ref())
-                .to_owned()
+            let cached = s.message(arg1, arg2);
+            let Some(fields) = historical_message_fields(arg1, arg2, cached.is_some()) else {
+                return cached.map_or("null", |m| m.json.as_ref()).to_owned();
+            };
+            let mut message = cached
+                .and_then(|m| serde_json::from_str::<Map<String, Value>>(&m.json).ok())
+                .unwrap_or_else(|| {
+                    Map::from_iter([
+                        ("id".to_owned(), Value::from(arg2)),
+                        ("channel_id".to_owned(), Value::from(arg1)),
+                    ])
+                });
+            message.extend(Arc::unwrap_or_clone(fields));
+            Value::Object(message).to_string()
         })
         .unwrap_or_else(|| "null".to_owned()),
         _ => "null".to_owned(),
@@ -957,10 +1121,7 @@ pub fn query(op: &str, arg1: &str, arg2: &str) -> Value {
 /// The raw `author.id` text of a cached message, without parsing its JSON.
 pub fn message_author(channel_id: &str, message_id: &str) -> Option<String> {
     with_state(|s| {
-        s.messages
-            .get(channel_id)?
-            .iter()
-            .find(|m| m.id == message_id)?
+        s.message(channel_id, message_id)?
             .author_id
             .as_deref()
             .map(str::to_owned)
@@ -1101,6 +1262,187 @@ fn record_message_page(body: &str) {
     }
 }
 
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+fn queue_history_read(channel: u64, message: u64, now: Instant) -> Option<Instant> {
+    let channel_id = channel.to_string();
+    let mut worker = None;
+    with_state_mut(|state| {
+        state.history_queue.retain(|&(id, _)| id == channel);
+        if state.message(&channel_id, &message.to_string()).is_some()
+            || state
+                .history_read
+                .as_ref()
+                .is_some_and(|read| read.channel == channel_id && read.message == message)
+            || state.history_queue.contains(&(channel, message))
+        {
+            return;
+        }
+        if state.history_queue.len() == MAX_HISTORY_REQUESTS {
+            state.history_queue.pop_front();
+        }
+        state.history_queue.push_back((channel, message));
+        if state.history_worker.is_none() {
+            state.history_worker = Some(now);
+            worker = Some(now);
+        }
+    });
+    worker
+}
+
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+enum HistoryWork {
+    Read {
+        channel: u64,
+        message: u64,
+        started: Instant,
+    },
+    Wait(Duration),
+    Done,
+}
+
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+fn next_history_read(worker: Instant, active_channel: u64, now: Instant) -> HistoryWork {
+    let mut work = HistoryWork::Done;
+    with_state_mut(|state| {
+        if state.history_worker != Some(worker) {
+            return;
+        }
+        let channel_id = active_channel.to_string();
+        while let Some(&(channel, message)) = state.history_queue.front() {
+            if channel != active_channel || state.message(&channel_id, &message.to_string()).is_some() {
+                state.history_queue.pop_front();
+                continue;
+            }
+            if let Some(last) = state.history_read_started {
+                let remaining = HISTORY_READ_INTERVAL.saturating_sub(now.duration_since(last));
+                if !remaining.is_zero() {
+                    work = HistoryWork::Wait(remaining);
+                    return;
+                }
+            }
+            state.history_queue.pop_front();
+            state.history_read_started = Some(now);
+            state.history_read = Some(HistoryRead {
+                channel: channel_id,
+                message,
+                started: now,
+                changed: HashMap::new(),
+                stale: false,
+            });
+            work = HistoryWork::Read {
+                channel,
+                message,
+                started: now,
+            };
+            return;
+        }
+        state.history_worker = None;
+    });
+    work
+}
+
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
+fn finish_history_read(started: Instant, page: Option<Vec<Value>>) {
+    let mut redraw = false;
+    with_state_mut(|state| {
+        let Some(mut read) = state.history_read.take_if(|read| read.started == started) else {
+            return;
+        };
+        let Some(page) = page.filter(|_| !read.stale) else {
+            return;
+        };
+        for mut message in page.into_iter().take(50) {
+            let Some(fields) = message.as_object_mut() else {
+                continue;
+            };
+            let Some(id) = fields
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| id.parse().is_ok_and(crate::plugin_api::extensions::is_snowflake))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            if fields.get("channel_id").and_then(Value::as_str) != Some(&read.channel)
+                || state.message(&read.channel, &id).is_some()
+            {
+                continue;
+            }
+            match read.changed.remove(&id) {
+                Some(None) => continue,
+                Some(Some(updated)) => fields.extend(updated),
+                None => {}
+            }
+            if state.history.len() == MAX_HISTORY_MESSAGES {
+                state.history.pop_front();
+            }
+            state
+                .history
+                .push_back((read.channel.clone(), CachedMessage::new(&id, &message)));
+            redraw |= crate::plugin_api::message_accessories::invalidate(&read.channel, &id);
+        }
+    });
+    if redraw {
+        crate::plugin_api::message_decorations::request_redraw();
+    }
+}
+
+// Only rows rendered in the active timeline can start a read, and one page
+// warms nearby rows at once. Older pages do not evict the recent message list.
+#[cfg(all(
+    not(test),
+    any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))
+))]
+pub(crate) fn hydrate_accessory_history(channel: u64, message: u64) {
+    if channel != crate::plugin_api::extensions::live_context().channel_id
+        || !crate::plugin_api::extensions::is_snowflake(channel)
+        || !crate::plugin_api::extensions::is_snowflake(message)
+    {
+        return;
+    }
+    let Some(worker) = queue_history_read(channel, message, Instant::now()) else {
+        return;
+    };
+    // The initial REST lookup can scan the host image. Keep it off the render thread.
+    if std::thread::Builder::new()
+        .name("equicord-history".to_owned())
+        .spawn(move || {
+            loop {
+                let mut active = crate::plugin_api::extensions::live_context().channel_id;
+                if !crate::plugin_api::extensions::has_visible_slot("message_accessory") {
+                    active = 0;
+                }
+                match next_history_read(worker, active, Instant::now()) {
+                    HistoryWork::Read {
+                        channel,
+                        message,
+                        started,
+                    } => {
+                        let (sender, receiver) = std::sync::mpsc::channel();
+                        crate::api::rest::send_history(channel, message, move |response| {
+                            let _ = sender.send(response);
+                        });
+                        let page = receiver
+                            .recv()
+                            .ok()
+                            .and_then(Result::ok)
+                            .filter(|response| (200..300).contains(&response.status))
+                            .and_then(|response| serde_json::from_str::<Vec<Value>>(&response.text).ok());
+                        finish_history_read(started, page);
+                    }
+                    HistoryWork::Wait(duration) => std::thread::sleep(duration),
+                    HistoryWork::Done => break,
+                }
+            }
+        })
+        .is_err()
+    {
+        with_state_mut(|state| {
+            state.history_worker.take_if(|started| *started == worker);
+        });
+    }
+}
+
 /// Passively hydrate an active channel's metadata, parent guild, and recent messages via
 /// Phoenix's native REST client when opened from local SQLite cache without gateway history.
 pub fn hydrate_channel_async(channel_id: u64) {
@@ -1195,6 +1537,100 @@ pub fn message_override(message_id: u64) -> Option<MessageRowOverride> {
         .and_then(|g| g.as_ref().and_then(|c| c.map.get(&message_id).cloned()))
 }
 
+fn historical_message_fields(channel_id: &str, message_id: &str, cached: bool) -> Option<Arc<Map<String, Value>>> {
+    let message_id = message_id.parse().ok()?;
+    let fields = MESSAGE_OVERRIDES
+        .read()
+        .ok()?
+        .as_ref()?
+        .map
+        .get(&message_id)?
+        .historical_fields
+        .clone();
+    if fields.is_empty() {
+        return None;
+    }
+    let owns_message = cached
+        || channel_id
+            .parse()
+            .is_ok_and(|channel_id| crate::plugin_api::message_decorations::was_rendered(channel_id, message_id));
+    owns_message.then_some(fields)
+}
+
+fn clear_historical_message_fields(message_id: &str, fields: Option<&Map<String, Value>>) {
+    let Ok(id) = message_id.parse::<u64>() else { return };
+    let Ok(mut guard) = MESSAGE_OVERRIDES.write() else {
+        return;
+    };
+    let Some(cache) = guard.as_mut() else { return };
+    let Some(entry) = cache
+        .map
+        .get_mut(&id)
+        .filter(|entry| !entry.historical_fields.is_empty())
+    else {
+        return;
+    };
+    if let Some(fields) = fields {
+        Arc::make_mut(&mut entry.historical_fields).retain(|key, _| !fields.contains_key(key));
+    } else {
+        entry.historical_fields = Arc::default();
+    }
+    if entry.is_empty() {
+        cache.remove(id);
+    }
+}
+
+fn reconcile_historical_message_fields(message_id: &str, fields: &Map<String, Value>) {
+    let Ok(id) = message_id.parse::<u64>() else { return };
+    let Ok(mut guard) = MESSAGE_OVERRIDES.write() else {
+        return;
+    };
+    let Some(entry) = guard.as_mut().and_then(|cache| cache.map.get_mut(&id)) else {
+        return;
+    };
+    if entry.historical_fields.is_empty() {
+        return;
+    }
+    let retained = Arc::make_mut(&mut entry.historical_fields);
+    for (key, value) in fields {
+        if let Some(local) = retained.get_mut(key) {
+            *local = value.clone();
+        }
+    }
+}
+
+fn clear_rendered_message_fields(message_id: &str, patch: &Value) -> bool {
+    let content_changed = patch.get("content").is_some();
+    let embeds_changed = patch.get("embeds").is_some();
+    let media_changed = embeds_changed || patch.get("attachments").is_some();
+    if !content_changed && !media_changed {
+        return false;
+    }
+    let Ok(id) = message_id.parse::<u64>() else {
+        return false;
+    };
+    let Ok(mut guard) = MESSAGE_OVERRIDES.write() else {
+        return false;
+    };
+    let Some(cache) = guard.as_mut() else { return false };
+    let Some(entry) = cache.map.get_mut(&id) else {
+        return false;
+    };
+    let mut changed = content_changed && entry.content.take().is_some();
+    if embeds_changed {
+        changed |= entry.embed_title.take().is_some();
+        changed |= entry.embed_description.take().is_some();
+        changed |= entry.embed_url.take().is_some();
+    }
+    if media_changed {
+        changed |= std::mem::take(&mut entry.media_removed);
+    }
+    if entry.is_empty() {
+        cache.remove(id);
+    }
+    changed
+}
+
 /// Toggles the expanded state of a collapsed deleted message (`collapseDeleted`).
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn toggle_deleted_collapsed(message_id: u64) {
@@ -1251,150 +1687,202 @@ fn parse_edit_lines(val: &Value) -> Vec<EditHistoryLine> {
 /// messages, hidden media, edited text, deleted styling, colored edit diffs, or injected embeds
 /// even for uncached historical rows.
 pub fn patch_message(channel_id: &str, message_id: &str, patch: &Value) -> bool {
+    let Some(fields) = patch.as_object() else {
+        return false;
+    };
     let mut updated = false;
+    let mut refresh_after_delivery = false;
+    let message_number = message_id.parse::<u64>().ok();
+    let rendered = channel_id
+        .parse()
+        .ok()
+        .zip(message_number)
+        .is_some_and(|(channel, message)| crate::plugin_api::message_decorations::was_rendered(channel, message));
     with_state_mut(|state| {
-        if let Some(list) = state.messages.get_mut(channel_id)
-            && let Some(existing) = list.iter_mut().find(|m| m.id == message_id)
-            && let Ok(mut parsed) = serde_json::from_str::<Value>(&existing.json)
-            && let (Some(dst), Some(src)) = (parsed.as_object_mut(), patch.as_object())
-        {
-            for (k, v) in src {
-                if !k.starts_with("__equicord") {
-                    dst.insert(k.clone(), v.clone());
+        let mut guild_id = state.channels.get(channel_id).and_then(|(guild, _)| guild.clone());
+        if let Some(existing) = state.message_mut(channel_id, message_id) {
+            if fields.is_empty() {
+                updated = true;
+            } else if let Ok(mut parsed) = serde_json::from_str::<Value>(&existing.json)
+                && let Some(dst) = parsed.as_object_mut()
+            {
+                if guild_id.is_none() {
+                    guild_id = dst.get("guild_id").and_then(Value::as_str).map(str::to_owned);
                 }
+                dst.extend(
+                    fields
+                        .iter()
+                        .filter(|(key, _)| crate::api::gateway::is_message_patch_field(key))
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
+                existing.set(&parsed);
+                updated = true;
             }
-            existing.set(&parsed);
-            updated = true;
+        }
+        if fields.is_empty() {
+            updated |= rendered;
+            return;
+        }
+        if !updated && !rendered && !fields.keys().any(|key| key.starts_with("__equicord")) {
+            return;
+        }
+        if let Some(mid) = message_number.filter(|id| *id != 0) {
+            let cached = updated;
+            let native = (cached || rendered)
+                && crate::api::gateway::queue_message_patch(
+                    channel_id,
+                    message_id,
+                    guild_id.as_deref(),
+                    fields,
+                    !cached,
+                );
+            refresh_after_delivery = native && !cached;
+            if native {
+                clear_rendered_message_fields(message_id, patch);
+            }
+            if cached {
+                clear_historical_message_fields(message_id, Some(fields));
+            }
+            let visual = apply_rendered_message_patch(mid, patch, native, rendered && !cached);
+            updated |= native || visual;
         }
     });
-    let mut override_changed = false;
-    if let Ok(mid) = message_id.parse::<u64>()
-        && mid != 0
-        && let Ok(mut guard) = MESSAGE_OVERRIDES.write()
-    {
-        let cache = guard.get_or_insert_with(OverrideCache::default);
-        let is_new = !cache.map.contains_key(&mid);
-        if is_new && cache.map.len() >= MAX_MESSAGE_OVERRIDES {
-            while let Some(oldest) = cache.order.pop_front() {
-                if cache.map.remove(&oldest).is_some() {
-                    break;
-                }
+    if updated {
+        // Factories with a cached message can see the patch immediately. A
+        // historical row must wait for the native message to change first.
+        if !refresh_after_delivery {
+            crate::plugin_api::message_accessories::invalidate(channel_id, message_id);
+        }
+        crate::plugin_api::message_decorations::request_redraw();
+    }
+    updated
+}
+
+fn apply_rendered_message_patch(mid: u64, patch: &Value, native: bool, historical: bool) -> bool {
+    let Ok(mut guard) = MESSAGE_OVERRIDES.write() else {
+        return false;
+    };
+    let cache = guard.get_or_insert_with(OverrideCache::default);
+    let is_new = !cache.map.contains_key(&mid);
+    if is_new && cache.map.len() >= MAX_MESSAGE_OVERRIDES {
+        while let Some(oldest) = cache.order.pop_front() {
+            if cache.map.remove(&oldest).is_some() {
+                break;
             }
         }
-        if is_new {
-            cache.order.push_back(mid);
-            if cache.order.len() > MAX_MESSAGE_OVERRIDES * 2 {
-                let map_ref = &cache.map;
-                cache.order.retain(|k| map_ref.contains_key(k));
-            }
-        }
-        let entry = cache.map.entry(mid).or_default();
-        let mut touched = false;
-        if let Some(hidden) = patch.get("__equicordHidden").and_then(Value::as_bool) {
-            entry.hidden = hidden;
+    }
+    if is_new {
+        cache.order.push_back(mid);
+    }
+    let entry = cache.map.entry(mid).or_default();
+    let mut touched = false;
+    if historical && let Some(fields) = patch.as_object() {
+        for (key, value) in fields
+            .iter()
+            .filter(|(key, _)| crate::api::gateway::is_message_patch_field(key))
+        {
+            Arc::make_mut(&mut entry.historical_fields).insert(key.clone(), value.clone());
             touched = true;
         }
-        if patch.get("__equicordClearMessageLogger").and_then(Value::as_bool) == Some(true) {
-            entry.deleted = false;
-            entry.highlight_hidden = false;
-            entry.collapsed = false;
-            entry.collapsed_expanded = false;
-            entry.edit_lines.clear();
-            entry.has_history = false;
-            entry.diff_disabled = false;
-            entry.show_edit_diffs = false;
+    }
+    if let Some(hidden) = patch.get("__equicordHidden").and_then(Value::as_bool) {
+        entry.hidden = hidden;
+        touched = true;
+    }
+    if patch.get("__equicordClearMessageLogger").and_then(Value::as_bool) == Some(true) {
+        entry.deleted = false;
+        entry.highlight_hidden = false;
+        entry.collapsed = false;
+        entry.collapsed_expanded = false;
+        entry.edit_lines.clear();
+        entry.has_history = false;
+        entry.diff_disabled = false;
+        entry.show_edit_diffs = false;
+        touched = true;
+    }
+    if let Some(ml) = patch.get("__equicordMessageLogger").and_then(Value::as_object) {
+        if let Some(v) = ml.get("deleted").and_then(Value::as_bool) {
+            entry.deleted = v;
             touched = true;
         }
-        if let Some(ml) = patch.get("__equicordMessageLogger").and_then(Value::as_object) {
-            if let Some(v) = ml.get("deleted").and_then(Value::as_bool) {
-                entry.deleted = v;
-                touched = true;
-            }
-            if let Some(v) = ml.get("deleteStyle").and_then(Value::as_str) {
-                entry.delete_style = v.to_owned();
-                touched = true;
-            }
-            if let Some(v) = ml.get("highlightHidden").and_then(Value::as_bool) {
-                entry.highlight_hidden = v;
-                touched = true;
-            }
-            if let Some(v) = ml.get("collapsed").and_then(Value::as_bool) {
-                entry.collapsed = v;
-                touched = true;
-            }
-            if let Some(v) = ml.get("hasHistory").and_then(Value::as_bool) {
-                entry.has_history = v;
-                touched = true;
-            }
-            if let Some(v) = ml.get("diffDisabled").and_then(Value::as_bool) {
-                entry.diff_disabled = v;
-                touched = true;
-            }
-            if let Some(v) = ml.get("showEditDiffs").and_then(Value::as_bool) {
-                entry.show_edit_diffs = v;
-                touched = true;
-            }
-            if let Some(v) = ml.get("editLines") {
-                entry.edit_lines = parse_edit_lines(v);
-                touched = true;
-            }
-        }
-        if let Some(hide_media) = patch.get("__equicordHideMedia").and_then(Value::as_bool) {
-            entry.hide_media = hide_media;
+        if let Some(v) = ml.get("deleteStyle").and_then(Value::as_str) {
+            entry.delete_style = v.to_owned();
             touched = true;
-        } else if patch
+        }
+        if let Some(v) = ml.get("highlightHidden").and_then(Value::as_bool) {
+            entry.highlight_hidden = v;
+            touched = true;
+        }
+        if let Some(v) = ml.get("collapsed").and_then(Value::as_bool) {
+            entry.collapsed = v;
+            touched = true;
+        }
+        if let Some(v) = ml.get("hasHistory").and_then(Value::as_bool) {
+            entry.has_history = v;
+            touched = true;
+        }
+        if let Some(v) = ml.get("diffDisabled").and_then(Value::as_bool) {
+            entry.diff_disabled = v;
+            touched = true;
+        }
+        if let Some(v) = ml.get("showEditDiffs").and_then(Value::as_bool) {
+            entry.show_edit_diffs = v;
+            touched = true;
+        }
+        if let Some(v) = ml.get("editLines") {
+            entry.edit_lines = parse_edit_lines(v);
+            touched = true;
+        }
+    }
+    if let Some(hide_media) = patch.get("__equicordHideMedia").and_then(Value::as_bool) {
+        let native_media = native && (patch.get("attachments").is_some() || patch.get("embeds").is_some());
+        entry.hide_media = hide_media && !native_media;
+        entry.media_removed = false;
+        touched = true;
+    } else if !native
+        && patch
             .get("attachments")
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty)
-            && patch.get("embeds").and_then(Value::as_array).is_some_and(Vec::is_empty)
-        {
-            entry.hide_media = true;
-            touched = true;
-        } else if patch
+        && patch.get("embeds").and_then(Value::as_array).is_some_and(Vec::is_empty)
+    {
+        entry.media_removed = true;
+        touched = true;
+    } else if !native
+        && patch
             .get("attachments")
             .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty())
-        {
-            entry.hide_media = false;
+    {
+        entry.media_removed = false;
+        touched = true;
+    }
+    if !native && let Some(content) = patch.get("content").and_then(Value::as_str) {
+        entry.content = Some(content.to_owned());
+        touched = true;
+    }
+    if !native && let Some(embeds) = patch.get("embeds").and_then(Value::as_array) {
+        if let Some(first) = embeds.first() {
+            entry.embed_title = first.get("title").and_then(Value::as_str).map(str::to_owned);
+            entry.embed_description = first.get("description").and_then(Value::as_str).map(str::to_owned);
+            entry.embed_url = first
+                .get("url")
+                .or_else(|| first.get("image").and_then(|i| i.get("url")))
+                .or_else(|| first.get("thumbnail").and_then(|i| i.get("url")))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            touched = true;
+        } else {
+            entry.embed_title = None;
+            entry.embed_description = None;
+            entry.embed_url = None;
             touched = true;
         }
-        if let Some(content) = patch.get("content").and_then(Value::as_str) {
-            entry.content = Some(content.to_owned());
-            touched = true;
-        }
-        if let Some(embeds) = patch.get("embeds").and_then(Value::as_array) {
-            if let Some(first) = embeds.first() {
-                entry.embed_title = first.get("title").and_then(Value::as_str).map(str::to_owned);
-                entry.embed_description = first.get("description").and_then(Value::as_str).map(str::to_owned);
-                entry.embed_url = first
-                    .get("url")
-                    .or_else(|| first.get("image").and_then(|i| i.get("url")))
-                    .or_else(|| first.get("thumbnail").and_then(|i| i.get("url")))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                touched = true;
-            } else {
-                entry.embed_title = None;
-                entry.embed_description = None;
-                entry.embed_url = None;
-                touched = true;
-            }
-        }
-        if entry.is_empty() {
-            cache.map.remove(&mid);
-        }
-        if touched {
-            updated = true;
-            override_changed = true;
-        }
     }
-    #[cfg(all(target_arch = "aarch64", not(test)))]
-    if override_changed {
-        let _ = crate::plugin_api::notifications::on_app(crate::components::gpui::Gpui::notify_current_view);
+    if entry.is_empty() {
+        cache.remove(mid);
     }
-    #[cfg(not(all(target_arch = "aarch64", not(test))))]
-    let _ = override_changed;
-    updated
+    touched
 }
 
 pub fn activities(user_id: u64) -> Vec<Value> {
@@ -1426,6 +1914,222 @@ pub fn is_guild_owner(guild_id: u64, user_id: u64) -> bool {
 mod tests {
     use super::*;
     use crate::api::settings_model::tests::LOCK;
+
+    #[test]
+    fn accessory_history_keeps_recent_messages_and_updates_the_same_historical_record() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        reset();
+        let channel = "123456789012345678";
+        let other_channel = "234567890123456789";
+        let historical = "345678901234567890";
+        let recent = "456789012345678901";
+        let foreign = "567890123456789012";
+        ingest(
+            "MESSAGE_CREATE",
+            &json!({ "id": recent, "channel_id": channel, "content": "current" }).to_string(),
+        );
+
+        let now = Instant::now();
+        let channel_id = channel.parse().unwrap();
+        let historical_id = historical.parse().unwrap();
+        assert!(queue_history_read(channel_id, recent.parse().unwrap(), now).is_none());
+        let worker = queue_history_read(channel_id, historical_id, now).expect("uncached accessory row");
+        let HistoryWork::Read { started, .. } = next_history_read(worker, channel_id, now) else {
+            panic!("first page should start")
+        };
+        assert!(queue_history_read(channel_id, historical_id, now).is_none());
+        finish_history_read(
+            started,
+            Some(vec![
+                json!({ "id": recent, "channel_id": channel, "content": "older snapshot" }),
+                json!({ "id": historical, "channel_id": channel, "content": "from history",
+                "author": { "id": foreign }, "attachments": [{ "filename": "fixture.txt" }] }),
+                json!({ "id": foreign, "channel_id": other_channel, "content": "wrong channel" }),
+            ]),
+        );
+
+        assert_eq!(query("message", channel, recent)["content"], "current");
+        assert_eq!(query("messages", channel, "")[0]["id"], recent);
+        assert_eq!(query("messages", channel, "").as_array().unwrap().len(), 1);
+        assert_eq!(
+            query("message", channel, historical)["attachments"][0]["filename"],
+            "fixture.txt"
+        );
+        assert_eq!(message_author(channel, historical).as_deref(), Some(foreign));
+        assert!(query("message", other_channel, foreign).is_null());
+        assert!(patch_message(
+            channel,
+            historical,
+            &json!({ "content": "local update" })
+        ));
+        assert_eq!(query("message", channel, historical)["content"], "local update");
+        ingest(
+            "MESSAGE_UPDATE",
+            &json!({ "id": historical, "channel_id": channel, "content": "newer" }).to_string(),
+        );
+        assert_eq!(query("message", channel, historical)["content"], "newer");
+        ingest(
+            "MESSAGE_DELETE",
+            &json!({ "id": historical, "channel_id": channel }).to_string(),
+        );
+        assert!(query("message", channel, historical).is_null());
+    }
+
+    #[test]
+    fn accessory_history_does_not_revive_a_deleted_message_from_an_in_flight_page() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        reset();
+        let channel = "123456789012345678";
+        let historical = "345678901234567890";
+        let neighbor = "456789012345678901";
+        let now = Instant::now();
+        let channel_id = channel.parse().unwrap();
+        let worker = queue_history_read(channel_id, historical.parse().unwrap(), now).unwrap();
+        let HistoryWork::Read { started, .. } = next_history_read(worker, channel_id, now) else {
+            panic!("first page should start")
+        };
+        ingest(
+            "MESSAGE_DELETE_BULK",
+            &json!({ "channel_id": channel, "ids": [historical] }).to_string(),
+        );
+        ingest(
+            "MESSAGE_UPDATE",
+            &json!({ "id": neighbor, "channel_id": channel, "content": "newer" }).to_string(),
+        );
+        ingest(
+            "MESSAGE_UPDATE",
+            &json!({ "id": neighbor, "channel_id": channel, "pinned": true }).to_string(),
+        );
+        finish_history_read(
+            started,
+            Some(vec![
+                json!({ "id": historical, "channel_id": channel, "content": "stale" }),
+                json!({ "id": neighbor, "channel_id": channel, "content": "still available" }),
+            ]),
+        );
+        assert!(query("message", channel, historical).is_null());
+        let retained = query("message", channel, neighbor);
+        assert_eq!(retained["content"], "newer");
+        assert_eq!(retained["pinned"], true);
+    }
+
+    #[test]
+    fn requests_for_uncovered_accessory_rows_wait_without_being_lost() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        reset();
+        let channel = 123456789012345678;
+        let first = 234567890123456789;
+        let neighbor = 345678901234567890;
+        let further = 456789012345678901;
+        let now = Instant::now();
+        let worker = queue_history_read(channel, first, now).unwrap();
+        let HistoryWork::Read { started, .. } = next_history_read(worker, channel, now) else {
+            panic!("first page should start")
+        };
+        assert!(queue_history_read(channel, neighbor, now).is_none());
+        assert!(queue_history_read(channel, further, now).is_none());
+        finish_history_read(
+            started,
+            Some(vec![
+                json!({ "id": neighbor.to_string(), "channel_id": channel.to_string(), "content": "from first page" }),
+            ]),
+        );
+        assert!(
+            matches!(next_history_read(worker, channel, now), HistoryWork::Wait(duration) if duration == HISTORY_READ_INTERVAL)
+        );
+        let second = now + HISTORY_READ_INTERVAL;
+        let HistoryWork::Read {
+            channel: read_channel,
+            message,
+            started,
+        } = next_history_read(worker, channel, second)
+        else {
+            panic!("uncovered row should get a second page")
+        };
+        assert_eq!((read_channel, message), (channel, further));
+        assert!(queue_history_read(channel, 543210987654321098, second).is_none());
+        finish_history_read(started, None);
+        assert!(matches!(
+            next_history_read(worker, 765432109876543210, second),
+            HistoryWork::Done
+        ));
+    }
+
+    #[test]
+    fn local_message_patch_delivers_native_fields_without_a_second_message_card() {
+        use crate::api::gateway;
+
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let channel = "123456789012345678";
+        let message = "234567890123456789";
+        let deleted_message = "345678901234567890";
+        let guild = "456789012345678901";
+        reset();
+        for id in [message, deleted_message] {
+            ingest(
+                "MESSAGE_CREATE",
+                &json!({ "id": id, "channel_id": channel, "guild_id": guild, "content": "original", "pinned": true })
+                    .to_string(),
+            );
+        }
+        gateway::enable_local();
+        let patched = patch_message(
+            channel,
+            message,
+            &json!({
+                "id": "conflicting-id",
+                "channel_id": "conflicting-channel",
+                "guild_id": "conflicting-guild",
+                "content": "**local**",
+                "embeds": [{"title": "local embed"}],
+                "attachments": [],
+                "__equicordHideMedia": true
+            }),
+        );
+        let after_patch = message_override(message.parse().unwrap());
+        let cached: Value = serde_json::from_str(&query_json("message", channel, message)).unwrap();
+        let patched_deleted = patch_message(channel, deleted_message, &json!({ "content": "pending" }));
+        let refreshed = patch_message(channel, message, &json!({}));
+        ingest(
+            "MESSAGE_UPDATE",
+            &json!({ "id": message, "channel_id": channel, "content": "server" }).to_string(),
+        );
+        ingest(
+            "MESSAGE_DELETE",
+            &json!({ "id": deleted_message, "channel_id": channel }).to_string(),
+        );
+        let frames: Vec<_> = std::iter::from_fn(gateway::next_local_frame).collect();
+        gateway::disable_local();
+        reset();
+
+        assert!(patched && patched_deleted && refreshed);
+        assert!(after_patch.is_none());
+        assert_eq!(cached["id"], message);
+        assert_eq!(cached["channel_id"], channel);
+        assert_eq!(cached["guild_id"], guild);
+        assert_eq!(cached["content"], "**local**");
+        assert_eq!(cached["pinned"], true);
+        assert_eq!(frames.len(), 1);
+        let update = frames[0].updated_message.as_ref().expect("local message patch");
+        assert_eq!(
+            (update.channel_id.as_str(), update.message_id.as_str()),
+            (channel, message)
+        );
+        assert!(
+            !update.refresh_accessories,
+            "the cached message already refreshed its accessories"
+        );
+        let frame: Value = serde_json::from_slice(&frames[0].bytes).unwrap();
+        assert_eq!(
+            frame,
+            json!({
+                "op": 0, "s": null, "t": "MESSAGE_UPDATE", "d": {
+                    "id": message, "channel_id": channel, "guild_id": guild,
+                    "embeds": [{"title": "local embed"}], "attachments": []
+                }
+            })
+        );
+    }
 
     #[test]
     fn member_list_rows_bring_the_activities_of_members_but_not_of_bots() {

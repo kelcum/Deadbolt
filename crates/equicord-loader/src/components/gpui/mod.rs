@@ -28,7 +28,7 @@ mod surface_geometry;
     all(any(windows, target_os = "linux"), target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-mod surface_grid;
+pub(crate) mod surface_grid;
 #[cfg(any(
     all(any(windows, target_os = "linux"), target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
@@ -152,6 +152,7 @@ pub use locate::{
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 #[cfg(any(windows, target_os = "macos"))]
 pub use modal::ViewRefusal;
+pub(crate) use modal::workspace_id;
 pub use modal::{
     Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, close_view_modal, forget_text_inputs,
     open_custom_view_modal, open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view, remember_workspace,
@@ -367,6 +368,10 @@ static IMAGE_SKIP_LOGGED: OnceLock<()> = OnceLock::new();
 pub use modal::with_window;
 
 pub fn is_ready() -> bool {
+    readiness().is_ok() && controls_ready()
+}
+
+pub(super) fn controls_ready() -> bool {
     BASICS.get().is_some() && CONTROLS.get().is_some()
 }
 
@@ -1861,8 +1866,23 @@ fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize)
     Ok(disabled)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn prepare_for_gif_picker(image: &Image) -> Result<(), String> {
+    install(image)?;
+    if !controls_ready() {
+        prepare_controls(image)?;
+    }
+    modal::prepare_picker_inputs(image)?;
+    Ok(())
+}
+
 pub fn prepare(image: &Image) -> Result<(), String> {
-    let result = prepare_controls(image);
+    let result = locate::install(image).and_then(|()| prepare_controls(image));
+    if result.is_ok()
+        && let Some(controls) = CONTROLS.get()
+    {
+        artwork::ready(controls.builders.allocate);
+    }
     let _ = PREPARED.set(result.is_ok());
     result
 }
@@ -2074,51 +2094,48 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
     }
     let remove = anchor(image, b"forum-reaction-remove")?;
     let arm64_button_byte_store = |site: usize| -> Option<usize> {
-        let insns = decode_arm64(image, site, 0x40).ok()?;
-        let mut buf: Option<i64> = None;
+        let (start, end) = image.function_bounds(site)?;
+        let code = image.read(start, end.min(site.checked_add(0x40)?) - start)?;
+        let mut buf = None;
         let mut saw_new = false;
         let mut one_regs: Vec<u8> = Vec::new();
-        // Registers that hold the stack pointer plus a constant, large frames add it in two steps.
-        let mut frame: std::collections::HashMap<u8, i64> = std::collections::HashMap::from([(31, 0)]);
-        let start = image.function_start(site)?;
-        for (i, word) in image.read(start, site - start)?.as_chunks::<4>().0.iter().enumerate() {
-            let word = u32::from_le_bytes(*word);
-            match arm64::decode(word, start + i * 4) {
+        // The compiler can save the stack address of the button before the label is loaded.
+        let mut frame = std::collections::HashMap::from([(31, 0i64)]);
+        for (i, &bytes) in code.as_chunks::<4>().0.iter().enumerate() {
+            let pc = start + i * 4;
+            let word = u32::from_le_bytes(bytes);
+            let ins = crate::utils::arm64::decode(word, pc);
+            let result_buffer = frame.get(&8).copied();
+            let alias = match ins {
                 Ins::Add {
                     rd,
                     rn,
                     imm,
                     flags: false,
-                } if rd != 31 && frame.contains_key(&rn) => {
-                    frame.insert(rd, frame[&rn] + imm);
+                } if word >> 31 == 1 && rd != 31 => frame.get(&rn).map(|base| (rd, base + imm)),
+                Ins::MovReg { rd, rm } if word >> 31 == 1 && rd != 31 && rm != 31 => {
+                    frame.get(&rm).map(|base| (rd, *base))
                 }
-                Ins::Bl(_) | Ins::Blr(_) => frame.retain(|&reg, _| reg >= 19),
-                _ => frame.retain(|&reg, _| reg == 31 || !arm64::writes_gpr(word, reg)),
+                _ => None,
+            };
+            if crate::utils::arm64::writes_sp(word) {
+                frame.retain(|&reg, _| reg == 31);
+            } else {
+                let is_call = matches!(ins, Ins::Bl(_) | Ins::Blr(_));
+                frame.retain(|&reg, _| {
+                    (!is_call || (19..=29).contains(&reg) || reg == 31) && !crate::utils::arm64::writes_gpr(word, reg)
+                });
+                if let Some((reg, offset)) = alias {
+                    frame.insert(reg, offset);
+                }
             }
-        }
-        for &(pc, ins) in &insns {
-            if let Ins::Add {
-                rd,
-                rn,
-                imm,
-                flags: false,
-            } = ins
-            {
-                match frame.get(&rn).copied() {
-                    Some(base) if rd != 31 => {
-                        frame.insert(rd, base + imm);
-                    }
-                    _ => {
-                        frame.remove(&rd);
-                    }
-                }
+            if pc < site {
+                continue;
             }
             match ins {
-                Ins::Add { rd: 8, rn, .. } if !saw_new && frame.contains_key(&rn) && frame[&8] > 0 => {
-                    buf = Some(frame[&8])
-                }
                 Ins::Bl(target) => {
                     if !saw_new {
+                        buf = result_buffer.filter(|&offset| offset > 0);
                         if let Ok(h) = decode_arm64(image, target, 24) {
                             for &(_, hins) in &h {
                                 if let Ins::Add {
@@ -2949,6 +2966,11 @@ impl Gpui {
 
     pub fn cover_image(&self, asset: &str, width: f32, height: f32) -> Div {
         self.raster(asset, [width, height], 0.0, true, None)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn animated_cover_rect(&self, asset: &str, width: f32, height: f32, radius: f32, id: u64) -> Div {
+        self.raster(asset, [width, height], radius, true, Some(id))
     }
 
     pub fn wide_image(&self, asset: &str, width: f32, height: f32) -> Div {

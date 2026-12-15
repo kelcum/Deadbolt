@@ -12,8 +12,9 @@ use core::ffi::c_void;
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU64;
+use std::rc::Rc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
@@ -27,6 +28,10 @@ use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::{Callees, Image, Survivors, choose};
 use crate::utils::sys::is_plausible_ptr;
 
+#[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
+#[path = "message_row_accessories.rs"]
+mod native_accessories;
+
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROW_THEME_PALETTE_OFF: AtomicUsize = AtomicUsize::new(0x50);
@@ -37,9 +42,61 @@ static ROW_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_DECORATIONS: usize = 6;
 const MAX_NICKNAME_ICONS: usize = 4;
-const MAX_ACCESSORIES: usize = 4;
 const MAX_POPOVERS: usize = 6;
 const ROW_ID_SLOTS: usize = 1024;
+static RENDERED_ROWS: Mutex<[(u64, u64); ROW_ID_SLOTS]> = Mutex::new([(0, 0); ROW_ID_SLOTS]);
+
+pub(crate) fn was_rendered(channel_id: u64, message_id: u64) -> bool {
+    channel_id != 0
+        && message_id != 0
+        && RENDERED_ROWS
+            .lock()
+            .is_ok_and(|rows| rows[message_id as usize % ROW_ID_SLOTS] == (channel_id, message_id))
+}
+
+pub(crate) fn remember_rendered(channel_id: u64, message_id: u64) {
+    if channel_id != 0
+        && message_id != 0
+        && let Ok(mut rows) = RENDERED_ROWS.lock()
+    {
+        rows[message_id as usize % ROW_ID_SLOTS] = (channel_id, message_id);
+    }
+}
+
+static REDRAW_QUEUED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_redraw() {
+    if !REDRAW_QUEUED.swap(true, Ordering::AcqRel)
+        && crate::plugin_api::notifications::on_app(redraw_accessories).is_err()
+    {
+        REDRAW_QUEUED.store(false, Ordering::Release);
+    }
+}
+
+fn redraw_accessories(app: *mut c_void) {
+    REDRAW_QUEUED.store(false, Ordering::Release);
+    Gpui::notify_current_view(app);
+    #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
+    if gpui::workspace_id() == 0 {
+        // Channel navigation can supply the Workspace before settings has
+        // captured it, and when the settings sidebar is unavailable.
+        Gpui::notify_view(app, crate::patches::open_channel::workspace_accessory_id());
+    }
+}
+
+fn accessory_index(len: usize, position: Option<f64>) -> usize {
+    let Some(position) = position else { return len };
+    let index = if position < 0.0 {
+        len as f64 + position
+    } else {
+        position
+    } as isize;
+    if index < 0 {
+        len.saturating_sub(index.unsigned_abs())
+    } else {
+        (index as usize).min(len)
+    }
+}
 /// Every row kind, in the order their buttons take places in a row.
 const ROW_KINDS: [RowKind; 4] = [
     RowKind::Decoration,
@@ -91,7 +148,7 @@ impl RowKind {
         match self {
             RowKind::Decoration => MAX_DECORATIONS,
             RowKind::NicknameIcon => MAX_NICKNAME_ICONS,
-            RowKind::Accessory => MAX_ACCESSORIES,
+            RowKind::Accessory => 0,
             RowKind::Popover => MAX_POPOVERS,
         }
     }
@@ -132,6 +189,7 @@ fn on_row_hover_change(msg_id: u64, entered: bool, app: *mut c_void) {
 
 static ROW_MSG_ARC_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static MSG_ID_OFFSET: AtomicUsize = AtomicUsize::new(0);
+static MSG_CONTENT_OFFSET: AtomicUsize = AtomicUsize::new(0);
 
 pub fn locate_message_row_render(image: &Image) -> Result<usize, String> {
     let (nineteen, thirty_four) = (
@@ -155,6 +213,18 @@ pub fn locate_message_row_render(image: &Image) -> Result<usize, String> {
 pub struct RowFields {
     pub message: usize,
     pub id: usize,
+}
+
+fn locate_row_content_offset(image: &Image, render: usize, row: RowFields) -> Result<usize, String> {
+    const ARC_HEADER: usize = 2 * size_of::<usize>();
+    if !matches!(crate::utils::arguments::abi(image), Ok(Abi::Win64)) {
+        return super::message_content_layout::unix_content(image, render, row.id);
+    }
+    let (id, content) = super::message_content_layout::fields(image)?;
+    if row.id != id + ARC_HEADER {
+        return Err("message content locator refers to a different record layout".to_owned());
+    }
+    Ok(content + ARC_HEADER)
 }
 
 // The render compares the message id with the channel id that follows it (a thread starter).
@@ -1075,6 +1145,18 @@ fn slot_button(
     let Some(id) = row_button_id(kind, index, row_slot) else {
         return parent;
     };
+    slot_button_at(g, parent, id, kind, row, entry, size)
+}
+
+fn slot_button_at(
+    g: &Gpui,
+    parent: Div,
+    id: &'static str,
+    kind: RowKind,
+    row: RowIds,
+    entry: &ExtensionEntry,
+    size: SlotSize,
+) -> Div {
     let arg = slot_arg(kind, entry, row);
     let icon = g.valid_icon(&entry.meta);
     let has_label = entry.meta["label"]
@@ -1093,6 +1175,71 @@ fn slot_button(
     let label = short_label(entry, size.label_chars);
     let variant = Gpui::slot_button_variant(&entry.meta);
     g.button_for_icon_owned(parent, id, &arg, &label, variant, 0, icon, on_message_slot_click)
+}
+
+fn render_accessory_in(
+    g: &Gpui,
+    parent: Div,
+    entry: &ExtensionEntry,
+    row: RowIds,
+    next_control: &dyn Fn() -> Option<&'static str>,
+) -> Div {
+    if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
+        let rendered = crate::components::settings::tabs::plugins::render_message_accessory_node(
+            g,
+            entry,
+            row.channel,
+            row.message,
+            next_control,
+        );
+        return g.child(parent, rendered);
+    }
+    let body_text = entry.meta["text"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(raw_text) = body_text {
+        // Render text-bearing accessories (Translate, Translate+, VoiceMessageTranscriber,
+        // UnitConverter, ToneIndicators, ZipPreview, etc.) as clean inline muted subtext
+        // with a small icon rather than a 24-char truncated Mana button.
+        let mut display = truncate_text(raw_text, 240);
+        if let Some(lbl) = entry.meta["label"]
+            .as_str()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !raw_text.contains(*l))
+            && lbl.chars().count() <= 40
+            && !lbl.eq_ignore_ascii_case("Preview ZIP")
+        {
+            display = format!("{display} · {lbl}");
+        }
+        let mut sub = g.style(g.flex(g.div()), |style| {
+            style.px::<1>(style.layout.padding, 2.0);
+            style.px::<1>(style.layout.padding + 8, 6.0);
+            style.px::<1>(style.layout.padding + 16, 2.0);
+            style.px::<1>(style.layout.padding + 24, 4.0);
+            style.px::<2>(style.layout.gap, 5.0);
+            style.put(style.layout.align_items, 4u8); // Center
+            style.px::<4>(style.layout.corner_radii, 4.0);
+        });
+        sub = g.hover_background(sub, [0.0, 0.0, 1.0, 0.06]);
+        sub = g.attach_left_click_owned(
+            sub,
+            &slot_arg(RowKind::Accessory, entry, row),
+            on_message_slot_left_click,
+        );
+        if let Some(icon_path) = g.valid_icon(&entry.meta) {
+            let (color, hover, _) = Gpui::slot_icon_colors(&entry.meta);
+            let glyph = g.hover_icon(icon_path, 14.0, color, hover);
+            sub = g.child(sub, glyph);
+        }
+        let txt = g.style(g.text(&display, 12.5, 400.0, [0.65, 0.06, 0.72, 1.0]), |style| {
+            style.flex_shrink(1.0);
+            style.px::<1>(style.layout.min_size, 0.0);
+        });
+        sub = g.child(sub, txt);
+        return g.child(parent, sub);
+    }
+    let Some(id) = next_control() else {
+        return parent;
+    };
+    slot_button_at(g, parent, id, RowKind::Accessory, row, entry, ACCESSORY_SIZE)
 }
 
 fn short_label(entry: &ExtensionEntry, max_chars: usize) -> String {
@@ -1114,24 +1261,49 @@ fn short_label(entry: &ExtensionEntry, max_chars: usize) -> String {
     }
 }
 
+fn row_message_arc(row_self: *const u8) -> Option<*const u8> {
+    if !is_plausible_ptr(row_self as usize) {
+        return None;
+    }
+    // SAFETY: the row render hook holds this row, and install verifies the message field offset.
+    let msg_arc = unsafe { *(row_self.add(ROW_MSG_ARC_OFFSET.load(Ordering::Relaxed)).cast::<usize>()) };
+    is_plausible_ptr(msg_arc).then_some(msg_arc as *const u8)
+}
+
+fn rendered_message_content(row_self: *const u8) -> Option<String> {
+    const ARC_HEADER: usize = 2 * size_of::<usize>();
+    const MAX_CONTENT_BYTES: usize = 64 * 1024;
+    let offset = MSG_CONTENT_OFFSET.load(Ordering::Relaxed);
+    if offset == 0 {
+        return None;
+    }
+    let message = row_message_arc(row_self)?;
+    // SAFETY: the layout locator proves the content is the Arc<str> at this offset, and
+    // the row keeps both the message and its content alive through the native render call.
+    let [arc, len] = unsafe { message.add(offset).cast::<[usize; 2]>().read_unaligned() };
+    if len == 0 {
+        return Some(String::new());
+    }
+    if len > MAX_CONTENT_BYTES || !is_plausible_ptr(arc) {
+        return None;
+    }
+    // SAFETY: the Arc<str> is live and the length comes from its fat pointer.
+    let text = unsafe { std::slice::from_raw_parts((arc + ARC_HEADER) as *const u8, len) };
+    std::str::from_utf8(text).ok().map(str::to_owned)
+}
+
 fn extract_row_ids(row_self: *const u8) -> (u64, u64) {
     let mut row_msg_id = 0u64;
     let mut row_ch_id = 0u64;
-    if is_plausible_ptr(row_self as usize) {
-        // SAFETY: `row_self` is the live `&MessageRow` passed to `MessageRow::render`;
-        // verify 8-byte alignment and canonical user-space address range before dereferencing.
-        let msg_arc = unsafe { *(row_self.add(ROW_MSG_ARC_OFFSET.load(Ordering::Relaxed)).cast::<usize>()) };
-        if is_plausible_ptr(msg_arc) {
-            let msg_ptr = msg_arc as *const u8;
-            let id_off = MSG_ID_OFFSET.load(Ordering::Relaxed);
-            let cand_msg = unsafe { *(msg_ptr.add(id_off).cast::<u64>()) };
-            let cand_ch = unsafe { *(msg_ptr.add(id_off + 8).cast::<u64>()) };
-            if crate::plugin_api::extensions::is_snowflake(cand_msg) {
-                row_msg_id = cand_msg;
-            }
-            if crate::plugin_api::extensions::is_snowflake(cand_ch) {
-                row_ch_id = cand_ch;
-            }
+    if let Some(msg_ptr) = row_message_arc(row_self) {
+        let id_off = MSG_ID_OFFSET.load(Ordering::Relaxed);
+        // SAFETY: the layout locator found the two adjacent snowflake fields in this live Arc.
+        let [cand_msg, cand_ch] = unsafe { msg_ptr.add(id_off).cast::<[u64; 2]>().read_unaligned() };
+        if crate::plugin_api::extensions::is_snowflake(cand_msg) {
+            row_msg_id = cand_msg;
+        }
+        if crate::plugin_api::extensions::is_snowflake(cand_ch) {
+            row_ch_id = cand_ch;
         }
     }
     (row_msg_id, row_ch_id)
@@ -1153,7 +1325,7 @@ fn eq_message_row_pre(row_self: *const u8) -> bool {
     false
 }
 
-fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
+fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory_controls: Option<Rc<Cell<usize>>>) {
     if out.is_null() || !gpui::is_ready() {
         return;
     }
@@ -1164,6 +1336,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     }
     // Extract this row's own message & channel snowflakes from `MessageRow` (`self + 0x7d0`).
     let (row_msg_id, row_ch_id) = extract_row_ids(row_self);
+    remember_rendered(row_ch_id, row_msg_id);
 
     let msg_override = crate::api::state::message_override(row_msg_id);
     if let Some(ref ov) = msg_override {
@@ -1204,6 +1377,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
 
     let has_visual_override = msg_override.as_ref().is_some_and(|ov| {
         ov.hide_media
+            || ov.media_removed
             || ov.content.is_some()
             || ov.embed_title.is_some()
             || ov.embed_description.is_some()
@@ -1236,10 +1410,26 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     };
     let row_author_id = row_author_str.parse::<u64>().unwrap_or(0);
 
-    let [decorations, mut nickname_icons, accessories, popovers] =
+    let [decorations, mut nickname_icons, registered_accessories, popovers] =
         crate::plugin_api::extensions::visible_matching(ROW_SLOTS, |e| {
-            entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str)
+            (e.slot == RowKind::Accessory.slot() && super::message_accessories::is_factory(e))
+                || entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str)
         });
+    let mut registered_accessories = registered_accessories;
+    if native_accessory_controls.is_some() {
+        registered_accessories.retain(|entry| !super::message_accessories::is_factory(entry));
+    }
+    let mut accessory_children = Vec::new();
+    for child in super::message_accessories::resolve(row_ch_id, row_msg_id, registered_accessories, || {
+        msg_override
+            .as_ref()
+            .and_then(|row| row.content.clone())
+            .or_else(|| rendered_message_content(row_self))
+    }) {
+        let index = accessory_index(accessory_children.len(), child.position);
+        accessory_children.insert(index, child.entry);
+    }
+    let accessories: Vec<_> = accessory_children.into_iter().flatten().collect();
     nickname_icons.retain(|e| !decorations.iter().any(|d| d.owner == e.owner && d.id == e.id));
     if decorations.is_empty()
         && nickname_icons.is_empty()
@@ -1257,7 +1447,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     };
     ROW_MSG_IDS[row_slot].store(row_msg_id, Ordering::Relaxed);
     ROW_CH_IDS[row_slot].store(row_ch_id, Ordering::Relaxed);
-    let row_controls = Cell::new(0);
+    let row_controls = native_accessory_controls.unwrap_or_else(|| Rc::new(Cell::new(0)));
     let next_control = || node_control_id(row_slot, row_controls.replace(row_controls.get() + 1));
     let row = RowIds {
         message: row_msg_id,
@@ -1356,7 +1546,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     }
 
     if let Some(ref ov) = msg_override {
-        if ov.hide_media {
+        if ov.hide_media || ov.media_removed {
             // Render a compact "Media Hidden" replacement card instead of the original media-bearing row.
             let mut card = g.style(g.flex(g.div()), |style| {
                 style.width(1.0);
@@ -1422,72 +1612,8 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
             style.px::<1>(style.layout.padding + 16, 2.0);
             style.put(style.layout.align_items, 4u8);
         });
-        for (index, entry) in accessories.iter().take(RowKind::Accessory.most()).enumerate() {
-            if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-                let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
-                let rendered = crate::components::settings::tabs::plugins::render_placed_extension_node(
-                    &g,
-                    RowKind::Accessory.slot(),
-                    owner,
-                    id,
-                    &entry.meta["node"],
-                    &next_control,
-                );
-                strip = g.child(strip, rendered);
-                continue;
-            }
-            let body_text = entry.meta["text"].as_str().map(str::trim).filter(|s| !s.is_empty());
-            if let Some(raw_text) = body_text {
-                // Render text-bearing accessories (Translate, Translate+, VoiceMessageTranscriber,
-                // UnitConverter, ToneIndicators, ZipPreview, etc.) as clean inline muted subtext
-                // with a small icon rather than a 24-char truncated Mana button.
-                let mut display = truncate_text(raw_text, 240);
-                if let Some(lbl) = entry.meta["label"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty() && !raw_text.contains(*l))
-                    && lbl.chars().count() <= 40
-                    && !lbl.eq_ignore_ascii_case("Preview ZIP")
-                {
-                    display = format!("{display} · {lbl}");
-                }
-                let mut sub = g.style(g.flex(g.div()), |style| {
-                    style.px::<1>(style.layout.padding, 2.0);
-                    style.px::<1>(style.layout.padding + 8, 6.0);
-                    style.px::<1>(style.layout.padding + 16, 2.0);
-                    style.px::<1>(style.layout.padding + 24, 4.0);
-                    style.px::<2>(style.layout.gap, 5.0);
-                    style.put(style.layout.align_items, 4u8); // Center
-                    style.px::<4>(style.layout.corner_radii, 4.0);
-                });
-                sub = g.hover_background(sub, [0.0, 0.0, 1.0, 0.06]);
-                sub = g.attach_left_click_owned(
-                    sub,
-                    &slot_arg(RowKind::Accessory, entry, row),
-                    on_message_slot_left_click,
-                );
-                if let Some(icon_path) = g.valid_icon(&entry.meta) {
-                    let (color, hover, _) = Gpui::slot_icon_colors(&entry.meta);
-                    let glyph = g.hover_icon(icon_path, 14.0, color, hover);
-                    sub = g.child(sub, glyph);
-                }
-                let txt = g.style(g.text(&display, 12.5, 400.0, [0.65, 0.06, 0.72, 1.0]), |style| {
-                    style.flex_shrink(1.0);
-                    style.px::<1>(style.layout.min_size, 0.0);
-                });
-                sub = g.child(sub, txt);
-                strip = g.child(strip, sub);
-                continue;
-            }
-            strip = slot_button(
-                &g,
-                strip,
-                RowKind::Accessory,
-                index,
-                (row_slot, row),
-                entry,
-                ACCESSORY_SIZE,
-            );
+        for entry in &accessories {
+            strip = render_accessory_in(&g, strip, entry, row, &next_control);
         }
         outer = g.child(outer, strip);
     }
@@ -1593,9 +1719,13 @@ unsafe extern "C-unwind" fn eq_message_row_render_wrapper(out: *mut [u64; 4], ar
     let tramp = MESSAGE_ROW_TRAMP.load(Ordering::Acquire);
     // SAFETY: `tramp` is Phoenix's `MessageRow::render` (zero stack args, `x0..x7`, `x8` sret);
     // `call_sret` tail-branches without pushing a frame, so unwinds drop `override_guard` cleanly.
-    unsafe { crate::utils::arm64::call_sret(tramp, out.cast(), saved) };
+    let render = || unsafe { crate::utils::arm64::call_sret(tramp, out.cast(), saved) };
+    #[cfg(target_os = "macos")]
+    let (_, native_placed) = native_accessories::during_row(row_self, render);
+    #[cfg(not(target_os = "macos"))]
+    let (_, native_placed) = (render(), None);
     drop(override_guard);
-    eq_message_row_post(out, row_self);
+    eq_message_row_post(out, row_self, native_placed);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1634,42 +1764,36 @@ core::arch::global_asm!(
 const ARGUMENTS: usize = 10;
 const THEME_ARGUMENTS: usize = 3;
 
-#[cfg(target_arch = "x86_64")]
-type Render = extern "C-unwind" fn(
-    *mut [u64; 4],
-    *const u8,
-    usize,
-    usize,
-    usize,
-    usize,
-    usize,
-    usize,
-    usize,
-    usize,
-) -> *mut [u64; 4];
+fn render_argument_count(image: &Image, target: usize) -> Result<usize, crate::utils::arguments::Refusal> {
+    use crate::utils::arguments::{Refusal, forwards};
+    match forwards(image, target, ARGUMENTS) {
+        Ok(()) => Ok(ARGUMENTS),
+        Err(Refusal::Fewer { .. }) => Ok(9),
+        Err(err) => Err(err),
+    }
+}
 
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
-extern "C-unwind" fn eq_message_row_render_detour(
-    out: *mut [u64; 4],
-    row_self: *const u8,
-    a2: usize,
-    a3: usize,
-    a4: usize,
-    a5: usize,
-    a6: usize,
-    a7: usize,
-    a8: usize,
-    a9: usize,
-) -> *mut [u64; 4] {
-    // SAFETY: set before the entry is patched.
-    let original: Render = unsafe { core::mem::transmute(MESSAGE_ROW_TRAMP.load(Ordering::Acquire)) };
-    let override_guard = DeletedOverrideGuard(eq_message_row_pre(row_self));
-    let ret = original(out, row_self, a2, a3, a4, a5, a6, a7, a8, a9);
-    drop(override_guard);
-    eq_message_row_post(out, row_self);
-    ret
+macro_rules! render_detour {
+    ($name:ident, $($arg:ident: $ty:ty),+) => {
+        #[allow(clippy::too_many_arguments)]
+        extern "C-unwind" fn $name(out: *mut [u64; 4], row_self: *const u8, $($arg: $ty),+) -> *mut [u64; 4] {
+            type Render = extern "C-unwind" fn(*mut [u64; 4], *const u8, $($ty),+) -> *mut [u64; 4];
+            // SAFETY: the matching trampoline is set before this entry is patched.
+            let original: Render = unsafe { core::mem::transmute(MESSAGE_ROW_TRAMP.load(Ordering::Acquire)) };
+            let override_guard = DeletedOverrideGuard(eq_message_row_pre(row_self));
+            let (ret, native_placed) = native_accessories::during_row(row_self, || original(out, row_self, $($arg),+));
+            drop(override_guard);
+            eq_message_row_post(out, row_self, native_placed);
+            ret
+        }
+    };
 }
+
+#[cfg(target_arch = "x86_64")]
+render_detour!(render_nine, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize, a8: usize);
+#[cfg(target_arch = "x86_64")]
+render_detour!(render_ten, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize, a8: usize, a9: usize);
 
 fn hookable(image: &Image, target: usize) -> Result<(), String> {
     if image.arm64 {
@@ -1693,11 +1817,9 @@ fn hookable(image: &Image, target: usize) -> Result<(), String> {
         }
         return Ok(());
     }
-    // Older builds read one argument fewer than the detour forwards.
-    match crate::utils::arguments::forwards(image, target, ARGUMENTS) {
-        Ok(()) | Err(crate::utils::arguments::Refusal::Fewer { .. }) => Ok(()),
-        Err(refusal) => Err(refusal.describe("message_row: MessageRow::render")),
-    }
+    render_argument_count(image, target)
+        .map(|_| ())
+        .map_err(|refusal| refusal.describe("message_row: MessageRow::render"))
 }
 
 pub fn install(image: &Image) -> String {
@@ -1710,6 +1832,9 @@ pub fn install(image: &Image) -> String {
         Ok(fields) => {
             ROW_MSG_ARC_OFFSET.store(fields.message, Ordering::Relaxed);
             MSG_ID_OFFSET.store(fields.id, Ordering::Relaxed);
+            if let Ok(offset) = locate_row_content_offset(image, target, fields) {
+                MSG_CONTENT_OFFSET.store(offset, Ordering::Relaxed);
+            }
         }
         Err(err) => return format!("message_row: {err}"),
     }
@@ -1719,7 +1844,11 @@ pub fn install(image: &Image) -> String {
     #[cfg(target_arch = "aarch64")]
     let entry = eq_message_row_entry as *const () as usize;
     #[cfg(target_arch = "x86_64")]
-    let entry = eq_message_row_render_detour as *const () as usize;
+    let entry = if render_argument_count(image, target).ok() == Some(10) {
+        render_ten as *const () as usize
+    } else {
+        render_nine as *const () as usize
+    };
     // SAFETY: `target` is Phoenix's `MessageRow::render` (sret `AnyElement`, no stack arguments on
     // arm64, at most ten arguments on x86_64, checked above); the entry forwards every argument.
     let hook = match unsafe { Hook::install(target, entry, &MESSAGE_ROW_TRAMP) } {
@@ -1728,6 +1857,11 @@ pub fn install(image: &Image) -> String {
     };
     std::mem::forget(hook);
     let mut msg = format!("message_row: hooked MessageRow::render at {:#x}", target - image.base);
+    #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
+    match native_accessories::install(image) {
+        Ok(()) => msg.push_str(" (+ native accessories)"),
+        Err(err) => msg.push_str(&format!(" (+ native accessories unavailable: {err})")),
+    }
     let theme = locate_message_row_theme_resolve(image, target).ok().filter(|theme_t| {
         image.arm64 || crate::utils::arguments::forwards(image, theme_t.addr, THEME_ARGUMENTS).is_ok()
     });
@@ -1962,6 +2096,59 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn locates_native_accessory_builder_after_sticker_render() {
+        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let row = locate_message_row_render(&image).expect("message row");
+        let builder = native_accessories::locate(&image, row).expect("message accessory builder");
+        assert!(matches!(builder.arguments, 7 | 12), "{builder:?}");
+        let label =
+            native_accessories::locate_sticker_label(&image, builder).expect("native sticker accessibility label");
+        assert!(label.call_site > builder.target);
+    }
+
+    #[test]
+    fn accessory_positions_follow_splice_order_across_existing_children() {
+        let mut order = vec!["attachment", "embed", "sticker"];
+        for (name, position) in [
+            ("append", None),
+            ("first", Some(0.0)),
+            ("before-last", Some(-1.0)),
+            ("after-attachment", Some(2.0)),
+            ("last", Some(99.0)),
+        ] {
+            order.insert(accessory_index(order.len(), position), name);
+        }
+        assert_eq!(
+            order,
+            [
+                "first",
+                "attachment",
+                "after-attachment",
+                "embed",
+                "sticker",
+                "before-last",
+                "append",
+                "last"
+            ],
+        );
+    }
+
+    #[test]
+    fn an_empty_accessory_counts_for_subsequent_positions() {
+        let mut children = vec![Some("attachment"), Some("embed")];
+        for (position, child) in [(0.0, None), (1.0, Some("first")), (3.0, Some("second"))] {
+            children.insert(accessory_index(children.len(), Some(position)), child);
+        }
+        assert_eq!(
+            children.into_iter().flatten().collect::<Vec<_>>(),
+            ["first", "attachment", "second", "embed"],
+        );
+    }
+
+    #[test]
     fn locates_message_row_hook() {
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_mem, image)) = crate::utils::image::testing::load(variable) else {
@@ -1976,6 +2163,7 @@ mod tests {
             if !image.arm64 {
                 assert_eq!(hookable(&image, target), Ok(()), "{variable}");
             }
+            locate_row_content_offset(&image, target, fields).unwrap_or_else(|err| panic!("{variable}: {err}"));
         }
     }
 

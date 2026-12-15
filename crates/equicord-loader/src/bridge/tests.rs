@@ -5031,6 +5031,433 @@ fn outbound_gateway_intercept_rewrites_drops_and_observes_frames() {
 }
 
 #[test]
+fn message_updater_keeps_unpatched_fields_and_only_publishes_a_real_patch() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        &json!({ "id": "m50", "channel_id": "c9", "content": "before", "pinned": true }).to_string(),
+    );
+    rig.load(
+        "TestMessageUpdater",
+        r#"equicord.definePlugin({
+            start() {
+                const { messages, stores, storage } = equicord;
+                storage.set("results", [
+                    messages.updateMessage("c9", "m50"),
+                    messages.updateMessage("c9", "m50", { content: "after" }),
+                    messages.updateMessage("other", "m50", { content: "wrong channel" }),
+                    messages.updateMessage("c9", "123456789012345678"),
+                    messages.updateMessage("c9", "123456789012345678", { content: "missing" }),
+                ]);
+                storage.set("message", stores.message("c9", "m50"));
+            },
+            gateway: {
+                MESSAGE_UPDATE(m) {
+                    const updates = equicord.storage.get("updates", []);
+                    equicord.storage.set("updates", [...updates, m]);
+                },
+            },
+        })"#,
+    );
+    rig.pump();
+    let data = rig.storage("TestMessageUpdater");
+    assert_eq!(data["results"], json!([true, true, false, false, false]));
+    assert_eq!(data["message"]["pinned"], true);
+    assert_eq!(data["message"]["content"], "after");
+    assert_eq!(
+        data["updates"],
+        json!([{ "id": "m50", "channel_id": "c9", "content": "after" }])
+    );
+}
+
+#[test]
+fn incoming_message_updates_replace_the_matching_local_visual_fields() {
+    use crate::api::state::{ingest, message_override, patch_message, query, reset};
+
+    const CHANNEL: &str = "234567890123456789";
+    const MESSAGE: &str = "123456789012345678";
+    let _rig = Rig::new();
+    reset();
+    let incoming = |payload: Value| {
+        let mut fields = payload;
+        fields["id"] = json!(MESSAGE);
+        fields["channel_id"] = json!(CHANNEL);
+        ingest("MESSAGE_UPDATE", &fields.to_string());
+    };
+    ingest(
+        "MESSAGE_CREATE",
+        &json!({ "id": MESSAGE, "channel_id": CHANNEL, "content": "original" }).to_string(),
+    );
+    let row = || message_override(MESSAGE.parse().unwrap()).expect("local row override");
+    assert!(patch_message(
+        CHANNEL,
+        MESSAGE,
+        &json!({
+            "content": "local text",
+            "embeds": [{ "title": "local embed", "description": "local body", "url": "https://example.test" }],
+            "__equicordHideMedia": true
+        }),
+    ));
+
+    incoming(json!({ "pinned": true }));
+    assert_eq!(row().content.as_deref(), Some("local text"));
+    assert_eq!(row().embed_title.as_deref(), Some("local embed"));
+    incoming(json!({ "content": "remote edit" }));
+    assert!(row().content.is_none());
+    assert_eq!(row().embed_title.as_deref(), Some("local embed"));
+    assert_eq!(query("message", CHANNEL, MESSAGE)["content"], "remote edit");
+
+    incoming(json!({ "embeds": [] }));
+    let rendered = row();
+    assert!(rendered.embed_title.is_none());
+    assert!(rendered.embed_description.is_none());
+    assert!(rendered.embed_url.is_none());
+    assert!(rendered.hide_media);
+
+    assert!(patch_message(
+        CHANNEL,
+        MESSAGE,
+        &json!({ "__equicordHideMedia": false })
+    ));
+    assert!(patch_message(
+        CHANNEL,
+        MESSAGE,
+        &json!({ "attachments": [], "embeds": [] })
+    ));
+    assert!(row().media_removed);
+    incoming(json!({ "attachments": [{ "id": "1", "filename": "plot.png" }] }));
+    assert!(message_override(MESSAGE.parse().unwrap()).is_none());
+}
+
+#[test]
+fn replacing_a_message_accessory_keeps_its_registration_order() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestMessageAccessoryOrder",
+        r#"equicord.definePlugin({
+            start() {
+                const slot = equicord.ui.messageAccessories;
+                slot.add("first", { label: "original" }, "123456789012345678");
+                slot.add("second", { label: "second" }, "123456789012345678");
+                slot.add("first", { label: "replacement", position: -1 }, "123456789012345678");
+                equicord.storage.set("entries", slot.list("123456789012345678").map(e => [e.id, e.meta.label, e.meta.position ?? null]));
+                equicord.storage.set("removed", slot.remove("second", "123456789012345678"));
+                equicord.storage.set("remaining", slot.list("123456789012345678").map(e => e.id));
+            },
+        })"#,
+    );
+    let result = rig.storage("TestMessageAccessoryOrder");
+    assert_eq!(
+        result["entries"],
+        json!([["first", "replacement", -1], ["second", "second", null]])
+    );
+    assert_eq!(result["removed"], true);
+    assert_eq!(result["remaining"], json!(["first"]));
+}
+
+#[test]
+fn message_accessory_factory_keys_preserve_whitespace_and_empty_strings() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestAccessoryExactKeys",
+        r#"equicord.definePlugin({
+            start() {
+                const slot = equicord.ui.messageAccessories;
+                const ids = ["name", " name ", "", "\u001e\u001f"];
+                for (const id of ids) {
+                    slot.addMessageAccessory(id, () => id, undefined,
+                        () => equicord.storage.set("clicked", id));
+                }
+                slot.addMessageAccessory(" name ", () => "replacement");
+                equicord.storage.set("registered", slot.list().map(entry => entry.id));
+                slot.removeMessageAccessory("name");
+                equicord.storage.set("remaining", slot.list().map(entry => entry.id));
+            },
+        })"#,
+    );
+    let control_key = "\u{1e}\u{1f}";
+    let result = rig.storage("TestAccessoryExactKeys");
+    assert_eq!(result["registered"], json!(["name", " name ", "", control_key]));
+    assert_eq!(result["remaining"], json!([" name ", "", control_key]));
+    rig.after(
+        "equicord:extension-action",
+        &json!({
+            "slot": "message_accessory",
+            "owner": "TestAccessoryExactKeys",
+            "id": control_key,
+            "action": "open",
+        })
+        .to_string(),
+    );
+    assert_eq!(rig.storage("TestAccessoryExactKeys")["clicked"], control_key);
+}
+
+#[test]
+fn message_accessory_factory_ids_are_shared_and_replacements_keep_position() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::resolve;
+
+    const CHANNEL: u64 = 234567890123456789;
+    const MESSAGE: u64 = 123456789012345678;
+    let mut rig = Rig::new();
+    rig.load(
+        "TestAccessoryFirstOwner",
+        r#"equicord.definePlugin({
+            start() {
+                const slot = equicord.ui.messageAccessories;
+                slot.addMessageAccessory("shared", () => "original", undefined,
+                    () => equicord.storage.set("oldAction", true));
+                slot.addMessageAccessory("next", () => "next");
+                slot.add("shared", { label: "targeted" }, "123456789012345678");
+            },
+        })"#,
+    );
+    let render = || {
+        resolve(CHANNEL, MESSAGE, visible_for_slot("message_accessory"), || None)
+            .into_iter()
+            .filter_map(|child| child.entry)
+            .collect::<Vec<_>>()
+    };
+    render();
+    rig.pump();
+    assert_eq!(render()[0].meta["node"]["text"], "original");
+
+    rig.load(
+        "TestAccessorySecondOwner",
+        r#"equicord.definePlugin({
+            start() {
+                equicord.ui.messageAccessories.addMessageAccessory("shared", () => "replacement", 1,
+                    ({ action, messageId }) => equicord.storage.set("action", [action, messageId]));
+            },
+        })"#,
+    );
+    render();
+    rig.pump();
+
+    let entries = render();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].owner, "TestAccessorySecondOwner");
+    assert_eq!(entries[0].meta["position"], 1);
+    assert_eq!(entries[0].meta["node"]["text"], "replacement");
+    assert_eq!(entries[1].meta["node"]["text"], "next");
+    assert_eq!(entries[2].meta["label"], "targeted");
+    rig.after(
+        "equicord:extension-action",
+        &json!({
+            "slot": "message_accessory", "owner": "TestAccessorySecondOwner", "id": "shared",
+            "channelId": CHANNEL.to_string(), "messageId": MESSAGE.to_string(), "action": "open"
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        rig.storage("TestAccessorySecondOwner")["action"],
+        json!(["open", MESSAGE.to_string()])
+    );
+    rig.after(
+        "equicord:extension-action",
+        &json!({
+            "slot": "message_accessory", "owner": "TestAccessoryFirstOwner", "id": "shared",
+            "channelId": CHANNEL.to_string(), "messageId": MESSAGE.to_string(), "action": "open"
+        })
+        .to_string(),
+    );
+    assert!(rig.storage("TestAccessoryFirstOwner")["oldAction"].is_null());
+
+    rig.load(
+        "TestAccessoryThirdOwner",
+        r#"equicord.definePlugin({
+            start() {
+                equicord.ui.messageAccessories.removeMessageAccessory("shared");
+            },
+        })"#,
+    );
+    render();
+    rig.pump();
+    let entries = render();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].meta["node"]["text"], "next");
+    assert_eq!(entries[1].meta["label"], "targeted");
+}
+
+#[test]
+fn message_accessory_factories_render_per_message_and_refresh_on_updater_calls() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::resolve;
+
+    const CHANNEL: u64 = 234567890123456789;
+    const MESSAGE: u64 = 123456789012345678;
+    const OTHER: u64 = 345678901234567890;
+    const HISTORICAL: u64 = 456789012345678901;
+    let children = |message| {
+        resolve(CHANNEL, message, visible_for_slot("message_accessory"), || {
+            (message == HISTORICAL).then(|| "uncached history".to_owned())
+        })
+    };
+    let render = |message| {
+        children(message)
+            .into_iter()
+            .filter_map(|child| child.entry)
+            .collect::<Vec<_>>()
+    };
+    let node_text = |entries: &[crate::plugin_api::extensions::ExtensionEntry]| {
+        entries
+            .iter()
+            .map(|entry| entry.meta["node"]["text"].clone())
+            .collect::<Vec<_>>()
+    };
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    for (id, content) in [(MESSAGE, "one"), (OTHER, "two")] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({ "id": id.to_string(), "channel_id": CHANNEL.to_string(), "content": content }).to_string(),
+        );
+    }
+    rig.load(
+        "TestMessageAccessoryFactory",
+        r#"equicord.definePlugin({
+            renderMessageAccessory({ message }) {
+                return this.prefix + message.content + (message.badge ? " " + message.badge : "");
+            },
+            start() {
+                this.prefix = "Initial ";
+                const api = equicord.ui.messageAccessories;
+                api.addMessageAccessory("numeric", ({ message }) => message.content === "one" ? 42 : null, -1,
+                    ({ channelId, messageId, action }) => equicord.storage.set("action", [channelId, messageId, action]));
+                api.addMessageAccessory("failed", () => { throw new Error("fixture error"); }, -Infinity);
+                api.addMessageAccessory("empty", () => null, NaN);
+            },
+            gateway: {
+                QA_RERENDER({ channelId, messageId }) {
+                    this.prefix = "Refreshed ";
+                    equicord.messages.updateMessage(channelId, messageId);
+                },
+                QA_PATCH({ channelId, messageId }) {
+                    equicord.messages.updateMessage(channelId, messageId, { content: "patched" });
+                },
+                QA_HISTORICAL_PATCH({ channelId, messageId }) {
+                    equicord.storage.set("historicalPatchAccepted", equicord.messages.updateMessage(channelId, messageId, { badge: "local badge" }));
+                    equicord.storage.set("historicalStoreFields", [
+                        equicord.stores.message(channelId, messageId)?.badge,
+                        equicord.stores.message("876543210123456789", messageId),
+                    ]);
+                },
+                QA_REMOVE() {
+                    equicord.ui.messageAccessories.removeMessageAccessory("numeric");
+                },
+            },
+        })"#,
+    );
+    assert!(render(MESSAGE).is_empty());
+    assert!(render(OTHER).is_empty());
+    assert!(render(HISTORICAL).is_empty());
+    rig.pump();
+    let first = render(MESSAGE);
+    assert_eq!(node_text(&first), vec![json!("Initial one"), json!("42")]);
+    assert_eq!(first[1].meta["position"], -1);
+    let first_children = children(MESSAGE);
+    assert_eq!(first_children.len(), 4);
+    assert_eq!(first_children[2].position, Some(0.0));
+    assert!(first_children[2].entry.is_none());
+    assert_eq!(first_children[3].position, Some(0.0));
+    assert!(first_children[3].entry.is_none());
+    assert_eq!(node_text(&render(OTHER)), vec![json!("Initial two")]);
+    assert_eq!(node_text(&render(HISTORICAL)), vec![json!("Initial uncached history")]);
+    crate::plugin_api::message_decorations::remember_rendered(CHANNEL, HISTORICAL);
+    let historical_args = json!({ "channelId": CHANNEL.to_string(), "messageId": HISTORICAL.to_string() }).to_string();
+    rig.after("QA_HISTORICAL_PATCH", &historical_args);
+    assert_eq!(
+        rig.storage("TestMessageAccessoryFactory")["historicalPatchAccepted"],
+        true
+    );
+    assert_eq!(
+        rig.storage("TestMessageAccessoryFactory")["historicalStoreFields"],
+        json!(["local badge", null])
+    );
+    render(HISTORICAL);
+    rig.pump();
+    assert_eq!(
+        node_text(&render(HISTORICAL)),
+        vec![json!("Initial uncached history local badge")]
+    );
+    crate::api::state::ingest(
+        "MESSAGE_UPDATE",
+        &json!({ "id": HISTORICAL.to_string(), "channel_id": CHANNEL.to_string(), "badge": "newer badge" }).to_string(),
+    );
+    render(HISTORICAL);
+    rig.pump();
+    assert_eq!(
+        node_text(&render(HISTORICAL)),
+        vec![json!("Initial uncached history newer badge")]
+    );
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        &json!({ "id": HISTORICAL.to_string(), "channel_id": CHANNEL.to_string(), "content": "hydrated history" })
+            .to_string(),
+    );
+    assert_eq!(
+        node_text(&render(HISTORICAL)),
+        vec![json!("Initial uncached history newer badge")]
+    );
+    rig.pump();
+    assert_eq!(
+        node_text(&render(HISTORICAL)),
+        vec![json!("Initial hydrated history newer badge")]
+    );
+    crate::api::state::ingest(
+        "MESSAGE_UPDATE",
+        &json!({ "id": HISTORICAL.to_string(), "channel_id": CHANNEL.to_string(), "badge": "server badge" })
+            .to_string(),
+    );
+    render(HISTORICAL);
+    rig.pump();
+    assert_eq!(
+        node_text(&render(HISTORICAL)),
+        vec![json!("Initial hydrated history server badge")]
+    );
+    rig.after(
+        "equicord:extension-action",
+        &json!({
+            "slot": "message_accessory",
+            "owner": "TestMessageAccessoryFactory",
+            "id": "numeric",
+            "channelId": CHANNEL.to_string(),
+            "messageId": MESSAGE.to_string(),
+            "action": "open",
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        rig.storage("TestMessageAccessoryFactory")["action"],
+        json!([CHANNEL.to_string(), MESSAGE.to_string(), "open"])
+    );
+
+    let args = json!({ "channelId": CHANNEL.to_string(), "messageId": MESSAGE.to_string() }).to_string();
+    rig.after("QA_RERENDER", &args);
+    assert_eq!(node_text(&render(MESSAGE)), vec![json!("Initial one"), json!("42")]);
+    rig.pump();
+    assert_eq!(node_text(&render(MESSAGE)), vec![json!("Refreshed one"), json!("42")]);
+    rig.after("QA_PATCH", &args);
+    assert_eq!(node_text(&render(MESSAGE)), vec![json!("Refreshed one"), json!("42")]);
+    rig.pump();
+    assert_eq!(node_text(&render(MESSAGE)), vec![json!("Refreshed patched")]);
+    rig.after("QA_REMOVE", "{}");
+    render(OTHER);
+    rig.pump();
+    assert_eq!(node_text(&render(OTHER)), vec![json!("Refreshed two")]);
+    crate::api::state::ingest(
+        "MESSAGE_UPDATE",
+        &json!({ "id": OTHER.to_string(), "channel_id": CHANNEL.to_string(), "content": "received edit" }).to_string(),
+    );
+    render(OTHER);
+    rig.pump();
+    assert_eq!(node_text(&render(OTHER)), vec![json!("Refreshed received edit")]);
+    rig.disable("TestMessageAccessoryFactory");
+    assert!(render(MESSAGE).is_empty());
+}
+
+#[test]
 fn gateway_send_ui_extensions_notices_styles_and_message_updater_work_end_to_end() {
     let mut rig = Rig::new();
     crate::api::state::reset();

@@ -1191,6 +1191,20 @@ fn component_switch(token: &'static str, checked: bool) {
 }
 
 fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: Option<&str>) {
+    if slot == "message_accessory"
+        && let Ok((id, channel, message, target)) = serde_json::from_str::<(String, u64, u64, String)>(id)
+    {
+        let mut payload = serde_json::json!({
+            "slot": slot, "owner": owner, "id": id, "action": action,
+            "channelId": channel.to_string(), "messageId": message.to_string(), "target": target,
+        });
+        if let Some(value) = value {
+            payload["value"] = Value::String(value.to_owned());
+        }
+        bridge::dispatch_event("equicord:extension-action", payload.clone());
+        bridge::dispatch_event("equicord:extension-click", payload);
+        return;
+    }
     let ctx = crate::plugin_api::extensions::live_context();
     let mut payload = serde_json::json!({
         "slot": slot,
@@ -1380,6 +1394,24 @@ pub(crate) fn render_placed_extension_node(
     next: NextPlace,
 ) -> Div {
     render_extension_node_at(g, next, slot, owner, id, node, 0)
+}
+
+pub(crate) fn render_message_accessory_node(
+    g: &Gpui,
+    entry: &crate::plugin_api::extensions::ExtensionEntry,
+    channel: u64,
+    message: u64,
+    next: NextPlace,
+) -> Div {
+    let control_id = serde_json::json!([entry.id, channel, message, entry.target]).to_string();
+    render_placed_extension_node(
+        g,
+        "message_accessory",
+        &entry.owner,
+        &control_id,
+        &entry.meta["node"],
+        next,
+    )
 }
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]

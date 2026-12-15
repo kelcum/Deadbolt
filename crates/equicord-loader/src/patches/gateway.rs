@@ -99,6 +99,7 @@ extern "C-unwind" fn detour(
         }
     };
     if bytes.first() == Some(&0x83) && !ETF_SEEN.swap(true, Ordering::Relaxed) {
+        gateway::disable_local();
         log("gateway: this session uses ETF, plugins will not see its events");
     }
     NOW.store(now, Ordering::Relaxed);
@@ -139,25 +140,35 @@ fn local(session: *mut u8, now: u64, events: *mut u8) {
     if ETF_SEEN.load(Ordering::Relaxed) || !gateway::has_local_frames() {
         return;
     }
-    for bytes in catch_unwind(gateway::local_frames).unwrap_or_default() {
+    for _ in 0..gateway::LOCAL_QUEUE {
+        let Some(gateway::LocalFrame { bytes, updated_message }) =
+            catch_unwind(gateway::next_local_frame).ok().flatten()
+        else {
+            break;
+        };
         let mut scratch = [0u64; 4];
         let frame = [bytes.as_ptr() as usize, bytes.len()];
         // The wire size and flag the slice wrappers pass for a frame read off the socket.
         let wire = [0, 0, 0, bytes.len(), 1];
-        handle(
-            scratch.as_mut_ptr().cast(),
-            session,
-            &frame,
-            &bytes,
-            wire.as_ptr(),
-            now,
-            events,
-        );
+        let out = scratch.as_mut_ptr().cast();
+        if updated_message.is_some() {
+            // The updater already changed the plugin cache. Deliver only to Phoenix.
+            // SAFETY: the trampoline was set before the frame and session tick detours were installed.
+            let original: Handle = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
+            original(out, session, &frame, wire.as_ptr(), now, events);
+        } else {
+            handle(out, session, &frame, &bytes, wire.as_ptr(), now, events);
+        }
         if scratch[0] & !0xff == ERROR {
             log(&format!(
                 "gateway: Phoenix refused a local event (status {:#x})",
                 scratch[0]
             ));
+        } else if let Some(update) = updated_message
+            && update.refresh_accessories
+            && crate::plugin_api::message_accessories::invalidate(&update.channel_id, &update.message_id)
+        {
+            crate::plugin_api::message_decorations::request_redraw();
         }
     }
 }
@@ -588,13 +599,17 @@ fn frame(image: &Image) -> Result<usize, String> {
     let [(start, end)] = inflate[..] else {
         return Err(format!("gateway: inflate fn not unique ({} matches)", inflate.len()));
     };
-    // Of the inflate fn's callees only the frame handler runs serde_json's serializer, inlined or one call down.
-    let serializers = image.column_refs(b"ser.rs", 42);
-    let serializes = |(from, to): (usize, usize)| serializers.iter().any(|site| (from..to).contains(site));
-    let mut found: Vec<usize> = image
+    let callees: Vec<_> = image
         .calls_in(start, end)
         .into_iter()
         .filter_map(|(_, target)| image.function_bounds(target).filter(|&(from, _)| from == target))
+        .collect();
+    // Of the inflate fn's callees only the frame handler runs serde_json's serializer, inlined or one call down.
+    let serializers = image.column_refs(b"ser.rs", 42);
+    let serializes = |(from, to): (usize, usize)| serializers.iter().any(|site| (from..to).contains(site));
+    let mut found: Vec<usize> = callees
+        .iter()
+        .copied()
         .filter(|&(from, to)| {
             serializes((from, to))
                 || image
@@ -605,6 +620,23 @@ fn frame(image: &Image) -> Result<usize, String> {
         })
         .map(|(from, _)| from)
         .collect();
+    if found.is_empty() && matches!(arguments::abi(image), Ok(Abi::SysV)) {
+        // The Linux build can keep serialization out of line. Require both
+        // session transitions in a direct callee of the inflate routine.
+        let event_refs = [b"etf\":\"READY\"".as_slice(), b"RESUMED"].map(|event| {
+            image
+                .find(event)
+                .into_iter()
+                .flat_map(|address| image.lea_refs(address))
+                .collect::<Vec<_>>()
+        });
+        found.extend(callees.into_iter().filter_map(|(from, to)| {
+            event_refs
+                .iter()
+                .all(|refs| refs.iter().any(|site| (from..to).contains(site)))
+                .then_some(from)
+        }));
+    }
     found.sort_unstable();
     found.dedup();
     let [target] = found[..] else {

@@ -181,6 +181,7 @@ struct Field {
     text: String,
     value: Option<String>,
     oversize_reported: bool,
+    placeholder: &'static str,
 }
 static FIELDS: Mutex<BTreeMap<&'static str, Field>> = Mutex::new(BTreeMap::new());
 
@@ -201,6 +202,7 @@ pub fn remember_text_input(id: &'static str) {
             text: String::new(),
             value: None,
             oversize_reported: false,
+            placeholder: "",
         },
     );
 }
@@ -221,7 +223,7 @@ static GPUI_BUSY_DEPTH: AtomicUsize = AtomicUsize::new(0);
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 static REDRAW_CALLBACK: CallbackVtable = CallbackVtable::new(on_redraw_workspace as *const c_void);
 
-pub(super) fn workspace_id() -> u64 {
+pub(crate) fn workspace_id() -> u64 {
     WORKSPACE.load(Ordering::Relaxed)
 }
 
@@ -5401,6 +5403,32 @@ fn confirm_records_arm64(image: &Image, modals: &Modals) -> Result<Confirm, Stri
     })
 }
 
+fn prepare_text_inputs(image: &Image, lookup: EntityLookup) -> Result<(), String> {
+    if INPUTS.get().is_some() {
+        return Ok(());
+    }
+    let inputs = prepare_inputs(image, lookup)?;
+    match prepare_placeholder(image, &inputs) {
+        Ok(placeholder) => {
+            let _ = PLACEHOLDER.set(placeholder);
+        }
+        Err(err) => crate::log(&format!("settings: input placeholders unavailable: {err}")),
+    }
+    INPUTS
+        .set(inputs)
+        .map_err(|_| "text inputs already prepared".to_owned())
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn prepare_picker_inputs(image: &Image) -> Result<(), String> {
+    if INPUTS.get().is_some() {
+        return Ok(());
+    }
+    let section = super::locate::section_renderer(image)?;
+    let modals = modals(image, section)?;
+    prepare_text_inputs(image, modals.entity?.lookup)
+}
+
 pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), String> {
     let modals = modals(image, settings_section)?;
     let api = modals.api;
@@ -5435,18 +5463,11 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
         Err(err) => crate::log(&format!("settings: tooltips unavailable: {err}")),
     }
     match &modals.entity {
-        Ok(entity) => match prepare_inputs(image, entity.lookup) {
-            Ok(inputs) => {
-                match prepare_placeholder(image, &inputs) {
-                    Ok(placeholder) => {
-                        let _ = PLACEHOLDER.set(placeholder);
-                    }
-                    Err(err) => crate::log(&format!("settings: input placeholders unavailable: {err}")),
-                }
-                let _ = INPUTS.set(inputs);
+        Ok(entity) => {
+            if let Err(err) = prepare_text_inputs(image, entity.lookup) {
+                crate::log(&format!("settings: text inputs unavailable: {err}"));
             }
-            Err(err) => crate::log(&format!("settings: text inputs unavailable: {err}")),
-        },
+        }
         Err(err) => crate::log(&format!("settings: {err}, so {NEEDS_ENTITY_READ} are off")),
     }
     match BASICS
@@ -5514,6 +5535,36 @@ pub fn remember_workspace(view: *const u8, app: *mut c_void) {
     }
 }
 
+unsafe fn set_field_placeholder(inputs: &Inputs, state: *mut u8, placeholder: &'static str) {
+    let Some(&setter) = PLACEHOLDER.get() else { return };
+    let mut moved = InputBuffer([0; 0x400]);
+    // SAFETY: the caller supplies a live FieldState. The validated setter moves
+    // it to this buffer and stores a borrowed SharedString from the static label.
+    unsafe {
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(setter);
+            set(moved.0.as_mut_ptr(), state, placeholder.as_ptr(), placeholder.len());
+        }
+        #[cfg(target_arch = "aarch64")]
+        arm64::call_sret(
+            setter,
+            moved.0.as_mut_ptr(),
+            [
+                state as usize,
+                placeholder.as_ptr() as usize,
+                placeholder.len(),
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
+        std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
+    }
+}
+
 fn create_field(inputs: &Inputs, app: usize, window: usize, value: &str, placeholder: &'static str) -> Option<Field> {
     // SAFETY: the native FieldState is created with the current App and Window and the located setters consume its
     // verified buffer. The value setter copies the value, the placeholder setter keeps a pointer, so it is 'static.
@@ -5545,34 +5596,15 @@ fn create_field(inputs: &Inputs, app: usize, window: usize, value: &str, placeho
             [state as usize, value.as_ptr() as usize, value.len(), 0, 0, 0, 0, 0],
         );
         std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
-        if let Some(&setter) = PLACEHOLDER.get().filter(|_| !placeholder.is_empty()) {
-            #[cfg(not(target_arch = "aarch64"))]
-            {
-                let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(setter);
-                set(moved.0.as_mut_ptr(), state, placeholder.as_ptr(), placeholder.len());
-            }
-            #[cfg(target_arch = "aarch64")]
-            arm64::call_sret(
-                setter,
-                moved.0.as_mut_ptr(),
-                [
-                    state as usize,
-                    placeholder.as_ptr() as usize,
-                    placeholder.len(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                ],
-            );
-            std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
+        if !placeholder.is_empty() {
+            set_field_placeholder(inputs, state, placeholder);
         }
         Some(Field {
             handle,
             text: value.to_owned(),
             value: Some(value.to_owned()),
             oversize_reported: false,
+            placeholder,
         })
     }
 }
@@ -5769,6 +5801,10 @@ impl Gpui {
                     }
                     Err(SharedStringRefusal::UnknownTag | SharedStringRefusal::NullPointer) => return None,
                 };
+                if placeholder != field.placeholder {
+                    field.placeholder = placeholder;
+                    set_field_placeholder(inputs, state, placeholder);
+                }
                 if text != field.text {
                     field.text = text.clone();
                     field.value = None;
@@ -6075,6 +6111,7 @@ mod tests {
             text: String::new(),
             value: None,
             oversize_reported: false,
+            placeholder: "",
         };
         let mut fields = FIELDS.lock().unwrap();
         fields.insert("modal\x1fnobody\x1fname\x1finput", field());
