@@ -22,7 +22,7 @@ use crate::log;
 use crate::plugin_api::extensions;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Bounded, Callees, Follow, Image, Own};
+use crate::utils::image::{Bounded, Callees, Follow, Image, Own, Survivors, choose};
 
 const ENTRY_LIMIT: usize = 0x400;
 const ITEM_OFFSET: usize = 0x20;
@@ -2270,46 +2270,55 @@ fn grow_one_x86(image: &Image, calls: impl Iterator<Item = (usize, usize)>) -> O
         })
 }
 
-// `MenuItem::new` is the first call of the submenu row built just before `message-details`.
+// A message menu row looks up its label, then builds the row, whose first call is `MenuItem::new`.
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn locate_rows_x86(image: &Image, message: usize) -> Result<(usize, usize, usize), String> {
-    // Newer builds build the row in a function of its own.
-    let site = gpui::anchor(image, b"message-details")?;
-    let row = image
-        .function_start(site)
-        .ok_or_else(|| format!("no function around message-details at {site:#x}"))?;
-    let submenu = image
-        .branches_of(row, OUTSIDE_CODE_CALLS)
-        .iter()
-        .rev()
-        .find(|(at, _)| *at < site)
-        .ok_or("no submenu row before message-details")?
-        .1;
-    let menu_item_new = image
-        .branches_of(submenu, OUTSIDE_CODE_CALLS)
-        .first()
-        .ok_or_else(|| format!("the submenu row at {submenu:#x} calls nothing"))?
-        .1;
     let (grow_one, entry_size) = grow_one_x86(image, image.branches_of(message, OUTSIDE_CODE_CALLS).into_iter())
         .ok_or("no Vec<MenuEntry>::grow_one in the message menu")?;
     if !(SUBMENU_ITEM_OFFSET + 0x10..=ENTRY_LIMIT).contains(&entry_size) {
         return Err(format!("menu entries of {entry_size:#x} bytes"));
     }
-    let stores_check = image.read(menu_item_new, 0x60).is_some_and(|code| {
-        Decoder::with_ip(64, code, menu_item_new as u64, DecoderOptions::NONE)
-            .into_iter()
-            .any(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && ins.op0_kind() == OpKind::Memory
-                    && ins.memory_size() == MemorySize::UInt8
-                    && ins.memory_displacement64() as usize == entry_size - SUBMENU_ITEM_OFFSET - 0x10
-            })
-    });
-    if !stores_check {
-        return Err(format!(
-            "MenuItem::new at {menu_item_new:#x} does not set its check byte"
-        ));
-    }
+    let labels: HashSet<usize> = image
+        .find(b"COPY_ID_MESSAGE")
+        .into_iter()
+        .flat_map(|string| image.lea_refs(string))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    let rows: HashSet<usize> = labels
+        .iter()
+        .flat_map(|&label| image.callers(label))
+        .filter_map(|site| {
+            let (_, end) = image.function_bounds(site)?;
+            image
+                .branches(site, end.min(site + 0x80), OUTSIDE_CODE_CALLS)
+                .into_iter()
+                .find(|&(at, _)| at > site)
+                .map(|(_, row)| row)
+        })
+        .collect();
+    let menu_item_new = choose(rows, Survivors::Agree, |row| {
+        let &(_, menu_item_new) = image
+            .branches_of(row, OUTSIDE_CODE_CALLS)
+            .first()
+            .ok_or_else(|| format!("the row at {row:#x} calls nothing"))?;
+        let stores_check = image.read(menu_item_new, 0x60).is_some_and(|code| {
+            Decoder::with_ip(64, code, menu_item_new as u64, DecoderOptions::NONE)
+                .into_iter()
+                .any(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov
+                        && ins.op0_kind() == OpKind::Memory
+                        && ins.memory_size() == MemorySize::UInt8
+                        && ins.memory_displacement64() as usize == entry_size - SUBMENU_ITEM_OFFSET - 0x10
+                })
+        });
+        if !stores_check {
+            return Err(format!(
+                "MenuItem::new at {menu_item_new:#x} does not set its check byte"
+            ));
+        }
+        Ok(menu_item_new)
+    })
+    .named("MenuItem::new")?;
     Ok((grow_one, menu_item_new, entry_size))
 }
 
