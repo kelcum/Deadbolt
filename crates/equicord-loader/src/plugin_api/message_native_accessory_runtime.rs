@@ -28,7 +28,6 @@ use super::{
 use crate::plugin_api::message_accessories;
 
 type Allocate = unsafe extern "C-unwind" fn(size: usize, align: usize) -> *mut u8;
-type Deallocate = unsafe extern "C-unwind" fn(*mut u8, usize, usize);
 type DropRawVector = unsafe extern "C-unwind" fn(*mut NativeVector, usize, usize);
 type EmptyBox = unsafe extern "C-unwind" fn() -> usize;
 type UniqueBox = unsafe extern "C-unwind" fn(*mut usize) -> *mut u8;
@@ -40,27 +39,17 @@ enum BoxBuilder {
     Push(PushChild),
 }
 
-enum ReleaseBuffer {
-    Bytes(Deallocate),
-    Vector(DropRawVector),
-}
+struct ReleaseBuffer(DropRawVector);
 
 impl ReleaseBuffer {
     unsafe fn free(&self, memory: *mut u8, capacity: usize, size: usize, align: usize) {
+        let mut storage = NativeVector {
+            capacity,
+            items: memory.cast(),
+            len: 0,
+        };
         // SAFETY: the caller transfers host-owned storage of this layout and has moved out any items.
-        unsafe {
-            match self {
-                Self::Bytes(deallocate) => deallocate(memory, capacity * size, align),
-                Self::Vector(drop_raw) => {
-                    let mut storage = NativeVector {
-                        capacity,
-                        items: memory.cast(),
-                        len: 0,
-                    };
-                    drop_raw(&mut storage, align, size);
-                }
-            }
-        }
+        unsafe { (self.0)(&mut storage, align, size) };
     }
 }
 
@@ -662,7 +651,7 @@ fn arm64_observer_accepts_empty_weak(image: &Image, observer: usize) -> bool {
     ]) if rt == weak)
 }
 
-fn unix_raw_vector_drop(image: &Image, collect: usize) -> Result<usize, String> {
+fn raw_vector_drop(image: &Image, collect: usize, abi: Abi) -> Result<usize, String> {
     use crate::utils::arm64::{Ins, decode};
     use crate::utils::image::{Survivors, choose};
 
@@ -736,16 +725,19 @@ fn unix_raw_vector_drop(image: &Image, collect: usize) -> Result<usize, String> 
             }
         }
     } else {
+        let (vector, align_arg, size_arg) = match abi {
+            Abi::Win64 => (Register::RCX, Register::RDX, Register::R8),
+            Abi::SysV | Abi::Arm64 => (Register::RDI, Register::RSI, Register::RDX),
+        };
         let body = instructions(image, start, end - start).ok_or("accessory collector unreadable")?;
         for seq in body.windows(3) {
             let [align, size, call] = seq else { continue };
-            let argument = |ins: &iced_x86::Instruction, reg, value| {
-                ins.code() == Code::Mov_r32_imm32 && ins.op0_register() == reg && ins.immediate32() == value
+            let argument = |ins: &iced_x86::Instruction, reg: Register, value| {
+                ins.code() == Code::Mov_r32_imm32
+                    && ins.op0_register().full_register() == reg
+                    && ins.immediate32() == value
             };
-            if !argument(align, Register::ESI, 8)
-                || !argument(size, Register::EDX, 16)
-                || call.mnemonic() != Mnemonic::Call
-            {
+            if !argument(align, align_arg, 8) || !argument(size, size_arg, 16) || call.mnemonic() != Mnemonic::Call {
                 continue;
             }
             let Some(drop) = image.branch_target(call, Slots::InImage) else {
@@ -762,21 +754,22 @@ fn unix_raw_vector_drop(image: &Image, collect: usize) -> Result<usize, String> 
             };
             if code
                 .iter()
-                .any(|ins| ins.mnemonic() == Mnemonic::Imul && ins.op1_register() == Register::RDX)
+                .any(|ins| ins.mnemonic() == Mnemonic::Imul && ins.op1_register() == size_arg)
                 && code.iter().any(|ins| {
-                    ins.code() == Code::Mov_r64_rm64
-                        && ins.memory_base() == Register::RDI
-                        && ins.memory_displacement64() == 0
+                    ins.code() == Code::Mov_r64_rm64 && ins.memory_base() == vector && ins.memory_displacement64() == 0
                 })
                 && code.iter().any(|ins| {
                     ins.code() == Code::Mov_r64_rm64
-                        && ins.op0_register() == Register::RDI
-                        && ins.memory_base() == Register::RDI
+                        && ins.op0_register() == vector
+                        && ins.memory_base() == vector
                         && ins.memory_displacement64() == 8
                 })
-                && code
-                    .iter()
-                    .any(|ins| ins.mnemonic() == Mnemonic::Jmp && ins.is_ip_rel_memory_operand())
+                && code.iter().any(|ins| {
+                    ins.mnemonic() == Mnemonic::Jmp
+                        && (ins.is_ip_rel_memory_operand()
+                            || ins.code() == Code::Jmp_rel32_64
+                                && !(from..to).contains(&(ins.near_branch_target() as usize)))
+                })
             {
                 candidates.push(drop);
             }
@@ -788,9 +781,9 @@ fn unix_raw_vector_drop(image: &Image, collect: usize) -> Result<usize, String> 
 fn prepare(image: &Image) -> Result<(usize, Targets), String> {
     let collection = locate_native_accessory_collection(image)?;
     let abi = arguments::abi(image).map_err(|error| error.describe("native accessory carrier"))?;
-    let (view, table, baseline, box_builder, allocate, release) = if abi == Abi::Win64 {
+    let (view, table, baseline, box_builder, allocate) = if abi == Abi::Win64 {
         let children = locate_leyline_children(image)?;
-        let (view, table) = locate_leyline_native_view(image, &children)?;
+        let (view, table, allocate) = locate_leyline_native_view(image, &children)?;
         let activities = better_activities::locate(image)?;
         let baseline = activities
             .first()
@@ -806,24 +799,17 @@ fn prepare(image: &Image) -> Result<(usize, Targets), String> {
                 std::mem::transmute::<usize, AppendChild>(children.append),
             )
         };
-        let (allocate, deallocate) =
-            gpui::surface_grid::locate_host_allocator(image).ok_or("native accessory host allocator missing")?;
-        // SAFETY: the existing host allocator locator proves the byte deallocator ABI.
-        let release = ReleaseBuffer::Bytes(unsafe { std::mem::transmute::<usize, Deallocate>(deallocate) });
-        (view, table, baseline, builder, allocate, release)
+        (view, table, baseline, builder, allocate)
     } else {
         let (baseline, push) = better_activities::locate_element_builders(image)?;
         let (view, table, allocate) = locate_typed_leyline_view(image, push)?;
-        let raw_drop = unix_raw_vector_drop(image, collection.dispatch)?;
-        // SAFETY: the builder consumes the Box and child. RawVec drops only the backing storage.
-        let (builder, release) = unsafe {
-            (
-                BoxBuilder::Push(std::mem::transmute::<usize, PushChild>(push)),
-                ReleaseBuffer::Vector(std::mem::transmute::<usize, DropRawVector>(raw_drop)),
-            )
-        };
-        (view, table, baseline, builder, allocate, release)
+        // SAFETY: the builder consumes the Box and child.
+        let builder = BoxBuilder::Push(unsafe { std::mem::transmute::<usize, PushChild>(push) });
+        (view, table, baseline, builder, allocate)
     };
+    let raw_drop = raw_vector_drop(image, collection.dispatch, abi)?;
+    // SAFETY: RawVec drops only the backing storage.
+    let release = ReleaseBuffer(unsafe { std::mem::transmute::<usize, DropRawVector>(raw_drop) });
     if view.allocation_size != size_of::<RcView>() || view.callback_offset != 4 * size_of::<usize>() {
         return Err("native accessory carrier layout changed".to_owned());
     }

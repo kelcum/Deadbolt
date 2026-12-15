@@ -1960,6 +1960,14 @@ fn slots<'a>(
     let code = image.read(start, end - start).ok_or(Refusal::OutsideImage)?;
     let probe = stack_probe(image, abi);
     if abi == Abi::Arm64 {
+        if let Some(&word) = code.as_chunks::<4>().0.first()
+            && code.len() == 4
+            && let Ins::B(to) = arm64::decode(u32::from_le_bytes(word), start)
+            && let Some(hops) = hops.checked_sub(1)
+            && let Some((_, end)) = image.function_bounds(to).filter(|&(from, _)| from == to)
+        {
+            return slots(image, abi, to, end, hops, &[]);
+        }
         let code_range = image.code().map(|c| c.base..c.base + c.size);
         let outlined = |at: usize| {
             let range = code_range.as_ref()?;

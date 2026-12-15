@@ -483,37 +483,58 @@ fn arm64_accessory_collection(image: &Image, start: usize, end: usize) -> Option
         Ins::MovReg { rd, rm: 1 } if (19..=28).contains(&rd) => Some(rd),
         _ => None,
     })?;
-    let captured = |offset| {
-        code.iter().enumerate().filter_map(move |(index, ins)| match *ins {
+    let mut loaded = std::collections::HashMap::<u8, std::collections::HashSet<i64>>::new();
+    for ins in &code {
+        let (rt, second, offset) = match *ins {
             Ins::Load {
                 rt,
                 rn,
-                offset: field,
+                offset,
                 size: 8,
                 mode: Addressing::Offset,
                 simd: false,
-            } if rn == capture && field == offset => Some((index + 1, rt)),
+            } if rn == capture => (rt, None, offset),
+            Ins::LoadPair {
+                rt,
+                rt2,
+                rn,
+                offset,
+                size: 8,
+                mode: Addressing::Offset,
+                simd: false,
+            } if rn == capture => (rt, Some(rt2), offset),
+            _ => continue,
+        };
+        loaded.entry(rt).or_default().insert(offset);
+        if let Some(rt2) = second {
+            loaded.entry(rt2).or_default().insert(offset + 8);
+        }
+    }
+    let field = |register| {
+        let offsets = loaded.get(&register)?;
+        offsets.iter().copied().next().filter(|_| offsets.len() == 1)
+    };
+    let outputs: std::collections::HashSet<_> = code
+        .windows(4)
+        .filter_map(|parts| match *parts {
+            [
+                Ins::Load {
+                    rt,
+                    offset: 16,
+                    size: 8,
+                    mode: Addressing::PostIndex,
+                    simd: false,
+                    ..
+                },
+                Ins::MovReg { rd: 0, rm: parent },
+                Ins::MovReg { rd: 1, rm: vector },
+                Ins::Blr(callback),
+            ] if rt == callback && field(parent) == Some(0) => field(vector),
             _ => None,
         })
-    };
-    let receives = |body, offset, after| {
-        captured(offset)
-            .filter(|&(index, _)| index >= after && index - after <= 24)
-            .any(|(index, output)| {
-                code[index..code.len().min(index + 12)].windows(4).any(|parts| {
-                    matches!(*parts, [
-                    Ins::Load { rt, offset: 16, size: 8, mode: Addressing::PostIndex, simd: false, .. },
-                    Ins::MovReg { rd: 0, rm: parent },
-                    Ins::MovReg { rd: 1, rm: vector },
-                    Ins::Blr(callback),
-                ] if rt == callback && parent == body && vector == output)
-                })
-            })
-    };
+        .collect();
     let (visible, alternate) = (size_of::<usize>(), 2 * size_of::<usize>());
-    captured(0)
-        .any(|(index, body)| receives(body, visible as i64, index) && receives(body, alternate as i64, index))
-        .then_some(())?;
+    (outputs.contains(&(visible as i64)) && outputs.contains(&(alternate as i64))).then_some(())?;
 
     // The preview renderer wraps the optional message in a tagged payload.
     // The other default callback uses a different field and a different payload.
@@ -719,10 +740,10 @@ fn normal_timeline_lowers_message_body_through_its_own_drawable() {
     };
     let (vtable, layout) = locate_lowered_message_body(&image).expect("native Lowered message body");
     assert!(image.function_bounds(layout).is_some());
-    assert_eq!(
-        image.read(vtable + size_of::<usize>(), size_of::<usize>()),
-        Some(&0x420usize.to_le_bytes()[..])
-    );
+    let size = image
+        .read_uint(vtable + size_of::<usize>(), size_of::<usize>())
+        .expect("Lowered message body size");
+    crate::utils::pins::Pins::open(&image, "message_lowered_body").pin("size", crate::utils::pins::Size(size));
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -914,7 +935,7 @@ fn locate_typed_leyline_view(image: &Image, push: usize) -> Result<(LeylineNativ
     let mut methods = functions_for_literal(image, b"leyline::date_input::DateInputView");
     methods.sort_unstable();
     methods.dedup();
-    let push_calls = image.callees(push, Callees::CALLS);
+    let pushes: Vec<_> = image.callees(push, Callees::CALLS).into_iter().take(2).collect();
     let tables = methods
         .into_iter()
         .flat_map(|method| image.pointer_refs(method))
@@ -931,7 +952,7 @@ fn locate_typed_leyline_view(image: &Image, push: usize) -> Result<(LeylineNativ
             .and_then(|render| leyline_render_callback_offset(image, render))
             .ok_or("erased Leyline view does not have an optional render callback")?;
         let allocation_size = size + 2 * size_of::<usize>();
-        let (child_tag, allocate) = typed_child_constructor(image, table, &push_calls, allocation_size)
+        let (child_tag, allocate) = typed_child_constructor(image, table, &pushes, allocation_size)
             .ok_or("erased Leyline child tag or allocator not found")?;
         Ok((
             LeylineNativeView {
@@ -947,9 +968,18 @@ fn locate_typed_leyline_view(image: &Image, push: usize) -> Result<(LeylineNativ
     .named("typed Leyline native view")
 }
 
-fn typed_child_constructor(image: &Image, table: usize, push_calls: &[usize], size: usize) -> Option<(u32, usize)> {
+fn typed_child_constructor(image: &Image, table: usize, pushes: &[usize], size: usize) -> Option<(u32, usize)> {
     use crate::utils::arm64::{Addressing, Ins, decode};
-    use crate::utils::image::Slots;
+    use crate::utils::image::{Callees, Slots};
+
+    let pushes_child = |target: usize| {
+        pushes.contains(&target)
+            || image
+                .callees(target, Callees::CALLS)
+                .iter()
+                .take(2)
+                .any(|callee| pushes.contains(callee))
+    };
 
     let mut tags = image.lea_refs(table).into_iter().filter_map(|site| {
         let (start, end) = image.function_bounds(site)?;
@@ -1002,7 +1032,7 @@ fn typed_child_constructor(image: &Image, table: usize, push_calls: &[usize], si
                 && page.checked_add_signed(*table_offset as isize)? == table
                 && code[5..]
                     .iter()
-                    .any(|ins| matches!(*ins, Ins::Bl(target) if push_calls.contains(&target))))
+                    .any(|ins| matches!(*ins, Ins::Bl(target) if pushes_child(target))))
             {
                 return None;
             }
@@ -1049,10 +1079,7 @@ fn typed_child_constructor(image: &Image, table: usize, push_calls: &[usize], si
             && field(store, 16)
             && store.op1_register() == load.op0_register()
             && code[index + 2..].iter().take(12).any(|ins| {
-                ins.mnemonic() == Mnemonic::Call
-                    && image
-                        .branch_target(ins, Slots::InImage)
-                        .is_some_and(|target| push_calls.contains(&target))
+                ins.mnemonic() == Mnemonic::Call && image.branch_target(ins, Slots::InImage).is_some_and(pushes_child)
             }))
         {
             return None;
@@ -1081,7 +1108,11 @@ fn typed_child_constructor(image: &Image, table: usize, push_calls: &[usize], si
     tags.all(|other| other == tag).then_some(tag)
 }
 
-fn locate_leyline_native_view(image: &Image, children: &LeylineChildren) -> Result<(LeylineNativeView, usize), String> {
+fn locate_leyline_native_view(
+    image: &Image,
+    children: &LeylineChildren,
+) -> Result<(LeylineNativeView, usize, usize), String> {
+    use crate::utils::image::Slots;
     use std::collections::HashSet;
 
     let mut seen = HashSet::new();
@@ -1157,13 +1188,20 @@ fn locate_leyline_native_view(image: &Image, children: &LeylineChildren) -> Resu
                 continue;
             }
             let allocation_size = payload_size + 2 * size_of::<usize>();
-            if !prefix.iter().rev().take(64).any(|ins| {
-                ins.code() == Code::Mov_r32_imm32
-                    && ins.op0_register() == Register::ECX
-                    && ins.immediate32() as usize == allocation_size
-            }) {
+            let Some(allocate) = prefix.windows(3).rev().take(64).find_map(|parts| {
+                let [size, align, call] = parts else { return None };
+                (size.code() == Code::Mov_r32_imm32
+                    && size.op0_register() == Register::ECX
+                    && size.immediate32() as usize == allocation_size
+                    && align.code() == Code::Mov_r32_imm32
+                    && align.op0_register() == Register::EDX
+                    && align.immediate32() as usize == align_of::<usize>()
+                    && call.mnemonic() == Mnemonic::Call)
+                    .then(|| image.branch_target(call, Slots::InImage))
+                    .flatten()
+            }) else {
                 continue;
-            }
+            };
             if !prefix[..tag_index].iter().rev().take(7).any(|ins| {
                 ins.code() == Code::Call_rel32_64 && leyline_makes_box_unique(image, ins.near_branch_target() as usize)
             }) {
@@ -1180,18 +1218,22 @@ fn locate_leyline_native_view(image: &Image, children: &LeylineChildren) -> Resu
                             callback_offset,
                         },
                         table,
+                        allocate,
                     ));
                 }
             }
         }
     }
-    let layout = choose(
-        candidates.iter().map(|(layout, _)| *layout).collect::<Vec<_>>(),
+    let (layout, allocate) = choose(
+        candidates
+            .iter()
+            .map(|&(layout, _, allocate)| (layout, allocate))
+            .collect::<Vec<_>>(),
         Survivors::Agree,
         Ok,
     )
     .named("Leyline erased GPUI view")?;
-    Ok((layout, candidates[0].1))
+    Ok((layout, candidates[0].1, allocate))
 }
 
 fn leyline_render_callback_offset(image: &Image, method: usize) -> Option<usize> {
@@ -1332,7 +1374,7 @@ fn leyline_can_host_an_erased_gpui_view_in_its_child_list() {
         return;
     };
     let children = locate_leyline_children(&image).expect("native attachment and embed child list");
-    let (adapter, _) =
+    let (adapter, _, _) =
         locate_leyline_native_view(&image, &children).expect("native view child with an erased renderer");
     assert_eq!(adapter.child_tag, 4);
     assert_eq!(adapter.allocation_size, 56);
