@@ -502,8 +502,9 @@ unsafe fn restore_cached(scene: *mut u8, operations: usize, cached: CachedField)
     true
 }
 
-unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8) {
-    type Insert = unsafe extern "C-unwind" fn(*mut u8, *mut u8);
+// Newer builds return whether the primitive was inserted, older builds return nothing.
+unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8) -> usize {
+    type Insert = unsafe extern "C-unwind" fn(*mut u8, *mut u8) -> usize;
     let original: Insert = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     let Some(sites) = SITES.get() else {
         return unsafe { original(scene, operation) };
@@ -530,13 +531,13 @@ unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8) {
             if let Some((scope, clip)) = prepared.capture {
                 cached::remember_clip(window, scope, index, clip);
             }
-            return;
+            return 0;
         }
     }
     // SAFETY: ownership of this native by-value sprite passes to insertion
     // through the copied slot. The loader does not drop either representation.
     unsafe {
-        original(scene, copy.0.as_mut_ptr().cast());
+        let inserted = original(scene, copy.0.as_mut_ptr().cast());
         let geometry_restored = restore_cached(scene, sites.replay.operations, prepared.geometry);
         let clip_restored = prepared
             .clip
@@ -544,6 +545,7 @@ unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8) {
         if let Some((scope, clip)) = prepared.capture.filter(|_| geometry_restored && clip_restored) {
             cached::remember_clip(window, scope, index, clip);
         }
+        inserted
     }
 }
 
