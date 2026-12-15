@@ -361,18 +361,20 @@ unsafe fn screen_command(command: *mut [usize; 12]) -> bool {
     }
     let serialize: Serialize = std::mem::transmute(OUT_SERIALIZE_TRAMP.load(Ordering::Acquire));
     let drop_string: PhoenixDropString = std::mem::transmute(PHOENIX_DROP_STRING.load(Ordering::Acquire));
-    let mut text = [0; 3];
+    // The serializer writes the String and then the frame's opcode byte.
+    let mut frame = [0usize; 4];
+    let text = frame.as_mut_ptr().cast::<[usize; 3]>();
     let raw = raw_text(command);
     let bytes = match raw {
         Some(bytes) => bytes,
         None => {
-            serialize(&mut text, command);
-            phoenix_string_bytes(&text)
+            serialize(text, command);
+            phoenix_string_bytes(text)
         }
     };
     let dispatch = catch_unwind(|| gateway::outbound(bytes)).ok().flatten();
     if raw.is_none() {
-        drop_string(&mut text);
+        drop_string(text);
     }
     let Some(dispatch) = dispatch else {
         return true;
