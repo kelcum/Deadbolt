@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -23,9 +24,28 @@ pub fn readiness() -> Result<(), &'static str> {
 
 pub use crate::api::SharedString;
 
+thread_local! {
+    static UNZOOMED: Cell<bool> = const { Cell::new(false) };
+}
+
 pub fn zoom() -> f32 {
+    if UNZOOMED.get() {
+        return 1.0;
+    }
     // SAFETY: the getter was matched in the host's member row and reads a thread local that defaults to 1.0.
     crate::patches::better_activities::native().map_or(1.0, |native| unsafe { native.scale() })
+}
+
+// Phoenix draws its header popout menus at the same size at every zoom.
+pub fn unzoomed<T>(build: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            UNZOOMED.set(self.0);
+        }
+    }
+    let _restore = Restore(UNZOOMED.replace(true));
+    build()
 }
 
 pub struct Style {

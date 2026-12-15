@@ -147,7 +147,7 @@ use locate::{BASICS, Basics, Builders, PREPARED, RasterArg, Style};
 pub use locate::{SectionView, abi};
 pub use locate::{
     SharedString, Sidebar, anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness,
-    sidebar, zoom,
+    sidebar, unzoomed, zoom,
 };
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 #[cfg(any(windows, target_os = "macos"))]
@@ -2445,7 +2445,7 @@ impl Gpui {
             cell = self.block_mouse(cell);
         }
         if let Some(render) = button.popout {
-            let mut layer = self.style(render(self), |style| {
+            let mut layer = self.style(unzoomed(|| render(self)), |style| {
                 style.put(style.layout.position, 1u8);
                 style.px::<1>(style.layout.inset, 23.0);
                 style.px::<1>(style.layout.inset + 8, 0.0);

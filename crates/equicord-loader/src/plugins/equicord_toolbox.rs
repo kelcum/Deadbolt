@@ -132,7 +132,7 @@ pub(crate) fn navigate(key: &str, window: *mut core::ffi::c_void, app: *mut core
         };
         go(page);
     }
-    crate::components::gpui::menu_navigation::key(key, window, app, close_child)
+    crate::components::gpui::unzoomed(|| crate::components::gpui::menu_navigation::key(key, window, app, close_child))
 }
 
 fn go(page: Page) {
