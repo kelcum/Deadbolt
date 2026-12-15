@@ -24,11 +24,17 @@ struct FrameNotices {
     shown: bool,
 }
 
-// The renderer returns `(Vec<AnyElement>, bool)` through a wrapper with one caller.
+// The renderer returns `(Vec<AnyElement>, bool)` through a wrapper with one caller. On Linux and
+// macOS x64 that wrapper is inlined into a render returning one `AnyElement`, so the renderer is
+// hooked wherever its arguments can be forwarded.
 fn locate_frame_notices(image: &Image) -> Result<usize, String> {
     let [(render, _)] = image.functions_at_column(b"frame_notices.rs", 15)[..] else {
         return Err("frame notices renderer not unique".to_owned());
     };
+    #[cfg(target_arch = "x86_64")]
+    if !image.arm64 && arguments::forwards(image, render, ARGUMENTS).is_ok() {
+        return Ok(render);
+    }
     let mut wrappers: Vec<usize> = image
         .callers(render)
         .into_iter()

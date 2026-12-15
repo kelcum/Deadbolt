@@ -858,7 +858,14 @@ impl Reader<'_> {
         };
         let indexes = match ins.memory_index() {
             Register::None => Values::one(0),
-            index => constants.get(index).ok_or(Refusal::IndexedStackRead(at))?,
+            index => match constants.get(index) {
+                Some(values) => values,
+                // An unknown index from rsp into the frame walks a local array.
+                None if ins.memory_base() == Register::RSP && (ins.memory_displacement64() as i64) < below => {
+                    return Ok(());
+                }
+                None => return Err(Refusal::IndexedStackRead(at)),
+            },
         };
         for &index in indexes.get() {
             let top = index
@@ -2620,6 +2627,21 @@ mod tests {
                 no_probe
             ),
             Err(Refusal::IndexedStackRead(0x1003))
+        );
+    }
+
+    #[test]
+    fn a_stack_read_through_an_index_from_inside_the_frame_reads_a_local() {
+        let local = [
+            0x48, 0x83, 0xEC, 0x20, 0x8A, 0x44, 0x0C, 0x08, 0x48, 0x83, 0xC4, 0x20, 0xC3,
+        ];
+        assert_eq!(read(&local, 0x1000, Abi::SysV, no_probe), Ok(6));
+        let above = [
+            0x48, 0x83, 0xEC, 0x20, 0x8A, 0x44, 0x0C, 0x28, 0x48, 0x83, 0xC4, 0x20, 0xC3,
+        ];
+        assert_eq!(
+            read(&above, 0x1000, Abi::SysV, no_probe),
+            Err(Refusal::IndexedStackRead(0x1004))
         );
     }
 
