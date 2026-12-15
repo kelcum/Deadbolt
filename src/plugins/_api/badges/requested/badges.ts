@@ -52,6 +52,7 @@ import img_cbca3dfcd2991634 from "file://cbca3dfcd2991634.gif?base64";
 import img_e1109634f824d9be from "file://e1109634f824d9be.png?base64";
 import img_eba83c3c42fe5637 from "file://eba83c3c42fe5637.jpg?base64";
 import img_f53fbb1efb825551 from "file://f53fbb1efb825551.webp?base64";
+import img_f967b15254157bda from "file://f967b15254157bda.jpg?base64";
 import img_fce5706106476910 from "file://fce5706106476910.webp?base64";
 
 import type { RequestedBadgeEntry } from "../requestedBadges";
@@ -413,5 +414,12 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "XM$",
         image: `data:image/png;base64,${img_3a4c7aea75de1040}`,
         design: { shape: "circle", background: "gradient", colors: [0x000000], effects: ["shine", "glint"], speed: 1, zoom: 0.97, x: 0.005, y: 0, rotate: 0 },
+    },
+    {
+        id: "f967b15254157bda",
+        users: ["1330465176297668651"],
+        name: "x9k",
+        image: `data:image/jpeg;base64,${img_f967b15254157bda}`,
+        design: { shape: "circle", background: "gradient", colors: [0xffffff, 0x000000], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
 ];
