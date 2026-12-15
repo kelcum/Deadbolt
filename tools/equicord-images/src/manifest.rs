@@ -65,6 +65,22 @@ pub fn printable(text: &str) -> String {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Version(Vec<u32>);
 
+impl Version {
+    pub fn parse(text: &str) -> Option<Version> {
+        let parts: Option<Vec<u32>> = text.split('.').map(|part| part.parse().ok()).collect();
+        parts
+            .filter(|parts| !parts.is_empty() && parts.len() <= MAX_VERSION_PARTS)
+            .map(Version)
+    }
+
+    pub fn previous(&self) -> Option<Version> {
+        let (last, rest) = self.0.split_last()?;
+        let mut parts = rest.to_vec();
+        parts.push(last.checked_sub(1)?);
+        Some(Version(parts))
+    }
+}
+
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let parts: Vec<String> = self.0.iter().map(u32::to_string).collect();
@@ -85,12 +101,32 @@ impl<'de> Deserialize<'de> for Version {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
     pub version: Version,
     pub url: String,
     pub size: Option<u64>,
     pub sha256: Option<Sha256>,
+}
+
+impl Package {
+    pub fn at(&self, version: &Version) -> Result<Package, ManifestError> {
+        if *version == self.version {
+            return Ok(self.clone());
+        }
+        let url = self
+            .url
+            .replacen(&format!("/{}/", self.version), &format!("/{version}/"), 1);
+        if url == self.url {
+            return Err(ManifestError::UnpinnableUrl);
+        }
+        Ok(Package {
+            version: version.clone(),
+            url,
+            size: None,
+            sha256: None,
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,8 +180,7 @@ impl fmt::Display for ManifestError {
             ManifestError::InvalidPhoenixVersion => write!(f, "the tracker has an invalid Phoenix version"),
             ManifestError::UnpinnableUrl => write!(
                 f,
-                "the tracker URL does not contain its version, so {} cannot pick another one",
-                crate::template::VERSION_VAR
+                "the package address does not contain its version, so no other build can be picked"
             ),
         }
     }
@@ -215,22 +250,9 @@ pub fn parse_phoenix_index(bytes: &[u8], target: crate::target::Target) -> Resul
     if !entry.url.starts_with("https://") {
         return Err(ManifestError::NotHttps);
     }
-    let (version, url) = match std::env::var(crate::template::VERSION_VAR) {
-        Ok(pin) => {
-            let url = entry.url.replacen(&format!("/{}/", entry.version), &format!("/{pin}/"), 1);
-            if url == entry.url && pin != entry.version {
-                return Err(ManifestError::UnpinnableUrl);
-            }
-            (pin, url)
-        }
-        Err(_) => (entry.version.clone(), entry.url.clone()),
-    };
-    let parts: Option<Vec<u32>> = version.split('.').map(|part| part.parse().ok()).collect();
-    let parts = parts.filter(|parts| !parts.is_empty() && parts.len() <= MAX_VERSION_PARTS);
-    let version = Version(parts.ok_or(ManifestError::InvalidPhoenixVersion)?);
     Ok(Package {
-        version,
-        url,
+        version: Version::parse(&entry.version).ok_or(ManifestError::InvalidPhoenixVersion)?,
+        url: entry.url.clone(),
         size: None,
         sha256: None,
     })
@@ -401,6 +423,29 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn picks_another_build_by_the_version_in_the_address() {
+        let newest = parse_update(update("https://example.invalid/canary/2.0.4242/full.distro", 7).as_bytes()).unwrap();
+        let older = newest.at(&Version::parse("2.0.4100").unwrap()).unwrap();
+        assert_eq!(older.url, "https://example.invalid/canary/2.0.4100/full.distro");
+        assert_eq!((older.size, older.sha256), (None, None));
+        let same = newest.at(&newest.version).unwrap();
+        assert_eq!(same, newest);
+        let unversioned = parse_update(update("https://example.invalid/full.distro", 7).as_bytes()).unwrap();
+        assert_eq!(unversioned.at(&older.version), Err(ManifestError::UnpinnableUrl));
+    }
+
+    #[test]
+    fn steps_a_version_back_by_its_last_part() {
+        assert_eq!(
+            Version::parse("2.0.101700").and_then(|version| version.previous()),
+            Version::parse("2.0.101699")
+        );
+        assert_eq!(Version::parse("2.0.0").unwrap().previous(), None);
+        assert_eq!(Version::parse("2.x.1"), None);
+        assert_eq!(Version::parse("1.2.3.4.5"), None);
     }
 
     #[test]

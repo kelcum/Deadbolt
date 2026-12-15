@@ -20,6 +20,7 @@ pub enum FetchError {
     Verify(VerifyError),
     ContentLength { expected: u64, announced: u64 },
     PackageTooLarge { limit: u64 },
+    NoDate,
 }
 
 #[derive(Clone, Copy)]
@@ -67,6 +68,23 @@ impl Client {
             .limit(MAX_MANIFEST_ANSWER)
             .read_to_vec()
             .map_err(FetchError::Http)
+    }
+
+    pub fn published(&self, url: &str) -> Result<Option<String>, FetchError> {
+        let response = match self.0.head(url).call() {
+            Ok(response) => response,
+            Err(ureq::Error::StatusCode(403 | 404)) => return Ok(None),
+            Err(err) => return Err(FetchError::Http(err)),
+        };
+        let date = response
+            .headers()
+            .get("last-modified")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|date| date.split_once(", "))
+            .ok_or(FetchError::NoDate)?
+            .1;
+        let day: Vec<&str> = date.split(' ').take(3).collect();
+        Ok(Some(day.join(" ")))
     }
 
     pub fn package(&self, package: &Package, part: &Path, dest: &Path) -> Result<DownloadInfo, FetchError> {
@@ -246,6 +264,7 @@ impl fmt::Display for FetchError {
                 )
             }
             FetchError::PackageTooLarge { limit } => write!(f, "the package is over the {limit} byte cap"),
+            FetchError::NoDate => write!(f, "the server sent no Last-Modified date"),
         }
     }
 }

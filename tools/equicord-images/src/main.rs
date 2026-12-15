@@ -21,20 +21,27 @@ use manifest::{ManifestError, Package, Sha256, Version, parse_phoenix_index, par
 use mask::{Masker, Masking};
 use path_error::PathError;
 use target::{DEFAULT_TARGETS, Os, Target};
-use template::{ENV_VAR, LOCAL_FILE, ManifestTemplate};
+use template::{ENV_VAR, LOCAL_FILE, ManifestTemplate, VERSION_VAR};
 use unpack::UnpackError;
 
 const IMAGES_DIR: &str = "phoenix-images";
 const TEST_VARIABLE_PREFIX: &str = "EQUICORD_TEST_";
 const LOCK_FILE: &str = ".lock";
+const SURVEY_VARIABLE: &str = "EQUICORD_SURVEY_PINS";
+const UPDATE_VARIABLE: &str = "EQUICORD_UPDATE_PINS";
+const PROBE_BATCH: usize = 32;
+const MAX_PROBES: usize = 5000;
 const USAGE: &str = "\
-Usage: equicord-images [--env] [--repo <path>] [<target>...] [-- <test args>...]
+Usage: equicord-images [--env | --list] [--builds <n>] [--repo <path>] [<target>...] [-- <test args>...]
 
 Fetches the newest Phoenix image of each target into phoenix-images/, validates the archive and runs
 `cargo test -p equicord-loader -- --test-threads=1` with EQUICORD_TEST_PE, EQUICORD_TEST_ELF and
 EQUICORD_TEST_MACHO pointing at them.
 
   <target>       win-x64, linux-x64, osx-arm64 (the default), or another platform and arch pair
+  --builds <n>   test the newest build of each of the last n days that had one, every target on each,
+                 one run per build with EQUICORD_SURVEY_PINS=1
+  --list         only print the versions --builds picks, one per line
   --env          only fetch, then print the variable assignments for your shell
   --repo <path>  run the tests in another checkout (the images stay in this one)
   -- <args>      passed on to the test binary, like a test name filter";
@@ -46,12 +53,14 @@ enum Mode {
         test_args: Vec<OsString>,
     },
     PrintEnv,
+    List,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
     mode: Mode,
     targets: Vec<Target>,
+    builds: usize,
 }
 
 struct Image {
@@ -86,6 +95,7 @@ enum ImageError {
     BadManifest(ManifestError),
     Mask(io::Error),
     Package(FetchError),
+    Probe(FetchError),
     Unpack(UnpackError),
     Io(PathError),
     Busy { dir: PathBuf },
@@ -102,6 +112,7 @@ impl fmt::Display for ImageError {
                 "could not hide an address from the GitHub Actions log ({err}), so it was not used"
             ),
             ImageError::Package(err) => write!(f, "no package, {err}"),
+            ImageError::Probe(err) => write!(f, "could not check whether a build exists, {err}"),
             ImageError::Unpack(err) => write!(f, "could not unpack, {err}"),
             ImageError::Io(err) => write!(f, "{err}"),
             ImageError::Busy { dir } => {
@@ -143,13 +154,214 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let pinned = std::env::var(VERSION_VAR)
+        .ok()
+        .map(|text| Version::parse(&text).ok_or(text));
+    let pinned = match pinned.transpose() {
+        Ok(pinned) => pinned,
+        Err(text) => {
+            eprintln!("{VERSION_VAR} is {text:?}, not a version like 2.0.101700.");
+            return ExitCode::from(2);
+        }
+    };
+    let several = options.builds > 1 || options.mode == Mode::List;
+    if several && pinned.is_some() {
+        eprintln!("{VERSION_VAR} picks one build, so it does not go with --builds or --list.");
+        return ExitCode::from(2);
+    }
+    if options.builds > 1 && std::env::var_os(UPDATE_VARIABLE).is_some_and(|value| value == "1") {
+        eprintln!(
+            "{UPDATE_VARIABLE}=1 writes the pins of one build and deletes the older pin files, so it does not go with --builds."
+        );
+        return ExitCode::from(2);
+    }
     let images_root = this_repo().join(IMAGES_DIR);
     let client = Client::new();
     let mut masker = Masker::new(Masking::host(), io::stderr());
+    let versions = if several {
+        let mut newest = Vec::new();
+        for target in &options.targets {
+            match find_package(&client, &template, &mut masker, *target, None) {
+                Ok(package) => newest.push(package),
+                Err(err) => {
+                    eprintln!("{target}: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        let found = match discover(&client, &mut masker, &newest, options.builds) {
+            Ok(found) => found,
+            Err(err) => {
+                eprintln!("Could not list the builds: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        for (version, day) in &found {
+            eprintln!("{version} is the newest build of {day}");
+        }
+        if found.len() < options.builds {
+            eprintln!(
+                "Found {} of {} builds in the {MAX_PROBES} versions up to {}.",
+                found.len(),
+                options.builds,
+                newest[0].version
+            );
+        }
+        if found.is_empty() {
+            return ExitCode::FAILURE;
+        }
+        found.into_iter().map(|(version, _)| Some(version)).collect()
+    } else {
+        vec![pinned]
+    };
+    let (repo, test_args) = match options.mode {
+        Mode::List => {
+            for version in versions.iter().flatten() {
+                println!("{version}");
+            }
+            return ExitCode::SUCCESS;
+        }
+        Mode::PrintEnv => {
+            let (images, missing) = fetch_all(
+                &client,
+                &template,
+                &mut masker,
+                &images_root,
+                &options.targets,
+                versions[0].as_ref(),
+            );
+            for line in env_lines(Shell::host(), &images) {
+                println!("{line}");
+            }
+            report_images(&mut io::stderr(), &images, &missing);
+            return if missing.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        Mode::Test { repo, test_args } => (repo.unwrap_or_else(this_repo), test_args),
+    };
+    let mut results = Vec::new();
+    for version in &versions {
+        if let Some(version) = version.as_ref().filter(|_| several) {
+            println!("\nBuild {version}");
+        }
+        let (images, missing) = fetch_all(
+            &client,
+            &template,
+            &mut masker,
+            &images_root,
+            &options.targets,
+            version.as_ref(),
+        );
+        let (passed, mut line) = if images.is_empty() {
+            report_images(&mut io::stdout(), &images, &missing);
+            let line = "No image was fetched, so no test ran.".to_owned();
+            println!("{line}");
+            (false, line)
+        } else {
+            match run_tests(&repo, &images, &test_args, several) {
+                Ok(run) => {
+                    let verdict = judge(run.summary, run.status.success());
+                    report_images(&mut io::stdout(), &images, &missing);
+                    let line = describe(verdict, &repo);
+                    println!("{line}");
+                    let fetched: Vec<Os> = images.iter().map(|image| image.target.os).collect();
+                    for note in skipped_notes(&fetched, host_skips()) {
+                        println!("{note}");
+                    }
+                    (run_succeeded(verdict, missing.len()), line)
+                }
+                Err(reason) => {
+                    report_images(&mut io::stdout(), &images, &missing);
+                    let line = format!("The loader tests did not run: {reason}.");
+                    println!("{line}");
+                    (false, line)
+                }
+            }
+        };
+        if !missing.is_empty() {
+            let names: Vec<String> = missing.iter().map(|(target, _)| target.to_string()).collect();
+            line.push_str(&format!(" Not fetched: {}.", names.join(", ")));
+        }
+        let label = version.as_ref().map(ToString::to_string).unwrap_or_default();
+        results.push((label, passed, line));
+    }
+    if several {
+        println!();
+        for (label, passed, line) in &results {
+            println!("{label} {}: {line}", if *passed { "passed" } else { "failed" });
+        }
+    }
+    if results.iter().all(|(_, passed, _)| *passed) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn discover(
+    client: &Client,
+    masker: &mut Masker<impl Write>,
+    newest: &[Package],
+    count: usize,
+) -> Result<Vec<(Version, String)>, ImageError> {
+    let mut found: Vec<(Version, String)> = Vec::new();
+    let mut next = newest.first().map(|package| package.version.clone());
+    let mut probed = 0;
+    while found.len() < count && probed < MAX_PROBES {
+        let batch: Vec<Version> = std::iter::successors(next.take(), Version::previous)
+            .take(PROBE_BATCH)
+            .collect();
+        let Some(last) = batch.last() else { break };
+        next = last.previous();
+        probed += batch.len();
+        let mut urls = Vec::new();
+        for version in &batch {
+            let url = newest[0].at(version).map_err(ImageError::BadManifest)?.url;
+            masker.mask(&url).map_err(ImageError::Mask)?;
+            urls.push(url);
+        }
+        let days: Vec<Result<Option<String>, FetchError>> = std::thread::scope(|scope| {
+            let probes: Vec<_> = urls.iter().map(|url| scope.spawn(|| client.published(url))).collect();
+            probes
+                .into_iter()
+                .map(|probe| probe.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                .collect()
+        });
+        'versions: for (version, day) in batch.into_iter().zip(days) {
+            let Some(day) = day.map_err(ImageError::Probe)? else {
+                continue;
+            };
+            if found.len() == count || found.last().is_some_and(|(_, newer)| *newer == day) {
+                continue;
+            }
+            for other in &newest[1..] {
+                let url = other.at(&version).map_err(ImageError::BadManifest)?.url;
+                masker.mask(&url).map_err(ImageError::Mask)?;
+                if client.published(&url).map_err(ImageError::Probe)?.is_none() {
+                    continue 'versions;
+                }
+            }
+            found.push((version, day));
+        }
+    }
+    Ok(found)
+}
+
+fn fetch_all(
+    client: &Client,
+    template: &ManifestTemplate,
+    masker: &mut Masker<impl Write>,
+    root: &Path,
+    targets: &[Target],
+    version: Option<&Version>,
+) -> (Vec<Image>, Vec<(Target, String)>) {
     let mut images = Vec::new();
     let mut missing = Vec::new();
-    for target in &options.targets {
-        match fetch(&client, &template, &mut masker, &images_root, *target) {
+    for target in targets {
+        match fetch(client, template, masker, root, *target, version) {
             Ok(image) => images.push(image),
             Err(err) => {
                 eprintln!("{target}: not fetched, {err}");
@@ -157,46 +369,7 @@ fn main() -> ExitCode {
             }
         }
     }
-    match options.mode {
-        Mode::PrintEnv => {
-            for line in env_lines(Shell::host(), &images) {
-                println!("{line}");
-            }
-            report_images(&mut io::stderr(), &images, &missing);
-            if missing.is_empty() {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }
-        Mode::Test { repo, test_args } => {
-            if images.is_empty() {
-                report_images(&mut io::stdout(), &images, &missing);
-                println!("No image was fetched, so no test ran.");
-                return ExitCode::FAILURE;
-            }
-            let repo = repo.unwrap_or_else(this_repo);
-            let verdict = match run_tests(&repo, &images, &test_args) {
-                Ok(run) => judge(run.summary, run.status.success()),
-                Err(reason) => {
-                    report_images(&mut io::stdout(), &images, &missing);
-                    println!("The loader tests did not run: {reason}.");
-                    return ExitCode::FAILURE;
-                }
-            };
-            report_images(&mut io::stdout(), &images, &missing);
-            println!("{}", describe(verdict, &repo));
-            let fetched: Vec<Os> = images.iter().map(|image| image.target.os).collect();
-            for note in skipped_notes(&fetched, host_skips()) {
-                println!("{note}");
-            }
-            if run_succeeded(verdict, missing.len()) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }
-    }
+    (images, missing)
 }
 
 fn judge(summary: Option<Summary>, cargo_succeeded: bool) -> RunVerdict {
@@ -283,6 +456,8 @@ fn add_result(total: &mut Option<Summary>, line: &str) {
 
 fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
     let mut print_env = false;
+    let mut list = false;
+    let mut builds = None;
     let mut repo = None;
     let mut targets: Vec<Target> = Vec::new();
     let mut test_args = Vec::new();
@@ -291,6 +466,19 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, S
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(None),
             Some("--env") => print_env = true,
+            Some("--list") => list = true,
+            Some("--builds") => {
+                if builds.is_some() {
+                    return Err("--builds is given twice.".to_owned());
+                }
+                let count = args.next().ok_or("--builds needs a number.")?;
+                let count = count.to_str().and_then(|count| count.parse::<usize>().ok());
+                builds = Some(
+                    count
+                        .filter(|count| *count > 0)
+                        .ok_or("--builds needs a number above 0.")?,
+                );
+            }
             Some("--repo") => {
                 if repo.is_some() {
                     return Err("--repo is given twice.".to_owned());
@@ -317,15 +505,20 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, S
     if targets.is_empty() {
         targets = DEFAULT_TARGETS.to_vec();
     }
-    let mode = if print_env {
-        if repo.is_some() || !test_args.is_empty() {
-            return Err("--env only fetches, it takes no --repo and no test args.".to_owned());
+    let builds = builds.unwrap_or(1);
+    let mode = match (print_env, list) {
+        (true, true) => return Err("--env and --list both only print, pick one.".to_owned()),
+        (true, false) if repo.is_some() || !test_args.is_empty() || builds > 1 => {
+            return Err("--env only fetches one build, it takes no --builds, no --repo and no test args.".to_owned());
         }
-        Mode::PrintEnv
-    } else {
-        Mode::Test { repo, test_args }
+        (false, true) if repo.is_some() || !test_args.is_empty() => {
+            return Err("--list only prints versions, it takes no --repo and no test args.".to_owned());
+        }
+        (true, false) => Mode::PrintEnv,
+        (false, true) => Mode::List,
+        (false, false) => Mode::Test { repo, test_args },
     };
-    Ok(Some(Options { mode, targets }))
+    Ok(Some(Options { mode, targets, builds }))
 }
 
 fn tool_dir() -> PathBuf {
@@ -351,14 +544,31 @@ fn read_package(
     template: &ManifestTemplate,
     target: Target,
     masker: &mut Masker<impl Write>,
+    version: Option<&Version>,
 ) -> Result<Package, ImageError> {
     let package = match template.kind() {
         template::Kind::Targeted => parse_update(answer),
         template::Kind::PhoenixIndex => parse_phoenix_index(answer, target),
     }
     .map_err(ImageError::BadManifest)?;
+    let package = match version {
+        Some(version) => package.at(version).map_err(ImageError::BadManifest)?,
+        None => package,
+    };
     masker.mask(&package.url).map_err(ImageError::Mask)?;
     Ok(package)
+}
+
+fn find_package(
+    client: &Client,
+    template: &ManifestTemplate,
+    masker: &mut Masker<impl Write>,
+    target: Target,
+    version: Option<&Version>,
+) -> Result<Package, ImageError> {
+    let address = manifest_address(template, masker, target)?;
+    let answer = client.manifest(&address).map_err(ImageError::Manifest)?;
+    read_package(&answer, template, target, masker, version)
 }
 
 fn fetch(
@@ -367,10 +577,9 @@ fn fetch(
     masker: &mut Masker<impl Write>,
     root: &Path,
     target: Target,
+    version: Option<&Version>,
 ) -> Result<Image, ImageError> {
-    let address = manifest_address(template, masker, target)?;
-    let answer = client.manifest(&address).map_err(ImageError::Manifest)?;
-    let package = read_package(&answer, template, target, masker)?;
+    let package = find_package(client, template, masker, target, version)?;
     let version = package.version.to_string();
     let dir = root.join(target.to_string());
     fs::create_dir_all(&dir).map_err(PathError::at(&dir))?;
@@ -519,7 +728,7 @@ fn lock_target(dir: &Path) -> Result<File, ImageError> {
     }
 }
 
-fn test_command(repo: &Path, images: &[Image], test_args: &[OsString]) -> Command {
+fn test_command(repo: &Path, images: &[Image], test_args: &[OsString], survey: bool) -> Command {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let mut command = Command::new(cargo);
     command
@@ -539,11 +748,14 @@ fn test_command(repo: &Path, images: &[Image], test_args: &[OsString]) -> Comman
     for image in images {
         command.env(image.target.os.test_variable(), &image.binary);
     }
+    if survey {
+        command.env(SURVEY_VARIABLE, "1");
+    }
     command
 }
 
-fn run_tests(repo: &Path, images: &[Image], test_args: &[OsString]) -> Result<TestRun, String> {
-    let mut command = test_command(repo, images, test_args);
+fn run_tests(repo: &Path, images: &[Image], test_args: &[OsString], survey: bool) -> Result<TestRun, String> {
+    let mut command = test_command(repo, images, test_args, survey);
     let mut child = command.spawn().map_err(|err| format!("could not start cargo: {err}"))?;
     let mut summary: Option<Summary> = None;
     let mut read_error = None;
@@ -718,6 +930,20 @@ mod tests {
     fn refuses_test_args_in_env_mode() {
         assert!(parse_args(args(&["--env", "--", "gpui"])).is_err());
         assert_eq!(parse_args(args(&["--env"])).unwrap().unwrap().mode, Mode::PrintEnv);
+    }
+
+    #[test]
+    fn reads_the_build_count_and_list_mode() {
+        let options = parse_args(args(&["--list", "--builds", "4"])).unwrap().unwrap();
+        assert_eq!((options.mode, options.builds), (Mode::List, 4));
+        assert_eq!(parse_args(args(&[])).unwrap().unwrap().builds, 1);
+        assert_eq!(
+            parse_args(args(&["--builds", "0"])).unwrap_err(),
+            "--builds needs a number above 0."
+        );
+        assert!(parse_args(args(&["--env", "--builds", "2"])).is_err());
+        assert!(parse_args(args(&["--env", "--list"])).is_err());
+        assert!(parse_args(args(&["--list", "--", "gpui"])).is_err());
     }
 
     #[test]
@@ -965,12 +1191,13 @@ mod tests {
                     arch: crate::target::Arch::X64,
                 },
                 &mut Masker::new(Masking::Off, Vec::new()),
+                None,
             )
             .unwrap()
             .version,
             binary: PathBuf::from("/images/discord-phoenix"),
         };
-        let command = test_command(Path::new("repo"), &[image], &[]);
+        let command = test_command(Path::new("repo"), &[image], &[], true);
         let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> = command.get_envs().collect();
         assert!(
             envs.contains(&("EQUICORD_IMAGES_MANIFEST_URL".as_ref(), None)),
@@ -978,6 +1205,10 @@ mod tests {
         );
         assert!(
             envs.contains(&("EQUICORD_TEST_ELF".as_ref(), Some("/images/discord-phoenix".as_ref()))),
+            "{envs:?}"
+        );
+        assert!(
+            envs.contains(&("EQUICORD_SURVEY_PINS".as_ref(), Some("1".as_ref()))),
             "{envs:?}"
         );
     }
@@ -1011,7 +1242,7 @@ mod tests {
             addresses.push(manifest_address(&template, &mut masker, target).unwrap());
             let url = format!("https://packages.invalid/{target}/full.distro");
             packages.push(
-                read_package(answer(&url).as_bytes(), &template, target, &mut masker)
+                read_package(answer(&url).as_bytes(), &template, target, &mut masker, None)
                     .unwrap()
                     .url,
             );
@@ -1067,13 +1298,14 @@ mod tests {
             &template,
             target,
             &mut masker,
+            None,
         )
         .unwrap_err();
         assert!(
             matches!(err, ImageError::BadManifest(ManifestError::NotHttps)),
             "{err:?}"
         );
-        assert!(read_package(b"{}", &template, target, &mut masker).is_err());
+        assert!(read_package(b"{}", &template, target, &mut masker, None).is_err());
         assert!(masker.into_inner().is_empty());
     }
 
@@ -1098,6 +1330,7 @@ mod tests {
             &mask_template(),
             target,
             &mut masker,
+            None,
         )
         .unwrap_err();
         assert!(matches!(err, ImageError::Mask(_)), "{err:?}");

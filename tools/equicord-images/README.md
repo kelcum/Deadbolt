@@ -58,16 +58,42 @@ failure.
   assignments (PowerShell on Windows, sh elsewhere) to paste into your shell.
   Only those lines go to stdout, with an unset line for a target that was not
   fetched. Progress and the summary go to stderr.
+- `cargo run --release -- --builds 4` tests the newest build of each of the
+  last four days that had one, one test run per build, and ends with a line
+  per build. It fails when any build fails. Every run gets
+  `EQUICORD_SURVEY_PINS=1`, so a build with a pin file is checked against it
+  and one without is surveyed. `EQUICORD_UPDATE_PINS=1` is refused here, since
+  writing pins for older builds would delete the newer pin files.
+- `cargo run --release -- --list --builds 4` only prints those versions.
+
+## Older builds
+
+The tracker index only names the newest build. Discord's CDN keeps the older
+packages at the same address with another version in it, and answers 403 for
+a version it does not have. So `--builds` steps the last part of the newest
+version down one at a time (up to 5000 versions, 32 requests at a time) and
+asks the CDN for each with a HEAD request, nothing is downloaded. A version
+counts when every picked target has it. Canary gets several builds a day, so
+it keeps only the newest of each day, read from the package's `Last-Modified`
+date. Days apart test more of the drift between bumps than builds hours apart.
 
 ## Daily run
 
-`.github/workflows/images.yml` runs the tool every day and on demand. GitHub
-only runs a scheduled or manual workflow that is on the default branch, so it
-starts once the file is on `main`. It uses a Windows runner with `dev` checked
-out and `EQUICORD_SURVEY_PINS=1`, so a build that has a pin file is checked
-against it and a new build is surveyed. A survey fails only where a locator
-breaks or a test needs a by-hand value. An optional locator that comes back
-empty still passes, so read the survey lines of a new build.
+`.github/workflows/images.yml` runs the tool every day, on demand and on
+pushes to `dev` that touch the loader crate or this tool. GitHub only runs a
+scheduled or manual workflow that is on the default branch, so those start
+once the file is on `main`, and they test `dev`. One job lists the newest
+build of each of the last four days with `--list --builds 4`, then one Windows
+job per build fetches it with `EQUICORD_IMAGES_VERSION` and runs the tests with
+`EQUICORD_SURVEY_PINS=1`, so a build that has a pin file is checked against it
+and the others are surveyed. Every build gates the run, and a failed job names
+its build. A survey fails only where a locator breaks or a test needs a
+by-hand value. An optional locator that comes back empty still passes, so read
+the survey lines of a new build.
+
+The jobs do not cache the images. Three unpacked platforms are about 2.5 GB per
+build, so four builds fill the repository's 10 GB cache, and the CDN download
+is about 1 GB per build.
 
 The address comes from the repository secret `EQUICORD_IMAGES_MANIFEST_URL`.
 Without it the run fails on Equicord/Equicord-2 and skips with a line that says
