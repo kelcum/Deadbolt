@@ -1356,7 +1356,7 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
         .take(3)
         .eq((1..=3).map(|i| (_base, mouse_down + i * size_of::<Vec<usize>>())))
     {
-        let _ = MENU_MOVEMENT.set(mouse_down + 3 * size_of::<Vec<usize>>());
+        let _ = MENU_MOVEMENT.set(mouse_down + 2 * size_of::<Vec<usize>>());
     }
     // Drawable<Div>::request_layout first checks the Div's element_id for None.
     let code = image.code().ok_or("code section missing")?;

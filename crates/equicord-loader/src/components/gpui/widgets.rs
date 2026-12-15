@@ -615,7 +615,7 @@ impl Gpui {
         let row = self.style(self.flex(self.div()), |style| {
             style.put(style.layout.align_items, CENTER);
             style.put(style.layout.justify_content, SPACE_BETWEEN);
-            style.px::<1>(style.layout.size + 8, 26.0);
+            style.px::<1>(style.layout.size + 8, 32.0);
             style.put(style.layout.flex_shrink, 1u64);
             style.px::<1>(style.layout.padding + 8, 8.0);
             style.px::<1>(style.layout.padding + 24, 8.0);
@@ -624,7 +624,7 @@ impl Gpui {
                 style.background(SELECTED);
             }
         });
-        let mut row = self.child(row, self.text(label, 11.0, 600.0, TEXT));
+        let mut row = self.child(row, self.text(label, 12.5, 500.0, TEXT));
         let mark = match *mark {
             MenuMark::None => None,
             MenuMark::Submenu => Some(self.hover_icon("icons/ChevronSmallRight.svg", 14.0, MUTED, TEXT)),

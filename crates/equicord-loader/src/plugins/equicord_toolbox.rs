@@ -17,8 +17,8 @@ const QUICK_CSS: &str = "useQuickCss";
 
 const ICON: &str = "equicord/toolbox.svg";
 const SHOW_PLUGINS: &str = "plugins.EquicordToolbox.showPluginMenu";
-const ROW_HEIGHT: f32 = 26.0;
-const WIDTH: f32 = 220.0;
+const ROW_HEIGHT: f32 = 32.0;
+const WIDTH: f32 = 200.0;
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const PLUGIN_ROWS: &str = "equicord-toolbox-plugins";
 const SEARCH: &str = "toolbox-plugin-search";
