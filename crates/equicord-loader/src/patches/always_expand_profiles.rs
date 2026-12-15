@@ -3,13 +3,14 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::api::settings_model;
-use crate::utils::arguments::forwards;
-use crate::utils::hook::Hook;
-use crate::utils::image::{Callees, Image, Reach};
+use iced_x86::{Mnemonic, OpKind, Register};
 
-const POPOUT_GUILD: usize = 0;
-const POPOUT_USER: usize = 0x118 / 8;
+use super::locate::{read_u32, x86_code};
+use crate::api::settings_model;
+use crate::utils::arguments::{Abi, abi, forwards};
+use crate::utils::arm64::{self, Ins};
+use crate::utils::hook::Hook;
+use crate::utils::image::{Callees, Image, Reach, Survivors, choose};
 
 static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TARGETS: OnceLock<Targets> = OnceLock::new();
@@ -19,6 +20,7 @@ pub struct Targets {
     pub popout: usize,
     pub modal: usize,
     pub drop_view: usize,
+    pub user: usize,
 }
 
 #[repr(C)]
@@ -73,36 +75,82 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         [.., (second, _), (most, modal)] if most > second => modal,
         _ => return Err("AlwaysExpandProfiles: user profile modal unclear".to_owned()),
     };
-    let hooks: BTreeSet<usize> = image
-        .callees(open, Callees::DIRECT_AND_SLOT_CALLS)
+    // The popout keys its view as "profile-{user}" and formats it from its request before anything else.
+    let formats: BTreeSet<usize> = image
+        .find(b"profile-")
         .into_iter()
+        .flat_map(|at| image.pointer_refs(at))
+        .filter(|&pieces| image.read_uint(pieces + 8, 8) == Some(8))
+        .flat_map(|pieces| image.lea_refs(pieces))
         .collect();
-    let near: BTreeSet<usize> = image
-        .functions_at_column(b"sidebar_voice/rows.rs", 45)
-        .into_iter()
-        .flat_map(|(start, _)| image.callees(start, Callees::DIRECT_AND_SLOT_CALLS))
-        .flat_map(|at| image.callees(at, Callees::DIRECT_AND_SLOT_CALLS))
-        .collect();
-    let mut near: Vec<(usize, usize)> = near
-        .into_iter()
-        .map(|at| {
-            let shared: BTreeSet<usize> = image
-                .callees(at, Callees::DIRECT_AND_SLOT_CALLS)
-                .into_iter()
-                .filter(|at| hooks.contains(at))
-                .collect();
-            (shared.len(), at)
-        })
-        .collect();
-    near.sort_unstable();
-    let popout = match near[..] {
-        [.., (second, _), (most, popout)] if most > second + 1 => popout,
-        _ => return Err("AlwaysExpandProfiles: profile popout opener unclear".to_owned()),
-    };
+    let (popout, user) = choose(formats, Survivors::Agree, |site| {
+        let (popout, end) = image.function_bounds(site).ok_or("no bounds")?;
+        let mut user = None;
+        let first_call = if image.arm64 {
+            let mut request = BTreeSet::from([1]);
+            (popout..end).step_by(4).find(|&pc| {
+                let Some(word) = read_u32(image, pc) else {
+                    return false;
+                };
+                match arm64::decode(word, pc) {
+                    Ins::Bl(_) | Ins::Blr(_) => return true,
+                    Ins::Add {
+                        rn, imm, flags: false, ..
+                    } if request.contains(&rn) && imm > 0 => {
+                        user = user.or(usize::try_from(imm).ok());
+                    }
+                    Ins::MovReg { rd, rm } if request.contains(&rm) => {
+                        request.insert(rd);
+                    }
+                    _ => request.retain(|&reg| !arm64::writes_gpr(word, reg)),
+                }
+                false
+            })
+        } else {
+            let second = match abi(image) {
+                Ok(Abi::Win64) => Register::RDX,
+                _ => Register::RSI,
+            };
+            let mut request = BTreeSet::from([second]);
+            x86_code(image, popout, end).into_iter().find_map(|ins| {
+                if ins.mnemonic() == Mnemonic::Call {
+                    return Some(ins.ip() as usize);
+                }
+                if ins.op_count() == 0 || ins.op0_kind() != OpKind::Register {
+                    return None;
+                }
+                let to = ins.op0_register().full_register();
+                if ins.mnemonic() == Mnemonic::Lea
+                    && request.contains(&ins.memory_base())
+                    && ins.memory_index() == Register::None
+                    && ins.memory_displacement64() > 0
+                {
+                    user = user.or(usize::try_from(ins.memory_displacement64()).ok());
+                } else if ins.mnemonic() == Mnemonic::Mov
+                    && ins.op1_kind() == OpKind::Register
+                    && request.contains(&ins.op1_register().full_register())
+                {
+                    request.insert(to);
+                } else {
+                    request.remove(&to);
+                }
+                None
+            })
+        };
+        let user = user
+            .filter(|_| first_call.is_some_and(|call| site < call))
+            .ok_or_else(|| format!("{popout:#x} does not start by formatting a request field"))?;
+        if !image.arm64 {
+            forwards(image, popout, 4).map_err(|refusal| refusal.describe("popout"))?;
+        }
+        Ok((popout, user))
+    })
+    .named("AlwaysExpandProfiles: profile popout opener")?;
     Ok(Targets {
         popout,
         modal,
         drop_view,
+        user,
     })
 }
 
@@ -135,13 +183,9 @@ extern "C-unwind" fn popout_detour(
     context: *mut c_void,
 ) {
     if settings_model::get_or("plugins.AlwaysExpandProfiles.enabled", false) {
-        // SAFETY: the popout's request starts with its `Option<u64>` server and holds the user id.
-        let (guild, user) = unsafe {
-            (
-                popout.add(POPOUT_GUILD).cast::<[u64; 2]>().read(),
-                popout.add(POPOUT_USER).read(),
-            )
-        };
+        let offset = TARGETS.get().map_or(0, |targets| targets.user);
+        // SAFETY: the popout's request starts with its `Option<u64>` server and holds the user id it formats.
+        let (guild, user) = unsafe { (popout.cast::<[u64; 2]>().read(), popout.byte_add(offset).read()) };
         if crate::plugin_api::extensions::is_snowflake(user) && open_profile(workspace, user, guild, window, context) {
             return;
         }
@@ -182,7 +226,7 @@ mod tests {
 
     #[test]
     fn locates_the_profile_popout_and_the_full_profile() {
-        use crate::utils::pins::{Address, Pins};
+        use crate::utils::pins::{Address, Offset, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
@@ -195,6 +239,7 @@ mod tests {
             pins.pin("popout", Some(Address(targets.popout - image.base)));
             pins.pin("modal", Some(Address(targets.modal - image.base)));
             pins.pin("drop_view", Some(Address(targets.drop_view - image.base)));
+            pins.pin("user_offset", Some(Offset(targets.user)));
         }
     }
 }
