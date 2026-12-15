@@ -464,7 +464,13 @@ fn locate(image: &Image) -> Result<[usize; 2], String> {
             warns.then_some(target)
         })
         .ok_or("toast helper not found")?;
-    let flushes = image.functions_at_column(b"gpui-pre/src/app.rs", 61);
+    // 2.0.101700 renamed the vendored gpui-pre crate to gpui.
+    let mut flushes: Vec<(usize, usize)> = [&b"gpui-pre/src/app.rs"[..], b"gpui/src/app.rs"]
+        .into_iter()
+        .flat_map(|file| image.functions_at_column(file, 61))
+        .collect();
+    flushes.sort_unstable();
+    flushes.dedup();
     let [(flush, _)] = flushes[..] else {
         return Err(format!("App::flush_effects not unique ({} matches)", flushes.len()));
     };
