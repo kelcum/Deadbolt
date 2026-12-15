@@ -194,15 +194,3 @@ pub(super) fn last_external_b(image: &Image, func: usize) -> Option<usize> {
     }
     last
 }
-
-pub(super) fn lea_sites_in(image: &Image, needle: &[u8], start: usize, end: usize) -> Vec<usize> {
-    let mut sites: Vec<usize> = image
-        .find(needle)
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .filter(|&site| site >= start && site < end)
-        .collect();
-    sites.sort_unstable();
-    sites.dedup();
-    sites
-}
