@@ -76,7 +76,7 @@ The answers are kept per build, so the second start of the same build does not s
 - `bridge/` runs them in QuickJS on one thread of its own (`equicord-js`). `bridge/mod.rs` parses the headers and owns the task queue, `bridge/engine.rs` owns the runtime, with a memory limit, a stack limit and a time limit per task. `bridge/prelude.js` builds the `equicord` object a plugin sees.
 - `api/` is what that object reaches: gateway events (`gateway.rs`), Discord's REST API through Phoenix's own HTTP client (`rest.rs`), cached users (`users.rs`), toasts (`notifications.rs`) and the settings store (`settings_model.rs`).
 - A hook that asks plugins before Phoenix goes on (`gatewayBefore`, `onBeforeMessageSend`) holds a Phoenix thread. It waits at most 100 ms, then the data goes through unchanged.
-- `plugins/` (inside the loader) has the native plugins written in Rust (NoTrack, the devtools switch, the build expiry patch) and `natives.rs`, the registry of Rust functions a TypeScript plugin calls through `equicord.native`.
+- `plugins/` (inside the loader) has the native plugins written in Rust (NoTrack, the devtools switch, the build expiry patch) and `natives.rs`, the registry of Rust functions a TypeScript plugin imports from `@utils/native`.
 - Only a build with the `dev` feature reads plugins from disk. Any file in that folder runs as code inside Discord, so a normal build ignores it.
 
 [plugins.md](plugins.md) is the guide for writing one.
@@ -96,7 +96,7 @@ The loader keeps everything in one folder: `%LOCALAPPDATA%\Equicord` on Windows,
 |---|---|
 | `equicord.log` | One line per thing the loader did, with the process id and a timestamp |
 | `settings/` | The settings store |
-| `plugins-data/` | One JSON file per plugin, for `equicord.storage` |
+| `plugins-data/` | One JSON file per plugin, for `Storage` from `@api/Storage` |
 | `cache/` | The located answers of the current Phoenix build |
 | `plugins/` | Plugins loaded from disk, read by dev builds only |
 
