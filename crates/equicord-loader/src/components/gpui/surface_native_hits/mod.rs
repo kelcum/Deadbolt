@@ -89,6 +89,7 @@ impl Records {
     }
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn owners(image: &Image, path: &str, column: u32) -> BTreeSet<usize> {
     image
         .functions_at_column(path.as_bytes(), column)

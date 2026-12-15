@@ -576,19 +576,16 @@ fn arm64_refinement(image: &Image, start: usize, end: usize, style: usize) -> Op
                 .take(20)
                 .any(|&(_, ins)| ins == (Ins::MovReg { rd: rn, rm: 0 }))
                 || rn == 0
-                    && code
-                        .iter()
-                        .take_while(|&&(pc, _)| pc < load)
-                        .all(|&(pc, ins)| {
-                            !matches!(ins, Ins::Bl(_) | Ins::Blr(_))
-                                && image
-                                    .read(pc, 4)
-                                    .and_then(|word| word.try_into().ok())
-                                    .is_some_and(|word| {
-                                        let word = u32::from_le_bytes(word);
-                                        word & 0x0E00_0000 == 0x0E00_0000 || !arm64::writes_gpr(word, 0)
-                                    })
-                        }))
+                    && code.iter().take_while(|&&(pc, _)| pc < load).all(|&(pc, ins)| {
+                        !matches!(ins, Ins::Bl(_) | Ins::Blr(_))
+                            && image
+                                .read(pc, 4)
+                                .and_then(|word| word.try_into().ok())
+                                .is_some_and(|word| {
+                                    let word = u32::from_le_bytes(word);
+                                    word & 0x0E00_0000 == 0x0E00_0000 || !arm64::writes_gpr(word, 0)
+                                })
+                    }))
             && code.iter().filter(|&&(_, ins)| ins == Ins::Bl(target)).count() >= 4
         {
             candidates.insert(target);

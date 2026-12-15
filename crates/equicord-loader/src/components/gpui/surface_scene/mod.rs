@@ -302,9 +302,9 @@ fn arm64_operations(image: &Image, entry: usize, end: usize) -> Option<(usize, u
                 },
                 _,
             ) if rd == rn
-                && body.iter().skip(at + 1).take(4).any(|&(_, next)| {
-                    matches!(next, Ins::LoadIndexed { rn: base, size: 8, simd: false, .. } if base == rd)
-                }) =>
+                && body.iter().skip(at + 1).take(4).any(
+                    |&(_, next)| matches!(next, Ins::LoadIndexed { rn: base, size: 8, simd: false, .. } if base == rd),
+                ) =>
             {
                 steps.extend(usize::try_from(imm));
             }

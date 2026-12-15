@@ -191,5 +191,4 @@ fn arm_insert(image: &Image, entry: usize, hitboxes: usize, mask: usize) -> bool
                     if rn == window && offset == hitboxes as i64 + 8)
             })
     })
-
 }

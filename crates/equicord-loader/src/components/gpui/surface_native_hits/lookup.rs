@@ -264,7 +264,10 @@ fn observes_arm_cache_range(code: &[(usize, Ins)]) -> bool {
         .iter()
         .take(32)
         .filter_map(|&(_, op)| match op {
-            Ins::MovReg { rd: rd @ 19..=28, rm: 2 } => Some(rd),
+            Ins::MovReg {
+                rd: rd @ 19..=28,
+                rm: 2,
+            } => Some(rd),
             _ => None,
         })
         .collect();

@@ -33,10 +33,13 @@ pub(super) fn draw(image: &Image) -> Option<usize> {
             .filter_map(|reference| image.function_start(reference))
             .collect::<BTreeSet<_>>()
     };
-    let events: BTreeSet<_> = [&b"gpui-pre-windows/src\\events.rs"[..], b"gpui_platform_windows/src\\events.rs"]
-        .into_iter()
-        .flat_map(|file| owners(file, 13).into_iter().chain(owners(file, 56)))
-        .collect();
+    let events: BTreeSet<_> = [
+        &b"gpui-pre-windows/src\\events.rs"[..],
+        b"gpui_platform_windows/src\\events.rs",
+    ]
+    .into_iter()
+    .flat_map(|file| owners(file, 13).into_iter().chain(owners(file, 56)))
+    .collect();
     let idle = owners(b"events\\discord_idle_frames.rs", 56);
     let mut matches = events
         .intersection(&idle)

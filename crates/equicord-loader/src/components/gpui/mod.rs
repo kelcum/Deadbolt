@@ -3846,7 +3846,8 @@ mod tests {
             let basics = locate::basics(&image).unwrap();
             let controls = controls(&image, &basics).unwrap();
             let builders = &controls.builders;
-            let (icon, button_disabled) = prepare_button_fields(&image, builders.button_new, builders.button_size).unwrap();
+            let (icon, button_disabled) =
+                prepare_button_fields(&image, builders.button_new, builders.button_size).unwrap();
             let disabled = prepare_switch_disabled(&image, builders.switch_new, builders.switch_size).unwrap();
             let names = locate::icon_names(&image, "icons/Settings.svg").unwrap();
             let mut pins = Pins::open(&image, "gpui.fields");
