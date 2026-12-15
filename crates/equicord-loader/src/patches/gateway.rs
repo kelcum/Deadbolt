@@ -3,18 +3,22 @@
 // (for client commands) and `encode_outbound_message` (for all frames including
 // IDENTIFY/HEARTBEAT/RESUME).
 
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use iced_x86::{Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
-use super::locate::{FEW_CALLERS_SITES_MAX, functions_referencing, read_u32, x86_code};
+use super::locate::{FEW_CALLERS_SITES_MAX, functions_referencing};
 use crate::api::gateway::{self, GatewayOp, OutboundVerdict};
 use crate::log;
 use crate::utils::arguments::{self, Abi};
-use crate::utils::arm64::{self, Ins};
+#[cfg(target_arch = "aarch64")]
+use crate::utils::arm64;
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Bounded, Callees, Image, Slots};
+use crate::utils::ops::{self, Op, Operand, Target};
 
 type Handle = extern "C-unwind" fn(*mut u8, *mut u8, *const [usize; 2], *const usize, u64, *mut u8) -> *mut u8;
 #[cfg(not(target_arch = "aarch64"))]
@@ -38,6 +42,8 @@ type DropCommand = extern "C-unwind" fn(*mut [usize; 12]);
 
 const ARGUMENTS: usize = 6;
 const LOCAL_WAKE: u64 = 500;
+const ETF_VERSION: u8 = 0x83;
+const ETF_WINDOW: usize = 9;
 // The handler's errors are 0x8000000000000000 and up, with the kind in the low byte.
 const ERROR: u64 = 1 << 63;
 const ACTION_SEND_TAG: usize = 2;
@@ -664,39 +670,16 @@ fn starts(image: &Image, sites: Vec<usize>) -> Vec<usize> {
 
 fn tick_deadlines(image: &Image, tick: usize) -> Result<Vec<i64>, String> {
     let (start, end) = image.function_bounds(tick).ok_or("gateway: no tick bounds")?;
-    if !image.arm64 {
-        return Ok(x86_code(image, start, end)
-            .iter()
-            .filter(|ins| {
-                ins.mnemonic() == Mnemonic::Cmp
-                    && ins.op0_kind() == OpKind::Register
-                    && ins.op1_kind() == OpKind::Memory
-                    && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
-            })
-            .map(|ins| ins.memory_displacement64() as i64)
-            .collect());
-    }
-    let mut held = [None; 32];
     let mut found = Vec::new();
-    for pc in (start..end).step_by(4) {
-        let Some(word) = read_u32(image, pc) else { break };
-        // cmp x1, xM and ccmp x1, xM: the time stays in x1 until the first call.
-        if word & 0xffe0_ffff == 0xeb00_003f || word & 0xffe0_0c10 == 0xfa40_0000 && (word >> 5) & 31 == 1 {
-            found.extend(held[(word >> 16) as usize & 31]);
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let Op::Compare { lhs, rhs } = insn.op
+            && let (Value::Argument(_), Value::Loaded { offset, .. })
+            | (Value::Loaded { offset, .. }, Value::Argument(_)) = (state.operand(lhs), state.operand(rhs))
+        {
+            found.push(offset);
         }
-        match arm64::decode(word, pc) {
-            Ins::Load {
-                rt,
-                rn,
-                offset,
-                size: 8,
-                simd: false,
-                ..
-            } => held[rt as usize] = (rn != 31).then_some(offset),
-            Ins::Ret => break,
-            _ => {}
-        }
-    }
+        ControlFlow::Continue(())
+    });
     Ok(found)
 }
 
@@ -704,27 +687,22 @@ fn weighs(image: &Image, leaf: usize, deadlines: &[i64]) -> bool {
     let Some((start, end)) = image.function_bounds(leaf).filter(|&(from, _)| from == leaf) else {
         return false;
     };
-    if !image.arm64 {
-        let body = x86_code(image, start, end);
-        return body.iter().all(|ins| ins.mnemonic() != Mnemonic::Call)
-            && deadlines.iter().all(|&offset| {
-                body.iter().any(|ins| {
-                    (ins.op_kinds().any(|kind| kind == OpKind::Memory) && ins.memory_displacement64() as i64 == offset)
-                        || ins.op_kinds().any(|kind| kind == OpKind::Immediate32) && ins.immediate32() as i64 == offset
-                })
-            });
-    }
-    let body: Vec<Ins> = (start..end)
-        .step_by(4)
-        .filter_map(|pc| read_u32(image, pc).map(|word| arm64::decode(word, pc)))
-        .collect();
-    body.iter().all(|ins| !matches!(ins, Ins::Bl(_)))
+    let body = ops::code(image, start, end);
+    body.iter().all(|insn| !matches!(insn.op, Op::Call(_)))
         && deadlines.iter().all(|&wanted| {
-            body.iter().any(|ins| match *ins {
-                Ins::Load { offset, .. } => offset == wanted,
-                Ins::LoadPair { offset, size, .. } => offset == wanted || offset + i64::from(size) == wanted,
-                Ins::Mov { imm, .. } => imm as i64 == wanted,
-                Ins::Add { imm, .. } => imm == wanted,
+            body.iter().any(|insn| match insn.op {
+                Op::Load { mem, pair, size, .. } => {
+                    mem.accessed() == wanted || (pair.is_some() && mem.accessed() + i64::from(size) == wanted)
+                }
+                Op::Store { mem, .. }
+                | Op::Compare {
+                    lhs: Operand::Mem(mem), ..
+                }
+                | Op::Compare {
+                    rhs: Operand::Mem(mem), ..
+                } => mem.accessed() == wanted,
+                Op::Immediate { value, .. } => value as i64 == wanted,
+                Op::Add { imm, .. } => imm == wanted,
                 _ => false,
             })
         })
@@ -1080,76 +1058,44 @@ fn x86_calls(image: &Image, ranges: &[(usize, usize)], arg: usize) -> Vec<(usize
     out
 }
 
+// The wire encoder allocates its buffer with alloc(1, 1) and writes the ETF version byte right after.
 fn locate_alloc_in_encode_wire(image: &Image, (start, end): (usize, usize)) -> Result<usize, String> {
-    let bytes = image
-        .read(start, end - start)
-        .ok_or("gateway: encode_wire unreadable")?;
-    if image.arm64 {
-        let insns: Vec<(usize, Ins)> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(i, chunk)| {
-                let at = start + i * 4;
-                (at, arm64::decode(u32::from_le_bytes(*chunk), at))
-            })
-            .collect();
-        let mut found = Vec::new();
-        for (i, &(_, ins)) in insns.iter().enumerate() {
-            let Ins::Bl(target) = ins else { continue };
-            if (start..end).contains(&target) {
-                continue;
-            }
-            let before = &insns[i.saturating_sub(4)..i];
-            let after = &insns[i + 1..insns.len().min(i + 8)];
-            let sets_one_one = before.iter().any(|&(_, w)| matches!(w, Ins::Mov { rd: 0, imm: 1 }))
-                && before.iter().any(|&(_, w)| matches!(w, Ins::Mov { rd: 1, imm: 1 }));
-            let writes_etf = after.iter().any(|&(_, w)| matches!(w, Ins::Mov { imm: 0x83, .. }));
-            if sets_one_one && writes_etf {
-                found.push(target);
-            }
-        }
-        found.sort_unstable();
-        found.dedup();
-        let [alloc] = found[..] else {
-            return Err(format!("gateway: alloc not unique ({} matches)", found.len()));
+    let code = ops::code(image, start, end);
+    let mut found = Vec::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        let target = match insn.op {
+            Op::Call(Target::Direct(target)) => Some(target),
+            Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InImage),
+            _ => None,
         };
-        return Ok(alloc);
-    }
-    if !image.arm64 {
-        let code: Vec<_> = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-            .into_iter()
-            .collect();
-        let mut found = Vec::new();
-        for (i, ins) in code.iter().enumerate() {
-            if ins.mnemonic() != Mnemonic::Call {
-                continue;
-            }
-            let Some(target) = image.branch_target(ins, Slots::InImage) else {
-                continue;
-            };
-            if (start..end).contains(&target) {
-                continue;
-            }
-            let after = &code[i + 1..code.len().min(i + 10)];
-            let writes_etf = after.iter().take_while(|w| w.mnemonic() != Mnemonic::Call).any(|w| {
-                w.mnemonic() == Mnemonic::Mov
-                    && matches!(w.op1_kind(), OpKind::Immediate8 | OpKind::Immediate32)
-                    && (w.immediate8() == 0x83 || w.immediate32() == 0x83)
-            });
-            if writes_etf {
-                found.push(target);
-            }
+        let after = code.partition_point(|next| next.at <= insn.at);
+        if let Some(target) = target
+            && !(start..end).contains(&target)
+            && state.argument(0) == Value::Constant(1)
+            && state.argument(1) == Value::Constant(1)
+            && code[after..]
+                .iter()
+                .take(ETF_WINDOW)
+                .take_while(|next| !matches!(next.op, Op::Call(_)))
+                .any(|next| match next.op {
+                    Op::Immediate { value, .. } => value == u64::from(ETF_VERSION),
+                    Op::Store {
+                        src: Operand::Imm(value),
+                        ..
+                    } => value == i64::from(ETF_VERSION),
+                    _ => false,
+                })
+        {
+            found.push(target);
         }
-        found.sort_unstable();
-        found.dedup();
-        let [alloc] = found[..] else {
-            return Err(format!("gateway: alloc not unique ({} matches)", found.len()));
-        };
-        return Ok(alloc);
-    }
-    Err("gateway: alloc locator unsupported for image arch".to_owned())
+        ControlFlow::Continue(())
+    });
+    found.sort_unstable();
+    found.dedup();
+    let [alloc] = found[..] else {
+        return Err(format!("gateway: alloc not unique ({} matches)", found.len()));
+    };
+    Ok(alloc)
 }
 
 fn locate_outbound(image: &Image, fh_start: usize) -> Result<Outbound, String> {
