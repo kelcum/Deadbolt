@@ -433,7 +433,11 @@ extern "C-unwind" fn serialize_detour(out: *mut [usize; 3], command: *const [usi
         .and_then(|text| unsafe { alloc_phoenix_string(text) });
     let result = match raw {
         Some(text) => {
-            unsafe { *out = text };
+            // The serialized frame is the String and then its opcode byte, which the frame logger indexes a table with.
+            unsafe {
+                *out = text;
+                out.add(1).cast::<u8>().write((*command)[10] as u8);
+            }
             out
         }
         None => original(out, command),
