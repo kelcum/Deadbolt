@@ -395,8 +395,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
             .callees(make_mut, OUTSIDE_DIRECT_AND_SLOT_CALLS)
             .into_iter()
             .filter(|&at| {
-                let callers = image.callers(at).len();
-                // The panic helper make_mut also calls is as common but never returns.
+                // The panic helper make_mut also calls is as small but never returns.
                 let returns = image.function_bounds(at).is_some_and(|(s, e)| {
                     if image.arm64 {
                         (s..e)
@@ -406,10 +405,9 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
                         x86_code(image, s, e).iter().any(|ins| ins.mnemonic() == Mnemonic::Ret)
                     }
                 });
-                (5_000..=150_000).contains(&callers)
-                    && image
-                        .function_bounds(at)
-                        .is_some_and(|(s, e)| (0x30..0x80).contains(&(e - s)))
+                image
+                    .function_bounds(at)
+                    .is_some_and(|(s, e)| (0x30..0x80).contains(&(e - s)))
                     && !image.callees(at, OUTSIDE_DIRECT_AND_SLOT_CALLS).is_empty()
                     && returns
             })
@@ -427,19 +425,26 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     let empty_div = svl_calls[0];
     let flex = svl_calls[1];
     let flex_col = svl_calls[2];
-    let gap = svl_calls[4];
-    let append_child = svl_calls[6];
+    let gap = ah_calls[5];
+    let append_child = ah_calls[7];
     let items_center = ah_calls[3];
     let text = ah_calls[6];
     let icon = ah_calls[10 + split];
     let set_id = ah_calls[13 + split];
+    // The layout gains calls between its helpers across builds, so only their order is checked there.
+    let in_layout = [gap, append_child, advanced_header]
+        .into_iter()
+        .try_fold(3, |from, helper| {
+            svl_calls[from..]
+                .iter()
+                .position(|&at| at == helper)
+                .map(|at| from + at + 1)
+        });
     if ah_calls[1] != empty_div
         || ah_calls[2] != flex
-        || ah_calls[5] != gap
-        || ah_calls[7] != append_child
         || ah_calls[11 + split] != append_child
         || ah_calls[12 + split] != empty_div
-        || svl_calls[10] != advanced_header
+        || in_layout.is_none()
     {
         return Err("AdvancedPermissions: builder helpers mismatched between layout and header".to_owned());
     }
