@@ -9,7 +9,9 @@ import img_1bed8f455807d0d8 from "file://1bed8f455807d0d8.png?base64";
 import img_2b00d99c3945b462 from "file://2b00d99c3945b462.jpg?base64";
 import img_2b648a5d9b113c32 from "file://2b648a5d9b113c32.gif?base64";
 import img_2e9aa52581c65bcc from "file://2e9aa52581c65bcc.jpg?base64";
+import img_3a4c7aea75de1040 from "file://3a4c7aea75de1040.png?base64";
 import img_3b7a05876fba5c07 from "file://3b7a05876fba5c07.png?base64";
+import img_3c20e45bec85cde3 from "file://3c20e45bec85cde3.jpg?base64";
 import img_4aa034ff71d29f41 from "file://4aa034ff71d29f41.png?base64";
 import img_4c57cf29d4e71504 from "file://4c57cf29d4e71504.webp?base64";
 import img_4fb7dcb321da8621 from "file://4fb7dcb321da8621.png?base64";
@@ -32,6 +34,7 @@ import img_166fe28fc2c180a4 from "file://166fe28fc2c180a4.png?base64";
 import img_303af8f410632e09 from "file://303af8f410632e09.gif?base64";
 import img_325f003d51f83165 from "file://325f003d51f83165.gif?base64";
 import img_390d4897f131034b from "file://390d4897f131034b.gif?base64";
+import img_1725e154d57b5463 from "file://1725e154d57b5463.jpg?base64";
 import img_7828a0d7dc3f810b from "file://7828a0d7dc3f810b.webp?base64";
 import img_65727ab54f2ac6f1 from "file://65727ab54f2ac6f1.webp?base64";
 import img_887115c504ee800b from "file://887115c504ee800b.webp?base64";
@@ -45,9 +48,12 @@ import img_b5495ef6ab812999 from "file://b5495ef6ab812999.png?base64";
 import img_c5d57d55e5db79b2 from "file://c5d57d55e5db79b2.png?base64";
 import img_c5228d5c86d5d501 from "file://c5228d5c86d5d501.webp?base64";
 import img_c59680f86e5ee683 from "file://c59680f86e5ee683.webp?base64";
+import img_cbca3dfcd2991634 from "file://cbca3dfcd2991634.gif?base64";
+import img_d10ab30befe9ec81 from "file://d10ab30befe9ec81.png?base64";
 import img_e1109634f824d9be from "file://e1109634f824d9be.png?base64";
 import img_eba83c3c42fe5637 from "file://eba83c3c42fe5637.jpg?base64";
 import img_f53fbb1efb825551 from "file://f53fbb1efb825551.webp?base64";
+import img_f967b15254157bda from "file://f967b15254157bda.jpg?base64";
 import img_fce5706106476910 from "file://fce5706106476910.webp?base64";
 
 import type { RequestedBadgeEntry } from "../requestedBadges";
@@ -381,5 +387,47 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "its called swag my nigga",
         image: `data:image/gif;base64,${img_87a432ba7f92a9ac}`,
         design: { shape: "none", background: "gradient", colors: [0xffffff, 0x000000], effects: ["shine", "glint", "pulse", "float"], speed: 3, zoom: 1.11, x: -0.039, y: 0, rotate: 0 },
+    },
+    {
+        id: "1725e154d57b5463",
+        users: ["1524473843664551996"],
+        name: "A$AP fn",
+        image: `data:image/jpeg;base64,${img_1725e154d57b5463}`,
+        design: { shape: "circle", background: "gradient", colors: [0x000000, 0x5d0002], effects: ["shine", "glint"], speed: 1, zoom: 1.37, x: 0, y: -0.044, rotate: 0 },
+    },
+    {
+        id: "cbca3dfcd2991634",
+        users: ["1524473843664551996"],
+        name: "metrofn",
+        image: `data:image/gif;base64,${img_cbca3dfcd2991634}`,
+        design: { shape: "circle", background: "gradient", colors: [0x191919, 0x4e0000], effects: ["shine", "glint"], speed: 1, zoom: 1.22, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "3c20e45bec85cde3",
+        users: ["1330465176297668651"],
+        name: "divine creator",
+        image: `data:image/jpeg;base64,${img_3c20e45bec85cde3}`,
+        design: { shape: "circle", background: "gradient", colors: [0x7c6ff0, 0x1e1a4d], effects: ["shine", "glint"], speed: 1, zoom: 2.22, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "3a4c7aea75de1040",
+        users: ["1524473843664551996"],
+        name: "XM$",
+        image: `data:image/png;base64,${img_3a4c7aea75de1040}`,
+        design: { shape: "circle", background: "gradient", colors: [0x000000], effects: ["shine", "glint"], speed: 1, zoom: 0.97, x: 0.005, y: 0, rotate: 0 },
+    },
+    {
+        id: "f967b15254157bda",
+        users: ["1330465176297668651"],
+        name: "x9k",
+        image: `data:image/jpeg;base64,${img_f967b15254157bda}`,
+        design: { shape: "circle", background: "gradient", colors: [0xffffff, 0x000000], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "d10ab30befe9ec81",
+        users: ["1330465176297668651"],
+        name: "xm$",
+        image: `data:image/png;base64,${img_d10ab30befe9ec81}`,
+        design: { shape: "circle", background: "gradient", colors: [0x000000], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
 ];
