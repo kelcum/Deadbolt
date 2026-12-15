@@ -1,15 +1,16 @@
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::{Code, Mnemonic, OpKind};
+use iced_x86::{Code, Mnemonic};
 
-use super::locate::{
-    address_loads, follow_tail_branches, functions_referencing, read_u32, x86_code, x86_entry, x86_has_immediate,
-};
+use super::locate::{follow_tail_branches, functions_referencing, read_u32, x86_code, x86_entry};
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image, Slots};
+use crate::utils::ops::{Op, Operand};
 
 static UNLIMITED_ACC_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -21,7 +22,7 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
         .collect();
 
     // Inspect callees shortly after `"accounts-add"` to find the on_click closure chain
-    // that reaches a callee containing `cmp x1, #5` (`SUBS xzr, x1, #5`).
+    // that reaches a callee comparing its account count argument with 5 (`cmp x1, #5`).
     let has_cmp_x1_5 = |fn_start: usize| -> bool {
         let Some((s, e)) = image.function_bounds(fn_start) else {
             return false;
@@ -29,29 +30,14 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
         if e - s > 0x100 {
             return false;
         }
-        if !image.arm64 {
-            return x86_code(image, s, e).iter().any(|ins| {
-                ins.mnemonic() == Mnemonic::Cmp && ins.op0_kind() == OpKind::Register && x86_has_immediate(ins, 5)
-            });
-        }
-        let mut pc = s;
-        while pc + 4 <= e {
-            if let Some(w) = read_u32(image, pc)
-                && matches!(
-                    arm64::decode(w, pc),
-                    Ins::Add {
-                        rd: 31,
-                        rn: 1,
-                        imm: -5,
-                        flags: true
-                    }
-                )
-            {
-                return true;
-            }
-            pc += 4;
-        }
-        false
+        flow::walk(image, s, e, |insn, state| match insn.op {
+            Op::Compare {
+                lhs,
+                rhs: Operand::Imm(5),
+            } if state.operand(lhs) == Value::Argument(1) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        })
+        .is_some()
     };
     let callees = |start: usize, end: usize| -> Vec<usize> {
         image
@@ -90,14 +76,14 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
             let Some((rs, re)) = image.function_bounds(reg_fn) else {
                 continue;
             };
-            for (_, vt1) in address_loads(image, rs, re) {
+            for (_, vt1) in flow::addresses(image, rs, re) {
                 let Some(cb1) = image.slot(vt1 + 32, Slots::InImage) else {
                     continue;
                 };
                 let loads = with_callees(cb1)
                     .into_iter()
                     .filter_map(|body| image.function_bounds(body))
-                    .flat_map(|(start, end)| address_loads(image, start, end));
+                    .flat_map(|(start, end)| flow::addresses(image, start, end));
                 for (_, vt2) in loads {
                     let Some(cb2) = image.slot(vt2 + 32, Slots::InImage) else {
                         continue;

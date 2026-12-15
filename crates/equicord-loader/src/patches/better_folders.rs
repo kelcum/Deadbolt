@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::Mnemonic;
 
-use super::locate::{address_loads, external_callees_of, follow_tail_branches, unique_caller, x86_code};
+use super::locate::{external_callees_of, follow_tail_branches, unique_caller, x86_code};
 use crate::api::settings_model;
+use crate::utils::flow;
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image, Slots};
 
@@ -96,7 +97,7 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
             continue;
         };
         let loads = if image.arm64 {
-            address_loads(image, cs, ce)
+            flow::addresses(image, cs, ce)
         } else {
             x86_code(image, cs, ce)
                 .into_iter()

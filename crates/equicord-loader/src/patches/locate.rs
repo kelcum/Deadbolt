@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind};
+use iced_x86::{Decoder, DecoderOptions, Instruction, OpKind};
 
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::{Arm64Jumps, Arm64Rule, Callees, Follow, Image, Own};
@@ -54,17 +54,6 @@ pub(super) fn adrp_add_targets(image: &Image, start: usize, end: usize) -> Vec<(
         pc += 4;
     }
     out
-}
-
-pub(super) fn address_loads(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
-    if image.arm64 {
-        return adrp_add_targets(image, start, end);
-    }
-    x86_code(image, start, end)
-        .into_iter()
-        .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
-        .map(|ins| (ins.ip() as usize, ins.ip_rel_memory_address() as usize))
-        .collect()
 }
 
 pub(super) fn x86_code(image: &Image, start: usize, end: usize) -> Vec<Instruction> {

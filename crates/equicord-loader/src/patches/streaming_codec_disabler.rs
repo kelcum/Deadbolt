@@ -3,11 +3,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind};
 
-use super::locate::{address_loads, read_u32, x86_body, x86_entry};
+use super::locate::{read_u32, x86_body, x86_entry};
 use crate::api::settings_model;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
 use crate::utils::arm64::Ins;
+use crate::utils::flow;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -37,7 +38,7 @@ pub fn locate_streaming_codec_disabler(image: &Image) -> Result<CodecOffers, Str
                 let Some((start, end)) = image.function_bounds(site) else {
                     continue;
                 };
-                let loads = address_loads(image, start, end);
+                let loads = flow::addresses(image, start, end);
                 if [b"opus".as_slice(), b"audio", b"video"].iter().all(|text| {
                     loads
                         .iter()

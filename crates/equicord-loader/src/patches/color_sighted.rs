@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::{address_loads, functions_referencing};
+use super::locate::functions_referencing;
 use crate::api::settings_model;
+use crate::utils::flow;
 use crate::utils::hook::Hook;
 use crate::utils::image::{Image, Slots};
 
@@ -41,7 +42,7 @@ pub fn locate_color_sighted(image: &Image) -> Result<usize, String> {
         let Some((cs, ce)) = image.function_bounds(callee) else {
             continue;
         };
-        let has_avatar_status_loc = address_loads(image, cs, ce).into_iter().any(|(_, loc)| {
+        let has_avatar_status_loc = flow::addresses(image, cs, ce).into_iter().any(|(_, loc)| {
             let Some(ptr) = image.slot(loc, Slots::InImage) else {
                 return false;
             };

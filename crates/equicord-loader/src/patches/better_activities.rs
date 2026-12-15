@@ -6,10 +6,11 @@ use iced_x86::{Mnemonic, OpKind, Register};
 use serde_json::{Value, json};
 
 use super::force_owner_crown;
-use super::locate::{address_loads, functions_referencing, read_u32, x86_code};
+use super::locate::{functions_referencing, read_u32, x86_code};
 use crate::api::{SharedString, settings_model, state};
 use crate::components::gpui::{self, Gpui};
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow;
 use crate::utils::image::{Callees, Image};
 
 const IMAGE_LIMIT: usize = 0x200;
@@ -221,7 +222,7 @@ fn status_line(image: &Image, row: usize) -> Result<Targets, String> {
         {
             continue;
         }
-        let keys = address_loads(image, overflow, scaled);
+        let keys = flow::addresses(image, overflow, scaled);
         let [(_, scale_key)] = keys[..] else {
             continue;
         };

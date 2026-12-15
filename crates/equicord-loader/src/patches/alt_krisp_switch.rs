@@ -4,9 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind, Register};
 
-use super::locate::{OUTSIDE_CALLS, address_loads, functions_referencing, read_u32, x86_code, x86_entry};
+use super::locate::{OUTSIDE_CALLS, functions_referencing, read_u32, x86_code, x86_entry};
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow;
 use crate::utils::hook::Hook;
 use crate::utils::image::{Image, SMALL_CALLEE_MAX_BYTES, Slots, Survivors, choose};
 
@@ -90,7 +91,7 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
                 .intersection(&nc_callees)
                 .count();
             let (start, end) = image.function_bounds(setter).ok_or("no bounds")?;
-            let reads_patch = address_loads(image, start, end).into_iter().any(|(_, vt)| {
+            let reads_patch = flow::addresses(image, start, end).into_iter().any(|(_, vt)| {
                 image.slot(vt + 32, Slots::InImage).is_some_and(|body| {
                     memory_moves(image, body)
                         .into_iter()
