@@ -2678,12 +2678,26 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
         let mut field_size = None;
         let mut sret_reg = Some(8u8);
         let mut max_sret_end = 0usize;
+        let mut state = vec![0u8];
         for &(_, ins) in &setter {
             match ins {
-                Ins::MovReg { rd, rm: 8 } if rd < 29 => sret_reg = Some(rd),
+                Ins::MovReg { rd, rm } => {
+                    state.retain(|&r| r != rd);
+                    if state.contains(&rm) {
+                        state.push(rd);
+                    }
+                    if rm == 8 && rd < 29 {
+                        sret_reg = Some(rd);
+                    }
+                }
                 Ins::Add {
                     rn, imm, flags: false, ..
-                } if value_at.is_none() && rn < 29 && imm > 0 => value_at = Some(imm as usize),
+                }
+                | Ins::Load { rn, offset: imm, .. }
+                    if value_at.is_none() && state.contains(&rn) && imm > 0 =>
+                {
+                    value_at = Some(imm as usize)
+                }
                 Ins::Mov { rd: 2, imm } if field_size.is_none() && imm > 0 && imm < 0x1000 => {
                     field_size = Some(imm as usize);
                 }
@@ -2709,9 +2723,6 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
                     if let Ok(h) = decode_arm64(image, helper, 0x24) {
                         for &(_, hi) in &h {
                             match hi {
-                                Ins::Add {
-                                    rn, imm, flags: false, ..
-                                } if value_at.is_none() && rn < 29 && imm > 0 => value_at = Some(imm as usize),
                                 Ins::Mov { rd: 2, imm } if field_size.is_none() && imm > 0 && imm < 0x1000 => {
                                     field_size = Some(imm as usize);
                                 }
@@ -2720,6 +2731,7 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
                             }
                         }
                     }
+                    state.retain(|&r| r > 18);
                 }
                 Ins::Ret => break,
                 _ => {}
@@ -3026,11 +3038,11 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
                 stores.push((ins.memory_displacement64() as usize, vtable));
             }
         }
-        let (field, vtable) = stores.iter().find_map(|&(field, _)| {
-            stores
-                .iter()
-                .find(|&&(next, vtable)| Some(next) == field.checked_add(8) && vtable != 0)
-                .map(|&(_, vtable)| (field, vtable))
+        let (field, vtable) = stores.windows(2).find_map(|pair| {
+            let [(field, _), (next, vtable)] = *pair else {
+                return None;
+            };
+            (Some(next) == field.checked_add(8) && vtable != 0).then_some((field, vtable))
         })?;
         let call = usize::from_le_bytes(image.read(vtable + 0x20, 8)?.try_into().ok()?);
         let shim = code(image, call, 3).ok()?;
@@ -3619,7 +3631,11 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
                     })
                 })
             };
-            if tests_x0 && tests_tag && writes(1) && !writes(2) && !writes(3) {
+            let passes_cx = after[checked..call].iter().any(|&(_, ins)| {
+                matches!(ins, Ins::MovReg { rd: 1, rm }
+                    if body[..getter].iter().any(|&(_, saved)| saved == Ins::MovReg { rd: rm, rm: 1 }))
+            });
+            if tests_x0 && tests_tag && passes_cx && !writes(2) && !writes(3) {
                 closes.push(slot);
             }
         }
@@ -4279,7 +4295,7 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
             _ => None,
         })
         .collect();
-    // Settings user view field: function loads a 32-bit field at [x0, #off], cbz, and adds #off to base.
+    // Settings user view field: function loads a 32-bit field at #off from x0 or its copy, cbz, and adds #off to x0.
     let settings = calls
         .iter()
         .find_map(|&(_, target)| {
@@ -4291,7 +4307,7 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
                         _,
                         Ins::Load {
                             rt,
-                            rn: 0,
+                            rn,
                             offset,
                             size: 4,
                             mode: Addressing::Offset,
@@ -4307,6 +4323,7 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
                         },
                     ),
                 ] = pair
+                    && *rn < 29
                     && *offset > 0
                     && *crt == *rt
                 {
@@ -6127,11 +6144,7 @@ mod tests {
         let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
             return;
         };
-        let m = modals(
-            &image,
-            image.functions_at_column(b"settings/user/host/section.rs", 38)[0].0,
-        )
-        .unwrap();
+        let m = modals(&image, super::super::locate::section_renderer(&image).unwrap()).unwrap();
         let entity = m.entity.clone().unwrap();
         let refused = |what: &str, refusal: String| -> ! { panic!("{variable}: {what}: {refusal}") };
         let mut pins = Pins::open(&image, "modal.functions");
@@ -6898,11 +6911,7 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let m = modals(
-                &image,
-                image.functions_at_column(b"settings/user/host/section.rs", 38)[0].0,
-            )
-            .unwrap();
+            let m = modals(&image, super::super::locate::section_renderer(&image).unwrap()).unwrap();
             let inputs = prepare_inputs(&image, m.entity.unwrap().lookup).unwrap();
             let setter = prepare_placeholder(&image, &inputs).unwrap_or_else(|refusal| panic!("{variable}: {refusal}"));
             Pins::open(&image, "modal.placeholder").address("setter", setter);
