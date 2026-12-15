@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::components::gpui::{self, Div, Gpui};
 use crate::utils::arm64::{self, Ins};
-use crate::utils::image::Image;
+use crate::utils::image::{Chosen, Image, Survivors, choose};
 
 static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MODAL_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -39,7 +39,7 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProfileBodies {
     pub popout_any: usize,
-    pub about_div: usize,
+    pub about_div: Option<usize>,
     pub card_user: usize,
 }
 
@@ -67,10 +67,8 @@ fn hookable(image: &Image, bodies: &ProfileBodies) -> Result<(), String> {
     } else {
         SYSV_ABOUT_ARGUMENTS
     };
-    for (target, what, count) in [
-        (bodies.popout_any, "popout body", BODY_ARGUMENTS),
-        (bodies.about_div, "about section", about_arguments),
-    ] {
+    let about = bodies.about_div.map(|about| (about, "about section", about_arguments));
+    for (target, what, count) in [(bodies.popout_any, "popout body", BODY_ARGUMENTS)].into_iter().chain(about) {
         // A body that reads fewer arguments than its detour forwards ignores the rest.
         match crate::utils::arguments::forwards(image, target, count) {
             Ok(()) | Err(crate::utils::arguments::Refusal::Fewer { .. }) => {}
@@ -82,10 +80,26 @@ fn hookable(image: &Image, bodies: &ProfileBodies) -> Result<(), String> {
 
 pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
     let popout_any = function_using(image, b"profile_upsell.profile_popout")?;
-    let about_div = function_using(image, b"bot-profile-links-text")?;
-    if !functions_referencing(image, b"profile-bio-emoji").contains(&about_div) {
-        return Err("the about section has no profile-bio-emoji".to_owned());
-    }
+    let connections = functions_referencing(image, b"prof-connections-section");
+    let tabs = functions_referencing(image, b"profile-tabs");
+    // Newer builds inline the about section into the profile tabs body, which has no hookable about Div.
+    let about_div = match choose(
+        functions_referencing(image, b"profile-bio-emoji"),
+        Survivors::One,
+        |function| {
+            if !connections.contains(&function) {
+                return Err(format!("{function:#x} has no connections section"));
+            }
+            if tabs.contains(&function) {
+                return Err(format!("{function:#x} also builds the profile tabs"));
+            }
+            Ok(function)
+        },
+    ) {
+        Chosen::One(function) => Some(function),
+        Chosen::Refused { .. } | Chosen::NoCandidates => None,
+        Chosen::Ambiguous(count) => return Err(format!("about section not unique ({count} matches)")),
+    };
     let footer =
         function_using(image, b"prof-footer-view-full").or_else(|_| function_using(image, b"prof-view-full"))?;
     let (start, end) = image
@@ -470,22 +484,21 @@ pub fn install(image: &Image) -> String {
         Ok(h) => h,
         Err(err) => return format!("profile_sections: popout hook failed: {err}"),
     };
-    let mod_hook = match unsafe {
-        Hook::install(
-            hooks.about_div,
-            eq_profile_modal_entry as *const () as usize,
-            &MODAL_TRAMP,
-        )
-    } {
-        Ok(h) => h,
-        Err(err) => return format!("profile_sections: modal hook failed: {err}"),
-    };
     std::mem::forget(pop_hook);
-    std::mem::forget(mod_hook);
+    let about = match hooks.about_div {
+        Some(about_div) => {
+            // SAFETY: like the popout, the about section has no stack arguments and an `x8` sret.
+            match unsafe { Hook::install(about_div, eq_profile_modal_entry as *const () as usize, &MODAL_TRAMP) } {
+                Ok(mod_hook) => std::mem::forget(mod_hook),
+                Err(err) => return format!("profile_sections: modal hook failed: {err}"),
+            }
+            format!("{:#x}", about_div - image.base)
+        }
+        None => "none".to_owned(),
+    };
     format!(
-        "profile_sections: hooked popout at {:#x} and about section at {:#x}, user at card {:#x}",
+        "profile_sections: hooked popout at {:#x} and about section at {about}, user at card {:#x}",
         hooks.popout_any - image.base,
-        hooks.about_div - image.base,
         hooks.card_user
     )
 }
@@ -555,16 +568,19 @@ pub fn install(image: &Image) -> String {
     CARD_USER.store(bodies.card_user, Ordering::Relaxed);
     // SAFETY: both targets start the builders found by their strings, return their element in the sret
     // they take first, and the detours forward every argument the check counted.
-    match unsafe {
-        Hook::install_all(&[
-            (bodies.popout_any, popout_detour as *const () as usize, &POPOUT_TRAMP),
-            (bodies.about_div, about_detour as *const () as usize, &MODAL_TRAMP),
-        ])
-    } {
+    let mut targets = vec![(bodies.popout_any, popout_detour as *const () as usize, &POPOUT_TRAMP)];
+    targets.extend(
+        bodies
+            .about_div
+            .map(|about_div| (about_div, about_detour as *const () as usize, &MODAL_TRAMP)),
+    );
+    match unsafe { Hook::install_all(&targets) } {
         Ok(()) => format!(
-            "profile_sections: hooked popout at {:#x} and about section at {:#x}, user at card {:#x}",
+            "profile_sections: hooked popout at {:#x} and about section at {}, user at card {:#x}",
             bodies.popout_any - image.base,
-            bodies.about_div - image.base,
+            bodies
+                .about_div
+                .map_or("none".to_owned(), |about_div| format!("{:#x}", about_div - image.base)),
             bodies.card_user
         ),
         Err((target, err)) => format!("profile_sections: hook at {target:#x} failed: {err}"),
@@ -575,7 +591,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
-    use crate::utils::pins::{Offset, Pins};
+    use crate::utils::pins::{Address, Offset, Pins};
 
     #[test]
     fn locates_profile_sections_hooks() {
@@ -585,7 +601,7 @@ mod tests {
         let bodies = locate_profile_bodies(&image).expect("profile_sections hooks");
         let mut pins = Pins::open(&image, "profile_sections");
         pins.address("popout_any", bodies.popout_any);
-        pins.address("about_div", bodies.about_div);
+        pins.pin("about_div", bodies.about_div.map(|at| Address(at - image.base)));
         pins.pin("card_user_offset", Offset(bodies.card_user));
     }
 
@@ -598,10 +614,13 @@ mod tests {
             let bodies = locate_profile_bodies(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let mut pins = Pins::open(&image, "profile_sections");
             pins.address("popout_any", bodies.popout_any);
-            pins.address("about_div", bodies.about_div);
+            pins.pin("about_div", bodies.about_div.map(|at| Address(at - image.base)));
             pins.pin("card_user_offset", Offset(bodies.card_user));
             assert_eq!(crate::utils::arguments::forwards(&image, bodies.popout_any, 5), Ok(()));
-            let about = crate::utils::arguments::forwards(&image, bodies.about_div, about_arguments);
+            let Some(about_div) = bodies.about_div else {
+                continue;
+            };
+            let about = crate::utils::arguments::forwards(&image, about_div, about_arguments);
             assert!(
                 matches!(about, Ok(()) | Err(crate::utils::arguments::Refusal::Fewer { .. })),
                 "{variable}: {about:?}"
