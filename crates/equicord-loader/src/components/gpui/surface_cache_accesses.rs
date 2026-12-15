@@ -274,34 +274,18 @@ fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, field: usize, step
             })
         })
     };
-    let begin = saved_field(field)?;
-    let end = saved_field(field + SNAPSHOT_END)?;
-    let mut matches = code.windows(8).enumerate().filter_map(|(at, ops)| {
+    let begin = saved_field(field);
+    let end = saved_field(field + SNAPSHOT_END);
+    let copies: Vec<u8> = code
+        .iter()
+        .take(18)
+        .filter_map(|&(_, op)| match op {
+            Ins::MovReg { rd: rd @ 19..=28, rm } if rm == range => Some(rd),
+            _ => None,
+        })
+        .collect();
+    let mut matches = code.windows(5).enumerate().filter_map(|(at, ops)| {
         let [
-            (
-                _,
-                Ins::LoadPair {
-                    rt: finish,
-                    rt2: start,
-                    rn: 31,
-                    offset,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-            ),
-            _,
-            (
-                _,
-                Ins::Load {
-                    rt: length,
-                    rn,
-                    offset: rendered,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-            ),
             (
                 _,
                 Ins::AddReg {
@@ -324,7 +308,7 @@ fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, field: usize, step
                 Ins::AddReg {
                     rd: 31,
                     rn: end_check,
-                    rm: len_check,
+                    rm: length,
                     sub: true,
                     flags: true,
                     ..
@@ -352,14 +336,31 @@ fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, field: usize, step
         else {
             return None;
         };
-        if offset != end
-            || offset + SLOT as i64 != begin
-            || finish != last
-            || start != first
-            || finish != end_check
-            || length != len_check
+        let before = &code[at.saturating_sub(4)..at];
+        let rendered = before.iter().find_map(|&(_, op)| match op {
+            Ins::Load {
+                rt,
+                rn,
+                offset,
+                size: 8,
+                mode: Addressing::Offset,
+                simd: false,
+            } if rt == length && rn == window => Some(offset),
+            _ => None,
+        })?;
+        let snapshot = |register, wanted: usize| {
+            before.iter().any(|&(_, op)| {
+                matches!(op, Ins::Load { rt, rn, offset, size: 8, mode: Addressing::Offset, simd: false }
+                    if rt == register && copies.contains(&rn) && offset as usize == wanted)
+            })
+        };
+        let spilled = before.iter().any(|&(_, op)| {
+            matches!(op, Ins::LoadPair { rt, rt2, rn: 31, offset, size: 8, mode: Addressing::Offset, simd: false }
+                if rt == last && rt2 == first && Some(offset) == end && Some(offset + SLOT as i64) == begin)
+        });
+        if !(spilled || snapshot(first, field) && snapshot(last, field + SNAPSHOT_END))
+            || last != end_check
             || reversed != past_end
-            || rn != window
             || base != window
             || pointer.checked_add(SLOT as i64) != Some(rendered)
         {
@@ -367,7 +368,7 @@ fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, field: usize, step
         }
         let rendered = usize::try_from(rendered).ok()?;
         let next = rendered.checked_add(step)?;
-        let tail = &code[at + 8..];
+        let tail = &code[at + 5..];
         if !tail.iter().take(18).any(|&(_, op)| {
             matches!(op,
             Ins::Load { rn, offset, size: 8, mode: Addressing::Offset, simd: false, .. }
@@ -376,7 +377,7 @@ fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, field: usize, step
             return None;
         }
         tail.iter()
-            .take(54)
+            .take(128)
             .any(|&(_, op)| {
                 matches!(op,
             Ins::Store { rn, offset, size: 8, mode: Addressing::Offset, simd: false, .. }
