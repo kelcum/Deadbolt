@@ -63,6 +63,7 @@ definePlugin({
 | Change or drop a gateway event before Discord sees it | `gatewayBefore`, or `equicord.gateway.before` | `plugins/noTypingIndicators` |
 | Rewrite or stop a message before it is sent or edited | `onBeforeMessageSend`, `onBeforeMessageEdit` | `plugins/writeUpperCase` |
 | Read users, guilds, channels, members, roles, presences, voice states, recent messages and permissions | `equicord.stores` | |
+| Check whether Phoenix's window is in the foreground | `equicord.stores.windowFocused` | `plugins/moyai` |
 | Send, edit, delete, react to or fetch messages on a user action | `equicord.messages` | |
 | Show a message or an edit only in this client | `equicord.gateway.dispatch` | |
 | Add badges, a name suffix or a block with buttons to a message, or show other text or another author name for it | `renderMessage` in the manifest, `equicord.messages.rerender` | |
@@ -93,7 +94,7 @@ definePlugin({
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderChannel`, `equicord.actions`, `equicord.composer`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderChannel`, `equicord.actions`, `equicord.composer`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications, the typing hook and `equicord.stores.windowFocused` are Windows only for now.
 
 Three things to keep in mind:
 

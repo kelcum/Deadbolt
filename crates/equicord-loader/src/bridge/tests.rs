@@ -7617,6 +7617,17 @@ fn custom_sounds_and_notification_volume_change_the_sounds_of_discord_and_of_plu
 }
 
 #[test]
+fn stores_tell_whether_a_phoenix_window_is_in_the_foreground() {
+    let mut rig = Rig::new();
+    rig.load(
+        "FocusProbe",
+        "equicord.definePlugin({ start() { equicord.storage.set('focused', equicord.stores.windowFocused()) } })",
+    );
+    // The test process owns no window, so on Windows it is never in the foreground.
+    assert_eq!(rig.storage("FocusProbe")["focused"], json!(!cfg!(windows)));
+}
+
+#[test]
 fn context_menu_onclick_fires_and_cleans_up() {
     let mut rig = Rig::new();
     let body = r#"

@@ -1023,6 +1023,7 @@
         channel: id => queryStore("channel", String(id)),
         channels: guildId => queryStore("channels", guildId ? String(guildId) : "") ?? [],
         activeChannelId: () => queryStore("activeChannelId") ?? null,
+        windowFocused: () => queryStore("windowFocused") ?? true,
         relationship: userId => queryStore("relationship", String(userId)),
         friends: () => queryStore("relationships", "1") ?? [],
         blocked: () => queryStore("relationships", "2") ?? [],

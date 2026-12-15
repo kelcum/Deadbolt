@@ -608,6 +608,9 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                 }
                 .to_string();
             }
+            if op == "windowFocused" {
+                return Value::Bool(crate::plugin_api::notifications::card::focused()).to_string();
+            }
             crate::api::state::query_json(&op, &arg1, &arg2)
         })?,
     )?;

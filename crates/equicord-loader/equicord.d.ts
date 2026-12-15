@@ -1108,6 +1108,8 @@ declare const equicord: {
         channel(id: string): Record<string, any> | undefined;
         channels(guildId?: string): Record<string, any>[];
         activeChannelId(): string | null;
+        /** Whether a Phoenix window is in the foreground. Always true off Windows for now. */
+        windowFocused(): boolean;
         relationship(userId: string): Record<string, any> | undefined;
         friends(): Record<string, any>[];
         blocked(): Record<string, any>[];
