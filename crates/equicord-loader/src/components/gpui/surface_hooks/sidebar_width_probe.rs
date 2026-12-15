@@ -428,9 +428,12 @@ fn panel_width(panel: Panel, surface: &str, attribute: &str, width: f32, peek: f
     let collapsed = enabled
         && !props.contains_key("data-vc-collapsible-ui-interaction-expanded")
         && !super::super::surface_css::account_reopens_sidebar(&props)
-        && !(surface == "guildBar" && super::super::surface_refs::guild_menu_pinned())
-        && !(surface == "sidebar" && super::super::surface_refs::channel_popup_pinned())
-        && !(surface == "membersList" && super::super::surface_refs::member_popup_pinned());
+        && !match surface {
+            "guildBar" => super::super::surface_refs::guild_menu_pinned(),
+            "sidebar" => super::super::surface_refs::channel_popup_pinned(),
+            "membersList" => super::super::surface_refs::member_popup_pinned(),
+            _ => false,
+        };
     let target = if collapsed { width.min(peek) } else { width };
     let Some(frame) = DRAW.get() else { return target };
     let (value, running) = WINDOWS.with_borrow_mut(|windows| {
