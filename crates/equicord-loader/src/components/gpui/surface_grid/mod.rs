@@ -5,68 +5,80 @@ pub(super) use runtime::{enter_layout, install, remember};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use iced_x86::{Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
 use super::{locate, surface_resolver::x64_function};
-use crate::utils::{arm64::Ins, image::Image};
+use crate::utils::{
+    arm64::Ins,
+    image::{self, Image, Survivors},
+};
 
-const GPUI_STYLE_SIZE: usize = 0x278;
-const LAST_STYLE_FIELD: usize = 0x274;
-const GRID_TEMPLATES: [usize; 2] = [0x25c, 0x258];
-
-const GPUI_LAYOUT: &str = "taffy.rs";
+const LAYOUT_ERROR: &[u8] = b"we should avoid taffy layout errors by construction if possible";
 const REPETITION_SIZE: u32 = 56;
 const TRACK_SIZE: u32 = 16;
 const ALIGNMENT: u32 = 8;
+const VECTOR_MOVE: (u32, u32) = (0xBFE0_FC00, 0x0EA0_1C00);
+const FLOAT_MOVE: (u32, u32) = (0xFF3F_FC00, 0x1E20_4000);
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct GridConversion {
     style: usize,
+    templates: [usize; 2],
     allocate: usize,
     deallocate: usize,
 }
 
 impl GridConversion {
-    fn locate(image: &Image) -> Option<Self> {
-        // The layout request uses the same error path for leaves and parents.
-        // Its first call converts the borrowed GPUI style to a Taffy style.
-        let [(request, end)] = locate::gpui_functions_at_column(image, GPUI_LAYOUT, 18)[..] else {
-            return None;
-        };
-        let (style, repeat) = if image.arm64 {
-            arm64_conversion(image, request, end)?
-        } else {
-            x64_conversion(image, request)?
-        };
-        if !uses_owned_line_names(image, style)? {
-            return None;
-        }
-        let (allocate, deallocate) = if image.arm64 {
-            (
-                arm64_grid_allocator(image, repeat)?,
-                arm64_grid_deallocator(image, repeat)?,
-            )
-        } else {
-            (x64_grid_allocator(image, repeat)?, x64_grid_deallocator(image, repeat)?)
-        };
-        let entries = [style, repeat, allocate, deallocate];
-        if entries.into_iter().collect::<BTreeSet<_>>().len() != entries.len()
-            || entries
-                .into_iter()
-                .any(|entry| image.function_start(entry) != Some(entry))
+    // The layout request that reports Taffy errors converts the borrowed GPUI
+    // style to a Taffy style before it creates the node.
+    fn locate(image: &Image) -> Result<Self, String> {
+        let mut styles = BTreeSet::new();
+        for (start, end) in image
+            .find(LAYOUT_ERROR)
+            .into_iter()
+            .flat_map(|text| image.lea_refs(text))
+            .filter_map(|site| image.function_bounds(site))
+            .collect::<BTreeSet<_>>()
         {
-            return None;
+            styles.extend(locate::direct_calls(image, start, end - start, false)?);
         }
-        Some(Self {
-            style,
-            allocate,
-            deallocate,
+        image::choose(styles, Survivors::One, |style| {
+            let (repeat, templates) = if image.arm64 {
+                arm64_conversion(image, style)
+            } else {
+                x64_conversion(image, style)
+            }
+            .ok_or("no grid template conversion")?;
+            if !uses_owned_line_names(image, style).ok_or("conversion unreadable")? {
+                return Err("no owned grid line names".into());
+            }
+            let (allocate, deallocate) = if image.arm64 {
+                arm64_grid_allocator(image, repeat).zip(arm64_grid_deallocator(image, repeat))
+            } else {
+                x64_grid_allocator(image, repeat).zip(x64_grid_deallocator(image, repeat))
+            }
+            .ok_or("no grid repetition allocator")?;
+            let entries = [style, repeat, allocate, deallocate];
+            if entries.into_iter().collect::<BTreeSet<_>>().len() != entries.len()
+                || entries
+                    .into_iter()
+                    .any(|entry| image.function_start(entry) != Some(entry))
+            {
+                return Err("grid entries overlap".into());
+            }
+            Ok(Self {
+                style,
+                templates,
+                allocate,
+                deallocate,
+            })
         })
+        .named("GPUI grid conversion")
     }
 }
 
 pub(crate) fn locate_host_allocator(image: &Image) -> Option<(usize, usize)> {
-    let conversion = GridConversion::locate(image)?;
+    let conversion = GridConversion::locate(image).ok()?;
     Some((conversion.allocate, conversion.deallocate))
 }
 
@@ -114,86 +126,136 @@ fn uses_owned_line_names(image: &Image, style: usize) -> Option<bool> {
     }))
 }
 
-fn x64_conversion(image: &Image, request: usize) -> Option<(usize, usize)> {
-    let request = x64_function(image, request)?;
-    let style = request.iter().find_map(|ins| locate::call_target(image, ins))?;
+// The hook forwards the rem size and scale, so the converter has to read both
+// float arguments first. GPUI converts the row and then the column template,
+// each an optional repeat count followed by a byte that is u8::MAX when absent.
+fn x64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2])> {
     let body = x64_function(image, style)?;
-    // The conversion reads the GridTemplate options and the final byte field
-    // of the 8-byte-aligned GPUI Style from the same borrowed object.
-    let mut reads = BTreeMap::<_, BTreeSet<usize>>::new();
-    for ins in &body {
-        if ins.mnemonic() == Mnemonic::Movzx
-            && ins.op1_kind() == OpKind::Memory
-            && ins.memory_index() == Register::None
-            && ins.memory_size().size() == 1
-        {
-            reads
-                .entry(ins.memory_base())
-                .or_default()
-                .insert(ins.memory_displacement64() as usize);
+    let (args, _) = locate::abi(image);
+    let input = args[1];
+    let mut floats = if args[0] == Register::RCX {
+        vec![Register::ZMM2, Register::ZMM3]
+    } else {
+        vec![Register::ZMM0, Register::ZMM1]
+    };
+    let mut info = InstructionInfoFactory::new();
+    for ins in body.iter().take_while(|ins| ins.flow_control() == FlowControl::Next) {
+        for used in info.info(ins).used_registers() {
+            let register = used.register().full_register();
+            if !floats.contains(&register) {
+                continue;
+            }
+            if !matches!(
+                used.access(),
+                OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+            ) {
+                return None;
+            }
+            floats.retain(|&float| float != register);
         }
     }
-    if !reads.values().any(|fields| {
-        fields.contains(&LAST_STYLE_FIELD) && GRID_TEMPLATES.into_iter().all(|offset| fields.contains(&(offset + 2)))
-    }) {
+    if !floats.is_empty() {
         return None;
     }
-    let mut builders = BTreeSet::new();
+    let mut found = BTreeSet::new();
     let mut previous = None;
     for section in body.split_inclusive(|ins| ins.mnemonic() == Mnemonic::Call) {
         let Some(call) = section.last().and_then(|ins| locate::call_target(image, ins)) else {
             continue;
         };
-        // GPUI skips an absent template before invoking the same constructor
-        // for the other axis. Each optional template has a byte discriminator.
-        if section.iter().rev().take(8).any(compares_absent_template) {
-            if previous == Some(call) {
-                builders.insert(call);
-            }
-            previous = Some(call);
-        } else {
-            previous = None;
-        }
-    }
-    one_builder(style, builders)
-}
-
-fn compares_absent_template(ins: &Instruction) -> bool {
-    ins.mnemonic() == Mnemonic::Cmp
-        && ins.op0_kind() == OpKind::Register
-        && ins.op0_register().size() == 1
-        && ins.op1_kind() == OpKind::Immediate8
-        && ins.immediate8() == u8::MAX
-}
-
-fn arm64_conversion(image: &Image, request: usize, end: usize) -> Option<(usize, usize)> {
-    let request = locate::decode_arm64(image, request, end.checked_sub(request)?).ok()?;
-    let style = request.iter().find_map(|&(pc, ins)| match ins {
-        Ins::Bl(target) => locate::unwrap_arm64_call(image, pc, target),
-        _ => None,
-    })?;
-    let (start, end) = image.function_bounds(style)?;
-    let body = locate::decode_arm64(image, style, end.checked_sub(start)?).ok()?;
-    let mut reads = BTreeMap::<_, BTreeSet<usize>>::new();
-    for &(_, ins) in &body {
-        if let Ins::Load {
-            rn,
-            offset,
-            size: 1,
-            simd: false,
-            ..
-        } = ins
-            && let Ok(offset) = usize::try_from(offset)
+        let template = section
+            .iter()
+            .rposition(|ins| {
+                ins.mnemonic() == Mnemonic::Cmp
+                    && ins.op0_kind() == OpKind::Register
+                    && ins.op0_register().size() == 1
+                    && ins.op1_kind() == OpKind::Immediate8
+                    && ins.immediate8() == u8::MAX
+            })
+            .filter(|&at| section.len() - at <= 8)
+            .and_then(|at| {
+                let flag = section[at].op0_register().full_register();
+                let load = section[..at]
+                    .iter()
+                    .rev()
+                    .find(|ins| ins.op0_kind() == OpKind::Register && ins.op0_register().full_register() == flag)?;
+                if load.mnemonic() != Mnemonic::Movzx
+                    || load.op1_kind() != OpKind::Memory
+                    || load.memory_index() != Register::None
+                    || load.memory_size().size() != 1
+                {
+                    return None;
+                }
+                let base = load.memory_base();
+                let offset = (load.memory_displacement64() as usize).checked_sub(2)?;
+                section[at..]
+                    .iter()
+                    .any(|ins| {
+                        ins.op1_kind() == OpKind::Memory
+                            && ins.memory_base() == base
+                            && ins.memory_index() == Register::None
+                            && ins.memory_displacement64() as usize == offset
+                            && (2..=4).contains(&ins.memory_size().size())
+                    })
+                    .then_some((base, offset))
+            });
+        if let (Some((before, base, first)), Some((same, second))) = (previous, template)
+            && before == call
+            && base == same
+            && (base == input
+                || body.iter().any(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == base && ins.op1_register() == input
+                }))
         {
-            reads.entry(rn).or_default().insert(offset);
+            found.insert((call, [first, second]));
         }
+        previous = template.map(|(base, offset)| (call, base, offset));
     }
-    if !reads.values().any(|fields| {
-        fields.contains(&LAST_STYLE_FIELD) && GRID_TEMPLATES.into_iter().all(|offset| fields.contains(&(offset + 2)))
-    }) {
+    let mut found = found.into_iter();
+    found.next().filter(|_| found.next().is_none())
+}
+
+fn arm64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2])> {
+    let (start, end) = image.function_bounds(style)?;
+    if start != style {
         return None;
     }
-    let mut builders = BTreeSet::new();
+    let body = locate::decode_arm64(image, style, end.checked_sub(start)?).ok()?;
+    let mut floats = vec![0, 1];
+    for &(pc, ins) in body.iter().take_while(|&&(_, ins)| {
+        !matches!(
+            ins,
+            Ins::Bl(_)
+                | Ins::B(_)
+                | Ins::Br(_)
+                | Ins::Blr(_)
+                | Ins::BCond { .. }
+                | Ins::Cbz { .. }
+                | Ins::Tbz { .. }
+                | Ins::Ret
+        )
+    }) {
+        let word = u32::try_from(image.read_uint(pc, 4)?).ok()?;
+        let source = ((word >> 5) & 31) as u8;
+        let moved = word & VECTOR_MOVE.0 == VECTOR_MOVE.1 && (word >> 16) & 31 == (word >> 5) & 31
+            || word & FLOAT_MOVE.0 == FLOAT_MOVE.1;
+        match ins {
+            Ins::Load { rt, simd: true, .. } | Ins::LoadPair { rt, simd: true, .. } if floats.contains(&rt) => {
+                return None;
+            }
+            Ins::LoadPair { rt2, simd: true, .. } if floats.contains(&rt2) => return None,
+            Ins::Store { rt, simd: true, .. } => floats.retain(|&float| float != rt),
+            Ins::StorePair {
+                rt, rt2, simd: true, ..
+            } => floats.retain(|&float| float != rt && float != rt2),
+            _ if moved => floats.retain(|&float| float != source),
+            _ => {}
+        }
+    }
+    if !floats.is_empty() {
+        return None;
+    }
+    let mut found = BTreeSet::new();
     let mut previous = None;
     for section in body.split_inclusive(|&(_, ins)| matches!(ins, Ins::Bl(_))) {
         let Some(&(pc, Ins::Bl(target))) = section.last() else {
@@ -202,26 +264,55 @@ fn arm64_conversion(image: &Image, request: usize, end: usize) -> Option<(usize,
         let Some(call) = locate::unwrap_arm64_call(image, pc, target) else {
             continue;
         };
-        if section.iter().rev().take(8).any(|&(_, ins)| {
-            matches!(
-                ins,
-                Ins::Add {
-                    rd: 31,
-                    imm: -0xff,
-                    flags: true,
-                    ..
-                }
-            )
-        }) {
-            if previous == Some(call) {
-                builders.insert(call);
-            }
-            previous = Some(call);
-        } else {
-            previous = None;
+        let template = section
+            .iter()
+            .rposition(|&(_, ins)| {
+                matches!(
+                    ins,
+                    Ins::Add {
+                        rd: 31,
+                        imm: -0xff,
+                        flags: true,
+                        ..
+                    }
+                )
+            })
+            .filter(|&at| section.len() - at <= 8)
+            .and_then(|at| {
+                let (_, Ins::Add { rn: flag, .. }) = section[at] else {
+                    return None;
+                };
+                let (base, offset) = section[..at].iter().rev().find_map(|&(_, ins)| match ins {
+                    Ins::Load {
+                        rt,
+                        rn,
+                        offset,
+                        size,
+                        simd: false,
+                        ..
+                    } if rt == flag => Some((size == 1).then_some((rn, offset.checked_sub(2)?))),
+                    Ins::MovReg { rd, .. } | Ins::Mov { rd, .. } | Ins::Add { rd, .. } if rd == flag => Some(None),
+                    _ => None,
+                })??;
+                section[at..]
+                    .iter()
+                    .any(|&(_, ins)| {
+                        matches!(ins, Ins::Load { rn, offset: field, size: 2..=4, simd: false, .. }
+                            if rn == base && field == offset)
+                    })
+                    .then_some((base, usize::try_from(offset).ok()?))
+            });
+        if let (Some((before, base, first)), Some((same, second))) = (previous, template)
+            && before == call
+            && base == same
+            && (base == 0 || body.iter().any(|&(_, ins)| ins == (Ins::MovReg { rd: base, rm: 0 })))
+        {
+            found.insert((call, [first, second]));
         }
+        previous = template.map(|(base, offset)| (call, base, offset));
     }
-    one_builder(style, builders)
+    let mut found = found.into_iter();
+    found.next().filter(|_| found.next().is_none())
 }
 
 // The repeat constructor allocates the component and its initial track using
@@ -357,10 +448,6 @@ fn agreed_allocator(sites: impl Iterator<Item = (u32, usize)>) -> Option<usize> 
     candidates.next().filter(|_| candidates.next().is_none())
 }
 
-fn one_builder(style: usize, builders: BTreeSet<usize>) -> Option<(usize, usize)> {
-    sole(builders).map(|repeat| (style, repeat))
-}
-
 fn sole(mut entries: BTreeSet<usize>) -> Option<usize> {
     let entry = entries.pop_first()?;
     entries.is_empty().then_some(entry)
@@ -372,11 +459,11 @@ fn surface_grid_locates_native_conversion_and_allocation() {
         let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
             continue;
         };
-        let conversion =
-            GridConversion::locate(&image).unwrap_or_else(|| panic!("{variable}: native grid conversion unavailable"));
+        let conversion = GridConversion::locate(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
         assert_eq!(image.function_start(conversion.style), Some(conversion.style));
         assert_eq!(image.function_start(conversion.allocate), Some(conversion.allocate));
         assert_eq!(image.function_start(conversion.deallocate), Some(conversion.deallocate));
         assert_ne!(conversion.allocate, conversion.deallocate);
+        assert_ne!(conversion.templates[0], conversion.templates[1]);
     }
 }

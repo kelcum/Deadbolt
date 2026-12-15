@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{
+    Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+};
 
 use super::locate::{self, Basics};
 use crate::utils::arm64::{self, Addressing, Ins};
@@ -447,7 +449,48 @@ fn x64_accessor(image: &Image, start: usize) -> Option<(usize, usize)> {
 
 fn x64_refinement(image: &Image, start: usize, end: usize, style: usize) -> Option<usize> {
     let code = x64_code(image, start, end)?;
-    let input = locate::abi(image).0[1];
+    let (args, _) = locate::abi(image);
+    let input = args[1];
+    let mut info = InstructionInfoFactory::new();
+    let mut receivers = vec![input];
+    let mut loads = BTreeSet::new();
+    for (index, ins) in code.iter().enumerate() {
+        if receivers
+            .iter()
+            .any(|&receiver| x64_load(ins, input, receiver) == Some(style))
+        {
+            loads.insert(index);
+        }
+        let copied = ins.mnemonic() == Mnemonic::Mov
+            && ins.op0_kind() == OpKind::Register
+            && ins.op0_register().size() == size_of::<usize>()
+            && ins.op1_kind() == OpKind::Register
+            && receivers.contains(&ins.op1_register());
+        let written: Vec<_> = info
+            .info(ins)
+            .used_registers()
+            .iter()
+            .filter(|used| {
+                matches!(
+                    used.access(),
+                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+                )
+            })
+            .map(|used| used.register().full_register())
+            .collect();
+        receivers.retain(|receiver| !written.contains(receiver));
+        if ins.flow_control() == FlowControl::Call {
+            receivers.retain(|&receiver| {
+                matches!(
+                    receiver,
+                    Register::RBX | Register::RBP | Register::R12 | Register::R13 | Register::R14 | Register::R15
+                ) || args[0] == Register::RCX && matches!(receiver, Register::RSI | Register::RDI)
+            });
+        }
+        if copied {
+            receivers.push(ins.op0_register());
+        }
+    }
     let calls: Vec<_> = code
         .iter()
         .enumerate()
@@ -455,11 +498,7 @@ fn x64_refinement(image: &Image, start: usize, end: usize, style: usize) -> Opti
         .collect();
     let mut candidates = BTreeSet::new();
     for &(at, target) in &calls {
-        if code[..at]
-            .iter()
-            .rev()
-            .take(4)
-            .any(|ins| x64_load(ins, input, input) == Some(style))
+        if (at.saturating_sub(4)..at).any(|index| loads.contains(&index))
             && calls.iter().filter(|&&(_, callee)| callee == target).count() >= 4
         {
             candidates.insert(target);
