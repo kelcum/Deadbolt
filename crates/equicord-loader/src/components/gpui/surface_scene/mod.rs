@@ -11,6 +11,7 @@ pub(super) use runtime::{
 };
 
 use iced_x86::{Instruction, Mnemonic, OpKind};
+use std::collections::BTreeSet;
 #[cfg(test)]
 use std::ops::Range;
 
@@ -237,6 +238,12 @@ fn arm64_operations(image: &Image, entry: usize, end: usize) -> Option<(usize, u
             (_, Ins::BCond { cond: 3, target: reversed }),
             (_, Ins::AddReg { rd: 31, rn: 2, rm: count, sub: true, flags: true, .. }),
             (_, Ins::BCond { cond: 8, target: past_end }),
+        ] | [
+            (_, Ins::Load { rt, rn: 3, size: 8, simd: false, .. }),
+            (_, Ins::AddReg { rd: 31, rn: 1, rm: 2, sub: true, flags: true, .. }),
+            (_, Ins::BCond { cond: 8, target: reversed }),
+            (_, Ins::AddReg { rd: 31, rn: count, rm: 2, sub: true, flags: true, .. }),
+            (_, Ins::BCond { cond: 3, target: past_end }),
         ] if rt == count && reversed == past_end)
     }) {
         return None;
@@ -257,33 +264,57 @@ fn arm64_operations(image: &Image, entry: usize, end: usize) -> Option<(usize, u
         return None;
     }
     // Replay advances the source cursor, then reads the next enum tag.
-    let mut steps = body.windows(3).filter_map(|ins| match ins {
-        [
-            (_, Ins::MovReg { rd: cursor, rm: start }),
+    let mut steps = BTreeSet::new();
+    for (at, &(_, ins)) in body.iter().enumerate() {
+        match (ins, body.get(at + 1..at + 3)) {
             (
-                _,
+                Ins::MovReg { rd: cursor, rm: start },
+                Some(
+                    &[
+                        (
+                            _,
+                            Ins::Add {
+                                rd,
+                                rn,
+                                imm,
+                                flags: false,
+                            },
+                        ),
+                        (
+                            _,
+                            Ins::Load {
+                                rn: tag_base,
+                                offset: 0,
+                                size: 8,
+                                simd: false,
+                                ..
+                            },
+                        ),
+                    ],
+                ),
+            ) if cursor == tag_base && rd == start && rn == start => {
+                steps.extend(usize::try_from(imm));
+            }
+            (
                 Ins::Add {
                     rd,
                     rn,
                     imm,
                     flags: false,
                 },
-            ),
-            (
                 _,
-                Ins::Load {
-                    rn: tag_base,
-                    offset: 0,
-                    size: 8,
-                    simd: false,
-                    ..
-                },
-            ),
-        ] if cursor == tag_base && rd == start && rn == start => usize::try_from(*imm).ok(),
-        _ => None,
-    });
-    let stride = steps.next()?;
-    steps.next().is_none().then(|| (pointer - size_of::<usize>(), stride))
+            ) if rd == rn
+                && body.iter().skip(at + 1).take(4).any(|&(_, next)| {
+                    matches!(next, Ins::LoadIndexed { rn: base, size: 8, simd: false, .. } if base == rd)
+                }) =>
+            {
+                steps.extend(usize::try_from(imm));
+            }
+            _ => {}
+        }
+    }
+    let stride = steps.pop_first()?;
+    steps.is_empty().then(|| (pointer - size_of::<usize>(), stride))
 }
 
 #[test]
