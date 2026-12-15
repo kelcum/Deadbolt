@@ -1382,6 +1382,8 @@ impl Engine {
             tags: source.tags,
             restart_needed: false,
             required: source.required,
+            vencord: source.vencord,
+            modified: source.modified,
             enabled_by_default: source.enabled,
             userplugin: source.userplugin,
             settings: settings(&source.name, &defined),

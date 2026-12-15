@@ -408,6 +408,7 @@ definePlugin({
     name: "CustomCommands",
     description: "Allows you to create custom slash commands / tags",
     authors: [Devs.Ven, Devs.Luna],
+    vencord: true,
     tags: ["Commands", "Customisation", "Utility"],
     settings,
 

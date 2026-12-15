@@ -247,6 +247,7 @@ definePlugin({
     description: "Copy and view the raw content/data of any message, channel or guild",
     tags: ["Chat", "Developers"],
     authors: [Devs.KingFish, Devs.Ven, Devs.rad, Devs.ImLvna],
+    vencord: true,
     settings,
 
     start() {

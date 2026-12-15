@@ -32,6 +32,8 @@ definePlugin({
     name: "AlwaysTrust",
     description: "Removes the annoying untrusted domain and suspicious file popup",
     authors: [Devs.zt, Devs.Trwy],
+    vencord: true,
+    isModified: true,
     tags: ["Utility"],
     settings,
 });

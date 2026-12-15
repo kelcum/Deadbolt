@@ -30,6 +30,7 @@ definePlugin({
     description: "Join voice chats via double click instead of single click",
     tags: ["Voice"],
     authors: [Devs.Ven, Devs.D3SOX, Devs.sadan],
+    vencord: true,
 
     start() {
         currentVoiceChannelId = getCurrentVoiceChannelId();

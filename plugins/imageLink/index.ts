@@ -33,6 +33,7 @@ definePlugin({
     name: "ImageLink",
     description: "Never hide image links in messages, even if it's the only content",
     authors: [Devs.Kyuuhachi, Devs.Sqaaakoi],
+    vencord: true,
     tags: ["Media", "Appearance"],
 
     gatewayBefore: {

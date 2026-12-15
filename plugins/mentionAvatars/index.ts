@@ -88,6 +88,7 @@ definePlugin({
     description: "Shows user avatars and role icons inside mentions",
     tags: ["Appearance", "Customisation"],
     authors: [Devs.Ven, Devs.SerStars],
+    vencord: true,
     settings,
 
     start() {

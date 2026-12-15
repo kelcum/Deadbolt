@@ -53,6 +53,7 @@ definePlugin({
     name: "FriendInvites",
     description: "Create and manage friend invite links via slash commands (/create-friend-invite, /view-friend-invites, /revoke-friend-invites).",
     authors: [Devs.afn, Devs.Dziurwa],
+    vencord: true,
     tags: ["Friends", "Commands"],
 
     onBeforeMessageSend(channelId, message) {

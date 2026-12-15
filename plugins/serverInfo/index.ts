@@ -312,6 +312,8 @@ definePlugin({
     description: "Allows you to view info about a server",
     tags: ["Servers", "Utility"],
     authors: [Devs.Ven, Devs.Nuckyz, EquicordDevs.Z1xus],
+    vencord: true,
+    isModified: true,
     settings,
 
     start() {

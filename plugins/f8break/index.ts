@@ -6,4 +6,5 @@ definePlugin({
     description: "Pause the client when you press F8 with DevTools (+ breakpoints) open.",
     tags: ["Developers", "Shortcuts"],
     authors: [Devs.lewisakura],
+    vencord: true,
 });

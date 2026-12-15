@@ -96,6 +96,7 @@ definePlugin({
     name: "ClearURLs",
     description: "Automatically removes tracking elements from URLs you send",
     authors: [Devs.adryd, Devs.thororen],
+    vencord: true,
     tags: ["Privacy", "Utility"],
     async start() {
         const myRun = ++runId;

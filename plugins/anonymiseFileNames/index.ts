@@ -87,6 +87,8 @@ definePlugin({
     name: "AnonymiseFileNames",
     description: "Anonymise uploaded file names",
     authors: [Devs.fawn],
+    vencord: true,
+    isModified: true,
     tags: ["Privacy", "Utility"],
     settings,
 

@@ -116,6 +116,7 @@ definePlugin({
     description: "Utility plugin for handling and possibly recovering from crashes without a restart",
     tags: ["Utility", "Developers"],
     authors: [Devs.Nuckyz],
+    vencord: true,
     enabledByDefault: true,
     settings,
 

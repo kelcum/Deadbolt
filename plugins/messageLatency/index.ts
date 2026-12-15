@@ -141,6 +141,7 @@ definePlugin({
     name: "MessageLatency",
     description: "Displays an indicator for messages that took ≥n seconds to send",
     authors: [Devs.arHSM],
+    vencord: true,
     tags: ["Chat", "Utility"],
     settings,
 

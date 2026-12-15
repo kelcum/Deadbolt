@@ -42,6 +42,7 @@ definePlugin({
     description: "Customize the limit of Super Reactions playing at once, and super react by default",
     tags: ["Reactions", "Emotes"],
     authors: [Devs.FieryFlames, Devs.ant0n],
+    vencord: true,
     settings,
 
     start() {

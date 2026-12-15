@@ -174,6 +174,7 @@ definePlugin({
     name: "RelationshipNotifier",
     description: "Notifies you when a friend, group chat, or server removes you.",
     authors: [Devs.nick],
+    vencord: true,
     tags: ["Friends", "Notifications"],
     settings,
     start() {

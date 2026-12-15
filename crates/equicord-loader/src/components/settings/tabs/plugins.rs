@@ -480,208 +480,6 @@ fn stat(g: &Gpui, label: &str, value: &str) -> Div {
     )
 }
 
-// Sorted list of upstream Vencord plugins so plugin cards display the exact Vencord vs. Equicord source icon.
-const VENCORD_PLUGINS: &[&str] = &[
-    "AccountPanelServerProfile",
-    "AddAttachments",
-    "AlwaysAnimate",
-    "AlwaysExpandRoles",
-    "AlwaysTrust",
-    "AnonymiseFileNames",
-    "BetterFolders",
-    "BetterGifAltText",
-    "BetterGifPicker",
-    "BetterRoleContext",
-    "BetterRoleDot",
-    "BetterSearch",
-    "BetterSessions",
-    "BetterSettings",
-    "BetterUploadButton",
-    "BetterYouTubeEmbeds",
-    "BiggerStreamPreview",
-    "BlurNSFW",
-    "CallTimer",
-    "CharacterCounter",
-    "ClearURLs",
-    "ClientTheme",
-    "ColorSighted",
-    "ConsoleJanitor",
-    "ConsoleShortcuts",
-    "CopyEmojiMarkdown",
-    "CopyFileContents",
-    "CopyUserURLs",
-    "CrashHandler",
-    "CustomCommands",
-    "CustomIdle",
-    "CustomRPC",
-    "Dearrow",
-    "Decor",
-    "DirectFileDownload",
-    "DisableCallIdle",
-    "DontRoundMyTimestamps",
-    "EditUsers",
-    "Experiments",
-    "ExpressionManager",
-    "F8Break",
-    "FakeNitro",
-    "FakeProfileThemes",
-    "FavoriteEmojiFirst",
-    "FixCodeblockGap",
-    "FixImagesQuality",
-    "FixSpotifyEmbeds",
-    "ForceOwnerCrown",
-    "FriendInvites",
-    "FullSearchContext",
-    "GameActivityToggle",
-    "GifPaste",
-    "GifProviderSwitcher",
-    "GreetStickerPicker",
-    "HideMedia",
-    "ILoveSpam",
-    "IgnoreActivities",
-    "ImageFilename",
-    "ImageLink",
-    "ImageZoom",
-    "ImplicitRelationships",
-    "IrcColors",
-    "JumpToTop",
-    "KeepCurrentChannel",
-    "LoadingQuotes",
-    "MemberCount",
-    "MentionAvatars",
-    "MessageClickActions",
-    "MessageLatency",
-    "MessageLinkEmbeds",
-    "MessageLogger",
-    "MoreQuickReactions",
-    "MusicRichPresence",
-    "MutedServersActivityBadge",
-    "MutualGroupDMs",
-    "NewGuildSettings",
-    "NoBlockedMessages",
-    "NoDevtoolsWarning",
-    "NoF1",
-    "NoMaskedUrlPaste",
-    "NoMiddleClickPaste",
-    "NoMosaic",
-    "NoOnboardingDelay",
-    "NoPendingCount",
-    "NoProfileThemes",
-    "NoReplyMention",
-    "NoServerEmojis",
-    "NoTypingAnimation",
-    "NoUnblockToJump",
-    "NotificationVolume",
-    "OnePingPerDM",
-    "OpenInApp",
-    "OverrideForumDefaults",
-    "PauseInvitesForever",
-    "PermissionFreeWill",
-    "PermissionsViewer",
-    "PetPet",
-    "PictureInPicture",
-    "PinDMs",
-    "PlainFolderIcon",
-    "PlatformIndicators",
-    "PreviewMessage",
-    "QuickMention",
-    "QuickReply",
-    "ReactErrorDecoder",
-    "ReadAllNotificationsButton",
-    "RelationshipNotifier",
-    "ReplaceGoogleSearch",
-    "ReplyTimestamp",
-    "RevealAllSpoilers",
-    "ReverseImageSearch",
-    "ReviewDB",
-    "RoleColorEverywhere",
-    "SecretRingToneEnabler",
-    "SendTimestamps",
-    "ServerInfo",
-    "ServerListIndicators",
-    "ShikiCodeblocks",
-    "ShowAllMessageButtons",
-    "ShowConnections",
-    "ShowHiddenChannels",
-    "ShowHiddenThings",
-    "ShowMeYourName",
-    "ShowTimeoutDuration",
-    "SilentMessageToggle",
-    "SilentTyping",
-    "SortFriends",
-    "SpotifyCrack",
-    "SpotifyShareCommands",
-    "StartupTimings",
-    "StickerPaste",
-    "StreamerModeOn",
-    "SuperReactionTweaks",
-    "TextReplace",
-    "ThemeAttributes",
-    "Translate",
-    "TypingIndicator",
-    "TypingTweaks",
-    "USRBG",
-    "Unindent",
-    "UnlockedAvatarZoom",
-    "UnsuppressEmbeds",
-    "UserMessagesPronouns",
-    "UserVoiceShow",
-    "ValidReply",
-    "ValidUser",
-    "VcNarrator",
-    "ViewIcons",
-    "ViewRaw",
-    "VoiceChatDoubleClick",
-    "VoiceDownload",
-    "VoiceMessages",
-    "VolumeBooster",
-    "WhoReacted",
-    "XSOverlay",
-];
-
-// Sorted list of upstream Vencord plugins modified by the Equicord team (`isModified: true`).
-const MODIFIED_VENCORD_PLUGINS: &[&str] = &[
-    "AlwaysExpandRoles",
-    "AlwaysTrust",
-    "AnonymiseFileNames",
-    "BetterFolders",
-    "BetterYouTubeEmbeds",
-    "BlurNSFW",
-    "CallTimer",
-    "Decor",
-    "DevCompanion",
-    "Experiments",
-    "FavoriteEmojiFirst",
-    "MessageClickActions",
-    "MessageLogger",
-    "MoreQuickReactions",
-    "NewGuildSettings",
-    "NoBlockedMessages",
-    "OnePingPerDM",
-    "OpenInApp",
-    "PlatformIndicators",
-    "ReviewDB",
-    "ServerInfo",
-    "ServerListAPI",
-    "ShowHiddenChannels",
-    "ShowMeYourName",
-    "SilentMessageToggle",
-    "SilentTyping",
-    "SortFriends",
-    "TextReplace",
-    "TypingIndicator",
-    "TypingTweaks",
-    "VoiceMessages",
-];
-
-fn is_modified_plugin(name: &str) -> bool {
-    MODIFIED_VENCORD_PLUGINS.binary_search(&name).is_ok()
-}
-
-fn is_vencord_plugin(name: &str) -> bool {
-    VENCORD_PLUGINS.binary_search(&name).is_ok()
-}
-
 struct CardMeta {
     info_id: Option<&'static str>,
     #[cfg(any(windows, target_os = "macos"))]
@@ -706,9 +504,9 @@ fn build_card_meta(plugin: &'static Plugin) -> &'static CardMeta {
     #[cfg(any(windows, target_os = "macos"))]
     let source_badge = if plugin.userplugin {
         artwork::USERPLUGIN_BADGE
-    } else if is_modified_plugin(plugin.name) {
+    } else if plugin.modified {
         artwork::MODIFIED_BADGE
-    } else if is_vencord_plugin(plugin.name) {
+    } else if plugin.vencord {
         artwork::VENCORD_BADGE
     } else {
         artwork::EQUICORD_BADGE
@@ -2001,9 +1799,9 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
         badges = g.child(badges, chip(g, "Userplugin"));
     } else if matches!(plugin.name, "NoTrack" | "DevTools" | "NoBuildExpiry" | "Settings") {
         badges = g.child(badges, chip(g, "Native"));
-    } else if is_modified_plugin(plugin.name) {
+    } else if plugin.modified {
         badges = g.child(badges, chip(g, "Modified Vencord"));
-    } else if is_vencord_plugin(plugin.name) {
+    } else if plugin.vencord {
         badges = g.child(badges, chip(g, "Vencord"));
     } else {
         badges = g.child(badges, chip(g, "Equicord"));
@@ -2526,21 +2324,6 @@ mod tests {
         assert!(!shown(&PLUGIN, true, "", SHOW_ALL, &["Chat"]));
         assert!(!shown(&PLUGIN, true, "", SHOW_ALL, &["Servers", "Chat"]));
         assert!(!shown(&PLUGIN, true, "zzz", SHOW_ALL, &["Servers"]));
-    }
-
-    #[test]
-    fn vencord_plugins_list_is_sorted_and_accurate() {
-        assert!(VENCORD_PLUGINS.windows(2).all(|w| w[0] < w[1]));
-        assert!(MODIFIED_VENCORD_PLUGINS.windows(2).all(|w| w[0] < w[1]));
-        assert!(is_vencord_plugin("AccountPanelServerProfile"));
-        assert!(is_vencord_plugin("AddAttachments"));
-        assert!(is_vencord_plugin("AlwaysAnimate"));
-        assert!(is_modified_plugin("AlwaysExpandRoles"));
-        assert!(is_modified_plugin("AlwaysTrust"));
-        assert!(!is_modified_plugin("AddAttachments"));
-        assert!(!is_vencord_plugin("AdvancedPermissions"));
-        assert!(!is_vencord_plugin("AltKrispSwitch"));
-        assert!(!is_vencord_plugin("AlwaysExpandProfiles"));
     }
 
     #[test]

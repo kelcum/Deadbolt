@@ -204,5 +204,7 @@ definePlugin({
     description: "Customize click actions on messages.",
     tags: ["Chat", "Shortcuts"],
     authors: [Devs.Ven, EquicordDevs.keircn, EquicordDevs.ZcraftElite, EquicordDevs.omaw],
+    vencord: true,
+    isModified: true,
     settings,
 });

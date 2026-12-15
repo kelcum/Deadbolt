@@ -15,5 +15,6 @@ definePlugin({
     description: "Display the file name of images & GIFs as a tooltip when hovering over them",
     tags: ["Media", "Utility"],
     authors: [Devs.Ven],
+    vencord: true,
     settings,
 });

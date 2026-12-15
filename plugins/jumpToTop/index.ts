@@ -58,6 +58,7 @@ definePlugin({
     description: "Adds a button to jump to the first message in a channel",
     tags: ["Chat", "Utility"],
     authors: [Devs.Kaerion],
+    vencord: true,
 
     start() {
         removeBtn = addHeaderBarButton("jump-to-top", {

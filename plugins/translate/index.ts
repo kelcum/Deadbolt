@@ -349,6 +349,7 @@ definePlugin({
     name: "Translate",
     description: "Translate messages with Google Translate, DeepL or Kagi.",
     authors: [Devs.Ven, Devs.AshtonMemer, Devs.koish1],
+    vencord: true,
     tags: ["Chat", "Utility"],
     settings,
 

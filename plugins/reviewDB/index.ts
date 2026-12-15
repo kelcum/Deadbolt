@@ -417,6 +417,8 @@ definePlugin({
     description: "Review other users (Adds a new settings to profiles)",
     tags: ["Friends", "Servers"],
     authors: [Devs.mantikafasi, Devs.Ven],
+    vencord: true,
+    isModified: true,
     settings,
 
     start() {

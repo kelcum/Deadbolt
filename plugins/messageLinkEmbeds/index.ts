@@ -231,6 +231,7 @@ definePlugin({
     name: "MessageLinkEmbeds",
     description: "Adds a preview to messages that link another message",
     authors: [Devs.TheSun, Devs.Ven, Devs.RyanCaoDev],
+    vencord: true,
     tags: ["Chat", "Appearance"],
     settings,
 

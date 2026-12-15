@@ -159,6 +159,7 @@ definePlugin({
     description: "Lets you zoom in to images and gifs. Use scroll wheel to zoom in and shift + scroll wheel to increase lens radius / size",
     tags: ["Media", "Utility"],
     authors: [Devs.Aria],
+    vencord: true,
     settings,
 
     start() {

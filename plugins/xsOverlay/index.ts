@@ -327,6 +327,7 @@ definePlugin({
     description: "Forwards discord notifications to XSOverlay, for easy viewing in VR",
     tags: ["Notifications"],
     authors: [Devs.Nyako],
+    vencord: true,
     settings,
     start() { active = true; },
     stop() {

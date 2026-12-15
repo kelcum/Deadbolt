@@ -72,6 +72,7 @@ definePlugin({
     name: "UserMessagesPronouns",
     description: "Adds pronouns to chat user messages",
     authors: [Devs.Tyman, Devs.TheKodeToad, Devs.Ven, Devs.Elvyra],
+    vencord: true,
     tags: ["Chat", "Appearance"],
     settings,
 

@@ -153,6 +153,8 @@ pub struct Source {
     tags: &'static [&'static str],
     enabled: bool,
     required: bool,
+    vencord: bool,
+    modified: bool,
     userplugin: bool,
     patches: Vec<Value>,
     code: Cow<'static, str>,
@@ -462,6 +464,8 @@ fn parse_cow(code: Cow<'static, str>, userplugin: bool) -> Result<Source, String
     let mut authors = Vec::new();
     let mut enabled = false;
     let mut required = false;
+    let mut vencord = false;
+    let mut modified = false;
     let mut patches = Vec::new();
     let mut tags: Vec<&'static str> = Vec::new();
     for line in code
@@ -482,6 +486,8 @@ fn parse_cow(code: Cow<'static, str>, userplugin: bool) -> Result<Source, String
             "name" | "description" => manifest[field] = Value::from(value),
             "enabled" => enabled = value == "true",
             "required" => required = value == "true",
+            "vencord" => vencord = value == "true",
+            "modified" => modified = value == "true",
             "patch" => patches.push(serde_json::from_str(value).map_err(|err| format!("a @patch is not JSON: {err}"))?),
             "tags" => {
                 tags = value
@@ -518,6 +524,8 @@ fn parse_cow(code: Cow<'static, str>, userplugin: bool) -> Result<Source, String
         tags: Vec::leak(tags),
         enabled,
         required,
+        vencord,
+        modified,
         userplugin,
         patches,
         code,

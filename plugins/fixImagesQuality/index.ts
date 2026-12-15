@@ -90,6 +90,7 @@ definePlugin({
     name: "FixImagesQuality",
     description: "Improves quality of images by loading them at their original resolution",
     authors: [Devs.Nuckyz, Devs.Ven],
+    vencord: true,
     tags: ["Media", "Appearance"],
     settings,
 

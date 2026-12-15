@@ -22,6 +22,7 @@ definePlugin({
     description: "Skips the slow and annoying onboarding delay",
     tags: ["Utility", "Servers"],
     authors: [Devs.nekohaxx],
+    vencord: true,
 
     start() {
         removeStyle = registerStyle(STYLE_ID, STYLE_CSS);

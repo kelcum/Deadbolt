@@ -108,6 +108,7 @@ definePlugin({
     description: "Add online friend count or server count in the server list",
     tags: ["Servers", "Appearance"],
     authors: [Devs.Rini, EquicordDevs.Panniku],
+    vencord: true,
     settings,
 
     start() {

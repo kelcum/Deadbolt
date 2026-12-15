@@ -151,6 +151,7 @@ definePlugin({
     description: "Allows you to copy emojis as formatted string (<:blobcatcozy:1026533070955872337>)",
     tags: ["Emotes", "Utility"],
     authors: [Devs.HappyEnderman, Devs.Vishnya],
+    vencord: true,
     settings,
 
     start() {

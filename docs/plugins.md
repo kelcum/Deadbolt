@@ -51,6 +51,7 @@ definePlugin({
 - An author's `id` is their Discord user id. Put your own.
 - The description is shown to users: capital first, period at the end.
 - A plugin is off until the user turns it on, unless it sets `enabledByDefault`.
+- A port of an upstream Vencord plugin sets `vencord: true`, and `isModified: true` as well if Equicord changed it significantly.
 
 ## What a plugin can use
 
@@ -59,7 +60,7 @@ definePlugin({
 Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `plugins/shared` and wrap the `equicord` global, which still has everything they don't export.
 
 | You want to | Use | A plugin that does it |
-|---|---|---|
+| --- | --- | --- |
 | React to a gateway event after Discord handled it | `gateway` in the manifest, or `addGatewayListener` from `@api/Gateway` | `plugins/messageNotifier` |
 | Know when Phoenix notifies about a message, and open its channel | the `equicord:notification` event, `openChannel` from `@utils/native` | `plugins/autoJumpToMessage` |
 | Change or drop a gateway event before Discord sees it | `gatewayBefore`, or `addGatewayInterceptor` | `plugins/noTypingIndicators` |
@@ -125,7 +126,7 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 `definePluginSettings` takes Equicord's definitions, with the same keys and defaults, so a plugin's stored settings carry over from Equicord and back through import and export. `displayName`, `placeholder`, `restartNeeded`, `onChange`, `isValid`, `min`, `max` and `stickToMarkers` work as there. `hidden` and `disabled` can be functions, asked again each time the settings are drawn. `isValid` is asked before a value the user entered is saved, and a string it returns is shown under the setting.
 
 | `type` | Value | Shown as |
-|---|---|---|
+| --- | --- | --- |
 | `STRING`, `NUMBER`, `BOOLEAN`, `SELECT`, `SLIDER` | as in Equicord | a text input, a switch or buttons |
 | `BIGINT` | a bigint, stored as a decimal string | a text input |
 | `CUSTOM` | any JSON | nothing |

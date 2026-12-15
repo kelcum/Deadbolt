@@ -101,6 +101,7 @@ definePlugin({
     name: "ReplaceGoogleSearch",
     description: "Replaces the Google search with different Engine(s)",
     authors: [Devs.Moxxie, Devs.Ethan],
+    vencord: true,
     tags: ["Utility", "Customisation"],
     settings,
 

@@ -52,5 +52,6 @@ definePlugin({
     description: "Adds the top role color anywhere possible",
     tags: ["Roles", "Appearance"],
     authors: [Devs.KingFish, Devs.lewisakura, Devs.AutumnVN, Devs.Kyuuhachi, Devs.jamesbt365],
+    vencord: true,
     settings,
 });

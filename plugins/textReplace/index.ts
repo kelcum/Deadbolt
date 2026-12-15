@@ -555,6 +555,8 @@ definePlugin({
     name: "TextReplace",
     description: "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server",
     authors: [Devs.AutumnVN, Devs.TheKodeToad, EquicordDevs.Etorix, EquicordDevs.Ape, EquicordDevs.rot],
+    vencord: true,
+    isModified: true,
     tags: ["Chat", "Customisation", "Utility"],
     settings,
 

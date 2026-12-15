@@ -19,6 +19,7 @@ definePlugin({
     name: "NoServerEmojis",
     description: "Do not show server emojis in the autocomplete menu.",
     authors: [Devs.UlyssesZhan],
+    vencord: true,
     tags: ["Emotes", "Servers"],
     settings,
 

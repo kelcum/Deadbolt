@@ -94,6 +94,7 @@ definePlugin({
     description: "Adds picture in picture to videos (next to the Download button)",
     tags: ["Media", "Utility"],
     authors: [Devs.Lumap],
+    vencord: true,
     settings,
 
     start() {

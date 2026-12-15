@@ -296,6 +296,7 @@ definePlugin({
     name: "BetterSessions",
     description: "Enhances the sessions (devices) menu. Allows you to view exact timestamps, give each session a custom name, and receive notifications about new sessions.",
     authors: [Devs.amia],
+    vencord: true,
     tags: ["Notifications", "Customisation", "Utility"],
     settings,
 

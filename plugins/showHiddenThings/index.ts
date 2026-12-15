@@ -60,6 +60,7 @@ definePlugin({
     name: "ShowHiddenThings",
     description: "Displays various hidden & moderator-only things regardless of permissions.",
     authors: [Devs.Dolfies],
+    vencord: true,
     tags: ["Servers", "Utility"],
     settings,
 

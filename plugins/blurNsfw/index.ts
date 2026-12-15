@@ -105,6 +105,8 @@ definePlugin({
     description: "Blur attachments in NSFW channels until hovered",
     tags: ["Privacy", "Appearance"],
     authors: [Devs.Ven],
+    vencord: true,
+    isModified: true,
     settings,
 
     start() {

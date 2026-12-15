@@ -264,6 +264,7 @@ definePlugin({
     description: "Recreation of the old client theme experiment. Add a color to your Discord client theme",
     tags: ["Appearance", "Customisation"],
     authors: [Devs.Nuckyz],
+    vencord: true,
     settings,
 
     start() {

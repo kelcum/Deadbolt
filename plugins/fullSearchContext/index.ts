@@ -20,6 +20,7 @@ definePlugin({
     description: "Makes the message context menu in message search results have all options you'd expect",
     tags: ["Utility"],
     authors: [Devs.Ven, Devs.Aria],
+    vencord: true,
 
     start() {
         cleanups.push(

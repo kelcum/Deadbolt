@@ -516,6 +516,8 @@ definePlugin({
     description: "Create and use your own custom avatar decorations, or pick your favorite from the presets.",
     tags: ["Appearance", "Customisation"],
     authors: [Devs.FieryFlames],
+    vencord: true,
+    isModified: true,
     settings,
 
     async start() {

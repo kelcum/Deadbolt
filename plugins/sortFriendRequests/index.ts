@@ -51,6 +51,8 @@ definePlugin({
     description: "Sorts friend requests by date of receipt",
     tags: ["Friends", "Organisation"],
     authors: [Devs.Megu, EquicordDevs.CallMeGii],
+    vencord: true,
+    isModified: true,
     settings,
 
     async start() {

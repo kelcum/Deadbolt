@@ -36,6 +36,7 @@ definePlugin({
     description: "Free listen along, no auto-pausing in voice chat, and allows activity to continue playing when idling",
     tags: ["Media", "Utility", "Activity"],
     authors: [Devs.Cyn, Devs.Nuckyz],
+    vencord: true,
     settings,
 
     start() {

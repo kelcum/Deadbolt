@@ -19,6 +19,7 @@ definePlugin({
     description: "Disables the CPU-intensive typing dots animation",
     tags: ["Appearance"],
     authors: [Devs.AutumnVN],
+    vencord: true,
 
     start() {
         removeStyle?.();

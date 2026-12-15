@@ -37,6 +37,7 @@ definePlugin({
     name: "NoPendingCount",
     description: "Removes the ping count of incoming friend requests, message requests, and nitro offers.",
     authors: [Devs.amia],
+    vencord: true,
     tags: ["Notifications", "Appearance"],
     settings,
 

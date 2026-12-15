@@ -33,6 +33,7 @@ definePlugin({
     description: "Adds a download to voice messages. (Opens a new browser tab)",
     tags: ["Voice", "Media"],
     authors: [Devs.puv],
+    vencord: true,
 
     start() {
         const onDownloadClick = async (event: Equicord.UiClickEvent) => {

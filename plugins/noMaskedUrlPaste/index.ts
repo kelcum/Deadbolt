@@ -23,6 +23,7 @@ definePlugin({
     name: "NoMaskedUrlPaste",
     description: "Pasting a link while having text selected will not paste as masked URL",
     authors: [Devs.CatNoir],
+    vencord: true,
     tags: ["Chat", "Utility"],
 
     onBeforeMessageSend(_channelId, message) {
