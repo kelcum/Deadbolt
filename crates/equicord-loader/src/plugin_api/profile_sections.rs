@@ -487,7 +487,6 @@ pub fn install(image: &Image) -> String {
         Ok(h) => h,
         Err(err) => return format!("profile_sections: popout hook failed: {err}"),
     };
-    std::mem::forget(pop_hook);
     let about = match hooks.about_div {
         Some(about_div) => {
             // SAFETY: like the popout, the about section has no stack arguments and an `x8` sret.
@@ -499,6 +498,7 @@ pub fn install(image: &Image) -> String {
         }
         None => "none".to_owned(),
     };
+    std::mem::forget(pop_hook);
     format!(
         "profile_sections: hooked popout at {:#x} and about section at {about}, user at card {:#x}",
         hooks.popout_any - image.base,
