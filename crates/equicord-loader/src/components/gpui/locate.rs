@@ -289,35 +289,42 @@ pub struct SvgBuilders {
 
 impl SvgBuilders {
     fn resolve(image: &Image, limit: usize) -> Result<Self, String> {
-        if image.arm64 {
-            let spotify = anchor(image, b"features_ui/platform-spotify.svg")?;
-            let prev = decode_arm64(image, spotify - 4, 4)?;
-            let new = match prev.as_slice() {
-                [(_, Ins::Bl(target))] => unwrap_arm64_call(image, spotify - 4, *target),
-                _ => None,
-            }
-            .ok_or("SVG constructor missing")?;
-            let calls = direct_calls(image, spotify, 0x100, true)?;
-            let [path, _, size, .., into_any] = calls.as_slice() else {
-                return Err("SVG builders missing".to_owned());
-            };
-            let style_box = setter_field(image, *size, limit)?;
-            let size = immediate_arm64(image, *into_any, 2)?;
-            if style_box + 8 > size || size > limit {
-                return Err("SVG builders use an unsupported layout".to_owned());
-            }
-            return Ok(Self {
-                new,
-                path: *path,
-                into_any: *into_any,
-                style_box,
-            });
-        }
         let sites = image
             .find(b"features_ui/platform-spotify.svg")
             .into_iter()
             .flat_map(|address| image.lea_refs(address));
-        choose(sites, Survivors::Agree, |site| Self::resolve_x64(image, limit, site)).named("SVG builders")
+        choose(sites, Survivors::Agree, |site| {
+            if image.arm64 {
+                Self::resolve_arm64(image, limit, site)
+            } else {
+                Self::resolve_x64(image, limit, site)
+            }
+        })
+        .named("SVG builders")
+    }
+
+    fn resolve_arm64(image: &Image, limit: usize, spotify: usize) -> Result<Self, String> {
+        let prev = decode_arm64(image, spotify - 4, 4)?;
+        let new = match prev.as_slice() {
+            [(_, Ins::Bl(target))] => unwrap_arm64_call(image, spotify - 4, *target),
+            _ => None,
+        }
+        .ok_or("SVG constructor missing")?;
+        let calls = direct_calls(image, spotify, 0x100, true)?;
+        let [path, _, size, .., into_any] = calls.as_slice() else {
+            return Err("SVG builders missing".to_owned());
+        };
+        let style_box = setter_field(image, *size, limit)?;
+        let size = immediate_arm64(image, *into_any, 2)?;
+        if style_box + 8 > size || size > limit {
+            return Err("SVG builders use an unsupported layout".to_owned());
+        }
+        Ok(Self {
+            new,
+            path: *path,
+            into_any: *into_any,
+            style_box,
+        })
     }
 
     fn resolve_x64(image: &Image, limit: usize, spotify: usize) -> Result<Self, String> {
