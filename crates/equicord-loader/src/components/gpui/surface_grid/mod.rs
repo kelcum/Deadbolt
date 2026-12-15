@@ -169,47 +169,51 @@ fn arm64_conversion(image: &Image, request: usize, end: usize) -> Option<(usize,
     })?;
     let (start, end) = image.function_bounds(style)?;
     let body = locate::decode_arm64(image, style, end.checked_sub(start)?).ok()?;
+    let mut reads = BTreeMap::<_, BTreeSet<usize>>::new();
+    for &(_, ins) in &body {
+        if let Ins::Load {
+            rn,
+            offset,
+            size: 1,
+            simd: false,
+            ..
+        } = ins
+            && let Ok(offset) = usize::try_from(offset)
+        {
+            reads.entry(rn).or_default().insert(offset);
+        }
+    }
+    if !reads.values().any(|fields| {
+        fields.contains(&LAST_STYLE_FIELD) && GRID_TEMPLATES.into_iter().all(|offset| fields.contains(&(offset + 2)))
+    }) {
+        return None;
+    }
     let mut builders = BTreeSet::new();
-    for pair in body.windows(6) {
-        let [
-            (_, Ins::Add { rd: 8, rn: 31, .. }),
-            (
-                _,
-                Ins::Add {
-                    rd: 0,
-                    rn: first_base,
-                    imm: first,
-                    flags: false,
-                },
-            ),
-            (first_call, Ins::Bl(first_target)),
-            (_, Ins::Add { rd: 8, rn: 31, .. }),
-            (
-                _,
-                Ins::Add {
-                    rd: 0,
-                    rn: second_base,
-                    imm: second,
-                    flags: false,
-                },
-            ),
-            (second_call, Ins::Bl(second_target)),
-        ] = pair
-        else {
+    let mut previous = None;
+    for section in body.split_inclusive(|&(_, ins)| matches!(ins, Ins::Bl(_))) {
+        let Some(&(pc, Ins::Bl(target))) = section.last() else {
             continue;
         };
-        if first_base != second_base || [*first as usize, *second as usize] != GRID_TEMPLATES {
+        let Some(call) = locate::unwrap_arm64_call(image, pc, target) else {
             continue;
-        }
-        if !body.iter().any(|&(_, ins)| {
-            matches!(ins, Ins::Load { rn, offset, size: 1, simd: false, .. }
-            if rn == *first_base && offset == LAST_STYLE_FIELD as i64)
+        };
+        if section.iter().rev().take(8).any(|&(_, ins)| {
+            matches!(
+                ins,
+                Ins::Add {
+                    rd: 31,
+                    imm: -0xff,
+                    flags: true,
+                    ..
+                }
+            )
         }) {
-            continue;
-        }
-        let first = locate::unwrap_arm64_call(image, *first_call, *first_target)?;
-        if Some(first) == locate::unwrap_arm64_call(image, *second_call, *second_target) {
-            builders.insert(first);
+            if previous == Some(call) {
+                builders.insert(call);
+            }
+            previous = Some(call);
+        } else {
+            previous = None;
         }
     }
     one_builder(style, builders)

@@ -198,46 +198,45 @@ fn arm64_view_count(image: &Image, entry: usize) -> Option<usize> {
         .enumerate()
         .map(|(index, word)| arm64::decode(u32::from_le_bytes(*word), start + index * 4))
         .collect();
-    let [
-        Ins::Load {
-            rn: 0,
-            rt: pointer,
-            offset: views,
-            size: 8,
-            mode: Addressing::Offset,
-            simd: false,
-        },
-        Ins::Load {
-            rn: 0,
-            rt: index,
-            offset: count,
-            size: 8,
-            mode: Addressing::Offset,
-            simd: false,
-        },
+    if start != entry {
+        return None;
+    }
+    let head = instructions.get(..6)?;
+    let rest = &instructions[3..];
+    let loaded = |register| {
+        head.iter().find_map(|ins| match *ins {
+            Ins::Load {
+                rn: 0,
+                rt,
+                offset,
+                size: 8,
+                mode: Addressing::Offset,
+                simd: false,
+            } if rt == register => Some(offset),
+            _ => None,
+        })
+    };
+    let (end_ptr, views, count) = head.iter().find_map(|ins| match *ins {
         Ins::AddReg {
-            rd: end_ptr,
+            rd,
             rn,
             rm,
             sub: false,
             flags: false,
             extended: false,
-        },
-        rest @ ..,
-    ] = instructions.as_slice()
-    else {
-        return None;
-    };
-    if start != entry || views + 8 != *count || rn != pointer || rm != index {
+        } => Some((rd, loaded(rn)?, loaded(rm)?)),
+        _ => None,
+    })?;
+    if views + 8 != count {
         return None;
     }
     let tails = rest.windows(2).any(|pair| {
         matches!(pair, [
         Ins::LoadPair { rn, rt: 1, rt2: 2, offset: -8, size: 4, mode: Addressing::Offset, simd: false },
         Ins::B(target),
-    ] if rn == end_ptr && image.function_start(*target) == Some(*target) && *target != entry)
+    ] if *rn == end_ptr && image.function_start(*target) == Some(*target) && *target != entry)
     });
-    tails.then_some(*count as usize)
+    tails.then_some(count as usize)
 }
 
 fn x64_reduce_motion(image: &Image, code: &[iced_x86::Instruction]) -> Option<usize> {
@@ -296,6 +295,28 @@ fn arm64_reduce_motion(image: &Image, entry: usize) -> Option<usize> {
         _ => None,
     })?;
     let mut checks = code.windows(3).filter_map(|ops| {
+        if let [
+            Ins::Load {
+                rt,
+                rn,
+                offset,
+                size: 1,
+                mode: Addressing::Offset,
+                simd: false,
+            },
+            Ins::Tbz {
+                rt: tested,
+                bit: 0,
+                nonzero: false,
+                ..
+            },
+            _,
+        ] = *ops
+            && rn == app
+            && rt == tested
+        {
+            return usize::try_from(offset).ok();
+        }
         let [
             Ins::MovReg { rd: 0, rm },
             Ins::Bl(query),
