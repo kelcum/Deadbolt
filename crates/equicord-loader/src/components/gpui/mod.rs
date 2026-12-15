@@ -2136,6 +2136,22 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
         let mut one_regs: Vec<u8> = Vec::new();
         // Registers that hold the stack pointer plus a constant, large frames add it in two steps.
         let mut frame: std::collections::HashMap<u8, i64> = std::collections::HashMap::from([(31, 0)]);
+        let start = image.function_start(site)?;
+        for (i, word) in image.read(start, site - start)?.as_chunks::<4>().0.iter().enumerate() {
+            let word = u32::from_le_bytes(*word);
+            match arm64::decode(word, start + i * 4) {
+                Ins::Add {
+                    rd,
+                    rn,
+                    imm,
+                    flags: false,
+                } if rd != 31 && frame.contains_key(&rn) => {
+                    frame.insert(rd, frame[&rn] + imm);
+                }
+                Ins::Bl(_) | Ins::Blr(_) => frame.retain(|&reg, _| reg >= 19),
+                _ => frame.retain(|&reg, _| reg == 31 || !arm64::writes_gpr(word, reg)),
+            }
+        }
         for &(pc, ins) in &insns {
             if let Ins::Add {
                 rd,
