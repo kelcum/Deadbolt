@@ -12,11 +12,9 @@ use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
 
-use iced_x86::{Decoder, DecoderOptions, Mnemonic};
-
-use crate::components::gpui::branch_target;
 use crate::utils::arguments;
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Slots};
+use crate::utils::ops::{self, Op, Target};
 
 static POPOVER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static HOVER_BAR_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -56,32 +54,14 @@ pub fn locate_hover_bar_render(image: &Image) -> Result<usize, String> {
         let Some((_, to)) = image.function_bounds(from) else {
             continue;
         };
-        if image.arm64 {
-            // The ARM64 render can also tail-jump (`b`) or call (`bl`) into a second bar builder.
-            if let Some(code) = image.read(from, to - from) {
-                for (i, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
-                    let pc = from + i * 4;
-                    match crate::utils::arm64::decode(u32::from_le_bytes(*chunk), pc) {
-                        crate::utils::arm64::Ins::B(target) | crate::utils::arm64::Ins::Bl(target)
-                            if !(from..to).contains(&target) =>
-                        {
-                            jumped_to.push(target);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        } else {
-            // The x86 render tail-jumps into a second bar builder that calls the shell too.
-            let Some(code) = image.read(from, to - from) else {
-                continue;
+        // The render can tail-jump or call into a second bar builder that calls the shell too.
+        for insn in ops::code(image, from, to) {
+            let target = match insn.op {
+                Op::Call(Target::Direct(target)) | Op::Jump(Target::Direct(target)) => Some(target),
+                Op::Call(Target::Slot(slot)) | Op::Jump(Target::Slot(slot)) => image.slot(slot, Slots::InCode),
+                _ => None,
             };
-            jumped_to.extend(
-                Decoder::with_ip(64, code, from as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .filter(|ins| ins.mnemonic() == Mnemonic::Jmp)
-                    .filter_map(|ins| branch_target(image, &ins)),
-            );
+            jumped_to.extend(target.filter(|target| !(from..to).contains(target)));
         }
     }
     callers.retain(|at| !jumped_to.contains(at));
