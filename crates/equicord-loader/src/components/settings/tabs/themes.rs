@@ -115,7 +115,7 @@ fn set_mode(token: &'static str) {
 
 fn activation_menu(g: &Gpui, cell: Div, file: &str) -> Div {
     g.begin_menu_navigation();
-    let mut panel = g.menu_panel(160.0);
+    let mut panel = g.menu_panel(220.0);
     for (mode, label) in MODES {
         let Ok(id) = gpui::interned(&format!("th-mode\x1f{mode}\x1f{file}")) else {
             continue;
@@ -128,7 +128,7 @@ fn activation_menu(g: &Gpui, cell: Div, file: &str) -> Div {
         style.px::<1>(style.layout.inset, 32.0);
         style.px::<1>(style.layout.inset + 8, 0.0);
     });
-    g.deferred_overlay(cell, layer, Some(dismiss_menu))
+    g.deferred_anchored_overlay(cell, layer, Some(dismiss_menu), 20.0, -32.0)
 }
 
 pub(super) fn add_theme_url(url: &str) -> Result<(), String> {
@@ -199,20 +199,15 @@ fn heading(g: &Gpui, title: &'static str, description: &'static str) -> Div {
 fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
     let title = g.style(g.text(&meta.name, 16.0, 700.0, CARD_TEXT), |style| {
         style.flex_grow(1.0);
+        style.flex_shrink(1.0);
         style.px::<1>(style.layout.min_size, 0.0);
         style.put(style.layout.overflow, [2u8; 2]);
         style.put(style.layout.white_space, 1u8);
         style.put(style.layout.text_overflow, 0u64);
         style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
     });
-    let controls = g.style(g.div(), |style| {
-        style.px::<1>(style.layout.size, 56.0);
-        style.flex_shrink(0.0);
-    });
-    let switch = match gpui::interned(&format!("th-toggle\x1f{}", meta.file)) {
-        Ok(id) => g.child(controls, g.switch_row(id, "", "", meta.enabled, toggle_theme)),
-        Err(_) => controls,
-    };
+    let switch = gpui::interned(&format!("th-toggle\x1f{}", meta.file))
+        .map(|id| g.switch_row(id, "", "", meta.enabled, toggle_theme));
     let mut controls = g.style(row(g, 8.0, START), |style| {
         style.flex_shrink(0.0);
     });
@@ -234,7 +229,7 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
         controls = g.child(
             controls,
             g.style(link, |style| {
-                style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING)
+                style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING - 6.0)
             }),
         );
     }
@@ -258,7 +253,7 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
             delete_theme,
         );
         let trash = g.style(trash, |style| {
-            style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING);
+            style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING - 6.0);
         });
         controls = g.child(controls, trash);
     }
@@ -286,8 +281,10 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
         }
         controls = g.child(controls, cell);
     }
-    let controls = g.child(controls, switch);
-    let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| {
+    if let Ok(switch) = switch {
+        controls = g.child(controls, switch);
+    }
+    let header = g.style(row(g, 6.0, SPACE_BETWEEN), |style| {
         style.px::<1>(style.layout.size + 8, 24.0);
     });
     let header = g.child(g.child(header, title), controls);
