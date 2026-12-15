@@ -2323,7 +2323,7 @@ unsafe extern "C-unwind" fn on_header_dismiss(
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    if phase != 0 {
+    if phase != 1 {
         return;
     }
     // SAFETY: GPUI provides the pointer event, hitbox and captured close callback.
