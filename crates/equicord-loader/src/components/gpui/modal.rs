@@ -3093,21 +3093,7 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
             .collect();
         api_callers.sort_unstable();
         api_callers.dedup();
-        let slot_of = |body: &[Instruction], getter: usize| -> Option<usize> {
-            body[getter..]
-                .iter()
-                .find(|ins| {
-                    (matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
-                        || (ins.mnemonic() == Mnemonic::Mov
-                            && ins.op0_kind() == OpKind::Register
-                            && ins.op1_kind() == OpKind::Memory))
-                        && ins.memory_base() == Register::RAX
-                        && ins.memory_displacement64() >= 0x100
-                })
-                .map(|ins| ins.memory_displacement64() as usize)
-        };
-        let mut deref_slots = Vec::new();
-        let mut option_slots = Vec::new();
+        // The close helper upgrades the Workspace lease, then calls the slot with only the lease and cx.
         for &helper in &api_callers {
             let Ok(body) = code(image, helper, 0x140) else {
                 continue;
@@ -3117,44 +3103,59 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
             }) else {
                 continue;
             };
-            let Some(slot) = slot_of(&body, getter) else {
+            let after = &body[getter + 1..];
+            let Some(load) = after.iter().position(|ins| {
+                (matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
+                    || (ins.mnemonic() == Mnemonic::Mov
+                        && ins.op0_kind() == OpKind::Register
+                        && ins.op1_kind() == OpKind::Memory))
+                    && ins.memory_base() == Register::RAX
+                    && ins.memory_displacement64() >= 0x100
+            }) else {
                 continue;
             };
-            let before = &body[..getter];
-            let derefs_cx = before.iter().any(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && ins.op1_kind() == OpKind::Memory
-                    && ins.memory_base() == args[1]
-                    && ins.memory_index() == Register::None
-                    && ins.memory_displacement64() == 0
-            });
-            let calls_before: Vec<usize> = before.iter().filter_map(|ins| call_target(image, ins)).collect();
-            if derefs_cx && calls_before.is_empty() {
-                deref_slots.push(slot);
+            let calls_before: Vec<usize> = body[..getter]
+                .iter()
+                .filter_map(|ins| call_target(image, ins))
+                .collect();
+            if !calls_before.iter().any(|&inner| api_callers.contains(&inner)) {
+                continue;
             }
-            if calls_before.iter().any(|&inner| api_callers.contains(&inner)) {
-                let after = &body[getter + 1..];
-                let tests_rax = after
-                    .iter()
-                    .take(24)
-                    .any(|ins| ins.mnemonic() == Mnemonic::Test && ins.op0_register() == Register::RAX);
-                let tests_tag = after.iter().take(24).any(|ins| {
-                    (ins.mnemonic() == Mnemonic::Test
-                        && ins.op0_kind() == OpKind::Register
+            let tests_rax = after
+                .iter()
+                .take(24)
+                .any(|ins| ins.mnemonic() == Mnemonic::Test && ins.op0_register() == Register::RAX);
+            let tests_tag = after.iter().take(24).any(|ins| {
+                (ins.mnemonic() == Mnemonic::Test
+                    && ins.op0_kind() == OpKind::Register
+                    && ins.op0_register() != Register::RAX
+                    && ins.op0_register().size() == 4)
+                    || (ins.mnemonic() == Mnemonic::Cmp
                         && ins.op0_register() != Register::RAX
-                        && ins.op0_register().size() == 4)
-                        || (ins.mnemonic() == Mnemonic::Cmp
-                            && ins.op0_register() != Register::RAX
-                            && ins.immediate32to64() == 0)
-                });
-                if tests_rax && tests_tag {
-                    option_slots.push(slot);
-                }
-            }
-        }
-        for slot in deref_slots {
-            if option_slots.contains(&slot) {
-                closes.push(slot);
+                        && ins.immediate32to64() == 0)
+            });
+            let Some(call) = after[load..]
+                .iter()
+                .position(|ins| matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp))
+                .map(|at| load + at)
+            else {
+                continue;
+            };
+            let checked = after[..load]
+                .iter()
+                .rposition(|ins| ins.is_jcc_short_or_near())
+                .map_or(0, |at| at + 1);
+            let writes = |register: Register| {
+                after[checked..call]
+                    .iter()
+                    .any(|ins| ins.op0_kind() == OpKind::Register && ins.op0_register().full_register() == register)
+            };
+            let two_arguments = after[call].op0_kind() != OpKind::NearBranch64
+                && writes(args[1])
+                && !writes(args[2])
+                && !writes(args[3]);
+            if tests_rax && tests_tag && two_arguments {
+                closes.push(after[load].memory_displacement64() as usize);
             }
         }
     }
@@ -3555,21 +3556,7 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
             .collect();
         api_callers.sort_unstable();
         api_callers.dedup();
-        let slot_of = |body: &[(usize, Ins)], getter: usize| -> Option<usize> {
-            body[getter + 1..].iter().take(16).find_map(|&(_, ins)| match ins {
-                Ins::Load {
-                    rn: 0,
-                    offset,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                } if offset >= 0x100 => Some(offset as usize),
-                _ => None,
-            })
-        };
-        let mut deref_slots = Vec::new();
-        let mut option_slots = Vec::new();
+        // The close helper upgrades the Workspace lease, then calls the slot with only the lease and cx.
         for &helper in &api_callers {
             let Ok(body) = decode_arm64(image, helper, 0x140) else {
                 continue;
@@ -3579,50 +3566,58 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
             ) else {
                 continue;
             };
-            let Some(slot) = slot_of(&body, getter) else {
-                continue;
-            };
-            let before = &body[..getter];
-            let derefs_cx = before.iter().any(|&(_, ins)| {
-                matches!(
-                    ins,
+            let after = &body[getter + 1..];
+            let Some((load, slot, register)) =
+                after.iter().take(16).enumerate().find_map(|(at, &(_, ins))| match ins {
                     Ins::Load {
-                        rn: 1,
-                        offset: 0,
+                        rt,
+                        rn: 0,
+                        offset,
                         size: 8,
                         mode: Addressing::Offset,
                         simd: false,
-                        ..
-                    }
-                )
-            });
-            let calls_before: Vec<usize> = before
-                .iter()
-                .filter_map(|&(pc, ins)| match ins {
-                    Ins::Bl(target) => Some(unwrap_arm64_call(image, pc, target).unwrap_or(target)),
+                    } if offset >= 0x100 => Some((at, offset as usize, rt)),
                     _ => None,
                 })
-                .collect();
-            if derefs_cx && calls_before.is_empty() {
-                deref_slots.push(slot);
+            else {
+                continue;
+            };
+            let calls_before = body[..getter].iter().any(|&(pc, ins)| {
+                matches!(ins, Ins::Bl(target) if api_callers.contains(&unwrap_arm64_call(image, pc, target).unwrap_or(target)))
+            });
+            if !calls_before {
+                continue;
             }
-            if calls_before.iter().any(|&inner| api_callers.contains(&inner)) {
-                let after = &body[getter + 1..];
-                let tests_x0 = after
-                    .iter()
-                    .take(16)
-                    .any(|&(_, ins)| matches!(ins, Ins::Cbz { rt: 0, .. }));
-                let tests_tag = after
-                    .iter()
-                    .take(16)
-                    .any(|&(_, ins)| matches!(ins, Ins::Cbz { rt, .. } | Ins::Tbz { rt, .. } if rt != 0));
-                if tests_x0 && tests_tag {
-                    option_slots.push(slot);
-                }
-            }
-        }
-        for slot in deref_slots {
-            if option_slots.contains(&slot) {
+            let tests_x0 = after
+                .iter()
+                .take(16)
+                .any(|&(_, ins)| matches!(ins, Ins::Cbz { rt: 0, .. }));
+            let tests_tag = after
+                .iter()
+                .take(16)
+                .any(|&(_, ins)| matches!(ins, Ins::Cbz { rt, .. } | Ins::Tbz { rt, .. } if rt != 0));
+            let Some(call) = after[load..]
+                .iter()
+                .position(|&(_, ins)| matches!(ins, Ins::Blr(target) if target == register))
+                .map(|at| load + at)
+            else {
+                continue;
+            };
+            let checked = after[..load]
+                .iter()
+                .rposition(|&(_, ins)| matches!(ins, Ins::Cbz { .. } | Ins::Tbz { .. } | Ins::BCond { .. }))
+                .map_or(0, |at| at + 1);
+            let writes = |register: u8| {
+                after[checked..call].iter().any(|&(pc, _)| {
+                    image.read(pc, 4).is_some_and(|word| {
+                        crate::utils::arm64::writes_gpr(
+                            u32::from_le_bytes([word[0], word[1], word[2], word[3]]),
+                            register,
+                        )
+                    })
+                })
+            };
+            if tests_x0 && tests_tag && writes(1) && !writes(2) && !writes(3) {
                 closes.push(slot);
             }
         }
