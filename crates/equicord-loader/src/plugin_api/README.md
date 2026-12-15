@@ -19,8 +19,7 @@
   - ProfileSections
 
 - benjii
-  - MessageUpdater
-  - MessageAccessories
+  - NicknameIcons
 
 ### Needs Tested
 
@@ -45,5 +44,4 @@
 - MessageEvents
 - UserSettingDefinitions
 - ProfileCollections
-- NicknameIcons
 - Styles
