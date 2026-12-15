@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, c_void};
 use std::sync::{Arc, Mutex};
 
-use super::plugins::halves;
+use super::plugins::{ICON, SWITCH_LEFT_PADDING, halves};
 use crate::api::{settings_model, styles};
 use crate::components::artwork;
 use crate::components::gpui::{self, Div, Gpui, MenuMark, SharedString};
@@ -213,39 +213,44 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
         Ok(id) => g.child(controls, g.switch_row(id, "", "", meta.enabled, toggle_theme)),
         Err(_) => controls,
     };
-    let mut controls = row(g, 0.0, START);
+    let mut controls = g.style(row(g, 8.0, START), |style| {
+        style.flex_shrink(0.0);
+    });
     if meta.source.starts_with("https://")
         && let Ok(id) = gpui::interned(&format!("th-src\x1f{}\x1f{}", meta.file, meta.source))
     {
+        let link = g.slot_icon_button(
+            id,
+            "Open theme source",
+            "icons/Link.svg",
+            20.0,
+            20.0,
+            4.0,
+            ICON,
+            CARD_TEXT,
+            None,
+            open_theme_source,
+        );
         controls = g.child(
             controls,
-            g.slot_icon_button(
-                id,
-                "Open theme source",
-                "icons/Link.svg",
-                24.0,
-                16.0,
-                4.0,
-                CARD_MUTED,
-                CARD_TEXT,
-                None,
-                open_theme_source,
-            ),
+            g.style(link, |style| {
+                style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING)
+            }),
         );
     }
     let armed = ARMED_DELETE.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(meta.file.as_str());
     let (label, color) = if armed {
         ("Confirm removal", DELETE_RED)
     } else {
-        ("Remove theme", CARD_MUTED)
+        ("Remove theme", ICON)
     };
     if let Ok(id) = gpui::interned(&format!("th-del\x1f{}", meta.file)) {
         let trash = g.slot_icon_button(
             id,
             label,
             "icons/Trash.svg",
-            24.0,
-            16.0,
+            20.0,
+            20.0,
             4.0,
             color,
             DELETE_RED,
@@ -253,7 +258,7 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
             delete_theme,
         );
         let trash = g.style(trash, |style| {
-            style.px::<1>(style.layout.inset + 24, 9.0);
+            style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING);
         });
         controls = g.child(controls, trash);
     }
@@ -262,15 +267,20 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
             id,
             "Theme activation",
             "icons/Settings.svg",
-            24.0,
-            16.0,
+            20.0,
+            20.0,
             4.0,
-            CARD_MUTED,
+            ICON,
             CARD_TEXT,
             None,
             toggle_menu,
         );
-        let mut cell = g.child(g.div(), cog);
+        let mut cell = g.child(
+            g.style(g.div(), |style| {
+                style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING)
+            }),
+            cog,
+        );
         if OPEN_MENU.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(meta.file.as_str()) {
             cell = activation_menu(g, cell, &meta.file);
         }

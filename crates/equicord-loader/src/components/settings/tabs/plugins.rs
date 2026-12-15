@@ -28,7 +28,7 @@ use crate::plugins::{self, Plugin};
 const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
-const ICON: [f32; 4] = [0.0, 0.0, 0.73, 1.0];
+pub(super) const ICON: [f32; 4] = [0.0, 0.0, 0.73, 1.0];
 const LINK: [f32; 4] = [0.6, 0.85, 0.62, 1.0];
 const RED: [f32; 4] = [0.0, 0.8, 0.65, 1.0];
 const YELLOW: [f32; 4] = [0.11, 0.9, 0.55, 1.0];
@@ -600,7 +600,7 @@ const ROW_STRIDE: f32 = CARD_HEIGHT + ROW_GAP;
 const OVERSCAN_ROWS: usize = 8;
 const PLUGINS_HEADER_ESTIMATE: f32 = 440.0;
 const VIRTUALIZE_THRESHOLD_ROWS: usize = 24;
-const SWITCH_LEFT_PADDING: f32 = 13.0;
+pub(super) const SWITCH_LEFT_PADDING: f32 = 13.0;
 
 fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled: bool) -> Div {
     // The Mana button only catches the click; the bare icon is drawn over it.
