@@ -136,10 +136,11 @@ fn settings(name: &str, defined: &Value) -> &'static [Setting] {
                 })
             })
             .collect();
-        let choices = match (list.is_empty(), def["marks"] == true) {
-            (true, _) => Choices::Free,
-            (false, true) => Choices::Marks(Vec::leak(list)),
-            (false, false) => Choices::Options(Vec::leak(list)),
+        let choices = match (list.is_empty(), def["marks"] == true, def["stick"] == true) {
+            (true, ..) => Choices::Free,
+            (false, true, true) => Choices::Steps(Vec::leak(list)),
+            (false, true, false) => Choices::Marks(Vec::leak(list)),
+            (false, false, _) => Choices::Options(Vec::leak(list)),
         };
         out.push(Setting {
             key: leak(&format!("plugins.{name}.{key}")),

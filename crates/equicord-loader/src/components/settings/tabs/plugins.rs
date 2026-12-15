@@ -1170,6 +1170,12 @@ fn component_input(token: &'static str, text: &str) {
     }
 }
 
+fn component_mark(token: &'static str) {
+    if let Some((token, marker)) = token.rsplit_once('\x1f') {
+        component_input(token, marker);
+    }
+}
+
 fn component_select(place: &'static str) {
     if let Some(pick) = picked(place) {
         bridge::ui_action(&pick.plugin, &pick.key, &pick.action, Some(pick.value));
@@ -1673,6 +1679,58 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
             g.text_input(holder, token, value, placeholder, component_input)
                 .unwrap_or_else(|| g.text(value, 13.0, 0.0, MUTED))
         }
+        "slider" => {
+            let action = node["action"].as_str().unwrap_or_default();
+            let value = node["value"].as_f64().unwrap_or_default();
+            let disabled = node["disabled"].as_bool().unwrap_or(false);
+            let Ok(token) = node_token(plugin, key, action, node) else {
+                return g.div();
+            };
+            let mut marks = g.style(row(g, 6.0, START), |style| {
+                style.put(style.layout.flex_wrap, 1u8);
+            });
+            for marker in node["markers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_f64)
+            {
+                let Ok(arg) = interned(&format!("{token}\x1f{marker}")) else {
+                    continue;
+                };
+                let variant = if marker == value { PRIMARY } else { SECONDARY };
+                let label = marker.to_string();
+                marks = g.child(
+                    marks,
+                    g.button_for_with(g.div(), arg, &label, variant, SMALL, disabled, component_mark),
+                );
+            }
+            if disabled || node["stickToMarkers"] != false {
+                return marks;
+            }
+            let input =
+                serde_json::json!({ "type": "input", "id": node["id"], "value": value.to_string(), "action": action });
+            g.child(
+                g.child(g.stack(8.0), marks),
+                render_ui_node(g, plugin, key, &input, depth + 1),
+            )
+        }
+        "color" => {
+            let value = node["value"].as_str().unwrap_or_default();
+            let swatch = g.style(g.div(), |style| {
+                style.px::<2>(style.layout.size, 32.0);
+                style.px::<4>(style.layout.corner_radii, 4.0);
+                style.flex_shrink(0.0);
+                style.border();
+                style.background(crate::components::plugin_modal::parse_color(Some(value), [0.0; 4]));
+            });
+            let mut input = node.clone();
+            input["type"] = "input".into();
+            g.child(
+                g.child(row(g, 8.0, START), swatch),
+                render_ui_node(g, plugin, key, &input, depth + 1),
+            )
+        }
         "select" => {
             let Ok(id) = interned(&format!("{plugin}-{key}-{}", node["id"].as_str().unwrap_or("select"))) else {
                 return g.div();
@@ -1847,7 +1905,7 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting, p
             }
             return g.child(content, controls);
         }
-        Choices::Marks(_) if !list.is_empty() => {
+        Choices::Marks(_) | Choices::Steps(_) if !list.is_empty() => {
             let mut marks = g.style(row(g, 6.0, START), |style| {
                 style.put(style.layout.flex_wrap, 1u8);
             });
@@ -1859,6 +1917,9 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting, p
                 marks = g.child(marks, g.button_for(g.div(), arg, choice.label, variant, choose));
             }
             content = g.child(content, marks);
+            if matches!(setting.choices, Choices::Steps(_)) {
+                return content;
+            }
             let current_num = value.as_f64().unwrap_or_default();
             let current_str = current_num.to_string();
             let mut fine = row(g, 8.0, START);

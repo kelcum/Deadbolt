@@ -89,6 +89,8 @@ declare namespace Equicord {
         type: "slider";
         markers: readonly number[];
         default?: number;
+        /** If false, values between the markers can be picked too. */
+        stickToMarkers?: boolean;
     }
 
     interface CustomOption<T = any> extends OptionBase<T> {
@@ -140,6 +142,10 @@ declare namespace Equicord {
         | { type: "image"; src: string; size?: number; radius?: number; }
         | { type: "notice"; icon?: string; color?: "info" | "warn" | "danger"; text: string; }
         | { type: "input"; id: string; value: string; placeholder?: string; action: string; }
+        /** `onAction` gets the marker or the typed number as text. `stickToMarkers` defaults to true. */
+        | { type: "slider"; id: string; value: number; markers: readonly number[]; stickToMarkers?: boolean; disabled?: boolean; action: string; }
+        /** A swatch next to a text input for the `#rrggbb` value. */
+        | { type: "color"; id: string; value: string; placeholder?: string; action: string; }
         | { type: "select"; id: string; value: string; disabled?: boolean; grow?: boolean; options: readonly { label: string; value: string; }[]; action: string; }
         | { type: "switch"; id: string; label: string; description?: string; value: boolean; disabled?: boolean; action: string; }
         | { type: "icon"; icon: string; size?: number; color?: "default" | "brand" | "danger" | "positive" | "muted" | string; active?: boolean; }

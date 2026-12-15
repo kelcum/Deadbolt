@@ -172,7 +172,7 @@ fn assert_valid_ui_node(node: &Value, ctx: &str) {
             }
         }
         "divider" | "heading" | "text" | "notice" | "icon" => {}
-        "input" | "select" | "switch" | "button" => {
+        "input" | "select" | "switch" | "button" | "slider" | "color" => {
             assert!(
                 node["action"].as_str().is_some_and(|a| !a.is_empty()),
                 "{ctx}: `{kind}` missing non-empty `action`: {node}"
@@ -181,6 +181,12 @@ fn assert_valid_ui_node(node: &Value, ctx: &str) {
                 assert!(
                     node["options"].as_array().is_some(),
                     "{ctx}: `select` missing `options` array: {node}"
+                );
+            }
+            if kind == "slider" {
+                assert!(
+                    node["markers"].as_array().is_some(),
+                    "{ctx}: `slider` missing `markers` array: {node}"
                 );
             }
         }
@@ -629,6 +635,48 @@ fn a_plugin_reads_and_writes_only_values_its_setting_accepts() {
             "refused": 2,
             "after": { "flag": false, "mode": "a", "level": 30, "size": 32, "odd": 0.3 },
         })
+    );
+}
+
+#[test]
+fn sliders_stick_to_their_markers_unless_told_not_to_and_slider_nodes_send_their_value() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestSliders",
+        r##"
+        const { OptionType: T } = equicord;
+        const settings = equicord.definePluginSettings({
+            sticky: { type: T.SLIDER, markers: [0, 50, 100], default: 50 },
+            free: { type: T.SLIDER, markers: [0, 1], default: 0.5, stickToMarkers: false },
+            volume: {
+                type: T.COMPONENT,
+                render: () => ({ type: "stack", children: [
+                    { type: "slider", id: "v", value: settings.store.free, markers: [0, 0.5, 1], stickToMarkers: false, action: "volume" },
+                    { type: "color", id: "c", value: "#ff0000", action: "color" },
+                ] }),
+                onAction(action, value) { equicord.storage.set(action, value) },
+            },
+        });
+        equicord.definePlugin({ settings });
+        "##,
+    );
+    let plugin = plugins::all()
+        .into_iter()
+        .find(|plugin| plugin.name == "TestSliders")
+        .unwrap();
+    assert!(matches!(plugin.settings[0].choices, settings_model::Choices::Steps(list) if list.len() == 3));
+    assert!(matches!(plugin.settings[1].choices, settings_model::Choices::Marks(list) if list.len() == 2));
+    let tree = rig.render_ui("TestSliders", "volume").unwrap();
+    assert_valid_ui_node(&tree, "TestSliders.volume");
+    assert_eq!(tree["children"][0]["value"], 0.5);
+    rig.ui_action("TestSliders", "volume", "volume", Some("0.75"));
+    rig.ui_action("TestSliders", "volume", "color", Some("#00ff00"));
+    assert_eq!(
+        (
+            rig.storage("TestSliders")["volume"].clone(),
+            rig.storage("TestSliders")["color"].clone()
+        ),
+        (json!("0.75"), json!("#00ff00"))
     );
 }
 

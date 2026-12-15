@@ -122,7 +122,7 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 
 ## Settings
 
-`definePluginSettings` takes Equicord's definitions, with the same keys and defaults, so a plugin's stored settings carry over from Equicord and back through import and export. `displayName`, `placeholder`, `restartNeeded`, `onChange`, `isValid`, `min` and `max` work as there. `hidden` and `disabled` can be functions, asked again each time the settings are drawn. `isValid` is asked before a value the user entered is saved, and a string it returns is shown under the setting.
+`definePluginSettings` takes Equicord's definitions, with the same keys and defaults, so a plugin's stored settings carry over from Equicord and back through import and export. `displayName`, `placeholder`, `restartNeeded`, `onChange`, `isValid`, `min`, `max` and `stickToMarkers` work as there. `hidden` and `disabled` can be functions, asked again each time the settings are drawn. `isValid` is asked before a value the user entered is saved, and a string it returns is shown under the setting.
 
 | `type` | Value | Shown as |
 |---|---|---|
@@ -133,7 +133,7 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 
 A text input is one line, also with `multiline`. Changes inside a stored object or array, like `settings.store.words.push("x")`, are saved.
 
-Phoenix has no React, so a `COMPONENT` returns a tree of parts from `render()` instead of a React component.
+Phoenix has no React, so a `COMPONENT` returns a tree of parts from `render()` instead of a React component. A `slider` part sends the picked number to `onAction` as text, a `color` part is a swatch with a text input for the hex value.
 
 `Settings` and the `migratePlugin...` functions come from `@api/Settings` as in Equicord, and `PlainSettings` and `SettingsStore` are on the `equicord` global. A key that is not in the definitions is stored too, as with `withPrivateSettings`. `equicord.settingsSync` is `@api/SettingsSync`: backups as text or files, and the cloud.
 

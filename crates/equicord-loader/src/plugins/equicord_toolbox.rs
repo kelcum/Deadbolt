@@ -328,7 +328,7 @@ fn shows_inline_setting(setting: &Setting) -> bool {
     !setting.hidden
         && match setting.choices {
             Choices::Free => matches!(setting.default, Literal::Bool(_)),
-            Choices::Options(choices) | Choices::Marks(choices) => !choices.is_empty(),
+            Choices::Options(choices) | Choices::Marks(choices) | Choices::Steps(choices) => !choices.is_empty(),
         }
 }
 
@@ -413,7 +413,7 @@ fn plugin_menu_settings(g: &Gpui, plugin: &Plugin, selected: Option<&str>) -> (D
                 MenuMark::Checkbox(setting.value().as_bool().unwrap_or_default()),
                 toggle_setting,
             ),
-            Choices::Options(_) | Choices::Marks(_) => (MenuMark::Submenu, show_choices),
+            Choices::Options(_) | Choices::Marks(_) | Choices::Steps(_) => (MenuMark::Submenu, show_choices),
         };
         let available = plugin_settings::menu_setting_available(setting);
         let is_selected = available && selected == Some(setting.key) && matches!(&mark, MenuMark::Submenu);

@@ -988,6 +988,7 @@
                 ? (def.markers ?? []).map(value => ({ label: String(value), value }))
                 : def.options?.map(({ label, value }) => ({ label, value })) ?? [],
             marks: def.type === OptionType.SLIDER,
+            stick: def.type === OptionType.SLIDER && def.stickToMarkers !== false,
             custom: def.type === OptionType.CUSTOM,
             component: def.type === OptionType.COMPONENT,
             restartNeeded: !!def.restartNeeded,

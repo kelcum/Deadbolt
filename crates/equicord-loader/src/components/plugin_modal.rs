@@ -229,6 +229,12 @@ fn on_modal_button(action: &str) {
     dispatch_modal_action(action, None);
 }
 
+fn on_modal_mark(token: &str) {
+    if let Some((action, marker)) = token.rsplit_once('\x1f') {
+        dispatch_modal_action(action, Some(marker));
+    }
+}
+
 fn on_modal_click(token: &str, _app: *mut c_void) {
     dispatch_modal_action(token, None);
 }
@@ -969,6 +975,58 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
             };
             g.text_input(holder, place, value, placeholder, on_modal_input)
                 .unwrap_or_else(|| g.text(value, 13.0, 0.0, MUTED))
+        }
+        "slider" => {
+            let action = node["action"].as_str().unwrap_or("slider");
+            let id = node["id"].as_str().filter(|id| !id.is_empty()).unwrap_or(action);
+            let value = node["value"].as_f64().unwrap_or_default();
+            let disabled = node["disabled"].as_bool().unwrap_or(false);
+            let mut marks = g.style(g.flex(g.div()), |style| {
+                style.put(style.layout.align_items, CENTER);
+                style.px::<2>(style.layout.gap, 6.0);
+                style.put(style.layout.flex_wrap, 1u8);
+            });
+            for marker in node["markers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_f64)
+            {
+                let Some(place) = place(PlaceKind::Button, &format!("{id}\x1f{marker}")) else {
+                    continue;
+                };
+                let variant = if marker == value { PRIMARY } else { SECONDARY };
+                let label = marker.to_string();
+                let button = if disabled {
+                    g.button_for_with(g.div(), place, &label, variant, SMALL, true, on_noop_button)
+                } else {
+                    let token = format!("{action}\x1f{marker}");
+                    g.button_for_icon_owned(g.div(), place, &token, &label, variant, SMALL, None, on_modal_mark)
+                };
+                marks = g.child(marks, button);
+            }
+            if disabled || node["stickToMarkers"] != false {
+                return marks;
+            }
+            let input = json!({ "type": "input", "id": id, "value": value.to_string(), "action": action });
+            g.child(g.child(g.stack(8.0), marks), render_node(g, &input, depth + 1))
+        }
+        "color" => {
+            let value = node["value"].as_str().unwrap_or_default();
+            let swatch = g.style(g.div(), |style| {
+                style.px::<2>(style.layout.size, 32.0);
+                style.px::<4>(style.layout.corner_radii, 4.0);
+                style.flex_shrink(0.0);
+                style.border();
+                style.background(parse_color(Some(value), TRANSPARENT));
+            });
+            let mut input = node.clone();
+            input["type"] = "input".into();
+            let row = g.style(g.flex(g.div()), |style| {
+                style.put(style.layout.align_items, CENTER);
+                style.px::<2>(style.layout.gap, 8.0);
+            });
+            g.child(g.child(row, swatch), render_node(g, &input, depth + 1))
         }
         "button" => {
             let action = node["action"].as_str().unwrap_or("click");

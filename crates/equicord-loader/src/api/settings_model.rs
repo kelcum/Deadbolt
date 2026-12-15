@@ -74,6 +74,8 @@ pub enum Choices {
     Options(&'static [Choice]),
     // Marks on a scale. Any value of the default's type fits.
     Marks(&'static [Choice]),
+    // Marks on a scale the user can only pick from. Any value of the default's type fits.
+    Steps(&'static [Choice]),
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -81,7 +83,7 @@ impl Choices {
     pub fn list(self) -> &'static [Choice] {
         match self {
             Choices::Free => &[],
-            Choices::Options(list) | Choices::Marks(list) => list,
+            Choices::Options(list) | Choices::Marks(list) | Choices::Steps(list) => list,
         }
     }
 }
@@ -108,7 +110,7 @@ impl Setting {
 
     pub fn accepts(&self, value: &Value) -> bool {
         match self.choices {
-            Choices::Free | Choices::Marks(_) => self.default.accepts(value),
+            Choices::Free | Choices::Marks(_) | Choices::Steps(_) => self.default.accepts(value),
             Choices::Options(list) => list.iter().any(|choice| choice.value.is(value)),
         }
     }
