@@ -1,7 +1,8 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
+import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, UserStore } from "@api/Stores";
+import { ChannelStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { openExternal, showToast } from "@utils/native";
@@ -780,6 +781,48 @@ function handleTabAction(action: string, valueOrChannelId?: string): void {
     }
 }
 
+function matchesKeybind(event: KeyboardEvent, keybindString: string): boolean {
+    const parts = keybindString.split("+");
+    const hasCtrl = parts.includes("CTRL");
+    const hasShift = parts.includes("SHIFT");
+    const hasAlt = parts.includes("ALT");
+    const mainKey = parts[parts.length - 1].toLowerCase();
+
+    const ctrlPressed = event.ctrlKey || event.metaKey;
+    const keyPressed = event.key.toLowerCase();
+    const modifiersMatch = hasCtrl === ctrlPressed && hasShift === event.shiftKey && hasAlt === event.altKey;
+
+    if (mainKey === "space") return modifiersMatch && keyPressed === " ";
+    return modifiersMatch && keyPressed === mainKey;
+}
+
+function handleKeyDown(event: KeyboardEvent): void {
+    // Phoenix does not say whether a text input has focus, so shortcuts run only with a modifier, as upstream does while typing.
+    if (!event.ctrlKey && !event.metaKey && !event.altKey) return;
+
+    if (settings.store.enableCloseTabShortcut && matchesKeybind(event, settings.store.closeTabKeybind)) {
+        event.preventDefault();
+        if (selectedTabId !== undefined && openTabs.length > 1) closeTabById(selectedTabId);
+        return;
+    }
+
+    if (settings.store.enableNewTabShortcut && matchesKeybind(event, settings.store.newTabKeybind)) {
+        event.preventDefault();
+        const cid = SelectedChannelStore.getChannelId();
+        if (cid) openChannelTab(cid, { switchToTab: true });
+        return;
+    }
+
+    const forward = matchesKeybind(event, settings.store.cycleTabForwardKeybind);
+    if (settings.store.enableTabCycleShortcut && (forward || matchesKeybind(event, settings.store.cycleTabBackwardKeybind))) {
+        event.preventDefault();
+        const currentIndex = openTabs.findIndex(t => t.id === selectedTabId);
+        if (currentIndex !== -1 && openTabs.length > 1) {
+            visitTab(openTabs[(currentIndex + (forward ? 1 : openTabs.length - 1)) % openTabs.length]);
+        }
+    }
+}
+
 function openFromContext(event: Equicord.UiClickEvent): void {
     let cid = event.channelId || "";
     if (event.userId && (!cid || ChannelStore.getChannel(cid)?.guild_id)) {
@@ -892,6 +935,7 @@ definePlugin({
                 }),
             ),
         );
+        addKeyListener("keydown", handleKeyDown);
 
         await hydrateFromStorage(myRun);
     },
@@ -899,6 +943,7 @@ definePlugin({
     stop() {
         runId++;
         while (cleanups.length) cleanups.pop()?.();
+        removeKeyListener("keydown", handleKeyDown);
         isViewingViaBookmark = false;
         selectedTabId = undefined;
         openTabs = [];

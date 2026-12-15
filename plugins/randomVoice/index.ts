@@ -1,5 +1,7 @@
 import { sendGatewayPayload } from "@api/Gateway";
+import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { definePluginSettings } from "@api/Settings";
+import * as Storage from "@api/Storage";
 import { ChannelStore, GuildStore, PermissionStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { addUserAreaButton } from "@api/UserArea";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
@@ -7,28 +9,177 @@ import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const NO_SERVERS = "__NONE__";
+const DEFAULT_KEYBIND = ["Control", "Shift", "R"];
+const MODIFIER_KEYS = new Set(["control", "ctrl", "shift", "alt", "option", "meta", "cmd", "command", "mod"]);
+
+let isRecordingKeybind = false;
+
+function recordKeybind(event: KeyboardEvent) {
+    event.preventDefault();
+    if (isModifierKey(event.key)) return;
+    Storage.set("keybind", eventToKeybind(event));
+    stopRecording();
+}
+
+function stopRecording() {
+    isRecordingKeybind = false;
+    removeKeyListener("keydown", recordKeybind);
+}
+
+function formatKeybind(keybind: string | string[]) {
+    return Array.isArray(keybind) ? keybind.join("+") : keybind;
+}
+
+function eventToKeybind(event: KeyboardEvent) {
+    const keys: string[] = [];
+    addPressedModifiers(event, keys);
+    keys.push(normalizeKey(event.key));
+    return keys;
+}
+
+function getConfiguredKeybind() {
+    const raw = Storage.get<string[]>("keybind", DEFAULT_KEYBIND);
+    if (Array.isArray(raw) && raw.some(key => !isModifierKey(key))) return raw;
+    return DEFAULT_KEYBIND;
+}
+
+function matchesKeybind(event: KeyboardEvent) {
+    const keybind = getConfiguredKeybind().map(key => key.toLowerCase());
+    const pressed = normalizeKey(event.key).toLowerCase();
+    const code = normalizeCode(event.code);
+    let nonModifierMatched = false;
+
+    if (!matchesModifiers(event, keybind)) return false;
+
+    for (const key of keybind) {
+        if (isModifierKey(key)) continue;
+
+        if (pressed !== key && code !== key) return false;
+        nonModifierMatched = true;
+    }
+
+    return nonModifierMatched;
+}
+
+function isModifierKey(key: string) {
+    return MODIFIER_KEYS.has(key.toLowerCase());
+}
+
+function matchesModifiers(event: KeyboardEvent, keybind: string[]) {
+    const expected = new Set(keybind.map(getModifierKey).filter(key => key !== null));
+    const pressed = new Set<string>();
+
+    if (event.ctrlKey) pressed.add("control");
+    if (event.shiftKey) pressed.add("shift");
+    if (event.altKey) pressed.add("alt");
+    if (event.metaKey) pressed.add("meta");
+
+    return expected.size === pressed.size && [...expected].every(key => pressed.has(key));
+}
+
+function getModifierKey(key: string) {
+    switch (key) {
+        case "mod":
+        case "control":
+        case "ctrl":
+            return "control";
+        case "shift":
+            return "shift";
+        case "alt":
+        case "option":
+            return "alt";
+        case "meta":
+        case "cmd":
+        case "command":
+            return "meta";
+        default:
+            return null;
+    }
+}
+
+function addPressedModifiers(event: KeyboardEvent, keys: string[]) {
+    if (event.metaKey) keys.push("Meta");
+    if (event.ctrlKey) keys.push("Control");
+    if (event.shiftKey) keys.push("Shift");
+    if (event.altKey) keys.push("Alt");
+}
+
+function keybindUsesModifier() {
+    return getConfiguredKeybind().some(isModifierKey);
+}
+
+function normalizeKey(key: string) {
+    if (key === " ") return "Space";
+    if (key === "Esc") return "Escape";
+    return key.length === 1 ? key.toUpperCase() : key;
+}
+
+function normalizeCode(code: string) {
+    return code
+        .toLowerCase()
+        .replace(/^key/, "")
+        .replace(/^digit/, "")
+        .replace(/^numpad/, "");
+}
+
+function onKeyDown(event: KeyboardEvent) {
+    if (isRecordingKeybind) return;
+    if (!settings.store.keybindEnabled) return;
+    // Phoenix does not say whether a text input has focus, so a bind without a modifier would eat typed keys.
+    if (!keybindUsesModifier()) return;
+    if (!matchesKeybind(event)) return;
+
+    event.preventDefault();
+    joinRandomVoice();
+}
 
 const settings = definePluginSettings({
     keybind: {
         type: OptionType.COMPONENT,
         render(): Equicord.UiNode {
-            return {
-                type: "stack",
-                gap: 6,
-                children: [
-                    {
-                        type: "switch",
-                        id: "rv-keybind-enabled",
-                        label: "Keybind",
-                        value: Boolean(settings.store.keybindEnabled),
-                        action: "toggle-keybind",
-                    },
-                ],
-            };
+            const children: Equicord.UiNode[] = [
+                {
+                    type: "switch",
+                    id: "rv-keybind-enabled",
+                    label: "Keybind",
+                    value: Boolean(settings.store.keybindEnabled),
+                    action: "toggle-keybind",
+                },
+            ];
+            if (settings.store.keybindEnabled) {
+                children.push({
+                    type: "row",
+                    gap: 8,
+                    children: [
+                        {
+                            type: "button",
+                            id: "rv-keybind-record",
+                            label: isRecordingKeybind ? "Recording..." : formatKeybind(getConfiguredKeybind()),
+                            variant: "secondary",
+                            disabled: isRecordingKeybind,
+                            action: "record-keybind",
+                        },
+                        {
+                            type: "button",
+                            id: "rv-keybind-reset",
+                            label: "Reset",
+                            variant: "secondary",
+                            disabled: isRecordingKeybind,
+                            action: "reset-keybind",
+                        },
+                    ],
+                });
+            }
+            return { type: "stack", gap: 6, children };
         },
         onAction(action: string) {
             if (action === "toggle-keybind") {
                 settings.store.keybindEnabled = !settings.store.keybindEnabled;
+            } else if (action === "record-keybind") {
+                isRecordingKeybind = true;
+                addKeyListener("keydown", recordKeybind);
+            } else if (action === "reset-keybind") {
+                Storage.set("keybind", DEFAULT_KEYBIND);
             }
         },
     },
@@ -200,11 +351,14 @@ definePlugin({
                 joinRandomVoice();
             },
         });
+        addKeyListener("keydown", onKeyDown);
     },
 
     stop() {
         removeBtn?.();
         removeBtn = null;
+        removeKeyListener("keydown", onKeyDown);
+        stopRecording();
         lastKnownSelfChannelId = null;
         userChannelMap.clear();
     },

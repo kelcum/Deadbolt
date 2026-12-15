@@ -7163,7 +7163,7 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
             .any(|e| e["owner"] == "MicLoopbackTester")
     );
 
-    // Animalese plays wav on incoming message in the active channel; KeyboardSounds plays click on outgoing message
+    // Animalese plays wav on incoming message in the active channel; KeyboardSounds plays click on a key going down
     let _ = rig.before(
         "equicord:rest-before",
         r#"{"method":"GET","url":"/channels/c1/messages?limit=50","body":null}"#,
@@ -7178,6 +7178,10 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
         r#"{"id":"m1","channel_id":"c1","author":{"id":"200","bot":false},"content":"hello"}"#,
     );
     assert_eq!(rig.send("typing test"), "typing test");
+    rig.after(
+        "equicord:keydown",
+        r#"{"key":"a","keyChar":"a","ctrl":false,"alt":false,"shift":false,"meta":false,"repeat":false}"#,
+    );
     let ops = crate::plugin_api::audio_player::take_ops();
     assert!(
         ops.iter().any(|(owner, _, op)| owner == "Animalese"
@@ -9057,4 +9061,44 @@ fn settings_answer_for_hidden_disabled_placeholder_and_is_valid() {
         .and_then(|plugin| plugin.settings.iter().find(|setting| setting.key.ends_with(".word")))
         .unwrap();
     assert_eq!(word.label, "The Word");
+}
+
+#[test]
+fn a_keybind_takes_its_key_from_phoenix_with_dom_key_names() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().ok_or("expected a string")?.to_owned());
+        Ok(Value::Null)
+    });
+    settings_model::set("plugins.RandomVoice.keybindEnabled", true);
+    rig.builtin("RandomVoice");
+    let key = |key: &str, ctrl: bool, shift: bool| {
+        json!({ "key": key, "keyChar": null, "ctrl": ctrl, "alt": false, "shift": shift, "meta": false, "repeat": false })
+            .to_string()
+    };
+    assert!(matches!(
+        rig.before("equicord:keydown", &key("r", true, false)),
+        Some(Verdict::Pass)
+    ));
+    assert!(TOASTS.lock().unwrap().is_empty());
+    assert!(matches!(
+        rig.before("equicord:keydown", &key("r", true, true)),
+        Some(Verdict::Drop)
+    ));
+    assert_eq!(*TOASTS.lock().unwrap(), ["Failed to find a voice channel."]);
+    rig.ui_action("RandomVoice", "keybind", "record-keybind", None);
+    assert!(matches!(
+        rig.before("equicord:keydown", &key("f9", false, true)),
+        Some(Verdict::Drop)
+    ));
+    assert_eq!(rig.storage("RandomVoice")["keybind"], json!(["Shift", "F9"]));
+    assert!(matches!(
+        rig.before("equicord:keydown", &key("r", true, true)),
+        Some(Verdict::Pass)
+    ));
+    rig.disable("RandomVoice");
 }

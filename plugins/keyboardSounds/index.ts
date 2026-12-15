@@ -1,10 +1,10 @@
 import { createAudioPlayer } from "@api/AudioPlayer";
+import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const BASE_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/keyboardSounds";
-const TYPING_URL_RE = /^\/channels\/\d+\/typing(?:\?|$)/;
 
 type PackName = "operagx" | "osu";
 type SoundCategory = "others" | "backspaces" | "enters" | "caps" | "arrows";
@@ -15,6 +15,7 @@ interface PackDef {
     caps?: readonly string[];
     enters?: readonly string[];
     arrows?: readonly string[];
+    allowedIgnored?: readonly string[];
 }
 
 const packs: Record<PackName, PackDef> = {
@@ -28,47 +29,100 @@ const packs: Record<PackName, PackDef> = {
         caps: ["key-caps.mp3"],
         enters: ["key-confirm.mp3"],
         arrows: ["key-movement.mp3"],
+        allowedIgnored: ["CapsLock", "ArrowUp", "ArrowRight", "ArrowLeft", "ArrowDown"],
     },
 };
 
-let activeVolume = 100;
-let activePack: PackName = "operagx";
-let activeSounds: Record<SoundCategory, Equicord.AudioPlayer[]> = {
-    others: [],
+const ignoredKeys = [
+    "CapsLock", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight",
+    "ArrowUp", "ArrowRight", "ArrowLeft", "ArrowDown", "MediaPlayPause", "MediaStop", "MediaTrackNext", "MediaTrackPrevious",
+    "MediaSelect", "MediaEject", "MediaVolumeUp", "MediaVolumeDown", "AudioVolumeUp", "AudioVolumeDown",
+];
+
+interface Sound {
+    playing: boolean;
+    player: Equicord.AudioPlayer;
+}
+
+const allSounds: Record<SoundCategory, Sound[]> = {
     backspaces: [],
-    enters: [],
     caps: [],
+    enters: [],
     arrows: [],
+    others: [],
 };
 
-function clearSounds(): void {
-    for (const players of Object.values(activeSounds)) for (const player of players) player.delete();
-    activeSounds = { others: [], backspaces: [], enters: [], caps: [], arrows: [] };
-}
+let chosenPack: PackDef | undefined;
+let chosenPackName: PackName = "operagx";
+const keysCurrentlyPressed = new Set<string>();
 
-function assignSounds(volume: number, packName: PackName): void {
-    clearSounds();
-    activeVolume = Math.max(0, Math.min(100, Number(volume) || 0));
-    activePack = packName === "osu" ? "osu" : "operagx";
-    const pack = packs[activePack];
-    for (const cat of ["others", "backspaces", "enters", "caps", "arrows"] as const) {
-        const files = pack[cat];
-        if (files?.length) {
-            activeSounds[cat] = files.map(f => createAudioPlayer(`${BASE_URL}/${activePack}/${f}`, {
-                volume: activeVolume,
-                preload: true,
-                persistent: true,
-            }));
+const keyup = (e: KeyboardEvent) => { keysCurrentlyPressed.delete(e.code); };
+
+const keydown = (e: KeyboardEvent) => {
+    if (!chosenPack) return;
+    if (ignoredKeys.includes(e.code) && !chosenPack.allowedIgnored?.includes(e.key)) return;
+    if (keysCurrentlyPressed.has(e.code)) return;
+    keysCurrentlyPressed.add(e.code);
+
+    function getRandomSound(soundsArray: Sound[]) {
+        const nonplayingSounds = soundsArray.filter(sound => !sound?.playing);
+        const pool = nonplayingSounds.length ? nonplayingSounds : soundsArray;
+        const chosenSound = pool[Math.floor(Math.random() * pool.length)];
+
+        if (chosenSound) {
+            chosenSound.playing = true;
+            chosenSound.player.restart();
         }
     }
+
+    if (e.code === "Backspace" && allSounds.backspaces.length) {
+        getRandomSound(allSounds.backspaces);
+    } else if (e.code === "CapsLock" && allSounds.caps.length) {
+        getRandomSound(allSounds.caps);
+    } else if (e.code === "Enter" && allSounds.enters.length) {
+        getRandomSound(allSounds.enters);
+    } else if (["ArrowUp", "ArrowRight", "ArrowLeft", "ArrowDown"].includes(e.code) && allSounds.arrows.length) {
+        getRandomSound(allSounds.arrows);
+    } else if (allSounds.others.length) {
+        getRandomSound(allSounds.others);
+    }
+};
+
+function clearSounds() {
+    for (const sounds of Object.values(allSounds)) for (const sound of sounds) sound.player.delete();
+    for (const key of Object.keys(allSounds) as SoundCategory[]) allSounds[key] = [];
 }
 
-function playSound(category: SoundCategory = "others"): void {
-    if (!activeSounds.others.length) {
-        assignSounds(settings.store.volume, settings.store.soundPack);
+function assignSounds(volume: number, pack: PackName) {
+    clearSounds();
+    chosenPackName = pack === "osu" ? "osu" : "operagx";
+    chosenPack = packs[chosenPackName];
+
+    function addSounds(key: SoundCategory) {
+        const files = chosenPack?.[key];
+        if (!files) return;
+
+        for (let i = 0; i < 3; i++) {
+            for (const file of files) {
+                const sound: Sound = {
+                    playing: false,
+                    player: createAudioPlayer(`${BASE_URL}/${chosenPackName}/${file}`, {
+                        volume,
+                        preload: true,
+                        persistent: true,
+                        onEnded: () => { sound.playing = false; },
+                    }),
+                };
+                allSounds[key].push(sound);
+            }
+        }
     }
-    const players = activeSounds[category].length ? activeSounds[category] : activeSounds.others;
-    players[Math.floor(Math.random() * players.length)]?.restart();
+
+    addSounds("backspaces");
+    addSounds("caps");
+    addSounds("enters");
+    addSounds("arrows");
+    addSounds("others");
 }
 
 const settings = definePluginSettings({
@@ -90,7 +144,7 @@ const settings = definePluginSettings({
             { label: "osu!", value: "osu" as PackName },
         ],
         onChange(value) {
-            assignSounds(settings.store.volume, value === "osu" ? "osu" : "operagx");
+            assignSounds(settings.store.volume, value as PackName);
         },
     },
 });
@@ -104,22 +158,13 @@ definePlugin({
 
     start() {
         assignSounds(settings.store.volume, settings.store.soundPack);
+        addKeyListener("keyup", keyup, { passive: true });
+        addKeyListener("keydown", keydown, { passive: true });
     },
 
     stop() {
         clearSounds();
-        activeVolume = 100;
-    },
-
-    onBeforeMessageSend() {
-        playSound("enters");
-    },
-
-    onBeforeMessageEdit() {
-        playSound("others");
-    },
-
-    onBeforeRestRequest(req) {
-        if (req.method === "POST" && TYPING_URL_RE.test(req.url)) playSound("others");
+        removeKeyListener("keyup", keyup);
+        removeKeyListener("keydown", keydown);
     },
 });
