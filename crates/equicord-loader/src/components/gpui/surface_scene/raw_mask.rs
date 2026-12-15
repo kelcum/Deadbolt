@@ -400,7 +400,9 @@ fn exercise_native_mask(image: &Image, routine: OverflowMask, fields: &ComputedF
     let window = window.as_ptr() as usize;
 
     let [x, y] = fields.overflow.map(Option::unwrap);
-    let mut style = [0u8; 0x278];
+    let end = fields.borders.iter().flatten().map(|border| border + 8);
+    let end = end.chain([x + 1, y + 1, fields.border_color + 20]).max().unwrap();
+    let mut style = vec![0u8; end];
     let rect = [10.0, 20.0, 120.0, 80.0];
     assert_eq!(unsafe { routine.for_window(window, style.as_ptr(), &rect) }, None);
     style[x] = 1;
