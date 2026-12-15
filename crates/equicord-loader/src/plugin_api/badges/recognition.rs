@@ -1,16 +1,15 @@
 use core::ffi::{CStr, c_char, c_void};
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 #[cfg(windows)]
 use std::ffi::OsString;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
-const CONTRIBUTORS: &[u64] = include!("contributors.rs");
-pub const CONTRIBUTOR: u8 = 1;
 pub const EQUICORD_DONOR: u8 = 2;
 pub const VENCORD_DONOR: u8 = 4;
 static FLAGS: AtomicU8 = AtomicU8::new(0);
+static USER: AtomicU64 = AtomicU64::new(0);
 const DONORS_REFRESH: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 #[cfg_attr(windows, link(name = "winsqlite3"))]
@@ -96,11 +95,7 @@ fn local_flags(root: PathBuf, memory: &Db) -> Option<(u64, u8)> {
         &[&accounts],
     )?;
     let id = u64::try_from(id).ok().filter(|id| *id != 0)?;
-    let mut flags = if CONTRIBUTORS.binary_search(&id).is_ok() {
-        CONTRIBUTOR
-    } else {
-        0
-    };
+    let mut flags = 0;
     let db_path = root.join("store").join(id.to_string()).join("cache.sqlite");
     let path = std::ffi::CString::new(db_path.to_str()?).ok()?;
     if let Some(cache) = Db::open(&path, 1) {
@@ -151,6 +146,7 @@ pub fn start() {
     };
     let local = Db::open(c":memory:", 2 | 4).and_then(|memory| local_flags(root, &memory));
     let (local_id, flags) = local.map_or((None, 0u8), |(id, f)| (Some(id), f));
+    USER.store(local_id.unwrap_or(0), Ordering::Relaxed);
     if flags != 0 {
         FLAGS.store(flags, Ordering::Relaxed);
     }
@@ -215,4 +211,8 @@ pub fn refetch() {
 
 pub fn flags() -> u8 {
     FLAGS.load(Ordering::Relaxed)
+}
+
+pub fn user() -> Option<u64> {
+    Some(USER.load(Ordering::Relaxed)).filter(|id| *id != 0)
 }

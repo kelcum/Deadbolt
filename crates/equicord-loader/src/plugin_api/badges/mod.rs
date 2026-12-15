@@ -8,9 +8,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-const EQUICORD_CONTRIBUTORS: &[u64] = include!("contributors_equicord.rs");
-const VENCORD_CONTRIBUTORS: &[u64] = include!("contributors_vencord.rs");
 const GLOBAL_BADGES: &str = "GlobalBadges";
+const CONTRIBUTOR_BADGES: &str = "ContributorBadges";
 const START: u64 = 0;
 const END: u64 = 1;
 const MYTHIC: u64 = 5;
@@ -299,22 +298,6 @@ fn ask(user: &str, guild: &str) {
     crate::bridge::dispatch_event("equicord:badges", json!({ "userId": user, "guildId": guild }));
 }
 
-fn contributor(id: &str, description: &str, info_label: &str, emoji: u64) -> ProfileBadge {
-    ProfileBadge {
-        source: Source::Contributor,
-        value: json!({
-            "id": id,
-            "description": description,
-            "infoLabel": info_label,
-            "rarity": MYTHIC,
-            "iconSrc": format!("https://cdn.discordapp.com/emojis/{emoji}.webp?size=128"),
-            "largeIconSrc": format!("https://cdn.discordapp.com/emojis/{emoji}.webp?size=512"),
-            "position": START,
-            "source": "contributor",
-        }),
-    }
-}
-
 #[cfg(feature = "dev")]
 fn has_user_plugin(user: u64) -> bool {
     crate::plugins::all()
@@ -339,10 +322,14 @@ pub fn for_profile(user: &str, guild: &str) -> Vec<ProfileBadge> {
                 .iter()
                 .enumerate()
                 .map(|(index, badge)| ProfileBadge {
-                    source: Source::Plugin {
-                        owner: entry.owner.clone(),
-                        key: entry.key,
-                        index,
+                    source: if entry.owner == CONTRIBUTOR_BADGES {
+                        Source::Contributor
+                    } else {
+                        Source::Plugin {
+                            owner: entry.owner.clone(),
+                            key: entry.key,
+                            index,
+                        }
                     },
                     value: badge.clone(),
                 })
@@ -364,32 +351,21 @@ pub fn for_profile(user: &str, guild: &str) -> Vec<ProfileBadge> {
                 .filter(|entry| entry.start)
                 .flat_map(|entry| shown(entry)),
         );
-        if let Ok(id) = user.parse::<u64>() {
-            #[cfg(feature = "dev")]
-            if has_user_plugin(id) {
-                badges.push(contributor(
-                    "user_plugin_contributor_badge",
-                    "User Plugin Contributor",
-                    "Equicord",
-                    1419345679729295420,
-                ));
-            }
-            if EQUICORD_CONTRIBUTORS.binary_search(&id).is_ok() {
-                badges.push(contributor(
-                    "equicord_contributor_badge",
-                    "Equicord Contributor",
-                    "Equicord",
-                    1563740725726683167,
-                ));
-            }
-            if VENCORD_CONTRIBUTORS.binary_search(&id).is_ok() {
-                badges.push(contributor(
-                    "vencord_contributor_badge",
-                    "Vencord Contributor",
-                    "Vencord",
-                    1562267648857997356,
-                ));
-            }
+        #[cfg(feature = "dev")]
+        if user.parse::<u64>().is_ok_and(has_user_plugin) {
+            badges.push(ProfileBadge {
+                source: Source::Contributor,
+                value: json!({
+                    "id": "user_plugin_contributor_badge",
+                    "description": "User Plugin Contributor",
+                    "infoLabel": "Equicord",
+                    "rarity": MYTHIC,
+                    "iconSrc": "https://cdn.discordapp.com/emojis/1419345679729295420.webp?size=128",
+                    "largeIconSrc": "https://cdn.discordapp.com/emojis/1419345679729295420.webp?size=512",
+                    "position": START,
+                    "source": "contributor",
+                }),
+            });
         }
         badges.extend(
             others
@@ -447,8 +423,6 @@ mod tests {
                 "global",
                 "start-2",
                 "start-1",
-                "equicord_contributor_badge",
-                "vencord_contributor_badge",
                 "end",
             ]
         );

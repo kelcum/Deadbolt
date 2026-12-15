@@ -12,7 +12,7 @@ use crate::components::gpui::{
     Ask, Choice, Div, Gpui, MODAL_SIZE_MD, SharedString, open_custom_view_modal, redraw_view,
 };
 use crate::patches::relaunch;
-use crate::plugin_api::badges::recognition;
+use crate::plugin_api::badges::{self, recognition};
 use crate::plugin_api::notices;
 use crate::plugin_api::notifications;
 use crate::{home, log};
@@ -635,7 +635,12 @@ pub fn render(g: &Gpui) -> Div {
     }
 
     let content = g.child(g.stack(16.0), support);
-    let content = if flags & recognition::CONTRIBUTOR != 0 {
+    let contributor = recognition::user().is_some_and(|user| {
+        badges::for_profile(&user.to_string(), "")
+            .iter()
+            .any(|badge| badge.source == badges::Source::Contributor)
+    });
+    let content = if contributor {
         let card = g.recognition_card(
             artwork::CONTRIBUTIONS,
             artwork::CONTRIBUTOR_EMOJI,
