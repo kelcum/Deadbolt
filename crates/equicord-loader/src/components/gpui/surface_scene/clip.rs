@@ -591,9 +591,7 @@ fn surface_transform_locates_native_content_masks_and_viewport() {
         let Some((_memory, image)) = crate::utils::image::testing::load(fixture) else {
             continue;
         };
-        let replay = super::Replay::locate(&image).expect("native Scene::replay");
-        let sprites = super::sprite::SpritePaint::locate(&image, replay.entry).expect("native primitive insertion");
-        let masks = MaskStack::locate(&image, sprites.insertion).unwrap_or_else(|| panic!("{fixture}: content mask"));
+        let masks = MaskStack::resolve(&image).unwrap_or_else(|| panic!("{fixture}: content mask"));
         let mut pins = Pins::open(&image, "surface.content_mask");
         pins.pin("stack_offset", Offset(masks.pointer));
         pins.pin("viewport_offset", Offset(masks.viewport));
