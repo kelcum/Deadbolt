@@ -1,8 +1,8 @@
 //! Live native Channel Header Bar (`equicord.ui.headerBar`) injection hook.
 //!
-//! Hooks Phoenix's channel header toolbar renderer (located uniquely via the
-//! intersection of the `"tb-pins"` and `"tb-toolbar"` string
-//! anchors — zero hex byte patterns). When `header_bar` extensions with
+//! Hooks Phoenix's channel header toolbar renderer (the `"tb-toolbar"` function
+//! that references `"tb-pins"` or calls a function that does, no hex byte
+//! patterns). When `header_bar` extensions with
 //! `location: "channeltoolbar"` are registered, wraps the returned 32-byte `AnyElement` in
 //! a horizontal `flex` row and prepends compact native Mana buttons whose
 //! clicks dispatch `equicord:extension-click`.
@@ -35,11 +35,23 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
         .collect()
 }
 
-/// Locate Phoenix's channel header toolbar renderer via `"tb-pins"` ∩ `"tb-toolbar"`.
+/// Locate Phoenix's channel header toolbar renderer via `"tb-toolbar"` and its own or a callee's `"tb-pins"`.
 pub fn locate_header_bar_render(image: &Image) -> Result<usize, String> {
     let pins = functions_referencing(image, b"tb-pins");
     let toolbar = functions_referencing(image, b"tb-toolbar");
-    let hits: Vec<usize> = pins.intersection(&toolbar).copied().collect();
+    let hits: Vec<usize> = toolbar
+        .iter()
+        .copied()
+        .filter(|&target| {
+            pins.contains(&target)
+                || pins.iter().any(|&pin| {
+                    image
+                        .callers(pin)
+                        .into_iter()
+                        .any(|site| image.function_start(site) == Some(target))
+                })
+        })
+        .collect();
     match hits[..] {
         [target] => Ok(target),
         _ => Err(format!(
