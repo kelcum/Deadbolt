@@ -6,10 +6,9 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{Value, json};
 
 use super::force_owner_crown;
-use super::locate::{functions_referencing, read_u32, x86_code};
+use super::locate::functions_referencing;
 use crate::api::{SharedString, settings_model, state};
 use crate::components::gpui::{self, Gpui};
-use crate::utils::arm64::{self, Ins};
 use crate::utils::flow;
 use crate::utils::image::{Callees, Image};
 use crate::utils::ops::{self, Op, Operand};
@@ -116,13 +115,6 @@ enum Icon {
     Native(&'static str, u32),
 }
 
-fn arm64_code(image: &Image, start: usize, end: usize) -> Vec<(usize, Ins)> {
-    (start..end)
-        .step_by(4)
-        .filter_map(|pc| Some((pc, arm64::decode(read_u32(image, pc)?, pc))))
-        .collect()
-}
-
 // The places where a frame slot that was filled from the props is compared with -1, with the slot's props offset.
 // The slot is filled with a vector copy, so it holds a 16-byte load through a pointer.
 fn options(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
@@ -222,40 +214,44 @@ fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<()
     if !pushes_child(&image.callees(targets.push_element, Callees::CALLS)) {
         return Err("the element push does not match the child push".to_owned());
     }
-    let word = 0x0100_0000 | u32::from(unknown_game);
+    let word = u64::from(0x0100_0000 | u32::from(unknown_game));
     let mut found = Vec::new();
     for art in functions_referencing(image, b"member-activity-popout-art") {
         let Some((start, end)) = image.function_bounds(art) else {
             continue;
         };
         let sites = image.branches(start, end, Callees::CALLS);
-        let icon_at = if image.arm64 {
-            arm64_code(image, start, end)
-                .windows(2)
-                .find_map(|pair| match (pair[0].1, pair[1].1) {
-                    (
-                        Ins::Mov { rd, imm },
-                        Ins::Movk {
-                            rd: kept,
-                            imm: high,
-                            shift: 48,
-                        },
-                    ) if rd == kept && imm == u64::from(unknown_game) << 32 && high == 0x100 => Some(pair[1].0),
-                    // Newer builds pass the icon id and its kind to a constructor.
-                    (Ins::Mov { rd: 0, imm }, Ins::Mov { rd: 1, imm: 6 }) if imm == u64::from(unknown_game) => {
-                        Some(pair[1].0)
+        let is_word = |value| value == word || value == word << 32;
+        let mut icon_at = None;
+        let mut takes_value = Vec::new();
+        flow::walk::<()>(image, start, end, |insn, state| {
+            let made = match insn.op {
+                Op::Call(_) => {
+                    if let flow::Value::Constant(_) = state.argument(1) {
+                        takes_value.push(insn.at);
                     }
-                    _ => None,
-                })
-        } else {
-            x86_code(image, start, end).into_iter().find_map(|ins| {
-                (super::locate::x86_has_immediate(&ins, u64::from(word))
-                    || super::locate::x86_has_immediate(&ins, u64::from(word) << 32))
-                .then(|| ins.ip() as usize)
-            })
-        };
+                    // Newer builds pass the icon id and its kind to a constructor.
+                    state.argument(0) == flow::Value::Constant(u64::from(unknown_game))
+                        && state.argument(1) == flow::Value::Constant(6)
+                }
+                Op::Immediate { dst, .. } | Op::Insert { dst, .. } => {
+                    let mut after = state.clone();
+                    after.step(image, insn);
+                    matches!(after.value(dst), flow::Value::Constant(value) if is_word(value))
+                }
+                Op::Store {
+                    src: Operand::Imm(value),
+                    ..
+                } => is_word(value as u64),
+                _ => false,
+            };
+            if made {
+                icon_at.get_or_insert(insn.at);
+            }
+            ControlFlow::Continue(())
+        });
         let Some(push_icon) = icon_at.and_then(|at| {
-            let mut after = sites.iter().filter(|(site, _)| *site > at).take(4).map(|&(_, f)| f);
+            let mut after = sites.iter().filter(|(site, _)| *site >= at).take(4).map(|&(_, f)| f);
             after.find(|&f| pushes_child(&image.callees(f, Callees::CALLS)))
         }) else {
             continue;
@@ -272,12 +268,7 @@ fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<()
             let mut before = sites[..i]
                 .windows(2)
                 .rev()
-                .filter(|pair| {
-                    !image.arm64
-                        || arm64_code(image, pair[0].0, pair[1].0)
-                            .iter()
-                            .any(|(_, ins)| matches!(ins, Ins::Mov { rd: 1, .. }))
-                })
+                .filter(|pair| !image.arm64 || takes_value.contains(&pair[1].0))
                 .map(|pair| pair[1].1)
                 .filter(|f| !copies.contains(f));
             let (Some(radius), Some(new)) = (before.next(), before.next()) else {
