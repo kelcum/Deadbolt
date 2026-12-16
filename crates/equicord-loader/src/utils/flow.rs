@@ -393,6 +393,13 @@ impl State {
                 };
                 set.push((dst, value));
             }
+            Op::And { dst, src, imm, size } => {
+                let value = match self.value(src) {
+                    Value::Constant(src) => Value::Constant(truncated(src & imm, size)),
+                    _ => Value::Unknown,
+                };
+                set.push((dst, value));
+            }
             Op::Select { dst, yes, no } => {
                 let (yes, no) = (self.operand(yes), self.operand(no));
                 set.push((dst, if yes == no { yes } else { Value::Unknown }));
@@ -1134,6 +1141,21 @@ mod tests {
         let (_, call) = states(&arm).pop().unwrap();
         assert_eq!(call.argument(0), Value::Constant(3 * 0xc28 + 0x10));
         assert_eq!(call.argument(1), Value::Constant(3 * 0xc28));
+        // ASM: mov w8, #0x1234, and x0, x8, #0xff0, ands w1, w8, #0xf, bl +0
+        let code = words(&[0x5282_4688, 0x927c_1d00, 0x7200_0d01, 0x9400_0000]);
+        let (_memory, arm) = image(&code, &[], true);
+        let (_, call) = states(&arm).pop().unwrap();
+        assert_eq!(call.argument(0), Value::Constant(0x230));
+        assert_eq!(call.argument(1), Value::Constant(4));
+        // ASM: mov ecx, 0x1234, and ecx, -16, mov rdx, rcx, and edx, 0xff, call +0
+        let code = [
+            0xb9, 0x34, 0x12, 0x00, 0x00, 0x83, 0xe1, 0xf0, 0x48, 0x89, 0xca, 0x81, 0xe2, 0xff, 0x00, 0x00, 0x00, 0xe8,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        let (_memory, x86) = image(&code, PE, false);
+        let (_, call) = states(&x86).pop().unwrap();
+        assert_eq!(call.argument(0), Value::Constant(0x1230));
+        assert_eq!(call.argument(1), Value::Constant(0x30));
         // ASM: mov ecx, 3, imul rax, rcx, 0x38, shl rcx, 4, lea rax, [rdx+rcx*8+0x10], mov r8, [rax+8], call +0
         let code = [
             0xb9, 0x03, 0x00, 0x00, 0x00, 0x48, 0x6b, 0xc1, 0x38, 0x48, 0xc1, 0xe1, 0x04, 0x48, 0x8d, 0x44, 0xca, 0x10,
