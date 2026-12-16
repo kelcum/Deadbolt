@@ -20,10 +20,6 @@ const MAX_CACHE = 2000;
 const TEXT_DELETE_CSS = `.messagelogger-deleted, .messagelogger-deleted * { color: var(--status-danger, #f04747) !important; }`;
 const OVERLAY_DELETE_CSS = `.messagelogger-deleted { background-color: rgba(242, 63, 66, 0.15) !important; }`;
 
-// ---------------------------------------------------------------------------
-// Port of Original Equicord `src/plugins/messageLogger/diffUtils.ts` (1:1)
-// ---------------------------------------------------------------------------
-
 interface DiffPart {
     type: "added" | "removed" | "unchanged";
     text: string;
@@ -386,10 +382,6 @@ function buildViewSegments(diffParts: DiffPart[], view: "original" | "updated"):
     }
     return segments;
 }
-
-// ---------------------------------------------------------------------------
-// State & Settings
-// ---------------------------------------------------------------------------
 
 interface EditEntry {
     content: string;
@@ -812,10 +804,6 @@ function clearMessageHistory(entry: CachedMessage): void {
         });
     }
 }
-
-// ---------------------------------------------------------------------------
-// Port of Original Equicord `HistoryModal.tsx` (native GPUI View Modal)
-// ---------------------------------------------------------------------------
 
 function formatShortTime(ms: number): string {
     const d = new Date(ms);
