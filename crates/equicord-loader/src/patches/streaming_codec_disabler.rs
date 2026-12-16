@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind};
 
@@ -8,12 +9,14 @@ use crate::api::settings_model;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
 use crate::utils::arm64::Ins;
-use crate::utils::flow;
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
+use crate::utils::ops::{Op, Operand};
 
 static CODEC_OFFERS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static H264_FORCED_BIT: AtomicUsize = AtomicUsize::new(0);
+static FLAGS_BY_REFERENCE: AtomicBool = AtomicBool::new(false);
 
 const CAP_SIZE: usize = 0x68;
 
@@ -28,6 +31,7 @@ struct CodecCaps {
 pub struct CodecOffers {
     pub build: usize,
     pub h264_forced_bit: usize,
+    pub flags_by_reference: bool,
 }
 
 pub fn locate_streaming_codec_disabler(image: &Image) -> Result<CodecOffers, String> {
@@ -68,7 +72,7 @@ pub fn locate_streaming_codec_disabler(image: &Image) -> Result<CodecOffers, Str
     let [build] = builders[..] else {
         return Err(format!("build_codec_offers not unique ({} matches)", builders.len()));
     };
-    let h264_forced_bit = if image.arm64 {
+    let (h264_forced_bit, flags_by_reference) = if image.arm64 {
         let (start, end) = image.function_bounds(build).ok_or("build_codec_offers has no bounds")?;
         let words: Vec<Ins> = (start..end)
             .step_by(4)
@@ -93,18 +97,51 @@ pub fn locate_streaming_codec_disabler(image: &Image) -> Result<CodecOffers, Str
                 } if rn == flags && (0..16).contains(&offset) => Some(offset as usize * 8),
                 _ => None,
             })
+            .map(|bit| (bit, true))
             .ok_or("build_codec_offers reads no forced H264 flag")?
     } else {
-        let (_, body) = x86_body(image, build).ok_or("build_codec_offers has no bounds")?;
-        body.iter()
+        let ((start, end), body) = x86_body(image, build).ok_or("build_codec_offers has no bounds")?;
+        if let Some(bit) = body
+            .iter()
             .find(|ins| ins.mnemonic() == Mnemonic::Bt && ins.op1_kind() == OpKind::Immediate8)
             .map(|ins| ins.immediate8() as usize)
             .filter(|&bit| bit < 64)
-            .ok_or("build_codec_offers tests no forced H264 bit")?
+        {
+            (bit, false)
+        } else {
+            let h264 = i64::from(u32::from_le_bytes(*b"H264"));
+            let mut flag = None;
+            let bit = flow::walk(image, start, end, |insn, state| {
+                match insn.op {
+                    Op::Compare {
+                        lhs: Operand::Mem(mem),
+                        rhs: Operand::Imm(0),
+                    } => {
+                        if let Value::Loaded {
+                            from: Holder::Argument(2),
+                            offset: offset @ 0..16,
+                            size: 1,
+                        } = state.load(mem, 0, 1)
+                        {
+                            flag = Some(offset as usize * 8);
+                        }
+                    }
+                    Op::Compare {
+                        rhs: Operand::Imm(name),
+                        ..
+                    } if name == h264 => return flag.map_or(ControlFlow::Continue(()), ControlFlow::Break),
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            })
+            .ok_or("build_codec_offers tests no forced H264 bit")?;
+            (bit, true)
+        }
     };
     Ok(CodecOffers {
         build: x86_entry(image, build, 3)?,
         h264_forced_bit,
+        flags_by_reference,
     })
 }
 
@@ -169,10 +206,17 @@ extern "C-unwind" fn codec_offers_detour(out: *mut u8, caps: *const CodecCaps, f
         ptr: kept.as_ptr(),
         len: kept.len(),
     };
-    let flags = if no_h264 {
-        flags & !(1u64 << H264_FORCED_BIT.load(Ordering::Relaxed))
-    } else {
-        flags
+    let bit = H264_FORCED_BIT.load(Ordering::Relaxed);
+    let mut copy = [0u8; 16];
+    let flags = match (no_h264, FLAGS_BY_REFERENCE.load(Ordering::Relaxed)) {
+        (false, _) => flags,
+        (true, false) => flags & !(1u64 << bit),
+        (true, true) => {
+            // SAFETY: `flags` points at the caller's flag struct on its stack, which spans the forced byte.
+            unsafe { std::ptr::copy_nonoverlapping(flags as *const u8, copy.as_mut_ptr(), 16) };
+            copy[bit / 8] = 0;
+            copy.as_ptr() as u64
+        }
     };
     orig(out, &header, flags)
 }
@@ -239,6 +283,7 @@ pub fn install(image: &Image) -> String {
     match locate_streaming_codec_disabler(image) {
         Ok(found) => {
             H264_FORCED_BIT.store(found.h264_forced_bit, Ordering::Relaxed);
+            FLAGS_BY_REFERENCE.store(found.flags_by_reference, Ordering::Relaxed);
             // SAFETY: `found.build` starts the codec offer builder and the detour keeps its signature.
             match unsafe { Hook::install(found.build, detour, &CODEC_OFFERS_TRAMP) } {
                 Ok(h) => {
