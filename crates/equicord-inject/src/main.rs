@@ -286,19 +286,7 @@ fn app_dir() -> Result<std::path::PathBuf, SetupError> {
     let launcher = ["Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment"]
         .iter()
         .find_map(|name| {
-            let root = local.join(name);
-            let settings = std::fs::read_to_string(root.join("launcher_settings.toml")).unwrap_or_default();
-            if !root.join("install-state").join("phoenix.toml").is_file()
-                && !settings.lines().any(|line| {
-                    line.trim_start()
-                        .strip_prefix("distribution")
-                        .and_then(|rest| rest.trim_start().strip_prefix('='))
-                        .is_some_and(|value| value.trim_start().starts_with("\"phoenix\""))
-                })
-            {
-                return None;
-            }
-            std::fs::read_dir(&root)
+            std::fs::read_dir(local.join(name))
                 .ok()?
                 .flatten()
                 .filter_map(|entry| {
