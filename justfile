@@ -60,10 +60,15 @@ dev *args: build-dev
 dev: build-dev
     cargo run -p equicord-inject
 
-# Build, then install the loader into Discord Phoenix (Windows)
+# Install the loader from the last release build into Discord Phoenix (Windows)
 [windows]
-inject: build
-    cargo run --release -p equicord-inject -- --install
+inject:
+    target\release\equicord-inject.exe --install
+
+# Build, then inject (Windows)
+[windows]
+build-inject: build
+    target\release\equicord-inject.exe --install
 
 # Remove the installed loader (Windows)
 [windows]
