@@ -2470,25 +2470,12 @@ fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
     let [_, text, position, ..] = calls.as_slice() else {
         return Err("tooltip setters missing".to_owned());
     };
-    let text = if image.arm64 {
-        decode_arm64(image, *text, 0x40)?
-            .into_iter()
-            .find_map(|(_, ins)| match ins {
-                Ins::Add {
-                    rn: 0,
-                    imm,
-                    flags: false,
-                    ..
-                } if imm > 0 => Some(imm as usize),
-                _ => None,
-            })
-    } else {
-        let (args, _) = abi(image);
-        code(image, *text, 0x40)?
-            .iter()
-            .find(|ins| ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == args[1])
-            .map(|ins| ins.memory_displacement64() as usize)
-    };
+    let text = flow::walk_with_output(image, *text, *text + 0x40, |insn, state| match insn.op {
+        Op::Add { src, imm, .. } if imm > 0 && state.value(src) == Value::Argument(0) => {
+            ControlFlow::Break(imm as usize)
+        }
+        _ => ControlFlow::Continue(()),
+    });
     let position = flow::walk(image, *position, *position + 0x60, |insn, state| match insn.op {
         Op::Store {
             src,
@@ -2618,97 +2605,27 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
             _ => return Err(format!("FieldState constructor not found ({} matches)", copies.len())),
         }
     };
-    let (value_at, field_size) = if image.arm64 {
-        let setter = decode_arm64(image, field_value, 0x140)?;
-        let mut value_at = None;
-        let mut field_size = None;
-        let mut sret_reg = Some(8u8);
-        let mut max_sret_end = 0usize;
-        let mut state = vec![0u8];
-        for &(_, ins) in &setter {
-            match ins {
-                Ins::MovReg { rd, rm } => {
-                    state.retain(|&r| r != rd);
-                    if state.contains(&rm) {
-                        state.push(rd);
-                    }
-                    if rm == 8 && rd < 29 {
-                        sret_reg = Some(rd);
-                    }
-                }
-                Ins::Add {
-                    rn, imm, flags: false, ..
-                }
-                | Ins::Load { rn, offset: imm, .. }
-                    if value_at.is_none() && state.contains(&rn) && imm > 0 =>
-                {
-                    value_at = Some(imm as usize)
-                }
-                Ins::Mov { rd: 2, imm } if field_size.is_none() && imm > 0 && imm < 0x1000 => {
-                    field_size = Some(imm as usize);
-                }
-                Ins::Store {
-                    rn,
-                    offset,
-                    size,
-                    mode: Addressing::Offset,
-                    ..
-                } if sret_reg == Some(rn) && offset >= 0 => {
-                    max_sret_end = max_sret_end.max(offset as usize + size as usize);
-                }
-                Ins::StorePair {
-                    rn,
-                    offset,
-                    size,
-                    mode: Addressing::Offset,
-                    ..
-                } if sret_reg == Some(rn) && offset >= 0 => {
-                    max_sret_end = max_sret_end.max(offset as usize + (size as usize) * 2);
-                }
-                Ins::Bl(helper) => {
-                    if let Ok(h) = decode_arm64(image, helper, 0x24) {
-                        for &(_, hi) in &h {
-                            match hi {
-                                Ins::Mov { rd: 2, imm } if field_size.is_none() && imm > 0 && imm < 0x1000 => {
-                                    field_size = Some(imm as usize);
-                                }
-                                Ins::Ret | Ins::B(_) => break,
-                                _ => {}
-                            }
-                        }
-                    }
-                    state.retain(|&r| r > 18);
-                }
-                Ins::Ret => break,
-                _ => {}
-            }
+    let value_at = flow::walk_with_output(image, field_value, field_value + 0x140, |insn, state| {
+        let offset = match insn.op {
+            Op::Add { src, imm, .. } if state.value(src) == Value::Argument(0) => imm,
+            Op::Load {
+                mem:
+                    ops::Mem {
+                        base: Some(base),
+                        offset,
+                        ..
+                    },
+                ..
+            } if state.value(base) == Value::Argument(0) => offset,
+            _ => return ControlFlow::Continue(()),
+        };
+        match offset > 0 {
+            true => ControlFlow::Break(offset as usize),
+            false => ControlFlow::Continue(()),
         }
-        let field_size = field_size.or_else(|| (max_sret_end > 0).then_some(max_sret_end));
-        (
-            value_at.ok_or("FieldState value field missing")?,
-            field_size.ok_or("FieldState size missing")?,
-        )
-    } else {
-        let setter = code(image, field_value, 0x110)?;
-        let value_at = setter
-            .iter()
-            .find(|ins| {
-                ins.mnemonic() == Mnemonic::Lea
-                    && !matches!(ins.memory_base(), Register::RBP | Register::RSP | Register::RIP)
-            })
-            .map(|ins| ins.memory_displacement64() as usize)
-            .ok_or("FieldState value field missing")?;
-        let field_size = setter
-            .iter()
-            .find(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && [Register::ECX, args32[2]].contains(&ins.op0_register())
-                    && ins.op1_kind() == OpKind::Immediate32
-            })
-            .map(|ins| ins.immediate32() as usize)
-            .ok_or("FieldState size missing")?;
-        (value_at, field_size)
-    };
+    })
+    .ok_or("FieldState value field missing")?;
+    let field_size = output_size(image, field_value, 0x140).ok_or("FieldState size missing")?;
     let (input_new, input_child) = match anchor(image, b"ti-helper") {
         // Discord's text input story: its three fields, the layout, TextInput::new, label,
         // description, helper, then the Div child.
@@ -2828,66 +2745,50 @@ fn prepare_placeholder(image: &Image, inputs: &Inputs) -> Result<usize, String> 
     let setter = *direct_calls(image, site, 0x40, false)?
         .first()
         .ok_or("FieldState placeholder setter missing")?;
-    let moves_state = if image.arm64 {
-        let insns = decode_arm64(image, setter, 0x180)?;
-        let mut sret_reg = Some(8u8);
-        let mut max_sret_end = 0usize;
-        let mut copied_via_memcpy = false;
-        for &(_, ins) in &insns {
-            match ins {
-                Ins::MovReg { rd, rm: 8 } if rd < 29 => sret_reg = Some(rd),
-                Ins::Mov { rd: 2, imm } if imm as usize == inputs.field_size => {
-                    copied_via_memcpy = true;
-                    break;
-                }
-                Ins::Store {
-                    rn,
-                    offset,
-                    size,
-                    mode: Addressing::Offset,
-                    ..
-                } if sret_reg == Some(rn) && offset >= 0 => {
-                    max_sret_end = max_sret_end.max(offset as usize + size as usize);
-                }
-                Ins::StorePair {
-                    rn,
-                    offset,
-                    size,
-                    mode: Addressing::Offset,
-                    ..
-                } if sret_reg == Some(rn) && offset >= 0 => {
-                    max_sret_end = max_sret_end.max(offset as usize + (size as usize) * 2);
-                }
-                Ins::Bl(helper) => {
-                    if decode_arm64(image, helper, 0x24).is_ok_and(|h| {
-                        h.iter()
-                            .take_while(|&&(_, hi)| !matches!(hi, Ins::Ret))
-                            .any(|&(_, hi)| matches!(hi, Ins::Mov { rd: 2, imm } if imm as usize == inputs.field_size))
-                    }) {
-                        copied_via_memcpy = true;
-                        break;
-                    }
-                }
-                Ins::Ret => break,
-                _ => {}
-            }
-        }
-        copied_via_memcpy || max_sret_end == inputs.field_size
-    } else {
-        code(image, setter, 0x180)?
-            .iter()
-            .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-            .any(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && [Register::ECX, abi(image).1[2]].contains(&ins.op0_register())
-                    && ins.op1_kind() == OpKind::Immediate32
-                    && ins.immediate32() as usize == inputs.field_size
-            })
-    };
+    let moves_state = output_size(image, setter, 0x180) == Some(inputs.field_size);
     match setter != inputs.field_value && moves_state {
         true => Ok(setter),
         false => Err("FieldState placeholder setter not found".to_owned()),
     }
+}
+
+fn output_size(image: &Image, function: usize, len: usize) -> Option<usize> {
+    let (mut copied, mut written) = (None, 0);
+    flow::walk_outlined(
+        image,
+        flow::Returns::ThroughOutput,
+        function,
+        function + len,
+        |insn, state| {
+            match insn.op {
+                Op::Return => return ControlFlow::Break(()),
+                Op::Call(_) if state.argument(0) == Value::Output => {
+                    if let Value::Constant(size) = state.argument(2)
+                        && (1..0x1000).contains(&size)
+                    {
+                        copied.get_or_insert(size as usize);
+                    }
+                }
+                Op::Copy { dst, count, size, .. } if state.value(dst) == Value::Output => {
+                    if let Value::Constant(count) = state.value(count)
+                        && (1..0x1000).contains(&(count * u64::from(size)))
+                    {
+                        copied.get_or_insert((count * u64::from(size)) as usize);
+                    }
+                }
+                Op::Store { pair, mem, size, .. }
+                    if mem.mode == Addressing::Offset
+                        && mem.offset >= 0
+                        && mem.base.is_some_and(|base| state.value(base) == Value::Output) =>
+                {
+                    written = written.max(mem.offset as usize + usize::from(size) * if pair.is_some() { 2 } else { 1 });
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        },
+    );
+    copied.or((written > 0).then_some(written))
 }
 
 fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, String> {
