@@ -8,6 +8,7 @@
 | [style.md](style.md) | You are writing Rust or TypeScript here |
 | [plugins.md](plugins.md) | You are writing a plugin |
 | [parity.md](parity.md) | You want to know which plugins and plugin APIs match Equicord |
+| [quickcss.md](quickcss.md) | You are writing QuickCSS or a theme |
 | [../AGENTS.md](../AGENTS.md) | You are locating Phoenix code or running the locator tests, or you are a coding agent |
 | [../SECURITY.md](../SECURITY.md) | You found a vulnerability |
 
