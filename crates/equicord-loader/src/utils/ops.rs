@@ -1,6 +1,6 @@
 use iced_x86::{
-    Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
-    Register,
+    Code, ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess,
+    OpKind, Register,
 };
 
 pub use crate::utils::arm64::Addressing;
@@ -121,7 +121,97 @@ pub enum Op {
         lhs: Operand,
         rhs: Operand,
     },
+    /// `dst = src * by + plus`, `size` bytes wide.
+    Multiply {
+        dst: Reg,
+        src: Reg,
+        by: Operand,
+        plus: Option<Reg>,
+        size: u8,
+    },
+    /// `dst = src << by`, `size` bytes wide.
+    ShiftLeft {
+        dst: Reg,
+        src: Reg,
+        by: u8,
+        size: u8,
+    },
+    /// `dst = base + (index << shift) + offset`: an x86 `lea` with an index or an add of two registers, an
+    /// arm64 add of a shifted register.
+    Index {
+        dst: Reg,
+        base: Option<Reg>,
+        index: Reg,
+        shift: u8,
+        offset: i64,
+    },
+    /// `dst = yes` when `Insn::condition` holds, else `no`.
+    Select {
+        dst: Reg,
+        yes: Operand,
+        no: Operand,
+    },
+    /// arm64 `movk`: `dst` keeps its other bits and takes `value` at bit `shift`, `size` bytes wide.
+    Insert {
+        dst: Reg,
+        value: u16,
+        shift: u8,
+        size: u8,
+    },
     Other,
+}
+
+/// A condition on the flags, named for what it means after a compare of `lhs` with `rhs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cond {
+    Equal,
+    NotEqual,
+    /// Unsigned `lhs < rhs`.
+    Below,
+    AboveOrEqual,
+    BelowOrEqual,
+    Above,
+    /// Signed `lhs < rhs`.
+    Less,
+    GreaterOrEqual,
+    LessOrEqual,
+    Greater,
+    Negative,
+    NotNegative,
+    Overflow,
+    NoOverflow,
+    /// x86 only.
+    Parity,
+    NoParity,
+    Always,
+}
+
+/// What an instruction sets the flags from: `lhs - rhs`, or `lhs & rhs` with `and`, `size` bytes wide. A test of
+/// a register with itself is a compare with 0. An arm64 add of an immediate is a compare with its negation, which
+/// holds for equality only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Compared<T = Operand> {
+    pub lhs: T,
+    pub rhs: T,
+    pub and: bool,
+    pub size: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flags {
+    Kept,
+    Compared(Compared),
+    /// Set some other way, or left undefined.
+    Changed,
+}
+
+/// When a conditional branch or select takes its first way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Condition {
+    /// On the flags the last instruction that set them left.
+    Flags(Cond),
+    /// On a compare of its own: arm64 `cbz` and `cbnz` against 0, `tbz` and `tbnz` of one bit.
+    Compared(Compared, Cond),
 }
 
 /// One decoded instruction. `writes` has a bit for every register it may change, its `op` included, `reads` for
@@ -134,6 +224,8 @@ pub struct Insn {
     pub writes: u64,
     pub reads: u64,
     pub mem: Option<Mem>,
+    pub flags: Flags,
+    pub condition: Option<Condition>,
 }
 
 impl Insn {
@@ -166,6 +258,7 @@ pub fn x86_code(bytes: &[u8], start: usize) -> Vec<Insn> {
                     .filter_map(|used| x86_reg(used.register()))
                     .fold(0, |mask, reg| mask | reg.bit())
             };
+            let (flags, condition) = x86_flags(&ins);
             let writes = match op {
                 Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap => 0,
                 _ => mask(&[
@@ -198,9 +291,68 @@ pub fn x86_code(bytes: &[u8], start: usize) -> Vec<Insn> {
                 writes,
                 reads,
                 mem,
+                flags,
+                condition: condition.filter(|_| matches!(op, Op::Branch(_) | Op::Select { .. })),
             }
         })
         .collect()
+}
+
+fn x86_flags(ins: &Instruction) -> (Flags, Option<Condition>) {
+    let condition = match ins.condition_code() {
+        ConditionCode::None => None,
+        ConditionCode::o => Some(Cond::Overflow),
+        ConditionCode::no => Some(Cond::NoOverflow),
+        ConditionCode::b => Some(Cond::Below),
+        ConditionCode::ae => Some(Cond::AboveOrEqual),
+        ConditionCode::e => Some(Cond::Equal),
+        ConditionCode::ne => Some(Cond::NotEqual),
+        ConditionCode::be => Some(Cond::BelowOrEqual),
+        ConditionCode::a => Some(Cond::Above),
+        ConditionCode::s => Some(Cond::Negative),
+        ConditionCode::ns => Some(Cond::NotNegative),
+        ConditionCode::p => Some(Cond::Parity),
+        ConditionCode::np => Some(Cond::NoParity),
+        ConditionCode::l => Some(Cond::Less),
+        ConditionCode::ge => Some(Cond::GreaterOrEqual),
+        ConditionCode::le => Some(Cond::LessOrEqual),
+        ConditionCode::g => Some(Cond::Greater),
+    }
+    .map(Condition::Flags);
+    if ins.rflags_modified() == 0 && !matches!(ins.flow_control(), FlowControl::Call | FlowControl::IndirectCall) {
+        return (Flags::Kept, condition);
+    }
+    let and = match ins.mnemonic() {
+        Mnemonic::Cmp | Mnemonic::Sub => false,
+        Mnemonic::Test | Mnemonic::And => true,
+        _ => return (Flags::Changed, condition),
+    };
+    let high = (0..ins.op_count()).any(|operand| {
+        ins.op_kind(operand) == OpKind::Register
+            && matches!(
+                ins.op_register(operand),
+                Register::AH | Register::CH | Register::DH | Register::BH
+            )
+    });
+    let size = match ins.op0_kind() {
+        OpKind::Register => ins.op0_register().size(),
+        _ => ins.memory_size().size(),
+    } as u8;
+    let (Some(lhs), Some(rhs), false) = (x86_operand(ins, 0), x86_operand(ins, 1), high) else {
+        return (Flags::Changed, condition);
+    };
+    let compared = match (lhs, rhs) {
+        (Operand::Reg(lhs), Operand::Reg(rhs)) if and && lhs == rhs && ins.op0_register() == ins.op1_register() => {
+            Compared {
+                lhs: Operand::Reg(lhs),
+                rhs: Operand::Imm(0),
+                and: false,
+                size,
+            }
+        }
+        _ => Compared { lhs, rhs, and, size },
+    };
+    (Flags::Compared(compared), condition)
 }
 
 fn x86_reg(register: Register) -> Option<Reg> {
@@ -281,6 +433,23 @@ fn x86_op(ins: &Instruction) -> Op {
         FlowControl::Interrupt | FlowControl::Exception => return Op::Trap,
         _ => {}
     }
+    if ins.condition_code() != ConditionCode::None {
+        return match (op0, op1) {
+            (Some(Operand::Reg(dst)), None) if ins.op0_register().is_gpr8() => Op::Select {
+                dst,
+                yes: Operand::Imm(1),
+                no: Operand::Imm(0),
+            },
+            (Some(Operand::Reg(dst)), Some(yes)) if wide(op0) && ins.op_count() == 2 => Op::Select {
+                dst,
+                yes,
+                no: Operand::Reg(dst),
+            },
+            _ => Op::Other,
+        };
+    }
+    let width = ins.op0_register().size() as u8;
+    let scalar = ins.op0_register().is_gpr32() || ins.op0_register().is_gpr64();
     match (ins.mnemonic(), op0, op1) {
         (
             Mnemonic::Mov
@@ -363,7 +532,50 @@ fn x86_op(ins: &Instruction) -> Op {
                 offset,
                 ..
             }) => Op::Add { dst, src, imm: offset },
-            None => Op::Other,
+            None => match x86_reg(ins.memory_index()) {
+                Some(index) if ins.segment_prefix() == Register::None && !ins.is_ip_rel_memory_operand() => Op::Index {
+                    dst,
+                    base: x86_reg(ins.memory_base()),
+                    index,
+                    shift: ins.memory_index_scale().trailing_zeros() as u8,
+                    offset: ins.memory_displacement64() as i64,
+                },
+                _ => Op::Other,
+            },
+        },
+        (Mnemonic::Add, Some(Operand::Reg(dst)), Some(Operand::Reg(index)))
+            if ins.op0_register().is_gpr64() && ins.op1_register().is_gpr64() =>
+        {
+            Op::Index {
+                dst,
+                base: Some(dst),
+                index,
+                shift: 0,
+                offset: 0,
+            }
+        }
+        (Mnemonic::Imul, Some(Operand::Reg(dst)), Some(by)) if scalar => match (x86_operand(ins, 2), by) {
+            (Some(by @ Operand::Imm(_)), Operand::Reg(src)) => Op::Multiply {
+                dst,
+                src,
+                by,
+                plus: None,
+                size: width,
+            },
+            (None, by) if ins.op_count() == 2 => Op::Multiply {
+                dst,
+                src: dst,
+                by,
+                plus: None,
+                size: width,
+            },
+            _ => Op::Other,
+        },
+        (Mnemonic::Shl, Some(Operand::Reg(dst)), Some(Operand::Imm(by))) if scalar => Op::ShiftLeft {
+            dst,
+            src: dst,
+            by: by as u8,
+            size: width,
         },
         (Mnemonic::Add | Mnemonic::Sub, Some(Operand::Reg(dst)), Some(Operand::Imm(imm)))
             if ins.op0_register().is_gpr64() =>
@@ -429,6 +641,7 @@ pub fn arm64_code(bytes: &[u8], start: usize) -> Vec<Insn> {
             let word = u32::from_le_bytes(*word);
             let ins = arm64::decode(word, at);
             let op = arm64_op(word, ins);
+            let (flags, condition) = arm64_flags(word, ins);
             Insn {
                 at,
                 len: 4,
@@ -439,6 +652,8 @@ pub fn arm64_code(bytes: &[u8], start: usize) -> Vec<Insn> {
                     Op::Load { mem, .. } | Op::Store { mem, .. } => Some(mem),
                     _ => None,
                 },
+                flags,
+                condition: condition.filter(|_| matches!(op, Op::Branch(_) | Op::Select { .. })),
             }
         })
         .collect()
@@ -461,6 +676,28 @@ const ARM64_LOAD_STORE: u32 = 0x0800_0000;
 const ARM64_LOAD_STORE_SIMD: u32 = 1 << 26;
 const ARM64_SIMD_MASK: u32 = 0x0e00_0000;
 const ARM64_SIMD: u32 = 0x0e00_0000;
+const ARM64_EXTEND_WIDE: u32 = 0x6000;
+const ARM64_MULTIPLY_ADD_MASK: u32 = 0x7fe0_8000;
+const ARM64_MULTIPLY_ADD: u32 = 0x1b00_0000;
+const ARM64_UNSIGNED_BITFIELD_MASK: u32 = 0x7fc0_0000;
+const ARM64_UNSIGNED_BITFIELD: u32 = 0x5300_0000;
+const ARM64_LOGICAL_OPC: u32 = 0x6000_0000;
+const ARM64_ANDS_IMMEDIATE_MASK: u32 = 0x7f80_0000;
+const ARM64_ANDS_IMMEDIATE: u32 = 0x7200_0000;
+const ARM64_ANDS_REGISTER_MASK: u32 = 0x7f20_0000;
+const ARM64_ANDS_REGISTER: u32 = 0x6a00_0000;
+const ARM64_NEGATED: u32 = 1 << 21;
+const ARM64_FLAG_SETTING_MASK: u32 = 0x3fe0_0000;
+const ARM64_CARRY_FLAGS: u32 = 0x3a00_0000;
+const ARM64_CONDITIONAL_FLAGS: u32 = 0x3a40_0000;
+const ARM64_FLOAT_COMPARE_MASK: u32 = 0xff20_fc07;
+const ARM64_FLOAT_COMPARE: u32 = 0x1e20_2000;
+const ARM64_FLOAT_CONDITIONAL_COMPARE_MASK: u32 = 0xff20_0c00;
+const ARM64_FLOAT_CONDITIONAL_COMPARE: u32 = 0x1e20_0400;
+const ARM64_MSR_NZCV_MASK: u32 = 0xffff_ffe0;
+const ARM64_MSR_NZCV: u32 = 0xd51b_4200;
+const ARM64_FLAG_OPS_MASK: u32 = 0xffff_ff1f;
+const ARM64_FLAG_OPS: u32 = 0xd500_401f;
 
 fn general(reg: u8) -> Reg {
     if reg == 31 { Reg::ZERO } else { Reg(reg) }
@@ -505,6 +742,16 @@ fn arm64_op(word: u32, ins: Ins) -> Op {
             lhs: Operand::Reg(Reg(rn)),
             rhs: Operand::Imm(-imm),
         },
+        Ins::Add {
+            rd,
+            rn,
+            imm,
+            flags: true,
+        } if wide => Op::Add {
+            dst: Reg(rd),
+            src: Reg(rn),
+            imm,
+        },
         Ins::AddReg {
             rd: 31,
             rn,
@@ -520,10 +767,31 @@ fn arm64_op(word: u32, ins: Ins) -> Op {
             rd,
             rn,
             rm,
-            sub: true,
+            sub: false,
             flags: false,
             extended,
-        } if wide && word & ARM64_SHIFT_TYPE == 0 => {
+        } if wide && word & ARM64_SHIFT_TYPE == 0 && (!extended || word & ARM64_EXTEND_WIDE == ARM64_EXTEND_WIDE) => {
+            let (shift, dst, base) = if extended {
+                ((word >> 10 & 7) as u8, Reg(rd), Reg(rn))
+            } else {
+                ((word >> 10 & 63) as u8, general(rd), general(rn))
+            };
+            Op::Index {
+                dst,
+                base: Some(base),
+                index: general(rm),
+                shift,
+                offset: 0,
+            }
+        }
+        Ins::AddReg {
+            rd,
+            rn,
+            rm,
+            sub: true,
+            flags,
+            extended,
+        } if wide && word & ARM64_SHIFT_TYPE == 0 && (!flags || rd != 31) => {
             let (shift, dst, src) = if extended {
                 ((word >> 10 & 7) as u8, Reg(rd), Reg(rn))
             } else {
@@ -639,7 +907,162 @@ fn arm64_op(word: u32, ins: Ins) -> Op {
                 },
             }
         }
+        Ins::Csel { rd, rn, rm, .. } => Op::Select {
+            dst: general(rd),
+            yes: Operand::Reg(general(rn)),
+            no: Operand::Reg(general(rm)),
+        },
+        Ins::Csinc { rd, rn: 31, rm: 31, .. } => Op::Select {
+            dst: general(rd),
+            yes: Operand::Imm(1),
+            no: Operand::Imm(0),
+        },
+        Ins::Csinc { rd, rn, rm: 31, .. } => Op::Select {
+            dst: general(rd),
+            yes: Operand::Reg(general(rn)),
+            no: Operand::Imm(1),
+        },
+        Ins::Csneg { rd, rn, rm: 31, .. } => Op::Select {
+            dst: general(rd),
+            yes: Operand::Reg(general(rn)),
+            no: Operand::Imm(0),
+        },
+        Ins::Movk { rd, imm, shift } => Op::Insert {
+            dst: general(rd),
+            value: imm,
+            shift,
+            size: if wide { 8 } else { 4 },
+        },
+        Ins::Other if word & ARM64_MULTIPLY_ADD_MASK == ARM64_MULTIPLY_ADD => {
+            let ra = (word >> 10 & 31) as u8;
+            Op::Multiply {
+                dst: general((word & 31) as u8),
+                src: general((word >> 5 & 31) as u8),
+                by: Operand::Reg(general((word >> 16 & 31) as u8)),
+                plus: (ra != 31).then_some(Reg(ra)),
+                size: if wide { 8 } else { 4 },
+            }
+        }
+        Ins::Other if word & ARM64_UNSIGNED_BITFIELD_MASK == ARM64_UNSIGNED_BITFIELD | (word & ARM64_WIDE) >> 9 => {
+            let bits = if wide { 64 } else { 32 };
+            let (immr, imms) = (word >> 16 & 63, word >> 10 & 63);
+            if imms == bits - 1 || imms + 1 != immr {
+                return Op::Other;
+            }
+            Op::ShiftLeft {
+                dst: general((word & 31) as u8),
+                src: general((word >> 5 & 31) as u8),
+                by: (bits - 1 - imms) as u8,
+                size: (bits / 8) as u8,
+            }
+        }
         _ => Op::Other,
+    }
+}
+
+fn arm64_cond(cond: u8) -> Cond {
+    [
+        Cond::Equal,
+        Cond::NotEqual,
+        Cond::AboveOrEqual,
+        Cond::Below,
+        Cond::Negative,
+        Cond::NotNegative,
+        Cond::Overflow,
+        Cond::NoOverflow,
+        Cond::Above,
+        Cond::BelowOrEqual,
+        Cond::GreaterOrEqual,
+        Cond::Less,
+        Cond::Greater,
+        Cond::LessOrEqual,
+        Cond::Always,
+        Cond::Always,
+    ][usize::from(cond & 15)]
+}
+
+fn arm64_flags(word: u32, ins: Ins) -> (Flags, Option<Condition>) {
+    let size = if word & ARM64_WIDE != 0 { 8 } else { 4 };
+    let compared = |lhs: Operand, rhs: Operand, and: bool| {
+        Flags::Compared(match (lhs, rhs) {
+            (Operand::Reg(lhs), Operand::Reg(rhs)) if and && lhs == rhs => Compared {
+                lhs: Operand::Reg(lhs),
+                rhs: Operand::Imm(0),
+                and: false,
+                size,
+            },
+            _ => Compared { lhs, rhs, and, size },
+        })
+    };
+    let zero = |rt: u8, rhs: i64, and: bool, size: u8, nonzero: bool| {
+        let compared = Compared {
+            lhs: Operand::Reg(general(rt)),
+            rhs: Operand::Imm(rhs),
+            and,
+            size,
+        };
+        Some(Condition::Compared(
+            compared,
+            if nonzero { Cond::NotEqual } else { Cond::Equal },
+        ))
+    };
+    match ins {
+        Ins::BCond { cond, .. } => (Flags::Kept, Some(Condition::Flags(arm64_cond(cond)))),
+        Ins::Cbz { rt, nonzero, .. } => (Flags::Kept, zero(rt, 0, false, size, nonzero)),
+        Ins::Tbz { rt, bit, nonzero, .. } => (
+            Flags::Kept,
+            zero(rt, 1 << bit, true, if bit < 32 { 4 } else { 8 }, nonzero),
+        ),
+        Ins::Csel { cond, .. } | Ins::Csneg { cond, .. } => (Flags::Kept, Some(Condition::Flags(arm64_cond(cond)))),
+        Ins::Csinc {
+            rn: 31, rm: 31, cond, ..
+        } => (Flags::Kept, Some(Condition::Flags(arm64_cond(cond ^ 1)))),
+        Ins::Csinc { cond, .. } => (Flags::Kept, Some(Condition::Flags(arm64_cond(cond)))),
+        Ins::Add {
+            rn, imm, flags: true, ..
+        } => (compared(Operand::Reg(Reg(rn)), Operand::Imm(-imm), false), None),
+        Ins::AddReg {
+            rn,
+            rm,
+            sub: true,
+            flags: true,
+            extended: false,
+            ..
+        } if word & ARM64_SHIFT_AMOUNT == 0 => (
+            compared(Operand::Reg(general(rn)), Operand::Reg(general(rm)), false),
+            None,
+        ),
+        Ins::AddReg { flags: true, .. } | Ins::Bl(_) | Ins::Blr(_) => (Flags::Changed, None),
+        _ if word & ARM64_ANDS_IMMEDIATE_MASK == ARM64_ANDS_IMMEDIATE => {
+            let flags = match arm64::decode(word & !ARM64_LOGICAL_OPC, 0) {
+                Ins::And { rn, imm, .. } => compared(Operand::Reg(general(rn)), Operand::Imm(imm as i64), true),
+                _ => Flags::Changed,
+            };
+            (flags, None)
+        }
+        _ if word & ARM64_ANDS_REGISTER_MASK == ARM64_ANDS_REGISTER && word & ARM64_SHIFT_AMOUNT == 0 => (
+            compared(
+                Operand::Reg(general((word >> 5 & 31) as u8)),
+                Operand::Reg(general((word >> 16 & 31) as u8)),
+                true,
+            ),
+            None,
+        ),
+        _ if [
+            (ARM64_ANDS_REGISTER_MASK & !ARM64_NEGATED, ARM64_ANDS_REGISTER),
+            (ARM64_FLAG_SETTING_MASK, ARM64_CARRY_FLAGS),
+            (ARM64_FLAG_SETTING_MASK, ARM64_CONDITIONAL_FLAGS),
+            (ARM64_FLOAT_COMPARE_MASK, ARM64_FLOAT_COMPARE),
+            (ARM64_FLOAT_CONDITIONAL_COMPARE_MASK, ARM64_FLOAT_CONDITIONAL_COMPARE),
+            (ARM64_MSR_NZCV_MASK, ARM64_MSR_NZCV),
+            (ARM64_FLAG_OPS_MASK, ARM64_FLAG_OPS),
+        ]
+        .iter()
+        .any(|&(mask, value)| word & mask == value) =>
+        {
+            (Flags::Changed, None)
+        }
+        _ => (Flags::Kept, None),
     }
 }
 
@@ -657,7 +1080,12 @@ fn arm64_writes(word: u32, op: Op) -> u64 {
         | Op::Add { dst, .. }
         | Op::Sub { dst, .. }
         | Op::Move { dst, .. }
-        | Op::Immediate { dst, .. } => dst.bit(),
+        | Op::Immediate { dst, .. }
+        | Op::Multiply { dst, .. }
+        | Op::ShiftLeft { dst, .. }
+        | Op::Index { dst, .. }
+        | Op::Select { dst, .. }
+        | Op::Insert { dst, .. } => dst.bit(),
         Op::Other if word & ARM64_HINT_MASK == ARM64_HINT || word == arm64::NOP => 0,
         Op::Other => {
             let fields = [word & 31, word >> 5 & 31, word >> 10 & 31, word >> 16 & 31];
@@ -827,8 +1255,8 @@ mod tests {
 
     #[test]
     fn x86_instructions_outside_the_shared_form_name_what_they_write() {
-        // ASM: mov al, [rcx+rdx*8], imul rcx, rdx
-        let code = x86_code(&[0x8a, 0x04, 0xd1, 0x48, 0x0f, 0xaf, 0xca], AT);
+        // ASM: mov al, [rcx+rdx*8], popcnt rcx, rdx
+        let code = x86_code(&[0x8a, 0x04, 0xd1, 0xf3, 0x48, 0x0f, 0xb8, 0xca], AT);
         assert_eq!(code[0].op, Op::Other);
         assert_eq!(code[0].writes, Reg(0).bit());
         assert_eq!(code[1].op, Op::Other);
@@ -949,8 +1377,8 @@ mod tests {
 
     #[test]
     fn arm64_instructions_outside_the_shared_form_name_what_they_write() {
-        // ASM: csel x3, x4, x5, eq, ldr x6, [x7, x8], stp x1, x2, [x9], #16
-        let bytes: Vec<u8> = [0x9a85_0083u32, 0xf868_68e6, 0xa881_0921]
+        // ASM: csinv x3, x4, x5, eq, ldr x6, [x7, x8], stp x1, x2, [x9], #16
+        let bytes: Vec<u8> = [0xda85_0083u32, 0xf868_68e6, 0xa881_0921]
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
@@ -1053,6 +1481,349 @@ mod tests {
                 Op::Immediate {
                     dst: Reg(35),
                     value: 0xff
+                },
+            ]
+        );
+    }
+
+    fn compared(lhs: Operand, rhs: Operand, and: bool, size: u8) -> Compared {
+        Compared { lhs, rhs, and, size }
+    }
+
+    #[test]
+    fn branch_conditions_and_tested_registers_decode_on_both_isas() {
+        // ASM: test rax, rax, je +0, cmp byte [rcx+0x10], 2, jne +0, cmp eax, 5, ja +0, test al, 8, je +0
+        let code = x86_code(
+            &[
+                0x48, 0x85, 0xc0, 0x74, 0x00, 0x80, 0x79, 0x10, 0x02, 0x75, 0x00, 0x83, 0xf8, 0x05, 0x77, 0x00, 0xa8,
+                0x08, 0x74, 0x00,
+            ],
+            AT,
+        );
+        let seen: Vec<(Flags, Option<Condition>)> = code.iter().map(|insn| (insn.flags, insn.condition)).collect();
+        let flags = |cond| (Flags::Kept, Some(Condition::Flags(cond)));
+        assert_eq!(
+            seen,
+            [
+                (
+                    Flags::Compared(compared(Operand::Reg(Reg(0)), Operand::Imm(0), false, 8)),
+                    None
+                ),
+                flags(Cond::Equal),
+                (
+                    Flags::Compared(compared(Operand::Mem(Mem::at(Reg(1), 0x10)), Operand::Imm(2), false, 1)),
+                    None
+                ),
+                flags(Cond::NotEqual),
+                (
+                    Flags::Compared(compared(Operand::Reg(Reg(0)), Operand::Imm(5), false, 4)),
+                    None
+                ),
+                flags(Cond::Above),
+                (
+                    Flags::Compared(compared(Operand::Reg(Reg(0)), Operand::Imm(8), true, 1)),
+                    None
+                ),
+                flags(Cond::Equal),
+            ]
+        );
+        // ASM: cbz x0, +8, cbnz w1, +8, tbz w3, #0, +8, tbnz x2, #33, +8, cmp w8, #2, b.ne +8, b.hi +8
+        let bytes: Vec<u8> = [
+            0xb400_0040u32,
+            0x3500_0041,
+            0x3600_0043,
+            0xb708_0042,
+            0x7100_091f,
+            0x5400_0041,
+            0x5400_0048,
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let code = arm64_code(&bytes, AT);
+        let seen: Vec<(Flags, Option<Condition>)> = code.iter().map(|insn| (insn.flags, insn.condition)).collect();
+        let own = |reg, rhs, and, size, cond| {
+            (
+                Flags::Kept,
+                Some(Condition::Compared(
+                    compared(Operand::Reg(Reg(reg)), Operand::Imm(rhs), and, size),
+                    cond,
+                )),
+            )
+        };
+        assert_eq!(
+            seen,
+            [
+                own(0, 0, false, 8, Cond::Equal),
+                own(1, 0, false, 4, Cond::NotEqual),
+                own(3, 1, true, 4, Cond::Equal),
+                own(2, 1 << 33, true, 8, Cond::NotEqual),
+                (
+                    Flags::Compared(compared(Operand::Reg(Reg(8)), Operand::Imm(2), false, 4)),
+                    None
+                ),
+                flags(Cond::NotEqual),
+                flags(Cond::Above),
+            ]
+        );
+    }
+
+    #[test]
+    fn flag_setting_instructions_with_a_destination_decode_on_both_isas() {
+        // ASM: sub rax, 5, inc rax, test ah, ah, mov rsi, rdx
+        let code = x86_code(
+            &[0x48, 0x83, 0xe8, 0x05, 0x48, 0xff, 0xc0, 0x84, 0xe4, 0x48, 0x89, 0xd6],
+            AT,
+        );
+        assert_eq!(
+            code[0].op,
+            Op::Add {
+                dst: Reg(0),
+                src: Reg(0),
+                imm: -5
+            }
+        );
+        let flags: Vec<Flags> = code.iter().map(|insn| insn.flags).collect();
+        assert_eq!(
+            flags,
+            [
+                Flags::Compared(compared(Operand::Reg(Reg(0)), Operand::Imm(5), false, 8)),
+                Flags::Changed,
+                Flags::Changed,
+                Flags::Kept,
+            ]
+        );
+        // ASM: subs x0, x1, #5, tst w0, #1, ands x0, x1, x2, tst x1, x1, fcmp s0, s1, ccmp x1, x9, #0, ne,
+        // adds x0, x0, x1, mov w0, w1, bl +0
+        let bytes: Vec<u8> = [
+            0xf100_1420u32,
+            0x7200_001f,
+            0xea02_0020,
+            0xea01_003f,
+            0x1e21_2000,
+            0xfa49_1020,
+            0xab01_0000,
+            0x2a01_03e0,
+            0x9400_0000,
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let code = arm64_code(&bytes, AT);
+        assert_eq!(
+            code[0].op,
+            Op::Add {
+                dst: Reg(0),
+                src: Reg(1),
+                imm: -5
+            }
+        );
+        let flags: Vec<Flags> = code.iter().map(|insn| insn.flags).collect();
+        assert_eq!(
+            flags,
+            [
+                Flags::Compared(compared(Operand::Reg(Reg(1)), Operand::Imm(5), false, 8)),
+                Flags::Compared(compared(Operand::Reg(Reg(0)), Operand::Imm(1), true, 4)),
+                Flags::Compared(compared(Operand::Reg(Reg(1)), Operand::Reg(Reg(2)), true, 8)),
+                Flags::Compared(compared(Operand::Reg(Reg(1)), Operand::Imm(0), false, 8)),
+                Flags::Changed,
+                Flags::Changed,
+                Flags::Changed,
+                Flags::Kept,
+                Flags::Changed,
+            ]
+        );
+    }
+
+    #[test]
+    fn multiplies_shifts_and_scaled_indexes_decode_on_both_isas() {
+        // ASM: imul rax, rcx, 0x38, imul rax, rdx, shl rcx, 4, lea rax, [rcx+rdx*8+0x10], add rax, rcx
+        let ops = x86(&[
+            0x48, 0x6b, 0xc1, 0x38, 0x48, 0x0f, 0xaf, 0xc2, 0x48, 0xc1, 0xe1, 0x04, 0x48, 0x8d, 0x44, 0xd1, 0x10, 0x48,
+            0x01, 0xc8,
+        ]);
+        assert_eq!(
+            ops,
+            [
+                Op::Multiply {
+                    dst: Reg(0),
+                    src: Reg(1),
+                    by: Operand::Imm(0x38),
+                    plus: None,
+                    size: 8
+                },
+                Op::Multiply {
+                    dst: Reg(0),
+                    src: Reg(0),
+                    by: Operand::Reg(Reg(2)),
+                    plus: None,
+                    size: 8
+                },
+                Op::ShiftLeft {
+                    dst: Reg(1),
+                    src: Reg(1),
+                    by: 4,
+                    size: 8
+                },
+                Op::Index {
+                    dst: Reg(0),
+                    base: Some(Reg(1)),
+                    index: Reg(2),
+                    shift: 3,
+                    offset: 0x10
+                },
+                Op::Index {
+                    dst: Reg(0),
+                    base: Some(Reg(0)),
+                    index: Reg(1),
+                    shift: 0,
+                    offset: 0
+                },
+            ]
+        );
+        // ASM: mul x0, x1, x2, madd x0, x1, x2, x3, lsl x0, x1, #4, lsl w0, w1, #3, add x0, x1, x2, lsl #3,
+        // add x0, sp, x1
+        let ops = arm64(&[
+            0x9b02_7c20,
+            0x9b02_0c20,
+            0xd37c_ec20,
+            0x531d_7020,
+            0x8b02_0c20,
+            0x8b21_63e0,
+        ]);
+        assert_eq!(
+            ops,
+            [
+                Op::Multiply {
+                    dst: Reg(0),
+                    src: Reg(1),
+                    by: Operand::Reg(Reg(2)),
+                    plus: None,
+                    size: 8
+                },
+                Op::Multiply {
+                    dst: Reg(0),
+                    src: Reg(1),
+                    by: Operand::Reg(Reg(2)),
+                    plus: Some(Reg(3)),
+                    size: 8
+                },
+                Op::ShiftLeft {
+                    dst: Reg(0),
+                    src: Reg(1),
+                    by: 4,
+                    size: 8
+                },
+                Op::ShiftLeft {
+                    dst: Reg(0),
+                    src: Reg(1),
+                    by: 3,
+                    size: 4
+                },
+                Op::Index {
+                    dst: Reg(0),
+                    base: Some(Reg(1)),
+                    index: Reg(2),
+                    shift: 3,
+                    offset: 0
+                },
+                Op::Index {
+                    dst: Reg(0),
+                    base: Some(Reg::SP),
+                    index: Reg(1),
+                    shift: 0,
+                    offset: 0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn selects_and_sets_decode_on_both_isas() {
+        // ASM: sete al, cmovne rax, rcx
+        let code = x86_code(&[0x0f, 0x94, 0xc0, 0x48, 0x0f, 0x45, 0xc1], AT);
+        let seen: Vec<(Op, Option<Condition>)> = code.iter().map(|insn| (insn.op, insn.condition)).collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    Op::Select {
+                        dst: Reg(0),
+                        yes: Operand::Imm(1),
+                        no: Operand::Imm(0)
+                    },
+                    Some(Condition::Flags(Cond::Equal))
+                ),
+                (
+                    Op::Select {
+                        dst: Reg(0),
+                        yes: Operand::Reg(Reg(1)),
+                        no: Operand::Reg(Reg(0))
+                    },
+                    Some(Condition::Flags(Cond::NotEqual))
+                ),
+            ]
+        );
+        // ASM: cset w0, eq, csel x0, x1, x2, lo, csinc x0, x1, xzr, eq
+        let bytes: Vec<u8> = [0x1a9f_17e0u32, 0x9a82_3020, 0x9a9f_0420]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let code = arm64_code(&bytes, AT);
+        let seen: Vec<(Op, Option<Condition>)> = code.iter().map(|insn| (insn.op, insn.condition)).collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    Op::Select {
+                        dst: Reg(0),
+                        yes: Operand::Imm(1),
+                        no: Operand::Imm(0)
+                    },
+                    Some(Condition::Flags(Cond::Equal))
+                ),
+                (
+                    Op::Select {
+                        dst: Reg(0),
+                        yes: Operand::Reg(Reg(1)),
+                        no: Operand::Reg(Reg(2))
+                    },
+                    Some(Condition::Flags(Cond::Below))
+                ),
+                (
+                    Op::Select {
+                        dst: Reg(0),
+                        yes: Operand::Reg(Reg(1)),
+                        no: Operand::Imm(1)
+                    },
+                    Some(Condition::Flags(Cond::Equal))
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn movk_decodes_to_an_insert_of_its_half_word() {
+        // ASM: mov x0, #0x123400000000, movk x0, #0x100, lsl #48, movk w8, #1, lsl #16
+        let ops = arm64(&[0xd2c2_4680, 0xf2e0_2000, 0x72a0_0028]);
+        assert_eq!(
+            ops,
+            [
+                Op::Immediate {
+                    dst: Reg(0),
+                    value: 0x1234_0000_0000
+                },
+                Op::Insert {
+                    dst: Reg(0),
+                    value: 0x100,
+                    shift: 48,
+                    size: 8
+                },
+                Op::Insert {
+                    dst: Reg(8),
+                    value: 1,
+                    shift: 16,
+                    size: 4
                 },
             ]
         );
