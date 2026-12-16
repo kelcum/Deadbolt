@@ -391,7 +391,7 @@ fn x86_flags(ins: &Instruction) -> (Flags, Option<Condition>) {
     (Flags::Compared(compared), condition)
 }
 
-fn x86_reg(register: Register) -> Option<Reg> {
+pub fn x86_reg(register: Register) -> Option<Reg> {
     let full = register.full_register();
     if full == Register::RSP {
         return Some(Reg::SP);
@@ -717,6 +717,11 @@ pub fn arm64_code(bytes: &[u8], start: usize) -> Vec<Insn> {
                 reads: arm64_reads(word, ins),
                 mem: match op {
                     Op::Load { mem, .. } | Op::Store { mem, .. } => Some(mem),
+                    Op::Other if word & ARM64_EXCLUSIVE_MASK == ARM64_EXCLUSIVE => Some(Mem {
+                        base: Some(Reg((word >> 5 & 31) as u8)),
+                        offset: 0,
+                        mode: Addressing::Offset,
+                    }),
                     _ => None,
                 },
                 flags,
@@ -741,6 +746,8 @@ const ARM64_RETURN: u32 = 0xd65f_0000;
 const ARM64_LOAD_STORE_MASK: u32 = 0x0a00_0000;
 const ARM64_LOAD_STORE: u32 = 0x0800_0000;
 const ARM64_LOAD_STORE_SIMD: u32 = 1 << 26;
+const ARM64_EXCLUSIVE_MASK: u32 = 0x3f00_0000;
+const ARM64_EXCLUSIVE: u32 = 0x0800_0000;
 const ARM64_SIMD_MASK: u32 = 0x0e00_0000;
 const ARM64_SIMD: u32 = 0x0e00_0000;
 const ARM64_EXTEND_WIDE: u32 = 0x6000;
@@ -2078,5 +2085,17 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn atomic_accesses_name_their_memory_on_both_isas() {
+        // ASM: ldar w8, [x0], stlxr w9, x1, [x2]
+        let code = arm64_code(&[0x08, 0xfc, 0xdf, 0x88, 0x41, 0xfc, 0x09, 0xc8], AT);
+        assert_eq!(code[0].op, Op::Other);
+        assert_eq!(code[0].mem, Some(Mem::at(Reg(0), 0)));
+        assert_eq!(code[1].mem, Some(Mem::at(Reg(2), 0)));
+        // ASM: lock xadd [rcx+8], eax
+        let code = x86_code(&[0xf0, 0x0f, 0xc1, 0x41, 0x08], AT);
+        assert_eq!(code[0].mem, Some(Mem::at(Reg(1), 8)));
     }
 }
