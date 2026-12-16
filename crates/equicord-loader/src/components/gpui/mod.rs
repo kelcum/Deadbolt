@@ -137,6 +137,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::components::artwork;
+use crate::utils::arguments;
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::flow::{self, Holder, Value};
 use crate::utils::image::{Image, Slots, Survivors, choose};
@@ -1302,60 +1303,61 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
 fn prepare_button_fields(image: &Image, button_new: usize, button_size: usize) -> Result<(usize, usize), String> {
     // Phoenix sets a button's icon with a 2-byte store of the icon id right after Button::new.
     let icons = locate::icon_names(image, "icons/Settings.svg")?.len() as u64;
+    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("button icon field"))?;
     let mut votes = std::collections::HashMap::<usize, usize>::new();
     for site in image.callers(button_new) {
-        let field = if image.arm64 {
-            let buffer = decode_arm64(image, site.saturating_sub(0x30), 0x30)
-                .unwrap_or_default()
-                .into_iter()
-                .rev()
-                .find_map(|(_, ins)| match ins {
-                    Ins::Add {
-                        rd: 8,
-                        rn: 31,
-                        imm,
-                        flags: false,
-                    } => Some(imm),
-                    _ => None,
-                });
-            let mut ids = std::collections::HashMap::new();
-            decode_arm64(image, site + 4, 0x40)
-                .unwrap_or_default()
-                .into_iter()
-                .take_while(|(_, ins)| !matches!(ins, Ins::Bl(_)))
-                .find_map(|(_, ins)| match ins {
-                    Ins::Mov { rd, imm } => {
-                        ids.insert(rd, imm);
-                        None
-                    }
-                    Ins::Store {
-                        rt,
-                        rn: 31,
-                        offset,
-                        size: 2,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    } if ids.get(&rt).is_some_and(|&id| id < icons) => usize::try_from(offset - buffer?).ok(),
-                    _ => None,
-                })
-        } else {
-            let Some(code) = image.read(site, 0x60) else {
-                continue;
-            };
-            Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
-                .into_iter()
-                .skip(1)
-                .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-                .find(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && ins.op0_kind() == OpKind::Memory
-                        && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
-                        && ins.memory_size() == MemorySize::UInt16
-                        && ins.op1_kind() == OpKind::Immediate16
-                        && u64::from(ins.immediate16()) < icons
-                })
-                .map(|ins| ins.memory_displacement64() as usize)
+        let Some(start) = image.function_start(site) else {
+            continue;
         };
+        let place = |value: Value| match value {
+            Value::Stack(at) => Some((None, at)),
+            Value::Offset { from, offset } => Some((Some(from), offset)),
+            Value::Argument(n) => Some((Some(Holder::Argument(n)), 0)),
+            Value::Output => Some((Some(Holder::Output), 0)),
+            _ => None,
+        };
+        let mut buffer = None;
+        let field = flow::walk(image, start, site + 0x60, |insn, state| {
+            if insn.at <= site {
+                if insn.at == site {
+                    buffer = place(state.value(flow::output_register(abi)));
+                }
+                return ControlFlow::Continue(());
+            }
+            let Op::Store {
+                src,
+                pair: None,
+                mem,
+                size: 2,
+            } = insn.op
+            else {
+                return match insn.op {
+                    Op::Call(_) => ControlFlow::Break(None),
+                    _ => ControlFlow::Continue(()),
+                };
+            };
+            if !matches!(state.operand(src), Value::Constant(id) if id < icons) {
+                return ControlFlow::Continue(());
+            }
+            let field = match (state.address(mem, 0), buffer) {
+                (
+                    Value::Offset {
+                        from: Holder::Returned(Some(callee)),
+                        offset,
+                    },
+                    _,
+                ) if callee == button_new => Some(offset),
+                (address, Some((holder, base))) => {
+                    place(address).filter(|&(at, _)| at == holder).map(|(_, at)| at - base)
+                }
+                _ => None,
+            };
+            match field.and_then(|field| usize::try_from(field).ok()) {
+                Some(field) => ControlFlow::Break(Some(field)),
+                None => ControlFlow::Continue(()),
+            }
+        })
+        .flatten();
         if let Some(field) = field.filter(|&field| field + 2 <= button_size) {
             *votes.entry(field).or_default() += 1;
         }
