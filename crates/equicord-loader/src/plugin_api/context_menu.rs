@@ -1802,14 +1802,16 @@ fn is_leaf_menu_item_new(image: &Image, func: usize, check: i64) -> bool {
     stores_ff && stores_color && stores_disabled
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-fn grow_size_arm64(image: &Image, grow_one: usize) -> Option<u64> {
-    image.read(grow_one, 0x20)?.as_chunks::<4>().0.iter().find_map(|word| {
-        match arm64::decode(u32::from_le_bytes(*word), 0) {
-            Ins::Mov { rd: 4, imm } if imm >= 0x100 => Some(imm),
-            _ => None,
+// grow_one passes the element size as argument 4 of its slow path.
+fn grow_size(image: &Image, grow_one: usize) -> Option<u64> {
+    flow::walk(image, grow_one, grow_one + 0x40, |insn, state| {
+        match state.argument(4) {
+            Value::Constant(size) if size >= 0x100 => ControlFlow::Break(Some(size)),
+            _ if insn.at >= grow_one + 0x20 => ControlFlow::Break(None),
+            _ => ControlFlow::Continue(()),
         }
     })
+    .flatten()
 }
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
@@ -2003,7 +2005,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
                 .any(|&(_, ins)| matches!(ins, Ins::StoreIndexed { size: 8, .. }));
             writes_sep.then_some(bl)
         });
-        if let Some((grow_one, size)) = grow.and_then(|grow_one| Some((grow_one, grow_size_arm64(image, grow_one)?)))
+        if let Some((grow_one, size)) = grow.and_then(|grow_one| Some((grow_one, grow_size(image, grow_one)?)))
             && words
                 .iter()
                 .any(|&(_, ins)| matches!(ins, Ins::Mov { imm, .. } if imm == size))
@@ -2043,7 +2045,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
             }
             for (_, raw_push) in image.calls_in(f_from, f_to) {
                 let push = unwrap_tail(image, raw_push);
-                if let Some(size) = grow_size_arm64(image, push).filter(|&size| {
+                if let Some(size) = grow_size(image, push).filter(|&size| {
                     words
                         .iter()
                         .any(|&(_, ins)| matches!(ins, Ins::Mov { rd, imm } if rd != 4 && imm == size))
@@ -2058,7 +2060,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
                     let Ins::Bl(grow_one) = ins else {
                         continue;
                     };
-                    let Some(size) = grow_size_arm64(image, grow_one) else {
+                    let Some(size) = grow_size(image, grow_one) else {
                         continue;
                     };
                     if push_words
@@ -2309,17 +2311,7 @@ fn grow_one_x86(image: &Image, calls: impl Iterator<Item = (usize, usize)>) -> O
             std::iter::once((at, callee)).chain(push)
         })
         .find_map(|(at, grow)| {
-            let size = Decoder::with_ip(64, image.read(grow, 0x20)?, grow as u64, DecoderOptions::NONE)
-                .into_iter()
-                .find(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && matches!(ins.op1_kind(), OpKind::Immediate32 | OpKind::Immediate32to64)
-                        && (ins.op0_register() == Register::R8D
-                            || ins.op0_kind() == OpKind::Memory
-                                && ins.memory_base() == Register::RSP
-                                && ins.memory_displacement64() == 0x20)
-                })?
-                .immediate(1) as usize;
+            let size = grow_size(image, grow)? as usize;
             Decoder::with_ip(64, image.read(at, 0x20)?, at as u64, DecoderOptions::NONE)
                 .into_iter()
                 .skip(1)
