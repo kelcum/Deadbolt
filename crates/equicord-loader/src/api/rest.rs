@@ -541,7 +541,7 @@ mod native {
     use crate::utils::flow;
     use crate::utils::hook::Hook;
     use crate::utils::image::{Arm64Rule, Arm64Thunks, Callees, Image, Slots, Survivors, choose};
-    use crate::utils::ops::{self, Mem, Op, Operand, Reg, Target};
+    use crate::utils::ops::{self, Cond, Mem, Op, Operand, Reg, Target};
 
     const OPTIONS_LIMIT: usize = 0x1000;
     const SPAWN_ARGUMENTS: usize = 6;
@@ -1142,37 +1142,6 @@ mod native {
             .collect()
     }
 
-    // Resolve every `adr`/`adrp + add` address materialized inside `start..end`, returning `(rd, target)`.
-    fn arm64_addresses(image: &Image, start: usize, end: usize) -> Vec<(u8, usize)> {
-        let insns = decoded_arm64(image, start, end);
-        let mut out = Vec::new();
-        for i in 0..insns.len() {
-            match insns[i].2 {
-                Ins::Adr { rd, target } => out.push((rd, target)),
-                Ins::Adrp { rd, page } => {
-                    for &(_, word, next) in insns[i + 1..].iter().take(8) {
-                        match next {
-                            Ins::Add {
-                                rd: dst,
-                                rn,
-                                imm,
-                                flags: false,
-                            } if rn == rd => out.push((dst, page.wrapping_add(imm as usize))),
-                            _ => {}
-                        }
-                        if arm64::writes_gpr(word, rd)
-                            || matches!(next, Ins::B(_) | Ins::Bl(_) | Ins::Br(_) | Ins::Blr(_) | Ins::Ret)
-                        {
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        out
-    }
-
     // ASM: the reply poll stores the status with a 16 bit store into its answer, right after the body's Bytes.
     pub(crate) fn reply_field(image: &Image, poll: usize) -> Result<ReplyField, String> {
         let (start, end) = image
@@ -1383,89 +1352,26 @@ mod native {
         }
     }
 
-    // ASM: right after its lea the Location goes to [rsp+0x20], or to [rsp+0x28] with a 0 stored at [rsp+0x20].
+    // ASM: the Location formed at the site is spawn's argument 4, or argument 5 with a 0 in argument 4.
     pub(super) fn spawn_args(image: &Image) -> Result<SpawnArgs, String> {
         let sites = image.column_refs(b"ops/typing.rs", 14);
         let [site] = sites[..] else {
             return Err(format!("spawn caller not unique ({} matches)", sites.len()));
         };
         let (_, end) = image.function_bounds(site).ok_or("spawn caller has no unwind info")?;
-        if image.arm64 {
-            let insns = decoded_arm64(image, site, end.min(site + 0x40));
-            let call = insns
-                .iter()
-                .position(|&(_, _, ins)| matches!(ins, Ins::Bl(_)))
-                .ok_or("spawn call not found")?;
-            let mut reg = match insns.first().map(|&(_, _, ins)| ins) {
-                Some(Ins::Adrp { rd, .. } | Ins::Adr { rd, .. }) => rd,
-                _ => return Err("spawn Location argument not found".to_owned()),
-            };
-            let mut zero_x4 = false;
-            for &(_, _, ins) in &insns[1..call] {
-                match ins {
-                    Ins::Add {
-                        rd, rn, flags: false, ..
-                    } if rn == reg => reg = rd,
-                    Ins::MovReg { rd, rm } if rm == reg => reg = rd,
-                    Ins::Mov { rd: 4, imm: 0 } => zero_x4 = true,
-                    _ => {}
-                }
-            }
-            return match reg {
-                4 => Ok(SpawnArgs::LocationFifth),
-                5 if zero_x4 => Ok(SpawnArgs::ZeroThenLocation),
-                _ => Err("spawn Location argument not found".to_owned()),
-            };
-        }
-        let code = decoded(image, site, end.min(site + 0x40));
-        if matches!(arguments::abi(image), Ok(arguments::Abi::SysV)) {
-            let Some(location) = code
-                .first()
-                .filter(|ins| ins.code() == Code::Lea_r64_m && ins.is_ip_rel_memory_operand())
-            else {
-                return Err("spawn Location argument not found".to_owned());
-            };
-            let (call, _) = image
-                .calls_in(site, end)
-                .into_iter()
-                .next()
-                .ok_or("spawn call not found")?;
-            return match location.op0_register() {
-                Register::R8 => Ok(SpawnArgs::LocationFifth),
-                Register::R9
-                    if code.iter().take_while(|ins| (ins.ip() as usize) < call).any(|ins| {
-                        ins.mnemonic() == Mnemonic::Xor
-                            && ins.op0_register() == Register::R8D
-                            && ins.op1_register() == Register::R8D
-                    }) =>
-                {
-                    Ok(SpawnArgs::ZeroThenLocation)
-                }
-                _ => Err("spawn Location argument not found".to_owned()),
-            };
-        }
-        let call = code
-            .iter()
-            .position(|ins| ins.code() == Code::Call_rel32_64)
-            .ok_or("spawn call not found")?;
-        let stack = |ins: &Instruction, at: u64| {
-            ins.op0_kind() == OpKind::Memory
-                && ins.memory_base() == Register::RSP
-                && ins.memory_index() == Register::None
-                && ins.memory_displacement64() == at
-        };
-        let location = match &code[..call] {
-            [lea, store, ..] if lea.code() == Code::Lea_r64_m && store.code() == Code::Mov_rm64_r64 => {
-                (store.op1_register() == lea.op0_register()).then(|| store.memory_displacement64())
-            }
-            _ => None,
-        };
-        let zero_first = code[..call]
-            .iter()
-            .any(|ins| ins.code() == Code::Mov_rm64_imm32 && stack(ins, 0x20) && ins.immediate32() == 0);
-        match location {
-            Some(0x20) => Ok(SpawnArgs::LocationFifth),
-            Some(0x28) if zero_first => Ok(SpawnArgs::ZeroThenLocation),
+        let end = end.min(site + 0x40);
+        let &(_, location) = flow::addresses(image, site, end)
+            .first()
+            .ok_or("spawn Location argument not found")?;
+        let (fifth, sixth) = flow::walk(image, site, end, |insn, state| match insn.op {
+            Op::Call(_) => ControlFlow::Break((state.argument(4), state.argument(5))),
+            _ => ControlFlow::Continue(()),
+        })
+        .ok_or("spawn call not found")?;
+        let location = flow::Value::Address(location);
+        match (fifth, sixth) {
+            (fifth, _) if fifth == location => Ok(SpawnArgs::LocationFifth),
+            (flow::Value::Constant(0), sixth) if sixth == location => Ok(SpawnArgs::ZeroThenLocation),
             _ => Err("spawn Location argument not found".to_owned()),
         }
     }
@@ -1677,211 +1583,132 @@ mod native {
         Some(builder)
     }
 
+    // ASM: the request builder tests a flag byte of the options, its argument after the return pointer, with
+    // `cmp byte ptr [options+flags], 0` and a branch, or `ldrb` and `tbz` of bit 0.
     fn flags_offset(image: &Image, builder: usize) -> Option<usize> {
         let (start, end) = image.function_bounds(builder)?;
-        if image.arm64 {
-            let insns = decoded_arm64(image, start, end.min(start + 0x100));
-            // Skip past an outlined prologue (`mov x3, x30; bl ...; mov x30, x3; add x29, sp, ...`).
-            let after_fp = insns
-                .iter()
-                .take(12)
-                .position(|&(_, _, ins)| {
-                    matches!(
-                        ins,
-                        Ins::Add {
-                            rd: 29,
-                            rn: 31,
-                            flags: false,
-                            ..
-                        }
-                    )
-                })
-                .map_or(0, |i| i + 1);
-            // Track `options` (x1 when sret is x8, or x2).
-            for start_reg in [1u8, 2u8, 3u8] {
-                let mut options = vec![start_reg];
-                let mut byte_at: [Option<usize>; 32] = [None; 32];
-                for &(_, word, ins) in &insns[after_fp..] {
-                    match ins {
-                        Ins::Load {
-                            rt,
-                            rn,
+        flow::walk_with_output(image, start, end.min(start + 0x100), |insn, state| {
+            match state.test(insn) {
+                Some(flow::Test {
+                    lhs:
+                        flow::Value::Loaded {
+                            from: flow::Holder::Argument(1),
                             offset,
                             size: 1,
-                            mode: Addressing::Offset,
-                            simd: false,
-                        } if options.contains(&rn) && offset >= 0x100 && rt < 31 => {
-                            byte_at[rt as usize] = Some(offset as usize);
-                            options.retain(|&r| r != rt);
-                            continue;
-                        }
-                        Ins::Cbz { rt, .. } | Ins::Tbz { rt, bit: 0, .. } if rt < 31 => {
-                            if let Some(off) = byte_at[rt as usize] {
-                                return Some(off);
-                            }
-                        }
-                        Ins::Add {
-                            rd: 31,
-                            rn,
-                            imm: 0,
-                            flags: true,
-                        } if rn < 31 => {
-                            if let Some(off) = byte_at[rn as usize] {
-                                return Some(off);
-                            }
-                        }
-                        Ins::MovReg { rd, rm } if rd < 31 && options.contains(&rm) => {
-                            if !options.contains(&rd) {
-                                options.push(rd);
-                            }
-                            byte_at[rd as usize] = None;
-                            continue;
-                        }
-                        Ins::Bl(_) | Ins::Blr(_) => {
-                            options.retain(|&r| r >= 19);
-                            for slot in &mut byte_at[..19] {
-                                *slot = None;
-                            }
-                        }
-                        _ => {}
-                    }
-                    for r in 0..31u8 {
-                        if arm64::writes_gpr(word, r) {
-                            options.retain(|&reg| reg != r);
-                            byte_at[r as usize] = None;
-                        }
-                    }
-                }
-            }
-            return None;
-        }
-        let code = decoded(image, start, end.min(start + 0x80));
-        let incoming = options_register(image);
-        let options = code.iter().find_map(|ins| {
-            let from_options = ins.op0_kind() == OpKind::Register
-                && ins.op1_kind() == OpKind::Register
-                && ins.op1_register() == incoming;
-            (matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64) && from_options).then(|| ins.op0_register())
-        })?;
-        code.iter()
-            .find(|ins| {
-                ins.code() == Code::Cmp_rm8_imm8
-                    && ins.immediate8() == 0
-                    && ins.memory_base() == options
-                    && ins.memory_index() == Register::None
-            })
-            .map(|ins| ins.memory_displacement64() as usize)
-    }
-
-    // ASM: the request builder tests the header list with `cmp qword ptr [options+headers], -1`, then sizes
-    // it with `imul r, [options+headers+0x10], 0x30`, the size of one header entry, or with `lea r, [n+n*2]` and
-    // `shl r, 4` in either order on the length loaded from there.
-    pub(crate) fn header_list(code: &[Instruction]) -> Option<usize> {
-        let mut found: Vec<usize> = code
-            .iter()
-            .enumerate()
-            .filter(|(_, ins)| {
-                ins.code() == Code::Cmp_rm64_imm8
-                    && ins.immediate8to64() == -1
-                    && ins.memory_index() == Register::None
-                    && !ins.is_ip_rel_memory_operand()
-            })
-            .filter(|&(at, cmp)| {
-                let length = |ins: &Instruction| {
-                    ins.memory_base() == cmp.memory_base()
-                        && ins.memory_index() == Register::None
-                        && ins.memory_displacement64() == cmp.memory_displacement64().wrapping_add(0x10)
-                };
-                let window = &code[at + 1..code.len().min(at + 9)];
-                window.iter().take(4).any(|ins| {
-                    ins.code() == Code::Imul_r64_rm64_imm8 && ins.immediate8to64() == HEADER_SIZE as i64 && length(ins)
-                }) || window.iter().enumerate().any(|(i, load)| {
-                    if load.code() != Code::Mov_r64_rm64 || !length(load) {
-                        return false;
-                    }
-                    let (mut held, mut factor) = (load.op0_register(), 1usize);
-                    for ins in &window[i + 1..] {
-                        if ins.code() == Code::Shl_rm64_imm8 && ins.op0_register() == held {
-                            factor <<= ins.immediate8();
-                        } else if ins.code() == Code::Lea_r64_m
-                            && ins.memory_base() == held
-                            && ins.memory_index() == held
-                            && ins.memory_displacement64() == 0
-                        {
-                            factor *= ins.memory_index_scale() as usize + 1;
-                            held = ins.op0_register();
-                        }
-                    }
-                    factor == HEADER_SIZE
-                })
-            })
-            .map(|(_, cmp)| cmp.memory_displacement64() as usize)
-            .collect();
-        found.sort_unstable();
-        found.dedup();
-        match found[..] {
-            [headers] => Some(headers),
-            _ => None,
-        }
-    }
-
-    // ASM: on arm64 the test is `ldr x, [options+headers]` and `cmn x, #1`, then `ldp ptr, len, [options+headers+8]`
-    // and a walk over the entries with `add next, ptr, #0x30`, or a load of the length at +0x10 and a cursor that
-    // steps itself with `add cursor, cursor, #0x30`.
-    pub(crate) fn header_list_arm64(code: &[(usize, u32, Ins)]) -> Option<usize> {
-        let mut found: Vec<usize> = Vec::new();
-        for (at, &(_, _, ins)) in code.iter().enumerate() {
-            let Ins::Load {
-                rt,
-                rn,
-                offset,
-                size: 8,
-                mode: Addressing::Offset,
-                simd: false,
-            } = ins
-            else {
-                continue;
-            };
-            let tested = code[at + 1..].iter().take(2).any(|&(_, _, next)| {
-                next == Ins::Add {
-                    rd: 31,
-                    rn: rt,
-                    imm: 1,
-                    flags: true,
-                }
-            });
-            let walked = code[at + 1..].iter().take(6).enumerate().any(|(pair, &(_, _, next))| {
-                let Ins::LoadPair {
-                    rt: list,
-                    rn: base,
-                    offset: second,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
+                        },
+                    rhs: flow::Value::Constant(rhs),
+                    and,
                     ..
-                } = next
-                else {
-                    return false;
-                };
-                base == rn
-                    && second == offset + 8
-                    && code[at + 2 + pair..].iter().take(8).any(|&(_, _, step)| {
-                        matches!(step, Ins::Add { rn, imm, flags: false, .. } if rn == list && imm == HEADER_SIZE as i64)
-                    })
-            });
-            let stepped = code[at + 1..].iter().take(4).any(|&(_, _, next)| {
-                matches!(
-                    next,
-                    Ins::Load { rn: base, offset: length, size: 8, mode: Addressing::Offset, simd: false, .. }
-                        if base == rn && length == offset + 0x10
-                )
-            }) && code[at + 1..].iter().take(16).any(|&(_, _, step)| {
-                matches!(step, Ins::Add { rd, rn, imm, flags: false } if rd == rn && imm == HEADER_SIZE as i64)
-            });
-            if tested && (walked || stepped) && offset >= 0 {
-                found.push(offset as usize);
+                }) if offset >= 0x100 && rhs == u64::from(and) => ControlFlow::Break(offset as usize),
+                _ => ControlFlow::Continue(()),
             }
-        }
+        })
+    }
+
+    // ASM: the request builder tests the header list with `cmp qword ptr [options+headers], -1`, or `ldr` and
+    // `cmn #1` on arm64, then sizes it from the length at headers+0x10 times 0x30, the size of one header entry:
+    // `imul` by 0x30, or `lea r, [n+n*2]` or `add r, n, n, lsl #1` and a shift by 4 in either order. Or it steps a
+    // pointer from headers+8 by 0x30.
+    pub(crate) fn header_list(image: &Image, start: usize, end: usize) -> Option<usize> {
+        let mut tests: Vec<(usize, flow::Holder, i64)> = Vec::new();
+        let mut factors: Vec<(i64, Reg, usize)> = Vec::new();
+        let mut found: Vec<usize> = Vec::new();
+        let mut count = 0;
+        flow::walk::<()>(image, start, end, |insn, state| {
+            count += 1;
+            tests.retain(|&(until, ..)| count <= until);
+            let mut grown = Vec::new();
+            for &(_, from, list) in &tests {
+                let field = |offset: i64| flow::Value::Loaded {
+                    from,
+                    offset: list + offset,
+                    size: 8,
+                };
+                let factor = |reg: Reg| {
+                    factors
+                        .iter()
+                        .find(|&&(at, held, _)| at == list && held == reg)
+                        .map(|&(.., factor)| factor)
+                };
+                let constant = |operand: Operand| match state.operand(operand) {
+                    flow::Value::Constant(value) => usize::try_from(value).ok(),
+                    _ => None,
+                };
+                match insn.op {
+                    Op::Add { src, imm, .. } if imm == HEADER_SIZE as i64 && state.value(src) == field(8) => {
+                        found.push(list as usize);
+                    }
+                    Op::Load {
+                        dst,
+                        pair,
+                        mem,
+                        size: 8,
+                    } => {
+                        if state.load(mem, 0, 8) == field(0x10) {
+                            grown.push((list, dst, 1));
+                        }
+                        if let Some(pair) = pair
+                            && state.load(mem, 8, 8) == field(0x10)
+                        {
+                            grown.push((list, pair, 1));
+                        }
+                    }
+                    Op::Index {
+                        dst,
+                        base: Some(base),
+                        index,
+                        shift,
+                        offset: 0,
+                    } if base == index
+                        && let Some(factor) = factor(base) =>
+                    {
+                        grown.push((list, dst, factor * (1 + (1 << shift))));
+                    }
+                    Op::ShiftLeft { dst, src, by, .. } if let Some(factor) = factor(src) => {
+                        grown.push((list, dst, factor << by));
+                    }
+                    Op::Multiply {
+                        dst,
+                        src,
+                        by,
+                        plus: None,
+                        ..
+                    } => {
+                        let by_register = match by {
+                            Operand::Reg(by) => factor(by).zip(constant(Operand::Reg(src))),
+                            _ => None,
+                        };
+                        if let Some((factor, by)) = factor(src).zip(constant(by)).or(by_register) {
+                            grown.push((list, dst, factor * by));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            factors.retain(|&(_, reg, _)| insn.writes & reg.bit() == 0);
+            found.extend(
+                grown
+                    .iter()
+                    .filter(|&&(.., factor)| factor == HEADER_SIZE)
+                    .map(|&(list, ..)| list as usize),
+            );
+            factors.extend(grown);
+            if let ops::Flags::Compared(ops::Compared {
+                lhs,
+                rhs: Operand::Imm(-1),
+                and: false,
+                size: 8,
+            }) = insn.flags
+                && let flow::Value::Loaded { from, offset, size: 8 } = match lhs {
+                    Operand::Mem(mem) => state.load(mem, 0, 8),
+                    lhs => state.operand(lhs),
+                }
+                && offset >= 0
+            {
+                tests.push((count + 16, from, offset));
+            }
+            ControlFlow::Continue(())
+        });
         found.sort_unstable();
         found.dedup();
         match found[..] {
@@ -1892,10 +1719,7 @@ mod native {
 
     fn headers_offset(image: &Image, builder: usize) -> Option<usize> {
         let (start, end) = image.function_bounds(builder)?;
-        if image.arm64 {
-            return header_list_arm64(&decoded_arm64(image, start, end));
-        }
-        header_list(&decoded(image, start, end))
+        header_list(image, start, end)
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2701,14 +2525,17 @@ mod native {
             .into_iter()
             .flat_map(|at| image.lea_refs(at))
             .collect();
+        let second = match arguments::abi(image) {
+            Ok(arguments::Abi::Arm64) => Reg(1),
+            _ => Reg(2),
+        };
         for &route in &routes {
             for send_bytes in image.callees(route, CALLEES) {
                 let mut candidates_fn = image.callees(send_bytes, CALLEES);
                 // Only inspect `send_bytes` directly if it isn't a tiny outlined vtable-load snippet.
-                if !image.arm64
-                    || image
-                        .function_bounds(send_bytes)
-                        .is_some_and(|(s, e)| s == send_bytes && e - s > 0x18)
+                if image
+                    .function_bounds(send_bytes)
+                    .is_some_and(|(s, e)| s == send_bytes && e - s > 0x18)
                 {
                     candidates_fn.push(send_bytes);
                 }
@@ -2716,24 +2543,19 @@ mod native {
                     let Some((start, end)) = image.function_bounds(boxer).filter(|&(start, _)| start == boxer) else {
                         continue;
                     };
-                    let candidates: Vec<usize> = if image.arm64 {
-                        arm64_addresses(image, start, end)
-                            .into_iter()
-                            .filter(|&(rd, _)| rd == 1)
-                            .map(|(_, at)| at)
-                            .collect()
-                    } else {
-                        let code = image.read(start, end - start).unwrap_or_default();
-                        Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-                            .into_iter()
-                            .filter(|ins| {
-                                ins.code() == Code::Lea_r64_m
-                                    && ins.op0_register() == Register::RDX
-                                    && ins.is_ip_rel_memory_operand()
-                            })
-                            .map(|ins| ins.ip_rel_memory_address() as usize)
-                            .collect()
-                    };
+                    let mut candidates = Vec::new();
+                    flow::walk::<()>(image, start, end, |insn, state| {
+                        match insn.op {
+                            Op::Address { dst, target } if dst == second => candidates.push(target),
+                            Op::Add { dst, src, imm } if dst == second => {
+                                if let flow::Value::Address(page) = state.value(src) {
+                                    candidates.push(page.wrapping_add(imm as usize));
+                                }
+                            }
+                            _ => {}
+                        }
+                        ControlFlow::Continue(())
+                    });
                     for vtable in candidates {
                         let polls_column = word(vtable + 0x18)
                             .and_then(|poll| image.function_bounds(poll).filter(|&(from, _)| from == poll))
@@ -2826,9 +2648,9 @@ mod native {
             }
         };
 
-        // ASM: only the Error drop opens with `sub rcx, 2` and then `cmp rax, 7`, two registers. On arm64 the
-        // compare can become a tree after `sub x9, x8, #2` and `csinc x8, x9, xzr, hi`, in the drop that calls the
-        // drops of its fields, not in the status getter that shares it.
+        // ASM: the Error drop opens with the niche of its tag, `sub rcx, 2` and `cmovae` over 1, or `sub x9, x8, #2`
+        // and `csinc x8, x9, xzr, hi`, then compares it with 7. On arm64 the compare can become a tree in the drop
+        // that calls the drops of its fields, not in the status getter that shares it.
         let send_poll = image
             .find(b"captcha: retry answered")
             .into_iter()
@@ -2842,32 +2664,39 @@ mod native {
                 let Some((start, end)) = image.function_bounds(target).filter(|&(start, _)| start == target) else {
                     return false;
                 };
-                if image.arm64 {
-                    let insns = decoded_arm64(image, start, end.min(start + 0x60));
-                    let has_sub2 = insns.iter().any(|&(_, _, ins)| matches!(ins, Ins::Add { imm: -2, .. }));
-                    let has_cmp7 = insns.iter().any(|&(_, _, ins)| {
-                        matches!(
-                            ins,
-                            Ins::Add {
-                                rd: 31,
-                                imm: -7,
-                                flags: true,
-                                ..
-                            }
-                        )
-                    });
-                    let niche = insns.iter().any(|&(_, _, sub)| {
-                        matches!(sub, Ins::Add { rd, imm: -2, flags: false, .. } if rd < 31 && insns
-                            .iter()
-                            .any(|&(_, _, ins)| matches!(ins, Ins::Csinc { rn, .. } if rn == rd)))
-                    });
-                    let drops = insns.iter().any(|&(_, _, ins)| matches!(ins, Ins::Bl(_)));
-                    return has_sub2 && has_cmp7 || niche && drops;
-                }
-                let code = image.read(start, (end - start).min(0x40)).unwrap_or_default();
-                let mut code = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE).into_iter();
-                code.any(|ins| ins.mnemonic() == Mnemonic::Sub && ins.try_immediate(1).ok() == Some(2))
-                    && code.any(|ins| ins.mnemonic() == Mnemonic::Cmp && ins.try_immediate(1).ok() == Some(7))
+                let (mut less, mut niche) = (None, false);
+                flow::walk(image, start, end.min(start + 0x60), |insn, state| {
+                    let test = state.test(insn);
+                    if niche
+                        && (matches!(insn.op, Op::Call(_))
+                            || test.is_some_and(|test| test.rhs == flow::Value::Constant(7)))
+                    {
+                        return ControlFlow::Break(());
+                    }
+                    match insn.op {
+                        Op::Add { dst, src, imm: -2 } => less = Some((dst, state.value(src))),
+                        Op::Select {
+                            yes: Operand::Reg(yes),
+                            no,
+                            ..
+                        } if let Some((less, tag)) = less
+                            && less == yes
+                            && state.operand(no) == flow::Value::Constant(1) =>
+                        {
+                            niche = test.is_some_and(|test| {
+                                test.lhs == tag
+                                    && matches!(
+                                        (test.rhs, test.cond),
+                                        (flow::Value::Constant(2), Cond::AboveOrEqual)
+                                            | (flow::Value::Constant(1), Cond::Above)
+                                    )
+                            });
+                        }
+                        _ => {}
+                    }
+                    ControlFlow::Continue(())
+                })
+                .is_some()
             })
             .collect();
         errors.sort_unstable();
@@ -4841,42 +4670,45 @@ mod tests {
 
     #[test]
     fn reads_the_header_list_from_its_entry_size() {
-        let header_reads = |bytes: &[u8]| super::native::header_list(&decoded(&[bytes]));
+        let header_reads = |bytes: &[u8]| {
+            let image = crate::utils::image::Image::new(bytes.as_ptr() as usize, bytes.len());
+            super::native::header_list(&image, image.base, image.base + bytes.len())
+        };
         // ASM: cmp qword ptr [rdx+0x1f8], -1 then je +0x13 then mov rax, [rdx+0x200] then imul rdi, [rdx+0x208], 0x30
+        // then lea r15, [rax+0x30]
         let found = [
             0x48, 0x83, 0xba, 0xf8, 0x01, 0x00, 0x00, 0xff, 0x74, 0x13, 0x48, 0x8b, 0x82, 0x00, 0x02, 0x00, 0x00, 0x48,
-            0x6b, 0xba, 0x08, 0x02, 0x00, 0x00, 0x30,
+            0x6b, 0xba, 0x08, 0x02, 0x00, 0x00, 0x30, 0x4c, 0x8d, 0x78, 0x30,
         ];
         assert_eq!(header_reads(&found), Some(0x1f8));
         // ASM: the same, with a 0x28 byte entry
         let other_entry = [
             0x48, 0x83, 0xba, 0xf8, 0x01, 0x00, 0x00, 0xff, 0x74, 0x13, 0x48, 0x8b, 0x82, 0x00, 0x02, 0x00, 0x00, 0x48,
-            0x6b, 0xba, 0x08, 0x02, 0x00, 0x00, 0x28,
+            0x6b, 0xba, 0x08, 0x02, 0x00, 0x00, 0x28, 0x4c, 0x8d, 0x78, 0x28,
         ];
         assert_eq!(header_reads(&other_entry), None);
-        // ASM: cmp qword ptr [rdx+0x1e0], -1 then je +0x13 then mov rax, [rdx+0x200] then imul rdi, [rdx+0x208], 0x30
+        // ASM: cmp qword ptr [rdx+0x1e0], -1 then the same reads of 0x200 and 0x208
         let other_list = [
             0x48, 0x83, 0xba, 0xe0, 0x01, 0x00, 0x00, 0xff, 0x74, 0x13, 0x48, 0x8b, 0x82, 0x00, 0x02, 0x00, 0x00, 0x48,
-            0x6b, 0xba, 0x08, 0x02, 0x00, 0x00, 0x30,
+            0x6b, 0xba, 0x08, 0x02, 0x00, 0x00, 0x30, 0x4c, 0x8d, 0x78, 0x30,
         ];
         assert_eq!(header_reads(&other_list), None);
+        // ASM: cmp qword ptr [rsi+0x1f8], -1 then je +0x13 then mov rcx, [rsi+0x208] then lea rdi, [rcx+rcx*2]
+        // then shl rdi, 4
+        let multiplied = [
+            0x48, 0x83, 0xbe, 0xf8, 0x01, 0x00, 0x00, 0xff, 0x74, 0x13, 0x48, 0x8b, 0x8e, 0x08, 0x02, 0x00, 0x00, 0x48,
+            0x8d, 0x3c, 0x49, 0x48, 0xc1, 0xe7, 0x04,
+        ];
+        assert_eq!(header_reads(&multiplied), Some(0x1f8));
     }
 
     #[test]
     fn reads_the_arm64_header_list_from_its_entry_size() {
         let reads = |words: &[u32]| {
-            let code: Vec<(usize, u32, crate::utils::arm64::Ins)> = words
-                .iter()
-                .enumerate()
-                .map(|(at, &word)| {
-                    (
-                        0x1000 + 4 * at,
-                        word,
-                        crate::utils::arm64::decode(word, 0x1000 + 4 * at),
-                    )
-                })
-                .collect();
-            super::native::header_list_arm64(&code)
+            let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let mut image = crate::utils::image::Image::new(code.as_ptr() as usize, code.len());
+            image.arm64 = true;
+            super::native::header_list(&image, image.base, image.base + code.len())
         };
         // ASM: ldr x8, [x20, #0x1a0]; cmn x8, #1; b.eq +0x34; ldp x8, x9, [x20, #0x1a8]; add x9, x9, x9, lsl #1;
         // lsl x22, x9, #4; cbz x22, +0x138; add x23, x8, #0x30
@@ -4892,7 +4724,8 @@ mod tests {
         ];
         assert_eq!(reads(&found), Some(0x1a0));
         let mut other_entry = found;
-        // ASM: add x23, x8, #0x28
+        // ASM: add x9, x9, x9, lsl #2; add x23, x8, #0x28
+        other_entry[4] = 0x8b09_0929;
         other_entry[7] = 0x9100_a117;
         assert_eq!(reads(&other_entry), None);
     }
