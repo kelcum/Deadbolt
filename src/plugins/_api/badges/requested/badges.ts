@@ -79,7 +79,7 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         users: ["1537438364607840287"],
         name: "immortal",
         image: `data:image/gif;base64,${img_67334176be871a31}`,
-        design: { shape: "circle", background: "gradient", colors: [0x000000, 0x6a6970], effects: ["shine", "glint", "spin", "pulse"], speed: 0.7, zoom: 1.77, x: 0, y: 0, rotate: 0 },
+        design: { shape: "none", background: "gradient", colors: [0x000000, 0x6a6970], effects: ["shine", "glint", "spin", "pulse"], speed: 0.7, zoom: 1.77, x: 0, y: 0, rotate: 0 },
     },
     {
         id: "3b7a05876fba5c07",
