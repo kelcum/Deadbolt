@@ -298,7 +298,7 @@ mod native {
     use crate::utils::arm64::{self, Addressing, Ins};
     use crate::utils::hook::{Hook, replace_direct_call};
     use crate::utils::image::{Callees, Image};
-    use iced_x86::{Code, Decoder, DecoderOptions, Register};
+    use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
     struct Sites {
         profile: usize,
@@ -422,25 +422,50 @@ mod native {
                 };
                 let (_, end) = image.function_bounds(body)?;
                 let code = arm_code(image, body, end.min(body + 24 * 4))?;
-                code.contains(&Ins::Mov { rd: 2, imm: 0x168 }).then_some(body)
+                let call = code.iter().position(|ins| matches!(ins, Ins::Bl(_)))?;
+                let [.., to, Ins::Mov { rd: 2, .. }, _] = code[..=call] else {
+                    return None;
+                };
+                (matches!(to, Ins::Add { rd: 0, .. } | Ins::MovReg { rd: 0, .. })
+                    && !code[..call].iter().any(|ins| {
+                        matches!(
+                            ins,
+                            Ins::Mov { rd: 1, .. }
+                                | Ins::MovReg { rd: 1, .. }
+                                | Ins::Add { rd: 1, .. }
+                                | Ins::Load { rt: 1, .. }
+                        )
+                    }))
+                .then_some(body)
             }
             Abi::Win64 | Abi::SysV => {
-                let copy_length = if abi == Abi::Win64 {
-                    Register::R8D
+                let (source, destination, copy_length) = if abi == Abi::Win64 {
+                    (Register::RDX, Register::RCX, Register::R8D)
                 } else {
-                    Register::EDX
+                    (Register::RSI, Register::RDI, Register::EDX)
                 };
                 let (_, end) = image.function_bounds(target)?;
-                let code = image.read(target, end - target)?;
-                Decoder::with_ip(64, code, target as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .take(24)
-                    .any(|ins| {
-                        ins.code() == Code::Mov_r32_imm32
-                            && ins.op0_register() == copy_length
-                            && ins.immediate32() == 0x168
-                    })
-                    .then_some(target)
+                let code: Vec<_> = Decoder::with_ip(
+                    64,
+                    image.read(target, end - target)?,
+                    target as u64,
+                    DecoderOptions::NONE,
+                )
+                .into_iter()
+                .take(24)
+                .collect();
+                let call = code.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
+                let [.., length, to, _] = &code[..=call] else {
+                    return None;
+                };
+                (length.code() == Code::Mov_r32_imm32
+                    && length.op0_register() == copy_length
+                    && to.code() == Code::Mov_rm64_r64
+                    && to.op0_register() == destination
+                    && !code[..call]
+                        .iter()
+                        .any(|ins| ins.op0_kind() == OpKind::Register && ins.op0_register().full_register() == source))
+                .then_some(target)
             }
         }
     }
