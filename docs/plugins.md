@@ -63,7 +63,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | --- | --- | --- |
 | React to a gateway event after Discord handled it | `gateway` in the manifest, or `addGatewayListener` from `@api/Gateway` | `plugins/messageNotifier` |
 | Know when Phoenix notifies about a message, and open its channel | the `equicord:notification` event, `openChannel` from `@utils/native` | `plugins/autoJumpToMessage` |
-| Change or drop a gateway event before Discord sees it | `gatewayBefore`, or `addGatewayInterceptor` | `plugins/noTypingIndicators` |
+| Change or drop a gateway event before Discord sees it | `gatewayBefore`, or `addGatewayInterceptor` | `plugins/silentTyping` |
 | Watch, change or send outgoing gateway frames | `gatewaySend` and `gatewaySendBefore`, or `addGatewaySendListener`, `addGatewaySendInterceptor` and `sendGatewayPayload` | `plugins/gameActivityToggle` |
 | Rewrite or stop a message before it is sent or edited | `onBeforeMessageSend` and `onBeforeMessageEdit`, or `addMessagePreSendListener` and `addMessagePreEditListener` from `@api/MessageEvents` | `plugins/writeUpperCase` |
 | Rewrite or cancel a REST request before it is sent | `onBeforeRestRequest`, or `RestAPI.onBeforeRequest` | `plugins/anonymiseFileNames` |
@@ -75,7 +75,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Show a message only you see, change a message in this client, or feed Phoenix an event | `sendBotMessage` from `@api/Commands`, `updateMessage` from `@api/MessageUpdater`, `dispatchGatewayEvent` from `@api/Gateway` | `plugins/betterPollDetails` |
 | Fetch an https URL without the token | `fetch` | `plugins/clearURLs` |
 | Keep data between starts | `Storage` from `@api/Storage`, or `DataStore` from `@api/DataStore` for larger data | `plugins/relationshipNotifier` |
-| Offer settings | `definePluginSettings` from `@api/Settings` | `plugins/noTypingIndicators` |
+| Offer settings | `definePluginSettings` from `@api/Settings` | `plugins/silentTyping` |
 | Show a modal, an alert or a confirmation | `openModal`, `showAlert` and `confirmAction` from `@utils/modal` | `plugins/betterBlockedUsers` |
 | Show a toast | `showToast` from `@utils/native` | |
 | Restart Phoenix | `relaunch` from `@utils/native` | `plugins/idleAutoRestart` |

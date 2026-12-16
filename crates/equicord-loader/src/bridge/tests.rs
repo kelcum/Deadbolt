@@ -979,29 +979,6 @@ fn bundled_plugins_load_and_start() {
 }
 
 #[test]
-fn typing_is_hidden_per_place() {
-    let mut rig = Rig::new();
-    let (_, code) = BUILTIN
-        .iter()
-        .find(|(label, _)| label.starts_with("noTypingIndicators"))
-        .unwrap();
-    settings_model::set("plugins.NoTypingIndicators.enabled", true);
-    rig.engine.load(parse(code, false).unwrap());
-    assert!(matches!(
-        rig.before("TYPING_START", r#"{"guild_id":"1"}"#),
-        Some(Verdict::Drop)
-    ));
-    assert!(matches!(rig.before("TYPING_START", "{}"), Some(Verdict::Drop)));
-    settings_model::set("plugins.NoTypingIndicators.servers", false);
-    assert!(matches!(
-        rig.before("TYPING_START", r#"{"guild_id":"1"}"#),
-        Some(Verdict::Pass)
-    ));
-    assert!(matches!(rig.before("TYPING_START", "{}"), Some(Verdict::Drop)));
-    plugins::unregister("NoTypingIndicators");
-}
-
-#[test]
 fn silent_typing_follows_its_setting_and_the_plugin_switch() {
     static CALLS: Mutex<Vec<(bool, bool)>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();

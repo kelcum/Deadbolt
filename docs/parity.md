@@ -36,7 +36,7 @@ Not ported: MessageDecorations, MessageEvents, MessagePopover, PluginManager, Pr
 
 ## Plugins
 
-362 plugins: 78 at parity, 160 partial, 120 stubs, 4 with no upstream.
+361 plugins: 78 at parity, 160 partial, 120 stubs, 3 with no upstream.
 
 ### At parity
 
@@ -338,5 +338,4 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | --- | --- |
 | contributorBadges | no upstream; required plugin adding Vencord and Equicord contributor profile badges from the Devs lists (in upstream this lives in the Badges API, not a plugin) |
 | noAccountGate | no upstream; skips the Phoenix No Access screen for accounts not in the client rollout |
-| noTypingIndicators | no upstream; drops TYPING_START events in servers and DMs per setting |
 | quick-css | no upstream; not a plugin, it is the HTML/JS QuickCSS editor page used by the QuickCSS settings tab |

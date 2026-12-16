@@ -23,7 +23,6 @@ const STARTER_PLUGINS = new Set([
     "ingtoninator",
     "messageNotifier",
     "noAccountGate",
-    "noTypingIndicators",
     "noUnblockToJump",
     "polishWording",
     "relationshipNotifier",
