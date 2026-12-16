@@ -2514,13 +2514,13 @@ fn profile_slot_arm64(image: &Image, api: usize, wrapper: usize) -> Result<(usiz
 // Discord sets a tooltip on the devtools "Already subscribed" button with
 // tooltip_text then tooltip; their stores give the field offsets.
 fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
-    if image.arm64 {
-        let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
-        let calls = direct_calls(image, site, 0x70, false)?;
-        let [_, text_fn, position_fn, ..] = calls.as_slice() else {
-            return Err("tooltip setters missing".to_owned());
-        };
-        let text = decode_arm64(image, *text_fn, 0x40)?
+    let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
+    let calls = direct_calls(image, site, 0x70, false)?;
+    let [_, text, position, ..] = calls.as_slice() else {
+        return Err("tooltip setters missing".to_owned());
+    };
+    let text = if image.arm64 {
+        decode_arm64(image, *text, 0x40)?
             .into_iter()
             .find_map(|(_, ins)| match ins {
                 Ins::Add {
@@ -2530,45 +2530,33 @@ fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
                     ..
                 } if imm > 0 => Some(imm as usize),
                 _ => None,
-            });
-        let position = decode_arm64(image, *position_fn, 0x60)?
-            .into_iter()
-            .find_map(|(_, ins)| match ins {
-                Ins::Store {
-                    rt: 31,
-                    rn,
-                    offset,
-                    size: 1,
-                    mode: Addressing::Offset,
-                    simd: false,
-                } if rn < 29 && offset > 0 => Some(offset as usize),
-                _ => None,
-            });
-        return match (text, position) {
-            (Some(text), Some(position)) => Ok((text, position)),
-            _ => Err("tooltip fields missing".to_owned()),
-        };
-    }
-    let (args, _) = abi(image);
-    let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
-    let calls = direct_calls(image, site, 0x70, false)?;
-    let [_, text, position, ..] = calls.as_slice() else {
-        return Err("tooltip setters missing".to_owned());
+            })
+    } else {
+        let (args, _) = abi(image);
+        code(image, *text, 0x40)?
+            .iter()
+            .find(|ins| ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == args[1])
+            .map(|ins| ins.memory_displacement64() as usize)
     };
-    let text = code(image, *text, 0x40)?
-        .iter()
-        .find(|ins| ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == args[1])
-        .map(|ins| ins.memory_displacement64() as usize);
-    let position = code(image, *position, 0x60)?
-        .iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Memory
-                && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
-                && ins.op1_kind() == OpKind::Immediate8
-                && ins.immediate8() == 0
-        })
-        .map(|ins| ins.memory_displacement64() as usize);
+    let position = flow::walk(image, *position, *position + 0x60, |insn, state| match insn.op {
+        Op::Store {
+            src,
+            pair: None,
+            mem:
+                ops::Mem {
+                    base: Some(base),
+                    offset,
+                    mode: Addressing::Offset,
+                },
+            size: 1,
+        } if offset > 0
+            && state.operand(src) == Value::Constant(0)
+            && !matches!(state.value(base), Value::Stack(_)) =>
+        {
+            ControlFlow::Break(offset as usize)
+        }
+        _ => ControlFlow::Continue(()),
+    });
     match (text, position) {
         (Some(text), Some(position)) => Ok((text, position)),
         _ => Err("tooltip fields missing".to_owned()),
