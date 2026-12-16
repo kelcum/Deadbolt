@@ -35,7 +35,7 @@ Pictures need an `https://` URL and work on Windows only for now:
 
 Ids come from Phoenix and can change with a Phoenix update.
 
-| [quickcss-keys.md](quickcss-keys.md) | has a dump of most of the ids |
+[quickcss-keys.md](quickcss-keys.md) lists the ids seen on screen, grouped by where they are, and every id-like string in the binary.
 
 ## Example: Midnight
 
