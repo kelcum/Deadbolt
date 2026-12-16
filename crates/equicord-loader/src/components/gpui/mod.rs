@@ -132,16 +132,17 @@ mod widgets;
 
 use core::ffi::c_void;
 use core::mem::transmute;
+use core::ops::ControlFlow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::components::artwork;
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::flow;
+use crate::utils::flow::{self, Value};
 use crate::utils::image::{Image, Slots, Survivors, choose};
 pub use crate::utils::intern::PoolFull;
 use crate::utils::leaked_text;
-use crate::utils::ops::{self, Op, Target};
+use crate::utils::ops::{self, Compared, Cond, Condition, Flags, Insn, Op, Target};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 #[cfg(test)]
 pub use intern::interned_count;
@@ -402,102 +403,127 @@ pub fn render_with_app<R>(app: *mut c_void, render: impl FnOnce() -> R) -> R {
     rendered
 }
 
-fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize; 2]), String> {
-    if image.arm64 {
-        return prepare_clipboard_arm64(image);
+fn real_target(image: &Image, insn: &Insn) -> Option<usize> {
+    match insn.op {
+        Op::Call(Target::Direct(at)) | Op::Jump(Target::Direct(at)) if image.arm64 => {
+            unwrap_arm64_call(image, insn.at, at)
+        }
+        Op::Call(Target::Direct(at)) | Op::Jump(Target::Direct(at)) => Some(at),
+        Op::Call(Target::Slot(slot)) | Op::Jump(Target::Slot(slot)) => image.slot(slot, Slots::InCode),
+        _ => None,
     }
+}
+
+fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize; 2]), String> {
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
             direct_calls(image, start, end - start, false).unwrap_or_default()
         })
     };
-    let follow = |mut ip: usize, count: usize| -> Option<Vec<usize>> {
+    let follow = |mut at: usize, count: usize| -> Option<Vec<usize>> {
         let mut found = Vec::new();
         for _ in 0..64 {
             if found.len() == count {
                 return Some(found);
             }
-            let ins = Decoder::with_ip(64, image.read(ip, 16)?, ip as u64, DecoderOptions::NONE).decode();
-            ip = match ins.mnemonic() {
-                Mnemonic::Jmp if ins.op0_kind() == OpKind::NearBranch64 => ins.near_branch_target() as usize,
-                Mnemonic::Jmp | Mnemonic::Ret | Mnemonic::Ud2 => return None,
-                Mnemonic::Call => {
-                    found.push(*direct_calls(image, ip, ins.len(), false).ok()?.first()?);
-                    ins.next_ip() as usize
+            let insn = *ops::code(image, at, at + 16).first()?;
+            at = match insn.op {
+                Op::Jump(Target::Direct(target)) => target,
+                Op::Jump(_) | Op::Return | Op::Trap | Op::Call(Target::Register(_) | Target::Memory(_)) => return None,
+                Op::Call(_) => {
+                    found.extend(real_target(image, &insn));
+                    insn.next()
                 }
-                _ => ins.next_ip() as usize,
+                _ => insn.next(),
             };
         }
         None
     };
-    let decode = |function: usize| -> Vec<Instruction> {
-        image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
-            image.read(start, end - start).map_or_else(Vec::new, |code| {
-                Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .collect()
-            })
-        })
-    };
-    let glue = |mut ip: usize| -> Option<[usize; 2]> {
+    let glue = |item: usize| -> Option<[usize; 2]> {
         let mut drop = None;
-        for _ in 0..16 {
-            let ins = Decoder::with_ip(64, image.read(ip, 16)?, ip as u64, DecoderOptions::NONE).decode();
-            match ins.mnemonic() {
-                Mnemonic::Call if drop.is_none() => {
-                    drop = Some(*direct_calls(image, ip, ins.len(), false).ok()?.first()?)
-                }
-                Mnemonic::Jmp => return Some([drop?, locate::branch_target(image, &ins)?]),
-                Mnemonic::Call | Mnemonic::Ret | Mnemonic::Ud2 => return None,
-                _ if ins.op0_kind() == OpKind::NearBranch64 => return None,
+        for insn in ops::code(image, item, item + 0x100).into_iter().take(16) {
+            match insn.op {
+                Op::Call(_) => match (drop, real_target(image, &insn)) {
+                    (None, callee) => drop = callee,
+                    (Some(_), Some(_)) => return None,
+                    (Some(_), None) => {}
+                },
+                Op::Jump(_) => return Some([drop?, real_target(image, &insn)?]),
+                Op::Return | Op::Trap | Op::Branch(_) => return None,
                 _ => {}
             }
-            ip = ins.next_ip() as usize;
         }
         None
     };
-    let is_none = |ins: &Instruction, store: bool| {
-        ins.memory_size() == MemorySize::UInt64
-            && matches!(ins.op1_kind(), OpKind::Immediate8to64 | OpKind::Immediate32to64)
-            && ins.immediate(1) == u64::MAX
-            && ins.mnemonic() == if store { Mnemonic::Mov } else { Mnemonic::Cmp }
-    };
     let text_drops = |text: usize| -> Option<[usize; 2]> {
-        let stores: Vec<usize> = decode(text)
-            .iter()
-            .filter(|ins| ins.op0_kind() == OpKind::Memory && is_none(ins, true))
-            .map(|ins| ins.next_ip() as usize)
-            .collect();
+        let (start, end) = image.function_bounds(text)?;
+        let mut stores = Vec::new();
+        flow::walk::<()>(image, start, end, |insn, state| {
+            if let Op::Store {
+                src,
+                pair: None,
+                size: 8,
+                ..
+            } = insn.op
+                && state.operand(src) == Value::Constant(u64::MAX)
+            {
+                stores.push(insn.next());
+            }
+            ControlFlow::Continue(())
+        });
         let [after] = stores[..] else { return None };
-        follow(after, 2)?.try_into().ok()
+        if let Some(pair) = follow(after, 2).and_then(|calls| calls.try_into().ok()) {
+            return Some(pair);
+        }
+        let [drop_glue] = follow(after, 1)?[..] else {
+            return None;
+        };
+        glue(drop_glue)
     };
     let from_paste_error = image
         .find(b"\x14the clipboard holds ")
         .into_iter()
         .flat_map(|at| image.lea_refs(at))
-        .filter_map(|site| image.function_start(site))
-        .flat_map(|function| {
-            let code: Vec<Instruction> = decode(function)
-                .into_iter()
-                .filter(|ins| ins.mnemonic() != Mnemonic::Nop)
-                .collect();
-            code.windows(3)
-                .filter_map(|window| {
-                    let [read, none, je] = window else { return None };
-                    if read.mnemonic() != Mnemonic::Call || !is_none(none, false) || je.mnemonic() != Mnemonic::Je {
-                        return None;
+        .filter_map(|site| image.function_bounds(site))
+        .flat_map(|(start, end)| ops::code(image, start, end))
+        .filter_map(|call| {
+            let read = match call.op {
+                Op::Call(_) => real_target(image, &call)?,
+                _ => return None,
+            };
+            // The read may be followed by a reload of the Option's tag before the test.
+            let mut seen = 0;
+            let some = flow::walk(image, call.next(), call.next() + 0x40, |insn, state| {
+                match insn.op {
+                    Op::Branch(_) => {
+                        return ControlFlow::Break(
+                            state
+                                .test(insn)
+                                .filter(|test| {
+                                    test.cond == Cond::Equal
+                                        && !test.and
+                                        && test.size == 8
+                                        && test.rhs == Value::Constant(u64::MAX)
+                                })
+                                .map(|_| insn.next()),
+                        );
                     }
-                    let read = *direct_calls(image, read.ip() as usize, read.len(), false)
-                        .ok()?
-                        .first()?;
-                    let [text, item] = follow(je.next_ip() as usize, 2)?[..] else {
-                        return None;
-                    };
-                    Some((read, text, glue(item)?, text_drops(text)?))
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
+                    Op::Jump(_) | Op::Return | Op::Trap => return ControlFlow::Break(None),
+                    Op::Call(_) if real_target(image, insn).is_some() => return ControlFlow::Break(None),
+                    _ if insn.writes != 0 || insn.flags != Flags::Kept => seen += 1,
+                    _ => {}
+                }
+                if seen > 2 {
+                    ControlFlow::Break(None)
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })??;
+            let [text, item] = follow(some, 2)?[..] else {
+                return None;
+            };
+            Some((read, text, glue(item)?, text_drops(text)?))
+        });
     let mut found: Vec<(usize, usize, [usize; 2], [usize; 2])> = image
         .find(b"failed to read the clipboard for paste: ")
         .into_iter()
@@ -512,197 +538,16 @@ fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize;
             let paste = *spawner.get(1)?;
             let (start, end) = image.function_bounds(paste)?;
             // After ClipboardItem::text, no text drops the item and empty text drops the text, then the item.
-            let mut branches =
-                Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .skip_while(|ins| ins.mnemonic() != Mnemonic::Call)
-                    .filter(|ins| ins.mnemonic() == Mnemonic::Je)
-                    .map(|ins| ins.near_branch_target() as usize);
-            let (item, both) = (follow(branches.next()?, 2)?, follow(branches.next()?, 4)?);
-            (both[2..] == item[..]).then_some((
-                *spawner.first()?,
-                *calls(paste).first()?,
-                [item[0], item[1]],
-                [both[0], both[1]],
-            ))
-        })
-        .chain(from_paste_error)
-        .collect();
-    found.sort_unstable();
-    found.dedup();
-    match found[..] {
-        [clipboard] => Ok(clipboard),
-        _ => Err(format!("clipboard read not unique ({} matches)", found.len())),
-    }
-}
-
-fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [usize; 2]), String> {
-    let calls = |function: usize| -> Vec<usize> {
-        image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
-            direct_calls(image, start, end - start, false).unwrap_or_default()
-        })
-    };
-    let follow = |mut pc: usize, count: usize| -> Option<Vec<usize>> {
-        let mut found = Vec::new();
-        for _ in 0..64 {
-            if found.len() == count {
-                return Some(found);
-            }
-            let bytes = image.read(pc, 4)?;
-            let word = u32::from_le_bytes(bytes.try_into().ok()?);
-            match arm64::decode(word, pc) {
-                Ins::B(target) => pc = target,
-                Ins::Ret | Ins::Udf | Ins::Brk => return None,
-                Ins::Bl(target) => {
-                    if let Some(real) = unwrap_arm64_call(image, pc, target) {
-                        found.push(real);
-                    }
-                    pc += 4;
-                }
-                _ => pc += 4,
-            }
-        }
-        None
-    };
-    let glue_arm64 = |item: usize| -> Option<[usize; 2]> {
-        let mut drop = None;
-        for (pc, ins) in decode_arm64(image, item, 0x40).ok()? {
-            match ins {
-                Ins::Bl(target) if drop.is_none() => {
-                    if let Some(real) = unwrap_arm64_call(image, pc, target) {
-                        drop = Some(real);
-                    }
-                }
-                Ins::B(target) => {
-                    let second = unwrap_arm64_call(image, pc, target)?;
-                    return Some([drop?, second]);
-                }
-                Ins::Ret | Ins::Udf | Ins::Brk => return None,
-                _ => {}
-            }
-        }
-        None
-    };
-    let text_drops_arm64 = |text: usize| -> Option<[usize; 2]> {
-        let (start, end) = image.function_bounds(text)?;
-        let insns = decode_arm64(image, start, end - start).ok()?;
-        let stores: Vec<usize> = insns
-            .windows(2)
-            .filter_map(|w| {
-                let [
-                    (_, Ins::Mov { rd, imm: u64::MAX }),
+            let mut branches = ops::code(image, start, end)
+                .into_iter()
+                .skip_while(|insn| !matches!(insn.op, Op::Call(_)))
+                .filter_map(|insn| match (insn.op, insn.condition?) {
                     (
-                        store_pc,
-                        Ins::Store {
-                            rt,
-                            size: 8,
-                            simd: false,
-                            ..
-                        },
-                    ),
-                ] = w
-                else {
-                    return None;
-                };
-                (*rt == *rd).then_some(store_pc + 4)
-            })
-            .collect();
-        let [after] = stores[..] else { return None };
-        if let Some(pair) = follow(after, 2).and_then(|v| v.try_into().ok()) {
-            return Some(pair);
-        }
-        let [drop_glue] = follow(after, 1)?[..] else {
-            return None;
-        };
-        glue_arm64(drop_glue)
-    };
-    let is_cmn_one = |pc: usize, ins: Ins| -> bool {
-        match ins {
-            Ins::Add {
-                rd: 31,
-                imm: 1,
-                flags: true,
-                ..
-            } => true,
-            Ins::Bl(helper) => decode_arm64(image, helper, 24).is_ok_and(|h| {
-                let Some(ret) = h.iter().position(|&(_, hi)| matches!(hi, Ins::Ret)) else {
-                    return false;
-                };
-                let _ = pc;
-                h[..ret].iter().any(|&(_, hi)| {
-                    matches!(
-                        hi,
-                        Ins::Add {
-                            rd: 31,
-                            imm: 1,
-                            flags: true,
-                            ..
-                        }
-                    )
-                })
-            }),
-            _ => false,
-        }
-    };
-    let from_paste_error: Vec<(usize, usize, [usize; 2], [usize; 2])> = image
-        .find(b"\x14the clipboard holds ")
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .filter_map(|site| image.function_start(site))
-        .flat_map(|function| {
-            let Some((start, end)) = image.function_bounds(function) else {
-                return Vec::new();
-            };
-            let Ok(insns) = decode_arm64(image, start, end - start) else {
-                return Vec::new();
-            };
-            // The read may be followed by a reload of the Option's tag before the test.
-            insns
-                .windows(4)
-                .filter_map(|w| {
-                    let [(read_pc, Ins::Bl(read_target)), ..] = w else {
-                        return None;
-                    };
-                    let rest = if matches!(w[1].1, Ins::Load { .. }) {
-                        &w[2..]
-                    } else {
-                        &w[1..3]
-                    };
-                    let [(cmp_pc, cmp_ins), (br_pc, Ins::BCond { cond: 0, .. })] = rest else {
-                        return None;
-                    };
-                    if !is_cmn_one(*cmp_pc, *cmp_ins) {
-                        return None;
-                    }
-                    let read = unwrap_arm64_call(image, *read_pc, *read_target)?;
-                    let [text, item] = follow(br_pc + 4, 2)?[..] else {
-                        return None;
-                    };
-                    Some((read, text, glue_arm64(item)?, text_drops_arm64(text)?))
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let mut found: Vec<(usize, usize, [usize; 2], [usize; 2])> = image
-        .find(b"failed to read the clipboard for paste: ")
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at - 1))
-        .filter_map(|site| image.function_start(site))
-        .flat_map(|poll| image.pointer_refs(poll))
-        .flat_map(|slot| image.lea_refs(slot - 0x18))
-        .filter_map(|site| {
-            let spawner = calls(image.function_start(site)?);
-            let paste = *spawner.get(1)?;
-            let (start, end) = image.function_bounds(paste)?;
-            let insns = decode_arm64(image, start, end - start).ok()?;
-            let first_bl = insns.iter().position(|&(_, ins)| matches!(ins, Ins::Bl(_)))?;
-            let mut branches = insns[first_bl + 1..].iter().filter_map(|&(_, ins)| match ins {
-                Ins::BCond { cond: 0, target }
-                | Ins::Cbz {
-                    nonzero: false, target, ..
-                } => Some(target),
-                _ => None,
-            });
+                        Op::Branch(target),
+                        Condition::Flags(Cond::Equal) | Condition::Compared(Compared { and: false, .. }, Cond::Equal),
+                    ) => Some(target),
+                    _ => None,
+                });
             let (item, both) = (follow(branches.next()?, 2)?, follow(branches.next()?, 4)?);
             (both[2..] == item[..]).then_some((
                 *spawner.first()?,
