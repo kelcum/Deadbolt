@@ -124,10 +124,10 @@ fn x64_accesses(code: &[Instruction], window: Register, range: Register, step: u
     let range_slot = code.iter().take(24).find_map(|ins| {
         (ins.mnemonic() == Mnemonic::Mov
             && ins.op0_kind() == OpKind::Memory
-            && ins.memory_base() == Register::RSP
+            && matches!(ins.memory_base(), Register::RSP | Register::RBP)
             && ins.memory_index() == Register::None
             && ins.op1_register() == range)
-            .then_some(ins.memory_displacement64())
+            .then_some((ins.memory_base(), ins.memory_displacement64()))
     });
     let range = saved(range).unwrap_or(range);
     let read = |ins: &Instruction, base| {
@@ -148,9 +148,8 @@ fn x64_accesses(code: &[Instruction], window: Register, range: Register, step: u
                 reload.mnemonic() == Mnemonic::Mov
                     && reload.op0_register() == base
                     && reload.op1_kind() == OpKind::Memory
-                    && reload.memory_base() == Register::RSP
                     && reload.memory_index() == Register::None
-                    && Some(reload.memory_displacement64()) == range_slot
+                    && Some((reload.memory_base(), reload.memory_displacement64())) == range_slot
             })
         {
             return None;
