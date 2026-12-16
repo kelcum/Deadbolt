@@ -121,17 +121,19 @@ static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_e
 static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
 static SLIDE_DOWN_CALLBACK: CallbackVtable = CallbackVtable {
     drop: drop_owned_arg,
+    size: size_of::<[usize; 4]>(),
     ..CallbackVtable::new(on_slide_down as *const c_void)
 };
 static SLIDE_MOVE_CALLBACK: CallbackVtable = CallbackVtable {
     drop: drop_owned_arg,
+    size: size_of::<[usize; 4]>(),
     ..CallbackVtable::new(on_slide_move as *const c_void)
 };
 static SLIDE_UP_CALLBACK: CallbackVtable = CallbackVtable::new(on_slide_up as *const c_void);
 static DIALOG_CALLBACK: CallbackVtable = CallbackVtable::new(on_dialog_press as *const c_void);
 static DIALOG_TOOK: AtomicBool = AtomicBool::new(false);
-// The handler, argument, track `[left, width]`, next call and held back fraction of the slider being dragged.
-type Sliding = (usize, String, [f32; 2], Instant, Option<f32>);
+// The handler, argument, track `[left, width]`, next call, held back fraction and view of the slider being dragged.
+type Sliding = (usize, String, [f32; 2], Instant, Option<f32>, u64);
 static SLIDING: Mutex<Option<Sliding>> = Mutex::new(None);
 // Windows paints only once no input is queued, so a slow handler on every move holds the frames back until release.
 const SLIDE_GAP: Duration = Duration::from_millis(16);
@@ -355,7 +357,7 @@ unsafe extern "C-unwind" fn on_seek_click_event(
 }
 
 unsafe extern "C-unwind" fn on_slide_down(
-    listener: *const [usize; 3],
+    listener: *const [usize; 4],
     event: *const [f32; 2],
     phase: u8,
     hitbox: *const u8,
@@ -366,12 +368,13 @@ unsafe extern "C-unwind" fn on_slide_down(
     if !unsafe { is_left_press_inside(event, phase, hitbox) } {
         return;
     }
-    // SAFETY: `attach_slider` fills the listener with the handler and a text it owns.
-    let (handler, arg) = unsafe {
-        let [handler, ptr, len] = *listener;
+    // SAFETY: `attach_slider` fills the listener with the handler, a text it owns and the view that drew it.
+    let (handler, arg, view) = unsafe {
+        let [handler, ptr, len, view] = *listener;
         (
             handler,
             std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)),
+            view as u64,
         )
     };
     // SAFETY: MouseDownEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
@@ -380,13 +383,20 @@ unsafe extern "C-unwind" fn on_slide_down(
         // SAFETY: `attach_slider` stores a `fn(&str, f32, *mut c_void)` in the first word.
         let handler: fn(&str, f32, *mut c_void) = unsafe { transmute(handler) };
         handler(arg, ((x - left) / width).clamp(0.0, 1.0), app);
+        Gpui::notify_view(app, view);
     }
-    *SLIDING.lock().unwrap_or_else(|err| err.into_inner()) =
-        Some((handler, arg.to_owned(), [left, width], Instant::now() + SLIDE_GAP, None));
+    *SLIDING.lock().unwrap_or_else(|err| err.into_inner()) = Some((
+        handler,
+        arg.to_owned(),
+        [left, width],
+        Instant::now() + SLIDE_GAP,
+        None,
+        view,
+    ));
 }
 
 unsafe extern "C-unwind" fn on_slide_move(
-    listener: *const [usize; 3],
+    listener: *const [usize; 4],
     event: *const [f32; 2],
     phase: u8,
     hitbox: *const u8,
@@ -396,18 +406,19 @@ unsafe extern "C-unwind" fn on_slide_move(
     if phase != 0 {
         return;
     }
-    // SAFETY: `attach_slider` fills the listener with the handler and a text it owns.
-    let (handler, arg) = unsafe {
-        let [handler, ptr, len] = *listener;
+    // SAFETY: `attach_slider` fills the listener with the handler, a text it owns and the view that drew it.
+    let (handler, arg, view) = unsafe {
+        let [handler, ptr, len, view] = *listener;
         (
             handler,
             std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)),
+            view as u64,
         )
     };
     // SAFETY: MouseMoveEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
     let ([x, _], [left, _, width, _]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
     let mut sliding = SLIDING.lock().unwrap_or_else(|err| err.into_inner());
-    let Some((.., next, held)) = sliding
+    let Some((.., next, held, _)) = sliding
         .as_mut()
         .filter(|(sliding, text, track, ..)| *sliding == handler && text == arg && *track == [left, width])
     else {
@@ -417,7 +428,7 @@ unsafe extern "C-unwind" fn on_slide_move(
     if unsafe { event.cast::<u8>().add(8).read() } != 2 {
         drop(sliding);
         // SAFETY: the release callback reads only `app`.
-        unsafe { on_slide_up(listener, event, phase, hitbox, window, app) };
+        unsafe { on_slide_up(listener.cast(), event, phase, hitbox, window, app) };
         return;
     }
     if width <= 0.0 {
@@ -432,7 +443,8 @@ unsafe extern "C-unwind" fn on_slide_move(
     // SAFETY: `attach_slider` stores a `fn(&str, f32, *mut c_void)` in the first word.
     let handler: fn(&str, f32, *mut c_void) = unsafe { transmute(handler) };
     handler(arg, fraction, app);
-    if let Some((.., next, held)) = SLIDING.lock().unwrap_or_else(|err| err.into_inner()).as_mut() {
+    Gpui::notify_view(app, view);
+    if let Some((.., next, held, _)) = SLIDING.lock().unwrap_or_else(|err| err.into_inner()).as_mut() {
         (*next, *held) = (Instant::now() + SLIDE_GAP, None);
     }
 }
@@ -445,7 +457,7 @@ unsafe extern "C-unwind" fn on_slide_up(
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    let Some((handler, arg, .., held)) = SLIDING.lock().unwrap_or_else(|err| err.into_inner()).take() else {
+    let Some((handler, arg, .., held, view)) = SLIDING.lock().unwrap_or_else(|err| err.into_inner()).take() else {
         return;
     };
     if let Some(fraction) = held {
@@ -453,7 +465,7 @@ unsafe extern "C-unwind" fn on_slide_up(
         let handler: fn(&str, f32, *mut c_void) = unsafe { transmute(handler) };
         handler(&arg, fraction, app);
     }
-    let _ = super::redraw_view();
+    Gpui::notify_view(app, view);
 }
 
 pub fn slider_value(markers: &[f64], stick: bool, fraction: f32) -> Option<f64> {
@@ -1356,25 +1368,32 @@ impl Gpui {
         let Some([down, up, movement, _]) = pointer_vectors() else {
             return div;
         };
+        let view = Self::active_render_view_id() as usize;
         let words = || {
             let [arg, len] = leaked_text::leak(arg);
-            [handler as usize, arg, len]
+            [handler as usize, arg, len, view]
         };
         let div = self.attach_listener(div, down, words(), &SLIDE_DOWN_CALLBACK);
         let div = self.attach_listener(div, up, [0; 3], &SLIDE_UP_CALLBACK);
         self.attach_listener(div, movement, words(), &SLIDE_MOVE_CALLBACK)
     }
 
-    fn attach_listener(&self, mut div: Div, field: usize, words: [usize; 3], callback: &'static CallbackVtable) -> Div {
+    fn attach_listener<const N: usize>(
+        &self,
+        mut div: Div,
+        field: usize,
+        words: [usize; N],
+        callback: &'static CallbackVtable,
+    ) -> Div {
         let Some(&(_, interactivity_off)) = OVERLAY.get() else {
             return div;
         };
         // SAFETY: a fresh Div has empty listener Vecs, and gpui frees the boxed listener and its buffer with the host
         // allocator. Every mouse listener takes the same six arguments.
         unsafe {
-            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+            let allocate: extern "C" fn(usize, usize) -> *mut [usize; N] =
                 transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
+            let listener = allocate(size_of::<[usize; N]>(), align_of::<usize>());
             listener.write(words);
             let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
             boxed.write([listener as usize, callback as *const CallbackVtable as usize]);
@@ -2074,11 +2093,12 @@ mod tests {
                 slide as fn(&str, f32, *mut c_void) as usize,
                 arg.as_ptr() as usize,
                 arg.len(),
+                0,
             ]
         };
         // Presses, releases and moves on a 20 wide hitbox at `left`. The pressed MouseButton is at +0x10 and the held
         // one of a move at +8, where Left is 2 and 5 is none.
-        let call = |vtable: &CallbackVtable, listener: [usize; 3], x: f32, left: f32, held: u8, phase: u8| {
+        let call = |vtable: &CallbackVtable, listener: [usize; 4], x: f32, left: f32, held: u8, phase: u8| {
             let event = [
                 x,
                 10.0,
@@ -2092,7 +2112,7 @@ mod tests {
             // SAFETY: every slider callback has this signature, and the listener and event outlive the call.
             unsafe {
                 let call: unsafe extern "C-unwind" fn(
-                    *const [usize; 3],
+                    *const [usize; 4],
                     *const [f32; 2],
                     u8,
                     *const u8,
@@ -2110,7 +2130,7 @@ mod tests {
             }
         };
         // GPUI hands every mouse event to the down, up and move listeners in the capture phase, then in the bubble one.
-        let dispatch = |vtable: &CallbackVtable, listener: [usize; 3], x: f32, left: f32, held: u8| {
+        let dispatch = |vtable: &CallbackVtable, listener: [usize; 4], x: f32, left: f32, held: u8| {
             call(vtable, listener, x, left, held, 1);
             call(vtable, listener, x, left, held, 0);
         };
@@ -2131,11 +2151,11 @@ mod tests {
         dispatch(&SLIDE_MOVE_CALLBACK, volume, 5.0, 0.0, 2);
         dispatch(&SLIDE_DOWN_CALLBACK, volume, 10.0, 0.0, 2);
         dispatch(&SLIDE_MOVE_CALLBACK, volume, 5.0, 0.0, 2);
-        dispatch(&SLIDE_UP_CALLBACK, [0; 3], 10.0, 0.0, 5);
+        dispatch(&SLIDE_UP_CALLBACK, [0; 4], 10.0, 0.0, 5);
         dispatch(&SLIDE_MOVE_CALLBACK, volume, 5.0, 0.0, 2);
         // A press on a dialog drawn over the slider does not start a drag.
         call(&SLIDE_DOWN_CALLBACK, volume, 10.0, 0.0, 2, 1);
-        call(&DIALOG_CALLBACK, [0; 3], 10.0, 0.0, 2, 0);
+        call(&DIALOG_CALLBACK, [0; 4], 10.0, 0.0, 2, 0);
         call(&SLIDE_DOWN_CALLBACK, volume, 10.0, 0.0, 2, 0);
         dispatch(&SLIDE_MOVE_CALLBACK, volume, 5.0, 0.0, 2);
         assert_eq!(
