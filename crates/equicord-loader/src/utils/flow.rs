@@ -446,6 +446,29 @@ impl State {
                     self.slots.extend(copied);
                 }
             }
+            Op::LoadIndexed {
+                dst,
+                base,
+                index,
+                shift,
+                offset,
+                size,
+                ..
+            } => {
+                let value = match self.value(index) {
+                    Value::Constant(index) => self.load(
+                        Mem {
+                            base,
+                            offset: offset.wrapping_add((index << (shift & 63)) as i64),
+                            mode: ops::Addressing::Offset,
+                        },
+                        0,
+                        size,
+                    ),
+                    _ => Value::Unknown,
+                };
+                set.push((dst, value));
+            }
             Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap | Op::Compare { .. } | Op::Other => {}
         }
         for (reg, value) in self.regs.iter_mut().enumerate() {
@@ -1164,5 +1187,23 @@ mod tests {
             ]
         );
         assert_eq!(call, Some(Value::Constant(7)));
+    }
+
+    #[test]
+    fn a_jump_table_entry_at_a_known_index_is_read_from_the_image() {
+        // ASM: lea rcx, [rip+0x20], mov edx, 2, movsxd rax, dword [rcx+rdx*4], call +0
+        let code = [
+            0x48, 0x8d, 0x0d, 0x20, 0x00, 0x00, 0x00, 0xba, 0x02, 0x00, 0x00, 0x00, 0x48, 0x63, 0x04, 0x91, 0xe8, 0x00,
+            0x00, 0x00, 0x00,
+        ];
+        let (_memory, x86) = image(&code, PE, false);
+        let (_, call) = states(&x86).pop().unwrap();
+        assert_eq!(call.value(Reg(0)), Value::Static(x86.base + CODE + 7 + 0x20 + 8));
+        // ASM: adr x9, +0x40, mov w8, #2, ldrsw x10, [x9, x8, lsl #2], ldrb w11, [x9, x1], bl +0
+        let code = words(&[0x1000_0209, 0x5280_0048, 0xb8a8_792a, 0x3861_692b, 0x9400_0000]);
+        let (_memory, arm) = image(&code, &[], true);
+        let (_, call) = states(&arm).pop().unwrap();
+        assert_eq!(call.value(Reg(10)), Value::Static(arm.base + CODE + 0x40 + 8));
+        assert_eq!(call.value(Reg(11)), Value::Unknown);
     }
 }

@@ -165,6 +165,17 @@ pub enum Op {
         count: Reg,
         size: u8,
     },
+    /// A load of `size` bytes from `base + (index << shift) + offset`, as a jump table is read. `signed` when it
+    /// is sign-extended.
+    LoadIndexed {
+        dst: Reg,
+        base: Option<Reg>,
+        index: Reg,
+        shift: u8,
+        offset: i64,
+        size: u8,
+        signed: bool,
+    },
     Other,
 }
 
@@ -520,6 +531,22 @@ fn x86_op(ins: &Instruction) -> Op {
             mem,
             size,
         },
+        (Mnemonic::Mov | Mnemonic::Movzx | Mnemonic::Movsx | Mnemonic::Movsxd, Some(Operand::Reg(dst)), None)
+            if scalar
+                && ins.op1_kind() == OpKind::Memory
+                && ins.segment_prefix() == Register::None
+                && !ins.is_ip_rel_memory_operand() =>
+        {
+            x86_reg(ins.memory_index()).map_or(Op::Other, |index| Op::LoadIndexed {
+                dst,
+                base: x86_reg(ins.memory_base()),
+                index,
+                shift: ins.memory_index_scale().trailing_zeros() as u8,
+                offset: ins.memory_displacement64() as i64,
+                size,
+                signed: matches!(ins.mnemonic(), Mnemonic::Movsx | Mnemonic::Movsxd),
+            })
+        }
         (Mnemonic::Mov, Some(Operand::Reg(dst)), Some(Operand::Reg(src)))
             if ins.op0_register().is_gpr64() && ins.op1_register().is_gpr64() =>
         {
@@ -699,6 +726,8 @@ const ARM64_LOAD_STORE_SIMD: u32 = 1 << 26;
 const ARM64_SIMD_MASK: u32 = 0x0e00_0000;
 const ARM64_SIMD: u32 = 0x0e00_0000;
 const ARM64_EXTEND_WIDE: u32 = 0x6000;
+const ARM64_INDEX_SCALED: u32 = 1 << 12;
+const ARM64_LOAD_SIGNED: u32 = 1 << 23;
 const ARM64_MULTIPLY_ADD_MASK: u32 = 0x7fe0_8000;
 const ARM64_MULTIPLY_ADD: u32 = 0x1b00_0000;
 const ARM64_UNSIGNED_BITFIELD_MASK: u32 = 0x7fc0_0000;
@@ -842,6 +871,19 @@ fn arm64_op(word: u32, ins: Ins) -> Op {
                 mode,
             },
             size,
+        },
+        Ins::LoadIndexed { rt, rn, rm, size, simd } => Op::LoadIndexed {
+            dst: loaded(rt, simd),
+            base: Some(Reg(rn)),
+            index: general(rm),
+            shift: if word & ARM64_INDEX_SCALED != 0 {
+                size.trailing_zeros() as u8
+            } else {
+                0
+            },
+            offset: 0,
+            size,
+            signed: !simd && word & ARM64_LOAD_SIGNED != 0,
         },
         Ins::LoadPair {
             rt,
@@ -1107,7 +1149,8 @@ fn arm64_writes(word: u32, op: Op) -> u64 {
         | Op::ShiftLeft { dst, .. }
         | Op::Index { dst, .. }
         | Op::Select { dst, .. }
-        | Op::Insert { dst, .. } => dst.bit(),
+        | Op::Insert { dst, .. }
+        | Op::LoadIndexed { dst, .. } => dst.bit(),
         Op::Copy { dst, src, count, .. } => dst.bit() | src.bit() | count.bit(),
         Op::Other if word & ARM64_HINT_MASK == ARM64_HINT || word == arm64::NOP => 0,
         Op::Other => {
@@ -1400,8 +1443,8 @@ mod tests {
 
     #[test]
     fn arm64_instructions_outside_the_shared_form_name_what_they_write() {
-        // ASM: csinv x3, x4, x5, eq, ldr x6, [x7, x8], stp x1, x2, [x9], #16
-        let bytes: Vec<u8> = [0xda85_0083u32, 0xf868_68e6, 0xa881_0921]
+        // ASM: csinv x3, x4, x5, eq, rbit x6, x7, stp x1, x2, [x9], #16
+        let bytes: Vec<u8> = [0xda85_0083u32, 0xdac0_00e6, 0xa881_0921]
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
@@ -1867,5 +1910,38 @@ mod tests {
         let pointers = Reg(1).bit() | Reg(6).bit() | Reg(7).bit();
         assert_eq!(code[0].writes & pointers, pointers);
         assert_eq!(code[0].reads & pointers, pointers);
+    }
+
+    #[test]
+    fn indexed_loads_decode_with_their_scale_and_sign_on_both_isas() {
+        let indexed = |dst, base, index, shift, offset, size, signed| Op::LoadIndexed {
+            dst: Reg(dst),
+            base: Some(Reg(base)),
+            index: Reg(index),
+            shift,
+            offset,
+            size,
+            signed,
+        };
+        // ASM: movsxd rax, dword [rcx+rdx*4], movzx eax, byte [rcx+rdx], mov eax, [rcx+rdx*4+0x10]
+        let ops = x86(&[0x48, 0x63, 0x04, 0x91, 0x0f, 0xb6, 0x04, 0x11, 0x8b, 0x44, 0x91, 0x10]);
+        assert_eq!(
+            ops,
+            [
+                indexed(0, 1, 2, 2, 0, 4, true),
+                indexed(0, 1, 2, 0, 0, 1, false),
+                indexed(0, 1, 2, 2, 0x10, 4, false),
+            ]
+        );
+        // ASM: ldrsw x9, [x8, x9, lsl #2], ldrb w10, [x9, x8], ldrh w10, [x9, x8, lsl #1]
+        let ops = arm64(&[0xb8a9_7909, 0x3868_692a, 0x7868_792a]);
+        assert_eq!(
+            ops,
+            [
+                indexed(9, 8, 9, 2, 0, 4, true),
+                indexed(10, 9, 8, 0, 0, 1, false),
+                indexed(10, 9, 8, 1, 0, 2, false),
+            ]
+        );
     }
 }
