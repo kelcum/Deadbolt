@@ -5,18 +5,16 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction};
 use serde_json::json;
 
 use crate::api::SharedString;
 use crate::components::gpui::{self, Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_SM};
 use crate::plugin_api::badges::{self, ProfileBadge, Source};
 use crate::plugins::{self, natives};
-use crate::utils::arm64::{self, Ins};
 use crate::utils::flow::{self, Value};
-use crate::utils::image::{Callees, Image};
+use crate::utils::image::{Callees, Image, Slots};
 use crate::utils::leaked_text;
-use crate::utils::ops::{Mem, Op, Reg};
+use crate::utils::ops::{Mem, Op, Reg, Target};
 
 const ROW_ARGUMENTS: usize = 7;
 const ITEMS_ARGUMENTS: usize = 6;
@@ -220,16 +218,6 @@ pub fn locate(image: &Image) -> Result<Row, String> {
     })
 }
 
-fn decode_x86(image: &Image, function: usize) -> Option<Vec<Instruction>> {
-    let (start, end) = image.function_bounds(function)?;
-    let code = image.read(start, end - start)?;
-    Some(
-        Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-            .into_iter()
-            .collect(),
-    )
-}
-
 // The function that turns Phoenix's badges into items is the callee of the builder's collector that grows a Vec of
 // ITEM_SIZE elements, and it fills the fields we write.
 fn locate_reserve(image: &Image, builder: usize) -> Result<usize, String> {
@@ -241,84 +229,54 @@ fn locate_reserve(image: &Image, builder: usize) -> Result<usize, String> {
     };
     let mut found = Vec::new();
     for mapper in callees(builder).into_iter().flat_map(callees) {
-        if image.arm64 {
-            let Some((start, code)) = image
-                .function_bounds(mapper)
-                .and_then(|(start, end)| Some((start, image.read(start, end - start)?)))
-            else {
-                continue;
-            };
-            let code: Vec<Ins> = code
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .enumerate()
-                .map(|(i, word)| arm64::decode(u32::from_le_bytes(*word), start + i * 4))
-                .collect();
-            let stores: Vec<(u8, i64, u8)> = code
-                .iter()
-                .flat_map(|ins| match *ins {
-                    Ins::Store { rn, offset, size, .. } => vec![(rn, offset, size)],
-                    Ins::StorePair { rn, offset, size, .. } => {
-                        vec![(rn, offset, size), (rn, offset + i64::from(size), size)]
-                    }
-                    _ => Vec::new(),
-                })
-                .collect();
-            let fills_item = stores.iter().any(|&(rn, at, size)| {
-                size == 8
-                    && [(ITEM_LINK, 1), (ITEM_LABEL, 1), (ITEM_CLICK, 8), (ITEM_HOVER, 8)]
-                        .into_iter()
-                        .all(|(offset, size)| stores.contains(&(rn, at + offset as i64, size)))
-            });
-            if !fills_item {
-                continue;
-            }
-            for (index, call) in code.iter().enumerate() {
-                let passes = |register: u8, value: usize| {
-                    code[index.saturating_sub(8)..index]
-                        .iter()
-                        .any(|ins| matches!(*ins, Ins::Mov { rd, imm } if rd == register && imm == value as u64))
-                };
-                if let Ins::Bl(target) = *call
-                    && passes(3, 8)
-                    && passes(4, ITEM_SIZE)
-                {
-                    found.push(target);
-                }
-            }
-            continue;
-        }
-        let Some(code) = decode_x86(image, mapper) else {
+        let Some((start, end)) = image.function_bounds(mapper) else {
             continue;
         };
-        let fills_item = code.iter().any(|none| {
-            let at = none.memory_displacement64() as i64;
-            let stores = |offset: usize| {
-                code.iter().any(|ins| {
-                    ins.op_count() == 2
-                        && ins.memory_base() == none.memory_base()
-                        && ins.op0_kind() == iced_x86::OpKind::Memory
-                        && ins.memory_displacement64() as i64 == at + offset as i64
-                })
-            };
-            none.code() == Code::Mov_rm64_imm32
-                && none.immediate32to64() == -3
-                && [ITEM_LINK, ITEM_LABEL, ITEM_CLICK, ITEM_HOVER].into_iter().all(stores)
+        let mut stores = Vec::new();
+        let mut calls = Vec::new();
+        flow::walk::<()>(image, start, end, |insn, state| {
+            match insn.op {
+                Op::Store {
+                    src,
+                    pair,
+                    mem: mem @ Mem { base: Some(base), .. },
+                    size,
+                } => {
+                    stores.push((base, mem.accessed(), size, state.operand(src)));
+                    if let Some(pair) = pair {
+                        stores.push((base, mem.accessed() + i64::from(size), size, state.value(pair)));
+                    }
+                }
+                Op::Call(Target::Direct(target)) => calls.push((target, state.argument(3), state.argument(4))),
+                Op::Call(Target::Slot(slot)) => calls.extend(
+                    image
+                        .slot(slot, Slots::InCode)
+                        .map(|target| (target, state.argument(3), state.argument(4))),
+                ),
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        let fills_item = stores.iter().any(|&(base, at, size, none)| {
+            size == 8
+                && none == Value::Constant(-3i64 as u64)
+                && [(ITEM_LINK, 1), (ITEM_LABEL, 1), (ITEM_CLICK, 8), (ITEM_HOVER, 8)]
+                    .into_iter()
+                    .all(|(offset, size)| {
+                        stores
+                            .iter()
+                            .any(|&(other, to, width, _)| other == base && to == at + offset as i64 && width == size)
+                    })
         });
         if !fills_item {
             continue;
         }
-        for (index, call) in code.iter().enumerate() {
-            let passes = |value: usize| {
-                code[index.saturating_sub(8)..index]
-                    .iter()
-                    .any(|ins| ins.op_count() == 2 && ins.try_immediate(1).is_ok_and(|imm| imm == value as u64))
-            };
-            if let Some(target) = gpui::call_target(image, call).filter(|_| passes(8) && passes(ITEM_SIZE)) {
-                found.push(target);
-            }
-        }
+        found.extend(
+            calls
+                .into_iter()
+                .filter(|&(_, align, size)| align == Value::Constant(8) && size == Value::Constant(ITEM_SIZE as u64))
+                .map(|(target, ..)| target),
+        );
     }
     found.sort_unstable();
     found.dedup();
