@@ -121,7 +121,8 @@ pub enum Op {
         lhs: Operand,
         rhs: Operand,
     },
-    /// `dst = src * by + plus`, `size` bytes wide.
+    /// `dst = src * by + plus`, `size` bytes wide. An arm64 `umaddl`, `smaddl`, `umull` or `smull` multiplies 32-bit
+    /// `src` and `by` into 8 bytes. Their values are taken as held, so a negative `smaddl` source is not sign-extended.
     Multiply {
         dst: Reg,
         src: Reg,
@@ -755,6 +756,8 @@ const ARM64_INDEX_SCALED: u32 = 1 << 12;
 const ARM64_LOAD_SIGNED: u32 = 1 << 23;
 const ARM64_MULTIPLY_ADD_MASK: u32 = 0x7fe0_8000;
 const ARM64_MULTIPLY_ADD: u32 = 0x1b00_0000;
+const ARM64_MULTIPLY_LONG_MASK: u32 = 0xff60_8000;
+const ARM64_MULTIPLY_LONG: u32 = 0x9b20_0000;
 const ARM64_UNSIGNED_BITFIELD_MASK: u32 = 0x7fc0_0000;
 const ARM64_UNSIGNED_BITFIELD: u32 = 0x5300_0000;
 const ARM64_LOGICAL_OPC: u32 = 0x6000_0000;
@@ -1055,7 +1058,10 @@ fn arm64_op(word: u32, ins: Ins) -> Op {
                 }
             }
         }
-        Ins::Other if word & ARM64_MULTIPLY_ADD_MASK == ARM64_MULTIPLY_ADD => {
+        Ins::Other
+            if word & ARM64_MULTIPLY_ADD_MASK == ARM64_MULTIPLY_ADD
+                || word & ARM64_MULTIPLY_LONG_MASK == ARM64_MULTIPLY_LONG =>
+        {
             let ra = (word >> 10 & 31) as u8;
             Op::Multiply {
                 dst: general((word & 31) as u8),
@@ -1874,6 +1880,50 @@ mod tests {
                     offset: 0
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn arm64_long_multiplies_decode_to_a_multiply_into_eight_bytes() {
+        // ASM: umaddl x0, w8, w9, x10, smull x1, w2, w3, umull x4, w5, w6, smaddl x7, w8, w9, x10,
+        // umsubl x0, w8, w9, x10, umulh x0, x1, x2
+        let code = arm64_code(
+            &[
+                0x9ba9_2900u32,
+                0x9b23_7c41,
+                0x9ba6_7ca4,
+                0x9b29_2907,
+                0x9ba9_a900,
+                0x9bc2_7c20,
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect::<Vec<u8>>(),
+            AT,
+        );
+        let multiply = |dst: u8, src: u8, by: u8, plus: Option<u8>| Op::Multiply {
+            dst: Reg(dst),
+            src: Reg(src),
+            by: Operand::Reg(Reg(by)),
+            plus: plus.map(Reg),
+            size: 8,
+        };
+        let ops: Vec<Op> = code.iter().map(|insn| insn.op).collect();
+        assert_eq!(
+            ops,
+            [
+                multiply(0, 8, 9, Some(10)),
+                multiply(1, 2, 3, None),
+                multiply(4, 5, 6, None),
+                multiply(7, 8, 9, Some(10)),
+                Op::Other,
+                Op::Other,
+            ]
+        );
+        assert_eq!(code[0].writes & 0xffff_ffff, Reg(0).bit());
+        assert_eq!(
+            code[0].reads & !Reg(0).bit(),
+            Reg(8).bit() | Reg(9).bit() | Reg(10).bit()
         );
     }
 

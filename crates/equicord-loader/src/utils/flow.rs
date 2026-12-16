@@ -1121,6 +1121,19 @@ mod tests {
         assert_eq!(call.argument(0), Value::Constant(0x0100_1234_0000_0000));
         assert_eq!(call.argument(1), Value::Constant(0x0100_1234_0000_0010));
         assert_eq!(call.value(Reg(8)), Value::Constant(0x1_0002));
+        // ASM: mov w8, #3, mov w9, #0xc28, mov x10, #0x10, umaddl x0, w8, w9, x10, umull x1, w8, w9, bl +0
+        let code = words(&[
+            0x5280_0068,
+            0x5281_8509,
+            0xd280_020a,
+            0x9ba9_2900,
+            0x9ba9_7d01,
+            0x9400_0000,
+        ]);
+        let (_memory, arm) = image(&code, &[], true);
+        let (_, call) = states(&arm).pop().unwrap();
+        assert_eq!(call.argument(0), Value::Constant(3 * 0xc28 + 0x10));
+        assert_eq!(call.argument(1), Value::Constant(3 * 0xc28));
         // ASM: mov ecx, 3, imul rax, rcx, 0x38, shl rcx, 4, lea rax, [rdx+rcx*8+0x10], mov r8, [rax+8], call +0
         let code = [
             0xb9, 0x03, 0x00, 0x00, 0x00, 0x48, 0x6b, 0xc1, 0x38, 0x48, 0xc1, 0xe1, 0x04, 0x48, 0x8d, 0x44, 0xca, 0x10,
