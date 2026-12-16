@@ -69,6 +69,9 @@ pub struct State {
 // Win64. Apple's arm64 ABI packs smaller ones, which this does not follow.
 const STACK_ARGUMENTS: usize = 8;
 
+const OUTLINED_LENGTH: usize = 16;
+const OUTLINED_DEPTH: u8 = 2;
+
 fn stack_arguments(abi: Abi) -> i64 {
     match abi {
         Abi::Win64 => 0x20,
@@ -259,7 +262,41 @@ impl State {
         }
     }
 
+    /// Applies `insn`. An arm64 `bl` to a short straight run that ends in `ret` or a tail `b`, as the machine
+    /// outliner leaves, applies that run instead of clobbering the caller-saved registers.
     pub fn step(&mut self, image: &Image, insn: &Insn) {
+        self.step_within(image, insn, OUTLINED_DEPTH);
+    }
+
+    fn step_within(&mut self, image: &Image, insn: &Insn, depth: u8) {
+        if let Op::Call(Target::Direct(at)) = insn.op
+            && depth > 0
+            && image.arm64
+        {
+            let mut run = ops::code(image, at, (at + 4 * OUTLINED_LENGTH).min(image.base + image.size));
+            let end = run.iter().position(|inner| {
+                inner.writes & Reg(30).bit() != 0
+                    || matches!(
+                        inner.op,
+                        Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap
+                    )
+            });
+            let end = match end.map(|end| (end, run[end].op)) {
+                Some((end, Op::Return)) if run[end].reads == Reg(30).bit() => Some(end),
+                Some((end, Op::Jump(Target::Direct(tail)))) => {
+                    run[end].op = Op::Call(Target::Direct(tail));
+                    run[end].flags = Flags::Changed;
+                    Some(end + 1)
+                }
+                _ => None,
+            };
+            if let Some(end) = end {
+                for inner in &run[..end] {
+                    self.step_within(image, inner, depth - 1);
+                }
+                return;
+            }
+        }
         let flags = match insn.flags {
             Flags::Kept => self.flags,
             Flags::Compared(compared) => Some(self.compared(compared)),
@@ -996,6 +1033,56 @@ mod tests {
                 size: 8
             }
         );
+    }
+
+    #[test]
+    fn an_arm64_call_to_an_outlined_run_applies_the_run() {
+        // ASM: mov x19, x1, bl a, bl b, bl c, nop, ret, a: mov x0, x19, mov w2, #5, ret, b: mov x3, x0, b d,
+        // d: ldr x0, [x3, #8], ret, c: ldp x29, x30, [sp], #16, ret
+        let code = words(&[
+            0xaa01_03f3,
+            0x9400_0005,
+            0x9400_0007,
+            0x9400_000a,
+            0xd503_201f,
+            0xd65f_03c0,
+            0xaa13_03e0,
+            0x5280_00a2,
+            0xd65f_03c0,
+            0xaa00_03e3,
+            0x1400_0001,
+            0xf940_0460,
+            0xd65f_03c0,
+            0xa8c1_7bfd,
+            0xd65f_03c0,
+        ]);
+        let (_memory, arm) = image(&code, &[], true);
+        let seen = states(&arm);
+        assert_eq!(seen[2].1.value(Reg(0)), Value::Argument(1));
+        assert_eq!(seen[2].1.value(Reg(2)), Value::Constant(5));
+        let (_, after_tail) = &seen[3];
+        assert_eq!(after_tail.value(Reg(3)), Value::Argument(1));
+        assert_eq!(
+            after_tail.value(Reg(0)),
+            Value::Loaded {
+                from: Holder::Argument(1),
+                offset: 8,
+                size: 8
+            }
+        );
+        assert_eq!(after_tail.value(Reg(2)), Value::Constant(5));
+        let (_, after_epilogue) = &seen[4];
+        assert_eq!(
+            after_epilogue.value(Reg(0)),
+            Value::Returned(Some(arm.base + CODE + 0x34))
+        );
+        assert_eq!(after_epilogue.value(Reg(2)), Value::Unknown);
+        assert_eq!(after_epilogue.value(Reg(19)), Value::Argument(1));
+        // ASM: call leaf, nop, ret, leaf: mov rax, rcx, ret
+        let code = [0xe8, 0x02, 0x00, 0x00, 0x00, 0x90, 0xc3, 0x48, 0x89, 0xc8, 0xc3];
+        let (_memory, x86) = image(&code, PE, false);
+        let seen = states(&x86);
+        assert_eq!(seen[1].1.value(Reg(0)), Value::Returned(Some(x86.base + CODE + 7)));
     }
 
     #[test]
