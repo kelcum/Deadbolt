@@ -35,15 +35,12 @@
   - timeout and log limit sliders
   - bottom right and a card appearing while Phoenix is idle on Linux and macOS
 
-### Needs Chcked
+### Not Ported
 
 - UserSettings
 - MessageDecorations
 - MessagePopover
 - ProfileSections
-
-### Not Ported
-
 - MessageEvents
 - UserSettingDefinitions
 - ProfileCollections
