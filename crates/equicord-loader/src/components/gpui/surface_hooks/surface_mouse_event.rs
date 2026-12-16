@@ -1,45 +1,52 @@
-use iced_x86::{Instruction, Mnemonic, OpKind, Register};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
+
+use iced_x86::{FlowControl, Instruction, Mnemonic, OpKind, Register};
 
 use super::super::surface_pointer::{MouseControl, MouseEventLayout};
 use super::locate::{body, target};
+use crate::utils::flow::{self, Value};
 use crate::utils::image::Image;
+use crate::utils::ops::{Mem, Op};
 
 pub(super) fn locate(image: &Image) -> Option<MouseEventLayout> {
-    // The event-name table in Window::dispatch_event puts MouseDown, MouseUp,
-    // MousePressure, MouseMove and MouseExit at indexes 3 through 7.
+    // Window::dispatch_event copies MouseDown, MouseUp, MousePressure, MouseMove
+    // and MouseExit into typed events with consecutive tags, each in the block
+    // that copies its fields.
     let dispatch = crate::patches::middle_click_tweaks::locate_dispatch_event(image).ok()?;
     let code = body(image, dispatch)?;
     let (control, window) = locate_control(image, &code)?;
-    let mut layouts = code.windows(4).filter_map(|sequence| {
-        let [table, index, add, jump] = sequence else {
-            return None;
-        };
-        let base = table.op0_register();
-        let branch = index.op0_register();
-        if table.mnemonic() != Mnemonic::Lea
-            || !table.is_ip_rel_memory_operand()
-            || index.mnemonic() != Mnemonic::Movsxd
-            || index.memory_base() != base
-            || index.memory_index_scale() != 4
-            || add.mnemonic() != Mnemonic::Add
-            || add.op0_register() != branch
-            || add.op1_register() != base
-            || jump.mnemonic() != Mnemonic::Jmp
-            || jump.op0_register() != branch
+    let mut cases = BTreeMap::new();
+    for (at, tag) in code.iter().enumerate() {
+        if tag.mnemonic() != Mnemonic::Mov
+            || tag.op0_kind() != OpKind::Memory
+            || tag.op1_kind() != OpKind::Immediate32
+            || tag.memory_size().size() != 4
+            || !matches!(tag.memory_base(), Register::RBP | Register::RSP)
         {
-            return None;
+            continue;
         }
-        let table = table.ip_rel_memory_address() as usize;
-        let case = |number: usize| {
-            let displacement = i32::from_le_bytes(image.read(table + number * 4, 4)?.try_into().ok()?);
-            let entry = table.checked_add_signed(displacement as isize)?;
-            let start = code.binary_search_by_key(&(entry as u64), Instruction::ip).ok()?;
-            code.get(start..start + 16)
+        let first = at.saturating_sub(24);
+        let start = code[first..at]
+            .iter()
+            .rposition(|ins| ins.flow_control() != FlowControl::Next)
+            .map_or(first, |branch| first + branch + 1);
+        if modifiers_offset(&code[start..at]).is_some() {
+            cases
+                .entry((tag.memory_base(), tag.memory_displacement64(), tag.immediate32()))
+                .or_insert_with(Vec::new)
+                .push(&code[start..at]);
+        }
+    }
+    let mut layouts = cases.keys().filter_map(|&(base, field, tag)| {
+        let case = |offset| match cases.get(&(base, field, tag.checked_add(offset)?))?[..] {
+            [case] => Some(case),
+            _ => None,
         };
-        let (down, down_slot) = mouse_fields(case(3)?, window)?;
-        let (up, up_slot) = mouse_fields(case(4)?, window)?;
-        let (movement, movement_slot) = mouse_fields(case(6)?, window)?;
-        let exit = modifiers_offset(case(7)?)?;
+        let (down, down_slot) = mouse_fields(case(0)?, window)?;
+        let (up, up_slot) = mouse_fields(case(1)?, window)?;
+        let (movement, movement_slot) = mouse_fields(case(3)?, window)?;
+        let exit = modifiers_offset(case(4)?)?;
         // Down/Up copy a count following the Point. Move/Exit share a layout
         // with a one-byte Option<MouseButton> between the Point and Modifiers.
         let point = size_of::<[f32; 2]>();
@@ -80,6 +87,20 @@ fn byte_flag(ins: &Instruction, operation: Mnemonic, value: u8) -> Option<usize>
 }
 
 fn locate_control(image: &Image, code: &[Instruction]) -> Option<(MouseControl, Register)> {
+    let (first, last) = (code.first()?, code.last()?);
+    let mut app_stores = BTreeSet::new();
+    flow::walk::<()>(image, first.ip() as usize, last.next_ip() as usize, |insn, state| {
+        if let Op::Store {
+            mem: Mem { base: Some(base), .. },
+            size: 1,
+            ..
+        } = insn.op
+            && state.value(base) == Value::Argument(2)
+        {
+            app_stores.insert(insn.at as u64);
+        }
+        ControlFlow::Continue(())
+    });
     // Window::dispatch_event resets App::propagate_event and then
     // Window::default_prevented before entering the typed input cases.
     let mut sites = code.windows(2).enumerate().filter_map(|(i, pair)| {
@@ -87,11 +108,7 @@ fn locate_control(image: &Image, code: &[Instruction]) -> Option<(MouseControl, 
         let prevent = byte_flag(&pair[1], Mnemonic::Mov, 0)?;
         let app = pair[0].memory_base();
         let window = pair[1].memory_base();
-        if app == window
-            || !code[..i].iter().take(40).any(|ins| {
-                ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == app && ins.op1_register() == Register::R8
-            })
-        {
+        if app == window || !app_stores.contains(&pair[0].ip()) {
             return None;
         }
         let mut matches = code[i + 2..].windows(4).filter_map(|call| {
