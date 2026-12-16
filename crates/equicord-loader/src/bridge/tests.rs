@@ -9225,3 +9225,48 @@ fn a_key_going_up_keeps_the_key_it_went_down_with() {
     );
     plugins::unregister("KeyboardSounds");
 }
+
+#[test]
+fn client_theme_applies_only_a_full_hex_and_only_while_running() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().ok_or("expected a string")?.to_owned());
+        Ok(Value::Null)
+    });
+    rig.builtin("ClientTheme");
+    let theme = || {
+        crate::api::styles::list_styles()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|style| style["owner"] == "ClientTheme")
+            .map(|style| style["css"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(theme().contains("--equicord-client-theme: #313338;"));
+    for partial in ["#3", "#31", "#313", "#3131", "#31313"] {
+        rig.ui_action("ClientTheme", "color", "set-color", Some(partial));
+    }
+    assert!(TOASTS.lock().unwrap().is_empty());
+    assert!(theme().contains("--equicord-client-theme: #313338;"));
+    assert_eq!(rig.storage("ClientTheme")["color"], Value::Null);
+    rig.ui_action("ClientTheme", "color", "set-color", Some("#313131"));
+    assert!(theme().contains("--equicord-client-theme: #313131;"));
+    assert_eq!(rig.storage("ClientTheme")["color"], "313131");
+
+    settings_model::set("plugins.ClientTheme.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.ClientTheme.enabled".to_owned()));
+    assert_eq!(theme(), "");
+    rig.ui_action("ClientTheme", "color", "set-color", Some("#414141"));
+    rig.ui_action("ClientTheme", "color", "preset:1E1514", None);
+    rig.ui_action("ClientTheme", "resetColor", "reset-color", None);
+    assert_eq!(theme(), "");
+    assert_eq!(rig.storage("ClientTheme")["color"], "313338");
+    plugins::unregister("ClientTheme");
+}

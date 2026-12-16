@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -47,6 +47,7 @@ struct Shared {
     subscriptions: RefCell<HashMap<(String, String), (u64, Vec<String>)>>,
     settings: RefCell<HashMap<String, Value>>,
     audio: RefCell<VecDeque<(String, u32, audio_player::Op)>>,
+    running: RefCell<HashSet<String>>,
 }
 
 struct LiveContext {
@@ -919,7 +920,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             .to_string()
         })?,
     )?;
-    let owner = name.to_owned();
+    let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "styleOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
@@ -946,6 +947,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     Ok(()) => json!({ "ok": true }),
                     Err(error) => json!({ "error": error }),
                 },
+                "register" if !state.running.borrow().contains(&owner) => json!({ "ok": false }),
                 "register" => match crate::api::styles::register_style(
                     &owner,
                     payload["id"].as_str().unwrap_or_default(),
@@ -1550,6 +1552,7 @@ impl Engine {
 
     fn stop(&mut self, index: usize) {
         self.loaded[index].running = false;
+        self.shared.running.borrow_mut().remove(self.loaded[index].plugin.name);
         if self.loaded[index].live.is_some() {
             self.call(index, TASK_LIMIT, |_, bridge| {
                 bridge.get::<_, Function>("stop")?.call::<_, ()>(())
@@ -1575,6 +1578,10 @@ impl Engine {
             return;
         }
         self.loaded[index].running = true;
+        self.shared
+            .running
+            .borrow_mut()
+            .insert(self.loaded[index].plugin.name.to_owned());
         #[cfg(windows)]
         {
             let loaded = &self.loaded[index];

@@ -222,10 +222,7 @@ const settings = definePluginSettings({
             let next: string | undefined;
             if (action === "set-color" && typeof value === "string") {
                 const raw = value.replace(/^#/, "").trim();
-                if (!/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(raw)) {
-                    showToast?.("Enter a valid 3 or 6 digit hex color (e.g. #313338).", "warning");
-                    return;
-                }
+                if (!/^[0-9a-fA-F]{6}$/.test(raw)) return;
                 next = sanitizeHex(raw);
             } else if (action.startsWith("preset:")) {
                 next = sanitizeHex(action.slice(7));
