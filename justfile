@@ -27,24 +27,35 @@ build: bundle
 build-dev: bundle
     cargo build
 
-# Build, then start Discord Phoenix once with the loader (Linux: pass the Discord binary. macOS: pass nothing, or the .app)
+# Start Discord Phoenix once with the loader from the last release build (Linux: pass the Discord binary. macOS: pass nothing, or the .app)
 [unix]
 [positional-arguments]
-launch *args: build
-    cargo run --release -p equicord-inject -- "$@"
+launch *args:
+    target/release/equicord-inject "$@"
 
-# Build, then start Discord Phoenix once with the loader
+# Start Discord Phoenix once with the loader from the last release build
 [windows]
-launch: build
-    cargo run --release -p equicord-inject
+launch:
+    target\release\equicord-inject.exe
 
-# Same as launch, with a debug build
+# Build, then launch
+[unix]
+[positional-arguments]
+build-launch *args: build
+    target/release/equicord-inject "$@"
+
+# Build, then launch
+[windows]
+build-launch: build
+    target\release\equicord-inject.exe
+
+# Same as build-launch, with a debug build
 [unix]
 [positional-arguments]
 dev *args: build-dev
     cargo run -p equicord-inject -- "$@"
 
-# Same as launch, with a debug build
+# Same as build-launch, with a debug build
 [windows]
 dev: build-dev
     cargo run -p equicord-inject
