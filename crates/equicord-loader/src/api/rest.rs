@@ -1285,10 +1285,16 @@ mod native {
             else {
                 return ControlFlow::Continue(());
             };
-            let sets = code
-                .iter()
-                .find(|set| set.at == insn.next())
-                .is_some_and(|set| set.op == Op::Other && set.reads == 0 && set.writes & (Reg::SP.bit() - 1) != 0);
+            let sets = code.iter().find(|set| set.at == insn.next()).is_some_and(|set| {
+                matches!(
+                    set.op,
+                    Op::Select {
+                        yes: Operand::Imm(1),
+                        no: Operand::Imm(0),
+                        ..
+                    }
+                ) && set.condition == Some(ops::Condition::Flags(ops::Cond::NotEqual))
+            });
             if !sets {
                 return ControlFlow::Continue(());
             }
