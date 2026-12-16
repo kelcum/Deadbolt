@@ -5,20 +5,22 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use iced_x86::{Code, Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
+use iced_x86::{Code, Decoder, DecoderOptions, Register};
 use serde_json::json;
 
-use crate::components::gpui::locate::{abi, branch_target};
+use crate::components::gpui::locate::abi;
 use crate::components::gpui::{self, Gpui, SharedString};
 use crate::components::plugin_modal::{RED, parse_color};
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::image::{Image, Survivors};
-use crate::utils::ops::{self, Op, Target};
+use crate::utils::flow::{self, Value};
+use crate::utils::image::{Image, Slots, Survivors};
+use crate::utils::ops::{self, Cond, Op, Reg, Target};
 
 static ITEM_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ADD_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -115,107 +117,42 @@ fn list(image: &Image) -> Result<List, String> {
     let [(rebuild, rebuild_end)] = image.functions_at_column(STATE, 49)[..] else {
         return Err("list rebuild not unique".to_owned());
     };
-    let code = image
-        .read(rebuild, rebuild_end - rebuild)
-        .ok_or("list rebuild outside image")?;
-    let (kind, items) = if image.arm64 {
-        let decoded: Vec<(usize, Ins)> = code
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(i, word)| {
-                (
-                    rebuild + i * 4,
-                    arm64::decode(u32::from_le_bytes(*word), rebuild + i * 4),
-                )
-            })
-            .collect();
-        let Some((kind, base, taken)) = decoded.windows(3).find_map(|window| match *window {
-            [
-                (
-                    _,
-                    Ins::Load {
-                        rt,
-                        rn,
-                        offset,
-                        size: 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    },
-                ),
-                (
-                    _,
-                    Ins::Add {
-                        rd: 31,
-                        rn: compared,
-                        imm: 1,
-                        flags: true,
-                    },
-                ),
-                (_, Ins::BCond { cond: 0, target }),
-            ] if compared == rt => Some((offset as usize, rn, target)),
-            _ => None,
-        }) else {
-            return Err("list items check not found".to_owned());
-        };
-        let mut loads = decoded
-            .iter()
-            .skip_while(|&&(pc, _)| pc != taken)
-            .filter_map(|&(_, ins)| match ins {
-                Ins::Load {
-                    rn,
-                    offset,
-                    size: 8,
-                    simd: false,
-                    ..
+    let mut check = None;
+    let mut loads = Vec::new();
+    flow::walk::<()>(image, rebuild, rebuild_end, |insn, state| {
+        match (check, insn.op) {
+            (None, Op::Branch(taken)) => {
+                if let Some(test) = state.test(insn)
+                    && test.cond == Cond::Equal
+                    && !test.and
+                    && test.size == 8
+                    && test.rhs == Value::Constant(u64::MAX)
+                    && let Value::Loaded { from, offset, size: 8 } = test.lhs
+                {
+                    check = Some((from, offset as usize, taken));
                 }
-                | Ins::LoadPair {
-                    rn,
-                    offset,
-                    size: 8,
-                    simd: false,
-                    ..
-                } if rn == base => Some((ins, offset as usize)),
-                _ => None,
-            });
-        match (loads.next(), loads.next()) {
-            (Some((Ins::LoadPair { .. }, items)), _) => (kind, items),
-            (Some((_, items)), Some((_, len))) if len == items + 8 => (kind, items),
-            _ => return Err("list items not read".to_owned()),
-        }
-    } else {
-        let decoded: Vec<_> = Decoder::with_ip(64, code, rebuild as u64, DecoderOptions::NONE)
-            .into_iter()
-            .collect();
-        let Some((check, taken)) = decoded.windows(2).find_map(|pair| {
-            let [check, jump] = pair else {
-                return None;
-            };
-            (check.code() == Code::Cmp_rm64_imm8
-                && check.memory_index() == Register::None
-                && check.immediate(1) == u64::MAX
-                && jump.mnemonic() == Mnemonic::Je)
-                .then(|| (check, jump.near_branch_target()))
-        }) else {
-            return Err("list items check not found".to_owned());
-        };
-        let mut loads = decoded.iter().skip_while(|ins| ins.ip() != taken).filter(|ins| {
-            ins.mnemonic() != Mnemonic::Lea
-                && ins.op_count() == 2
-                && ins.op0_kind() == OpKind::Register
-                && ins.op1_kind() == OpKind::Memory
-                && ins.memory_base() == check.memory_base()
-                && ins.memory_index() == Register::None
-        });
-        let kind = check.memory_displacement64() as usize;
-        match (loads.next(), loads.next()) {
-            (Some(pair), _) if pair.memory_size().size() == 16 => (kind, pair.memory_displacement64() as usize),
-            (Some(ptr), Some(len)) if len.memory_displacement64() == ptr.memory_displacement64() + 8 => {
-                (kind, ptr.memory_displacement64() as usize)
             }
-            _ => return Err("list items not read".to_owned()),
+            (Some((from, _, taken)), Op::Load { pair, mem, size, .. }) if insn.at >= taken && size >= 8 => {
+                if let Value::Loaded { from: base, offset, .. } = state.load(mem, 0, size)
+                    && base == from
+                {
+                    loads.push((offset as usize, pair.is_some() || size == 16));
+                    if loads.len() == 2 {
+                        return ControlFlow::Break(());
+                    }
+                }
+            }
+            _ => {}
         }
+        ControlFlow::Continue(())
+    });
+    let Some((_, kind, _)) = check else {
+        return Err("list items check not found".to_owned());
+    };
+    let items = match loads[..] {
+        [(items, true), ..] => items,
+        [(items, false), (len, _)] if len == items + 8 => items,
+        _ => return Err("list items not read".to_owned()),
     };
 
     let remeasures: Vec<usize> = image
@@ -244,135 +181,48 @@ fn list(image: &Image) -> Result<List, String> {
         .into_iter()
         .map(|(start, _)| start)
         .collect();
-    let (args, _) = abi(image);
-    let mut info = InstructionInfoFactory::new();
     let mut fields = Vec::new();
     for site in image.callers(only_loader(image, b"rail-home")?) {
         let Some((start, end)) = image.function_bounds(site) else {
             continue;
         };
-        let Some(code) = image.read(start, end - start) else {
-            continue;
-        };
-        if image.arm64 {
-            let mut held: Vec<(u8, usize)> = Vec::new();
-            for (i, word) in code.as_chunks::<4>().0.iter().enumerate() {
-                let word = u32::from_le_bytes(*word);
-                match arm64::decode(word, start + i * 4) {
-                    Ins::Bl(mut target) => {
-                        for _ in 0..3 {
-                            let Some(&next) = image.read(target, 4).and_then(|bytes| bytes.first_chunk::<4>()) else {
-                                break;
-                            };
-                            let Ins::B(next) = arm64::decode(u32::from_le_bytes(next), target) else {
-                                break;
-                            };
-                            target = next;
-                        }
-                        if offset_of.contains(&target)
-                            && let Some(&(_, field)) = held.iter().find(|&&(register, _)| register == 0)
-                        {
-                            fields.push((field, target));
-                        }
-                        held.retain(|&(register, _)| register > 18);
-                    }
-                    Ins::Add {
-                        rd,
-                        rn,
-                        imm,
-                        flags: false,
-                    } if word >> 31 == 1 && rn != 31 && imm > 0 => {
-                        held.retain(|&(register, _)| register != rd);
-                        held.push((rd, imm as usize));
-                    }
-                    Ins::MovReg { rd, rm } => {
-                        let copied = held
-                            .iter()
-                            .find(|&&(register, _)| register == rm)
-                            .map(|&(_, field)| field);
-                        held.retain(|&(register, _)| register != rd);
-                        if let Some(field) = copied {
-                            held.push((rd, field));
-                        }
-                    }
-                    Ins::Store { .. }
-                    | Ins::StorePair { .. }
-                    | Ins::B(_)
-                    | Ins::BCond { .. }
-                    | Ins::Cbz { .. }
-                    | Ins::Tbz { .. }
-                    | Ins::Nop => {}
-                    Ins::LoadPair { rt, rt2, .. } => held.retain(|&(register, _)| register != rt && register != rt2),
-                    _ => held.retain(|&(register, _)| u32::from(register) != word & 31),
-                }
-            }
-            continue;
-        }
-        let mut held: Vec<(Register, usize)> = Vec::new();
-        for ins in Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE) {
-            if ins.mnemonic() == Mnemonic::Call {
-                let mut target = branch_target(image, &ins);
-                for _ in 0..3 {
-                    let Some((at, bytes)) = target.and_then(|at| Some((at, image.read(at, 16)?))) else {
-                        break;
-                    };
-                    let thunk = Decoder::with_ip(64, bytes, at as u64, DecoderOptions::NONE)
-                        .into_iter()
-                        .take(4)
-                        .find(|ins| {
-                            ins.op0_kind() != OpKind::Register
-                                || ins.op0_register() != Register::RBP
-                                || !matches!(ins.mnemonic(), Mnemonic::Push | Mnemonic::Mov | Mnemonic::Pop)
-                        });
-                    let Some(jump) = thunk.filter(|jump| jump.mnemonic() == Mnemonic::Jmp) else {
-                        break;
-                    };
-                    target = branch_target(image, &jump);
-                }
-                if let Some(target) = target.filter(|target| offset_of.contains(target))
-                    && let Some(&(_, field)) = held.iter().find(|&&(register, _)| register == args[0])
-                {
-                    fields.push((field, target));
-                }
-                held.retain(|(register, _)| !args.contains(register) && *register != Register::RAX);
-                continue;
-            }
-            let copied = if matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
-                && ins.op0_kind() == OpKind::Register
-                && ins.op1_kind() == OpKind::Register
-            {
-                held.iter()
-                    .find(|&&(register, _)| register == ins.op1_register())
-                    .map(|&(_, field)| field)
-            } else if ins.code() == Code::Lea_r64_m
-                && ins.memory_index() == Register::None
-                && !matches!(
-                    ins.memory_base(),
-                    Register::RIP | Register::RSP | Register::RBP | Register::None
-                )
-                && ins.memory_displacement64() as i64 > 0
-            {
-                Some(ins.memory_displacement64() as usize)
-            } else {
-                None
+        flow::walk::<()>(image, start, end, |insn, state| {
+            let mut target = match insn.op {
+                Op::Call(Target::Direct(target)) => Some(target),
+                Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InCode),
+                _ => None,
             };
-            let written: Vec<Register> = info
-                .info(&ins)
-                .used_registers()
-                .iter()
-                .filter(|used| {
-                    matches!(
-                        used.access(),
-                        OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-                    )
-                })
-                .map(|used| used.register().full_register())
-                .collect();
-            held.retain(|(register, _)| !written.contains(register));
-            if let Some(field) = copied {
-                held.push((ins.op0_register(), field));
+            for _ in 0..3 {
+                let Some(at) = target else {
+                    break;
+                };
+                let thunk = ops::code(image, at, at + 16).into_iter().take(4).find(|insn| {
+                    !matches!(
+                        insn.op,
+                        Op::Move { src: Reg::SP, .. }
+                            | Op::Add {
+                                src: Reg::SP,
+                                imm: 0,
+                                ..
+                            }
+                    ) && !insn
+                        .mem
+                        .is_some_and(|mem| mem.base == Some(Reg::SP) && mem.mode != Addressing::Offset)
+                });
+                target = match thunk.map(|insn| insn.op) {
+                    Some(Op::Jump(Target::Direct(next))) => Some(next),
+                    Some(Op::Jump(Target::Slot(slot))) => image.slot(slot, Slots::InCode),
+                    _ => break,
+                };
             }
-        }
+            if let Some(target) = target.filter(|target| offset_of.contains(target))
+                && let Value::Offset { offset, .. } = state.argument(0)
+                && offset > 0
+            {
+                fields.push((offset as usize, target));
+            }
+            ControlFlow::Continue(())
+        });
     }
     fields.sort_unstable();
     fields.dedup();
@@ -561,23 +411,20 @@ fn face(image: &Image) -> Result<usize, String> {
 }
 
 fn badge_text(image: &Image) -> Result<usize, String> {
-    let (args, _) = abi(image);
     image
         .choose_in_file(&[BADGE_METRICS], 47, Survivors::One, |(format, end)| {
-            if !image.arm64 {
-                let code = image
-                    .read(format, end - format)
-                    .ok_or("badge count format outside image")?;
-                Decoder::with_ip(64, code, format as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .find(|ins| {
-                        ins.code() == Code::Cmp_rm32_imm32
-                            && ins.op0_kind() == OpKind::Register
-                            && ins.op0_register().full_register() == args[1]
-                            && ins.immediate32() == 1000
-                    })
-                    .ok_or("badge count format does not compare its count with 1000")?;
-            }
+            flow::walk_with_output(image, format, end, |insn, state| match state.test(insn) {
+                Some(test)
+                    if test.lhs == Value::Argument(0)
+                        && test.rhs == Value::Constant(1000)
+                        && test.size == 4
+                        && !test.and =>
+                {
+                    ControlFlow::Break(())
+                }
+                _ => ControlFlow::Continue(()),
+            })
+            .ok_or("badge count format does not compare its count with 1000")?;
             Ok(format)
         })
         .named("badge count format")
