@@ -374,6 +374,15 @@ impl State {
                 };
                 set.push((dst, value));
             }
+            Op::ShiftLeftBy { dst, src, by, size } => {
+                let value = match (self.value(src), self.value(by)) {
+                    (Value::Constant(src), Value::Constant(by)) => {
+                        Value::Constant(truncated(src << (by & (u64::from(size) * 8 - 1)), size))
+                    }
+                    _ => Value::Unknown,
+                };
+                set.push((dst, value));
+            }
             Op::Index {
                 dst,
                 base,
@@ -1141,6 +1150,19 @@ mod tests {
         let (_, call) = states(&arm).pop().unwrap();
         assert_eq!(call.argument(0), Value::Constant(3 * 0xc28 + 0x10));
         assert_eq!(call.argument(1), Value::Constant(3 * 0xc28));
+        // ASM: mov w8, #3, mov w9, #0x41, lsl x0, x8, x9, lsl w1, w8, w9, bl +0
+        let code = words(&[0x5280_0068, 0x5280_0829, 0x9ac9_2100, 0x1ac9_2101, 0x9400_0000]);
+        let (_memory, arm) = image(&code, &[], true);
+        let (_, call) = states(&arm).pop().unwrap();
+        assert_eq!(call.argument(0), Value::Constant(6));
+        assert_eq!(call.argument(1), Value::Constant(6));
+        // ASM: mov ecx, 0x44, mov edx, 5, shl rdx, cl, call +0
+        let code = [
+            0xb9, 0x44, 0x00, 0x00, 0x00, 0xba, 0x05, 0x00, 0x00, 0x00, 0x48, 0xd3, 0xe2, 0xe8, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let (_memory, x86) = image(&code, PE, false);
+        let (_, call) = states(&x86).pop().unwrap();
+        assert_eq!(call.argument(1), Value::Constant(0x50));
         // ASM: mov w8, #0x1234, and x0, x8, #0xff0, ands w1, w8, #0xf, bl +0
         let code = words(&[0x5282_4688, 0x927c_1d00, 0x7200_0d01, 0x9400_0000]);
         let (_memory, arm) = image(&code, &[], true);

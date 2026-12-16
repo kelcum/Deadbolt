@@ -137,6 +137,14 @@ pub enum Op {
         by: u8,
         size: u8,
     },
+    /// `dst = src << by`, the count read from a register and taken modulo the width: x86 `shl` by `cl`, arm64 `lsl`
+    /// by a register.
+    ShiftLeftBy {
+        dst: Reg,
+        src: Reg,
+        by: Reg,
+        size: u8,
+    },
     /// `dst = base + (index << shift) + offset`: an x86 `lea` with an index or an add of two registers, an
     /// arm64 add of a shifted register.
     Index {
@@ -653,6 +661,12 @@ fn x86_op(ins: &Instruction) -> Op {
             by: by as u8,
             size: width,
         },
+        (Mnemonic::Shl, Some(Operand::Reg(dst)), Some(Operand::Reg(by))) if scalar => Op::ShiftLeftBy {
+            dst,
+            src: dst,
+            by,
+            size: width,
+        },
         (Mnemonic::And, Some(Operand::Reg(dst)), Some(Operand::Imm(imm))) if scalar => Op::And {
             dst,
             src: dst,
@@ -772,6 +786,8 @@ const ARM64_MULTIPLY_ADD_MASK: u32 = 0x7fe0_8000;
 const ARM64_MULTIPLY_ADD: u32 = 0x1b00_0000;
 const ARM64_MULTIPLY_LONG_MASK: u32 = 0xff60_8000;
 const ARM64_MULTIPLY_LONG: u32 = 0x9b20_0000;
+const ARM64_SHIFT_LEFT_BY_MASK: u32 = 0x7fe0_fc00;
+const ARM64_SHIFT_LEFT_BY: u32 = 0x1ac0_2000;
 const ARM64_UNSIGNED_BITFIELD_MASK: u32 = 0x7fc0_0000;
 const ARM64_UNSIGNED_BITFIELD: u32 = 0x5300_0000;
 const ARM64_LOGICAL_OPC: u32 = 0x6000_0000;
@@ -1102,6 +1118,12 @@ fn arm64_op(word: u32, ins: Ins) -> Op {
                 size: if wide { 8 } else { 4 },
             }
         }
+        Ins::Other if word & ARM64_SHIFT_LEFT_BY_MASK == ARM64_SHIFT_LEFT_BY => Op::ShiftLeftBy {
+            dst: general((word & 31) as u8),
+            src: general((word >> 5 & 31) as u8),
+            by: general((word >> 16 & 31) as u8),
+            size: if wide { 8 } else { 4 },
+        },
         Ins::Other if word & ARM64_UNSIGNED_BITFIELD_MASK == ARM64_UNSIGNED_BITFIELD | (word & ARM64_WIDE) >> 9 => {
             let bits = if wide { 64 } else { 32 };
             let (immr, imms) = (word >> 16 & 63, word >> 10 & 63);
@@ -1256,6 +1278,7 @@ fn arm64_writes(word: u32, op: Op) -> u64 {
         | Op::Immediate { dst, .. }
         | Op::Multiply { dst, .. }
         | Op::ShiftLeft { dst, .. }
+        | Op::ShiftLeftBy { dst, .. }
         | Op::Index { dst, .. }
         | Op::And { dst, .. }
         | Op::Select { dst, .. }
@@ -1957,6 +1980,22 @@ mod tests {
             code[0].reads & !Reg(0).bit(),
             Reg(8).bit() | Reg(9).bit() | Reg(10).bit()
         );
+    }
+
+    #[test]
+    fn shifts_by_a_register_decode_on_both_isas() {
+        let shift = |dst: u8, src: u8, by: u8, size: u8| Op::ShiftLeftBy {
+            dst: Reg(dst),
+            src: Reg(src),
+            by: Reg(by),
+            size,
+        };
+        // ASM: shl rax, cl, shl edx, cl, sar rax, cl
+        let ops = x86(&[0x48, 0xd3, 0xe0, 0xd3, 0xe2, 0x48, 0xd3, 0xf8]);
+        assert_eq!(ops, [shift(0, 0, 1, 8), shift(2, 2, 1, 4), Op::Other]);
+        // ASM: lsl x0, x1, x2, lsl w3, w4, w5, lsr x0, x1, x2
+        let ops = arm64(&[0x9ac2_2020, 0x1ac5_2083, 0x9ac2_2420]);
+        assert_eq!(ops, [shift(0, 1, 2, 8), shift(3, 4, 5, 4), Op::Other]);
     }
 
     #[test]
