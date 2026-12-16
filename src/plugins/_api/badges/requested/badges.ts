@@ -10,6 +10,7 @@ import img_2b00d99c3945b462 from "file://2b00d99c3945b462.jpg?base64";
 import img_2b648a5d9b113c32 from "file://2b648a5d9b113c32.gif?base64";
 import img_2e9aa52581c65bcc from "file://2e9aa52581c65bcc.jpg?base64";
 import img_3a4c7aea75de1040 from "file://3a4c7aea75de1040.png?base64";
+import img_3a601cb1d76433cf from "file://3a601cb1d76433cf.gif?base64";
 import img_3b7a05876fba5c07 from "file://3b7a05876fba5c07.png?base64";
 import img_3c20e45bec85cde3 from "file://3c20e45bec85cde3.jpg?base64";
 import img_4aa034ff71d29f41 from "file://4aa034ff71d29f41.png?base64";
@@ -429,5 +430,12 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "xm$",
         image: `data:image/png;base64,${img_d10ab30befe9ec81}`,
         design: { shape: "circle", background: "gradient", colors: [0x000000], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "3a601cb1d76433cf",
+        users: ["1537438364607840287"],
+        name: "landsmen",
+        image: `data:image/gif;base64,${img_3a601cb1d76433cf}`,
+        design: { shape: "circle", background: "solid", colors: [0x32298a, 0x1e1a4d], effects: ["shine", "glint", "pulse", "float"], speed: 1, zoom: 1.55, x: 0, y: 0, rotate: 0 },
     },
 ];

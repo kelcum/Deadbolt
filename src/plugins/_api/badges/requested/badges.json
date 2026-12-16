@@ -1238,5 +1238,28 @@
             "for": "sb3"
         },
         "imageHash": "df22763578c03981"
+    },
+    {
+        "id": "3a601cb1d76433cf",
+        "users": ["1537438364607840287"],
+        "name": "landsmen",
+        "colors": ["#32298a", "#1e1a4d"],
+        "image": "3a601cb1d76433cf.gif",
+        "imageType": "image/gif",
+        "design": {
+            "shape": "circle",
+            "background": "solid",
+            "effects": ["shine", "glint", "pulse", "float"],
+            "speed": 1,
+            "zoom": 1.55,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "landsmen",
+            "for": "landsmen"
+        },
+        "imageHash": "dfba43973eadfbad"
     }
 ]
