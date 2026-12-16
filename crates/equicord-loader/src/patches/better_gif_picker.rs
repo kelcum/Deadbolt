@@ -1,13 +1,12 @@
 #[cfg(target_arch = "x86_64")]
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::{MemorySize, Mnemonic, OpKind, Register};
-
-use super::locate::{functions_referencing, read_u32, unique_caller, x86_code};
+use super::locate::{functions_referencing, unique_caller};
 use crate::api::settings_model;
-use crate::utils::arm64::{self, Addressing, Ins};
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -76,58 +75,17 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
         if cs == gif_picker_new_start || ce - cs <= 0x20 {
             continue;
         }
-        if !image.arm64 {
-            mode_offs.extend(
-                x86_code(image, cs, ce)
-                    .iter()
-                    .filter(|ins| {
-                        ins.mnemonic() == Mnemonic::Cmp
-                            && ins.op0_kind() == OpKind::Memory
-                            && ins.memory_size() == MemorySize::UInt8
-                            && ins.op1_kind() == OpKind::Immediate8
-                            && ins.immediate8() == 4
-                            && ins.memory_index() == Register::None
-                    })
-                    .map(|ins| ins.memory_displacement64() as usize)
-                    .filter(|off| (0x100..=0x800).contains(off)),
-            );
-            continue;
-        }
-        let mut pc = cs;
-        while pc + 8 <= ce {
-            if let Some(w0) = read_u32(image, pc)
-                && let Ins::Load {
-                    rt,
-                    offset,
-                    size: 1,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                } = arm64::decode(w0, pc)
+        flow::walk::<()>(image, cs, ce, |insn, state| {
+            if let Some(test) = state.test(insn)
+                && test.rhs == Value::Constant(4)
+                && !test.and
+                && let Value::Loaded { offset, size: 1, .. } = test.lhs
+                && (0x100..=0x800).contains(&offset)
             {
-                let imm = offset as usize;
-                if offset > 0 && (0x100..=0x800).contains(&imm) {
-                    let matched = [4usize, 8].into_iter().any(|off| {
-                        pc + off + 4 <= ce
-                            && read_u32(image, pc + off).is_some_and(|w| {
-                                matches!(
-                                    arm64::decode(w, pc + off),
-                                    Ins::Add {
-                                        rd: 31,
-                                        rn,
-                                        imm: -4,
-                                        flags: true,
-                                    } if rn == rt
-                                )
-                            })
-                    });
-                    if matched {
-                        mode_offs.push(imm);
-                    }
-                }
+                mode_offs.push(offset as usize);
             }
-            pc += 4;
-        }
+            ControlFlow::Continue(())
+        });
     }
     mode_offs.sort_unstable();
     mode_offs.dedup();
