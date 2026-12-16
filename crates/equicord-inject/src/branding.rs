@@ -124,15 +124,15 @@ fn unique_offset(haystack: &[u8], data: &[u8]) -> io::Result<usize> {
 }
 
 fn brand_version(resource: &[u8]) -> io::Result<Vec<u8>> {
-    fn walk(before: &[u8], after: &mut [u8], at: usize, depth: u8, found: &mut u8) -> Option<usize> {
-        let length = le16(before, at)? as usize;
-        let count = le16(before, at + 2)? as usize;
-        let kind = le16(before, at + 4)?;
+    fn walk(bytes: &[u8], at: usize, depth: u8, found: &mut u8) -> Option<(usize, Vec<u8>)> {
+        let length = le16(bytes, at)? as usize;
+        let count = le16(bytes, at + 2)? as usize;
+        let kind = le16(bytes, at + 4)?;
         let end = at.checked_add(length)?;
-        if depth > 4 || length < 8 || end > before.len() || kind > 1 {
+        if depth > 4 || length < 8 || end > bytes.len() || kind > 1 {
             return None;
         }
-        let key = before.get(at + 6..end)?.as_chunks::<2>().0;
+        let key = bytes.get(at + 6..end)?.as_chunks::<2>().0;
         let end_key = key.iter().position(|word| *word == [0, 0])?;
         let key = String::from_utf16(
             &key[..end_key]
@@ -152,33 +152,39 @@ fn brand_version(resource: &[u8]) -> io::Result<Vec<u8>> {
             "ProductName" => 2,
             _ => 0,
         };
+        let mut node = bytes[at..value].to_vec();
         if depth == 3 && field != 0 {
+            if kind != 1 {
+                return None;
+            }
             let brand = "Equicord"
                 .encode_utf16()
                 .chain([0])
                 .flat_map(u16::to_le_bytes)
                 .collect::<Vec<_>>();
-            if kind != 1 || brand.len() > value_end - value {
-                return None;
-            }
-            after[at + 2..at + 4].copy_from_slice(&((brand.len() / 2) as u16).to_le_bytes());
-            after[value..value_end].fill(0);
-            after[value..value + brand.len()].copy_from_slice(&brand);
+            node[2..4].copy_from_slice(&((brand.len() / 2) as u16).to_le_bytes());
+            node.extend(brand);
             *found |= field;
+        } else {
+            node.extend(&bytes[value..value_end]);
         }
         let mut child = value_end.next_multiple_of(4);
         while child + 6 <= end {
-            child = walk(before.get(..end)?, after, child, depth + 1, found)?.next_multiple_of(4);
+            node.resize(node.len().next_multiple_of(4), 0);
+            let (child_end, built) = walk(bytes.get(..end)?, child, depth + 1, found)?;
+            node.extend(built);
+            child = child_end.next_multiple_of(4);
         }
-        Some(end)
+        let length = u16::try_from(node.len()).ok()?;
+        node[..2].copy_from_slice(&length.to_le_bytes());
+        Some((end, node))
     }
 
-    let mut branded = resource.to_vec();
     let mut found = 0;
-    if walk(resource, &mut branded, 0, 0, &mut found).is_none() || found != 3 {
-        return Err(invalid("Phoenix version display fields are unavailable"));
+    match walk(resource, 0, 0, &mut found) {
+        Some((_, branded)) if found == 3 => Ok(branded),
+        _ => Err(invalid("Phoenix version display fields are unavailable")),
     }
-    Ok(branded)
 }
 
 fn icon_image(width: u8, height: u8) -> Option<&'static [u8]> {
@@ -202,9 +208,25 @@ fn brand_resources(path: &Path, section: &[u8]) -> io::Result<Vec<u8>> {
     if group_count == 0 || group.len() != 6 + group_count * 14 {
         return Err(invalid("invalid Phoenix icon group"));
     }
-    let mut branded = section.to_vec();
+    let lookup = |dir: u32, id: u32| {
+        let dir = (dir & 0x7fff_ffff) as usize;
+        let named = le16(section, dir + 12)? as usize;
+        let ids = le16(section, dir + 14)? as usize;
+        (named..named + ids)
+            .map(|i| dir + 16 + i * 8)
+            .find(|&at| le32(section, at) == Some(id))
+            .and_then(|at| le32(section, at + 4))
+    };
     let version_at = unique_offset(section, version)?;
-    branded[version_at..version_at + version.len()].copy_from_slice(&brand_version(version)?);
+    let (data, base) = lookup(0, 16)
+        .and_then(|names| lookup(names, 1))
+        .and_then(|langs| le32(section, (langs & 0x7fff_ffff) as usize + 20))
+        .map(|data| data as usize)
+        .filter(|&data| le32(section, data + 4) == Some(version.len() as u32))
+        .and_then(|data| Some((data, (le32(section, data)? as usize).checked_sub(version_at)?)))
+        .ok_or_else(|| invalid("missing Phoenix version resource entry"))?;
+    let mut branded = section.to_vec();
+    let mut spare = (0, 0);
     for entry in group[6..].as_chunks::<14>().0 {
         let id = le16(entry, 12).ok_or_else(|| invalid("missing Phoenix icon resource ID"))?;
         let stock = resources.bytes(3, id)?;
@@ -215,7 +237,23 @@ fn brand_resources(path: &Path, section: &[u8]) -> io::Result<Vec<u8>> {
         let at = unique_offset(section, stock)?;
         branded[at..at + stock.len()].fill(0);
         branded[at..at + image.len()].copy_from_slice(image);
+        let free = (at + image.len()).next_multiple_of(8);
+        if at + stock.len() > free + spare.1 {
+            spare = (free, at + stock.len() - free);
+        }
     }
+    let renamed = brand_version(version)?;
+    let at = if renamed.len() <= version.len() {
+        version_at
+    } else if renamed.len() <= spare.1 {
+        spare.0
+    } else {
+        return Err(invalid("Equicord version info does not fit the Phoenix resources"));
+    };
+    branded[version_at..version_at + version.len()].fill(0);
+    branded[at..at + renamed.len()].copy_from_slice(&renamed);
+    branded[data..data + 4].copy_from_slice(&((base + at) as u32).to_le_bytes());
+    branded[data + 4..data + 8].copy_from_slice(&(renamed.len() as u32).to_le_bytes());
     Ok(branded)
 }
 
