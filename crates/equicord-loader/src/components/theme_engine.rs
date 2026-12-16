@@ -24,7 +24,7 @@ use crate::utils::arm64;
 use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Follow, Image, Own, X86Jumps, X86Rule};
-use crate::utils::ops::{Op, Reg};
+use crate::utils::ops::{self, Compared, Flags, Op, Operand, Reg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThemeLayout {
@@ -317,25 +317,23 @@ pub fn locate_theme_engine(image: &Image) -> Result<ThemeEngineTargets, String> 
 }
 
 fn getter_inlines_scopes(image: &Image, getter: usize) -> bool {
-    if !image.arm64 {
-        return false;
-    }
-    let Some(bounds) = image.function_bounds(getter) else {
+    let Some((start, end)) = image.function_bounds(getter) else {
         return false;
     };
-    let insns = decode_arm64_insns(image, bounds);
-    let has_stride = insns
+    let code = ops::code(image, start, end);
+    let has_stride = code
         .iter()
-        .any(|ins| matches!(ins, crate::utils::arm64::Ins::Mov { imm: 0x180, .. }));
-    let has_top_pop = insns.iter().any(|ins| {
-        matches!(
-            ins,
-            crate::utils::arm64::Ins::Add {
-                imm: -0x180,
-                flags: true,
-                ..
-            }
-        )
+        .any(|insn| matches!(insn.op, Op::Immediate { value: 0x180, .. }));
+    let has_top_pop = code.iter().any(|insn| {
+        matches!(insn.op, Op::Add { imm: -0x180, .. })
+            && matches!(
+                insn.flags,
+                Flags::Compared(Compared {
+                    rhs: Operand::Imm(0x180),
+                    and: false,
+                    ..
+                })
+            )
     });
     has_stride && has_top_pop
 }
