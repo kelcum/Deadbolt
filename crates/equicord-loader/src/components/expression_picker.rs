@@ -294,9 +294,12 @@ fn locate(image: &Image) -> Result<Routes, String> {
                 return None;
             };
             let site = call(branch)?;
-            let load = |ins: &Instruction| ins.code() == Code::Movups_xmm_xmmm128 && ins.memory_base() == Register::RBP;
+            let load = |ins: &Instruction| {
+                matches!(ins.code(), Code::Movups_xmm_xmmm128 | Code::Movdqu_xmm_xmmm128)
+                    && ins.memory_base() == Register::RBP
+            };
             let store = |ins: &Instruction, register, offset| {
-                ins.code() == Code::Movaps_xmmm128_xmm
+                matches!(ins.code(), Code::Movaps_xmmm128_xmm | Code::Movdqa_xmmm128_xmm)
                     && ins.memory_base() == Register::RDX
                     && ins.op1_register() == register
                     && ins.memory_displacement64() == offset
