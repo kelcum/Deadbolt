@@ -5,3 +5,6 @@ export const listMessageAccessoryButtons = equicord.ui.messageAccessories.list.b
 export const openMessageAccessoryButtonMenu = equicord.ui.messageAccessories.openMenu.bind(equicord.ui.messageAccessories);
 export const addMessageAccessory = equicord.ui.messageAccessories.addMessageAccessory.bind(equicord.ui.messageAccessories);
 export const removeMessageAccessory = equicord.ui.messageAccessories.removeMessageAccessory.bind(equicord.ui.messageAccessories);
+
+export type MessageAccessoryFactory = Equicord.MessageAccessoryFactory;
+export type MessageAccessory = { render: MessageAccessoryFactory; position?: number; };

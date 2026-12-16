@@ -732,8 +732,8 @@ declare namespace Equicord {
         /** ISO date. */
         obtainedAt?: string;
         rarity?: 1 | 2 | 3 | 5;
-        onClick?(badge: ProfileBadge & BadgeUserArgs, args: BadgeUserArgs): void;
-        onContextMenu?(badge: ProfileBadge & BadgeUserArgs, args: BadgeUserArgs): void;
+        onClick?(event: undefined, props: ProfileBadge & BadgeUserArgs): void;
+        onContextMenu?(event: undefined, props: ProfileBadge & BadgeUserArgs): void;
         shouldShow?(args: BadgeUserArgs): boolean;
         /** Returns the badges to show instead of this one. */
         getBadges?(args: BadgeUserArgs): ProfileBadge[];
@@ -1052,24 +1052,12 @@ declare const equicord: {
         set(key: string, value: Equicord.Json): void;
         delete(key: string): void;
     };
-    /** Persistent file-backed key-value store matching Equicord's @api/DataStore. */
-    readonly dataStore: Equicord.DataStoreHandle & {
-        createStore(dbName: string, storeName: string): Equicord.DataStoreHandle;
-    };
     /** Rich notifications with persistent Notification Log. */
     readonly notifications: {
         show(data: string | Equicord.NotificationData): void;
         getLog(): Equicord.NotificationLogEntry[];
         delete(id: string): boolean;
         clear(): void;
-    };
-    /** Profile badge registry (donor, contributor, and plugin badges). */
-    readonly badges: {
-        readonly BadgePosition: { readonly START: 0; readonly END: 1; };
-        add(badge: Equicord.ProfileBadge): () => void;
-        remove(id: string): boolean;
-        get(userId: string): Equicord.ProfileBadge[];
-        list(): Equicord.ProfileBadge[];
     };
     /** Cloud sync status and manual triggers. */
     readonly cloud: {
@@ -1151,6 +1139,7 @@ declare const equicord: {
         readonly NoticeColors: { readonly [K in Equicord.NoticeColor]: K; };
         /** The button calls callback, which has to dismiss the notice itself. Without one the button dismisses it. */
         show(notice: {
+            id?: string;
             message: string;
             buttonText?: string;
             color?: Equicord.NoticeColor;
@@ -1158,7 +1147,7 @@ declare const equicord: {
         }): string;
         show(message: string, buttonText?: string, callback?: (args: Equicord.NoticeCallbackArgs) => void): string;
         pop(): Equicord.AppNotice | undefined;
-        dismiss(id: string): boolean;
+        dismiss(notice: string | { id: string; }): boolean;
         current(): Equicord.AppNotice | undefined;
         list(): Equicord.AppNotice[];
     };
@@ -1299,7 +1288,7 @@ declare const equicord: {
     };
     readonly audio: {
         readonly AudioType: typeof Equicord.AudioType;
-        /** audio is a Discord sound name such as "message1", an https or localhost URL, or a base64 data URI. */
+        /** audio is a Discord sound name such as "message1", an https or localhost URL, or a data URI. */
         createAudioPlayer(audio: string, options?: Equicord.AudioPlayerOptions): Equicord.AudioPlayer;
         playAudio(audio: string, options?: Equicord.AudioPlayerOptions): Equicord.AudioPlayer;
         identifyAudioType(audio: string): Equicord.AudioType;

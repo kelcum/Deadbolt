@@ -4,3 +4,6 @@ export const addProfileBadge = equicord.badges.addProfileBadge.bind(equicord.bad
 export const removeProfileBadge = equicord.badges.removeProfileBadge.bind(equicord.badges);
 export const getProfileBadges = equicord.badges.get.bind(equicord.badges);
 export const listProfileBadges = equicord.badges.list.bind(equicord.badges);
+
+export type ProfileBadge = Equicord.ProfileBadge;
+export type BadgeUserArgs = Equicord.BadgeUserArgs;

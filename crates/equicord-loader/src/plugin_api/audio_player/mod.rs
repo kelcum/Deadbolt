@@ -21,7 +21,6 @@ pub const PROCESS: &str = "equicord:audio";
 const POLL: Duration = Duration::from_millis(20);
 // Sounds of Phoenix itself that a processor replaced. No plugin stops them.
 const PHOENIX: &str = "";
-const MOST_PLAYERS: usize = 64;
 const EXTENSIONS: [&str; 6] = ["mp3", "ogg", "wav", "m4a", "flac", "webm"];
 
 static BUNDLED: OnceLock<Vec<(String, &'static [u8])>> = OnceLock::new();
@@ -219,10 +218,29 @@ fn fetch(audio: &str) -> Result<PathBuf, String> {
             let (head, data) = audio
                 .split_once(',')
                 .ok_or("the data URI has no comma before its data")?;
-            if !head.to_ascii_lowercase().ends_with(";base64") {
-                return Err("only base64 data URIs can be played".to_owned());
+            if head.to_ascii_lowercase().ends_with(";base64") {
+                crate::bridge::b64_decode(data)
+            } else {
+                let mut bytes = Vec::with_capacity(data.len());
+                let mut rest = data.as_bytes();
+                while let [byte, tail @ ..] = rest {
+                    let escaped = tail
+                        .get(..2)
+                        .filter(|hex| *byte == b'%' && hex.iter().all(u8::is_ascii_hexdigit))
+                        .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+                    match escaped {
+                        Some(decoded) => {
+                            bytes.push(decoded);
+                            rest = &tail[2..];
+                        }
+                        None => {
+                            bytes.push(*byte);
+                            rest = tail;
+                        }
+                    }
+                }
+                bytes
             }
-            crate::bridge::b64_decode(data)
         }
         _ => return Err("the audio is not a URL, a data URI or the name of a Discord sound".to_owned()),
     };
@@ -377,14 +395,6 @@ impl<Emit: Fn(&str, u32, &'static str, Value)> Players<Emit> {
             return;
         }
         if let Op::Load(sound) = op {
-            if self.players.keys().filter(|(other, _)| *other == owner).count() >= MOST_PLAYERS && owner != PHOENIX {
-                return (self.emit)(
-                    &owner,
-                    id,
-                    "error",
-                    Value::from(format!("a plugin can hold {MOST_PLAYERS} audio players")),
-                );
-            }
             let (commands, audio) = (self.commands.clone(), sound.audio.clone());
             let key = (owner.clone(), id);
             let spawned = std::thread::Builder::new()
@@ -618,6 +628,13 @@ mod tests {
         assert_eq!(kind("HTTPS://example.com/a.mp3"), "url");
         assert_eq!(kind("blob:1234"), "blob");
         assert_eq!(kind("nothing"), "other");
+    }
+
+    #[test]
+    fn a_data_uri_without_base64_is_percent_decoded() {
+        let path = fetch("data:audio/wav,RIFF%00%2fx%zz%4").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"RIFF\x00/x%zz%4");
+        assert_eq!(path.extension().unwrap(), "wav");
     }
 
     #[test]

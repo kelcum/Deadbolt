@@ -47,9 +47,11 @@ pub fn show(owner: &str, def: &Value) -> Result<String, String> {
         .filter(|s| !s.is_empty())
         .unwrap_or("Dismiss")
         .to_owned();
-    let id = format!("notice-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
+    let id = def["id"].as_str().filter(|id| !id.is_empty()).map_or_else(
+        || format!("notice-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)),
+        str::to_owned,
+    );
     let mut q = QUEUE.write().unwrap_or_else(|e| e.into_inner());
-    let evicted = if q.len() >= 32 { q.pop_front() } else { None };
     q.push_back(Notice {
         id: id.clone(),
         owner: owner.to_owned(),
@@ -59,9 +61,6 @@ pub fn show(owner: &str, def: &Value) -> Result<String, String> {
     });
     QUEUE_LEN.store(q.len(), Ordering::Release);
     drop(q);
-    if let Some(evicted) = evicted {
-        emit_dismiss(&evicted);
-    }
     crate::components::gpui::redraw_workspace();
     Ok(id)
 }
@@ -171,6 +170,10 @@ mod tests {
         assert_eq!(current().unwrap()["id"], id2);
         assert_eq!(pop().unwrap()["message"], "Second");
         let _ = show("NoticeTest", &json!({ "message": "Third" })).unwrap();
+        assert_eq!(
+            show("NoticeTest", &json!({ "id": "custom", "message": "Fourth" })).unwrap(),
+            "custom"
+        );
         clear_owner("NoticeTest");
         assert!(list().as_array().unwrap().iter().all(|n| n["owner"] != "NoticeTest"));
     }

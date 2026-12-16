@@ -7988,8 +7988,8 @@ fn a_profile_badge_shows_when_its_plugin_answers_and_gets_its_clicks() {
                 id: "answered",
                 iconSrc: "https://example.com/a.png",
                 shouldShow: ({ userId }) => userId === "848339671629299742",
-                onClick: (badge, args) => equicord.storage.set("clicked", `${badge.id}:${args.userId}`),
-                onContextMenu: (badge, args) => equicord.storage.set("context", `${badge.id}:${args.guildId}`),
+                onClick: (_, badge) => equicord.storage.set("clicked", `${badge.id}:${badge.userId}`),
+                onContextMenu: (_, badge) => equicord.storage.set("context", `${badge.id}:${badge.guildId}`),
             }],
         })"#,
     );

@@ -10,3 +10,5 @@ export const keys = equicord.dataStore.keys.bind(equicord.dataStore);
 export const values = equicord.dataStore.values.bind(equicord.dataStore);
 export const entries = equicord.dataStore.entries.bind(equicord.dataStore);
 export const createStore = equicord.dataStore.createStore.bind(equicord.dataStore);
+
+export type UseStore = Equicord.DataStoreHandle;
