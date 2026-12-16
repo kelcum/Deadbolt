@@ -137,9 +137,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::components::artwork;
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::image::{Image, Survivors, choose};
+use crate::utils::flow;
+use crate::utils::image::{Image, Slots, Survivors, choose};
 pub use crate::utils::intern::PoolFull;
 use crate::utils::leaked_text;
+use crate::utils::ops::{self, Op, Target};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 #[cfg(test)]
 pub use intern::interned_count;
@@ -1063,18 +1065,11 @@ fn references_deferred_vtable(image: &Image, function: usize, methods: &[usize])
             if !(code.base..code.base + code.size).contains(&target) {
                 return false;
             }
-            if image.arm64 {
-                if let Ok(first) = decode_arm64(image, target, 4)
-                    && let [(_, Ins::B(real))] = first[..]
-                {
-                    target = real;
-                }
-            } else if let Some(bytes) = image.read(target, 0x10) {
-                let thunk = Decoder::with_ip(64, bytes, target as u64, DecoderOptions::NONE).decode();
-                if thunk.mnemonic() == Mnemonic::Jmp {
-                    target = locate::branch_target(image, &thunk).unwrap_or(target);
-                }
-            }
+            target = match ops::code(image, target, target + 0x10).first().map(|thunk| thunk.op) {
+                Some(Op::Jump(Target::Direct(real))) => real,
+                Some(Op::Jump(Target::Slot(slot))) => image.slot(slot, Slots::InCode).unwrap_or(target),
+                _ => target,
+            };
             if methods.contains(&target) {
                 return true;
             }
@@ -1084,33 +1079,9 @@ fn references_deferred_vtable(image: &Image, function: usize, methods: &[usize])
                 .is_some_and(|calls| calls.iter().any(|call| methods.contains(call)))
         })
     };
-    if image.arm64 {
-        let Ok(insns) = decode_arm64(image, start, end - start) else {
-            return false;
-        };
-        return insns.windows(2).any(|pair| {
-            let [
-                (_, Ins::Adrp { rd, page }),
-                (
-                    _,
-                    Ins::Add {
-                        rn, imm, flags: false, ..
-                    },
-                ),
-            ] = pair
-            else {
-                return false;
-            };
-            rn == rd && *imm >= 0 && check_vtable(page.wrapping_add(*imm as usize))
-        });
-    }
-    let Some(bytes) = image.read(start, end - start) else {
-        return false;
-    };
-    Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+    flow::addresses(image, start, end)
         .into_iter()
-        .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
-        .any(|ins| check_vtable(ins.ip_rel_memory_address() as usize))
+        .any(|(_, vtable)| check_vtable(vtable))
 }
 
 fn is_deferred_into_any(image: &Image, candidate: usize, methods: &[usize]) -> bool {
@@ -1123,19 +1094,16 @@ fn is_deferred_into_any(image: &Image, candidate: usize, methods: &[usize]) -> b
     let mut callees = direct_calls(image, start, end - start, true).unwrap_or_default();
     // Also follow a single tail call if Deferred::into_any jumps straight to AnyElement::new.
     if callees.is_empty() {
-        if image.arm64 {
-            if let Ok(insns) = decode_arm64(image, start, end - start)
-                && let Some(&(_, Ins::B(target))) = insns.last()
-                && (target < start || target >= end)
-            {
-                callees.push(target);
-            }
-        } else if let Some(bytes) = image.read(start, end - start)
-            && let Some(ins) = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-                .into_iter()
-                .filter(|ins| ins.mnemonic() == Mnemonic::Jmp)
-                .last()
-            && let Some(target) = locate::branch_target(image, &ins)
+        let tail = ops::code(image, start, end)
+            .into_iter()
+            .rev()
+            .find_map(|insn| match insn.op {
+                Op::Jump(Target::Direct(target)) => Some(Some(target)),
+                Op::Jump(Target::Slot(slot)) => Some(image.slot(slot, Slots::InCode)),
+                Op::Jump(_) => Some(None),
+                _ => None,
+            });
+        if let Some(Some(target)) = tail
             && (target < start || target >= end)
         {
             callees.push(target);
