@@ -293,41 +293,16 @@ impl State {
         }
     }
 
-    /// Applies `insn`. An arm64 `bl` to a short straight run that ends in `ret` or a tail `b`, as the machine
-    /// outliner leaves, applies that run instead of clobbering the caller-saved registers.
+    /// Applies `insn`. A `bl` to an outlined run, see `outlined`, applies the run instead of clobbering the
+    /// caller-saved registers.
     pub fn step(&mut self, image: &Image, insn: &Insn) {
-        self.step_within(image, insn, OUTLINED_DEPTH);
+        match outlined(image, insn, OUTLINED_DEPTH) {
+            Some(run) => run.iter().for_each(|inner| self.apply(image, inner)),
+            None => self.apply(image, insn),
+        }
     }
 
-    fn step_within(&mut self, image: &Image, insn: &Insn, depth: u8) {
-        if let Op::Call(Target::Direct(at)) = insn.op
-            && depth > 0
-            && image.arm64
-        {
-            let mut run = ops::code(image, at, (at + 4 * OUTLINED_LENGTH).min(image.base + image.size));
-            let end = run.iter().position(|inner| {
-                inner.writes & Reg(30).bit() != 0
-                    || matches!(
-                        inner.op,
-                        Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap
-                    )
-            });
-            let end = match end.map(|end| (end, run[end].op)) {
-                Some((end, Op::Return)) if run[end].reads == Reg(30).bit() => Some(end),
-                Some((end, Op::Jump(Target::Direct(tail)))) => {
-                    run[end].op = Op::Call(Target::Direct(tail));
-                    run[end].flags = Flags::Changed;
-                    Some(end + 1)
-                }
-                _ => None,
-            };
-            if let Some(end) = end {
-                for inner in &run[..end] {
-                    self.step_within(image, inner, depth - 1);
-                }
-                return;
-            }
-        }
+    fn apply(&mut self, image: &Image, insn: &Insn) {
         let (flags, float) = match insn.flags {
             Flags::Kept => (self.flags, self.float),
             Flags::Compared(compared) => (Some(self.compared(compared)), false),
@@ -518,6 +493,40 @@ impl State {
     }
 }
 
+/// The instructions an arm64 `bl` runs when its callee is a short straight run that ends in `ret` or a tail `b`,
+/// as the machine outliner leaves: register moves, constants, loads and stores on the caller's frame. A tail `b`
+/// becomes a call, or the run it reaches when that is one too.
+fn outlined(image: &Image, insn: &Insn, depth: u8) -> Option<Vec<Insn>> {
+    let Op::Call(Target::Direct(at)) = insn.op else {
+        return None;
+    };
+    if depth == 0 || !image.arm64 {
+        return None;
+    }
+    let mut run = ops::code(image, at, (at + 4 * OUTLINED_LENGTH).min(image.base + image.size));
+    let end = run.iter().position(|inner| {
+        inner.writes & Reg(30).bit() != 0
+            || matches!(
+                inner.op,
+                Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap
+            )
+    })?;
+    match run[end].op {
+        Op::Return if run[end].reads == Reg(30).bit() => run.truncate(end),
+        Op::Jump(Target::Direct(tail)) => {
+            run[end].op = Op::Call(Target::Direct(tail));
+            run[end].flags = Flags::Changed;
+            run.truncate(end + 1);
+            if let Some(further) = outlined(image, &run[end], depth - 1) {
+                run.pop();
+                run.extend(further);
+            }
+        }
+        _ => return None,
+    }
+    Some(run)
+}
+
 fn offset_by(value: Value, by: i64) -> Value {
     let from = match value {
         Value::Stack(at) => return Value::Stack(at + by),
@@ -584,6 +593,29 @@ pub fn walk_funclets<T>(
     returns: Returns,
     function: (usize, usize),
     funclets: &[(usize, usize)],
+    visit: impl FnMut(&Insn, &State) -> ControlFlow<T>,
+) -> Option<T> {
+    walk_all(image, returns, function, funclets, false, visit)
+}
+
+/// `walk` that also visits the instructions of each outlined run, see `State::step`, right after its `bl` and
+/// each with the state before it, so stores the run makes are seen.
+pub fn walk_outlined<T>(
+    image: &Image,
+    returns: Returns,
+    start: usize,
+    end: usize,
+    visit: impl FnMut(&Insn, &State) -> ControlFlow<T>,
+) -> Option<T> {
+    walk_all(image, returns, (start, end), &[], true, visit)
+}
+
+fn walk_all<T>(
+    image: &Image,
+    returns: Returns,
+    function: (usize, usize),
+    funclets: &[(usize, usize)],
+    through: bool,
     mut visit: impl FnMut(&Insn, &State) -> ControlFlow<T>,
 ) -> Option<T> {
     let abi = arguments::abi(image).ok()?;
@@ -623,8 +655,17 @@ pub fn walk_funclets<T>(
             if index == 0 && frame.is_none() && !probes && matches!(insn.op, Op::Call(_)) {
                 frame = Some(state.value(Reg::SP));
             }
-            if !probes {
-                state.step(image, &insn);
+            match through.then(|| outlined(image, &insn, OUTLINED_DEPTH)).flatten() {
+                Some(run) => {
+                    for inner in &run {
+                        if let ControlFlow::Break(found) = visit(inner, &state) {
+                            return Some(found);
+                        }
+                        state.apply(image, inner);
+                    }
+                }
+                None if !probes => state.step(image, &insn),
+                None => {}
             }
             if let Op::Branch(target) | Op::Jump(Target::Direct(target)) = insn.op
                 && target > insn.at
@@ -1150,6 +1191,20 @@ mod tests {
         );
         assert_eq!(after_epilogue.value(Reg(2)), Value::Unknown);
         assert_eq!(after_epilogue.value(Reg(19)), Value::Argument(1));
+        let mut visited = Vec::new();
+        walk_outlined::<()>(
+            &arm,
+            Returns::InRegister,
+            arm.base + CODE,
+            arm.base + CODE + 0x18,
+            |insn, state| {
+                visited.push((insn.at - arm.base - CODE, state.value(Reg(3))));
+                ControlFlow::Continue(())
+            },
+        );
+        let ats: Vec<usize> = visited.iter().map(|&(at, _)| at).collect();
+        assert_eq!(ats, [0, 4, 0x18, 0x1c, 8, 0x24, 0x2c, 0xc, 0x10, 0x14]);
+        assert_eq!(visited[6].1, Value::Argument(1));
         // ASM: call leaf, nop, ret, leaf: mov rax, rcx, ret
         let code = [0xe8, 0x02, 0x00, 0x00, 0x00, 0x90, 0xc3, 0x48, 0x89, 0xc8, 0xc3];
         let (_memory, x86) = image(&code, PE, false);
