@@ -1688,7 +1688,11 @@ extern "C" fn record_chat_message_menu_ids(ctx_ptr: *const u8) {
         if extensions::is_snowflake(msg_id) {
             extensions::record_hovered_message(msg_id, ch_id, 0);
             let author_id = if extensions::is_snowflake(ch_id) {
-                crate::api::state::query("message", &ch_id.to_string(), &msg_id.to_string())["author"]["id"]
+                let message = crate::api::state::query("message", &ch_id.to_string(), &msg_id.to_string());
+                if message.is_null() {
+                    crate::api::state::hydrate_channel_async(ch_id);
+                }
+                message["author"]["id"]
                     .as_str()
                     .and_then(|s| s.parse::<u64>().ok())
                     .filter(|&id| extensions::is_snowflake(id))

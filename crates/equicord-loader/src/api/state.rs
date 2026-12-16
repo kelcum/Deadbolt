@@ -8,9 +8,8 @@
 // signed-in accounts, and zero re-serialization overhead on JS store queries).
 
 use std::collections::{HashMap, VecDeque};
-#[cfg(not(test))]
-use std::sync::Mutex;
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
@@ -27,7 +26,6 @@ const HISTORY_READ_INTERVAL: Duration = Duration::from_secs(4);
 const MAX_HISTORY_REQUESTS: usize = 128;
 const MAX_GUILD_MEMBERS: usize = 200;
 const MAX_MESSAGE_OVERRIDES: usize = 4096;
-#[cfg(not(test))]
 const MAX_HYDRATED_CHANNELS: usize = 2048;
 #[cfg(not(test))]
 const MAX_HYDRATED_GUILDS: usize = 1024;
@@ -100,11 +98,11 @@ impl OverrideCache {
 }
 
 static MESSAGE_OVERRIDES: RwLock<Option<OverrideCache>> = RwLock::new(None);
-#[cfg(not(test))]
 static HYDRATED_CHANNELS: Mutex<Option<HashMap<u64, Instant>>> = Mutex::new(None);
+static PENDING_HYDRATE: AtomicU64 = AtomicU64::new(0);
+static HYDRATE_FAILURE_LOGGED: OnceLock<()> = OnceLock::new();
 #[cfg(not(test))]
 static HYDRATED_GUILDS: Mutex<Option<HashMap<u64, Instant>>> = Mutex::new(None);
-#[cfg(not(test))]
 const HYDRATE_TTL: Duration = Duration::from_secs(60);
 
 struct ClientState {
@@ -357,6 +355,8 @@ pub fn reset() {
     if let Ok(mut guard) = MESSAGE_OVERRIDES.write() {
         *guard = None;
     }
+    *HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    PENDING_HYDRATE.store(0, Ordering::Relaxed);
     crate::plugin_api::user_settings::reset();
 }
 
@@ -690,6 +690,11 @@ pub fn ingest(event: &str, data_json: &str) {
         return;
     };
     crate::plugin_api::user_settings::ingest(event, &data);
+    if event == "READY"
+        && let Some(map) = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    {
+        map.clear();
+    }
     with_state_mut(|state| match event {
         "READY" => {
             state.users.clear();
@@ -1446,83 +1451,95 @@ pub(crate) fn hydrate_accessory_history(channel: u64, message: u64) {
 /// Passively hydrate an active channel's metadata, parent guild, and recent messages via
 /// Phoenix's native REST client when opened from local SQLite cache without gateway history.
 pub fn hydrate_channel_async(channel_id: u64) {
-    #[cfg(test)]
-    {
-        let _ = channel_id;
+    if !crate::plugin_api::extensions::is_snowflake(channel_id) {
+        return;
     }
-    #[cfg(not(test))]
-    {
-        if !crate::plugin_api::extensions::is_snowflake(channel_id) {
-            return;
-        }
-        let key = channel_id.to_string();
-        let (has_channel, existing_gid, msg_count) = with_state(|s| {
-            let ch = s.channels.get(&key);
-            let gid = ch.and_then(|(g, _)| g.as_deref()).and_then(|g| g.parse::<u64>().ok());
-            let count = s.messages.get(&key).map_or(0, VecDeque::len);
-            (ch.is_some(), gid, count)
-        })
-        .unwrap_or((false, None, 0));
+    let key = channel_id.to_string();
+    let (has_channel, existing_gid, msg_count) = with_state(|s| {
+        let ch = s.channels.get(&key);
+        let gid = ch.and_then(|(g, _)| g.as_deref()).and_then(|g| g.parse::<u64>().ok());
+        let count = s.messages.get(&key).map_or(0, VecDeque::len);
+        (ch.is_some(), gid, count)
+    })
+    .unwrap_or((false, None, 0));
 
-        if let Some(gid) = existing_gid {
-            hydrate_guild_async(gid);
-        }
-        if has_channel && msg_count >= 10 {
+    if let Some(gid) = existing_gid {
+        hydrate_guild_async(gid);
+    }
+    if has_channel && msg_count >= 10 {
+        return;
+    }
+    {
+        let mut guard = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner());
+        let map = guard.get_or_insert_with(HashMap::new);
+        let now = Instant::now();
+        if map
+            .get(&channel_id)
+            .is_some_and(|t| now.duration_since(*t) < HYDRATE_TTL)
+        {
             return;
         }
-        {
-            let mut guard = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner());
-            let map = guard.get_or_insert_with(HashMap::new);
-            let now = Instant::now();
-            if map
-                .get(&channel_id)
-                .is_some_and(|t| now.duration_since(*t) < HYDRATE_TTL)
+        if !map.contains_key(&channel_id) && map.len() >= MAX_HYDRATED_CHANNELS {
+            map.retain(|_, t| now.duration_since(*t) < HYDRATE_TTL);
+            if map.len() >= MAX_HYDRATED_CHANNELS
+                && let Some(oldest) = map.iter().min_by_key(|&(_, &t)| t).map(|(&k, _)| k)
             {
-                return;
+                map.remove(&oldest);
             }
-            if !map.contains_key(&channel_id) && map.len() >= MAX_HYDRATED_CHANNELS {
-                map.retain(|_, t| now.duration_since(*t) < HYDRATE_TTL);
-                if map.len() >= MAX_HYDRATED_CHANNELS
-                    && let Some(oldest) = map.iter().min_by_key(|&(_, &t)| t).map(|(&k, _)| k)
-                {
-                    map.remove(&oldest);
-                }
-            }
-            map.insert(channel_id, now);
         }
-        if !has_channel {
-            let req_ch = json!({ "method": "GET", "path": format!("/channels/{key}") }).to_string();
-            crate::api::rest::send(&req_ch, move |res| {
-                if let Ok(resp) = res
-                    && (200..300).contains(&resp.status)
-                    && let Ok(ch_val) = serde_json::from_str::<Value>(&resp.text)
-                {
-                    let gid = ch_val
-                        .get("guild_id")
-                        .and_then(Value::as_str)
-                        .and_then(|s| s.parse::<u64>().ok());
-                    with_state_mut(|s| record_channel(s, &ch_val, None));
-                    if let Some(gid) = gid {
-                        if crate::plugin_api::extensions::live_context().channel_id == channel_id {
-                            crate::plugin_api::extensions::record_active_guild(gid);
-                        }
-                        hydrate_guild_async(gid);
-                    }
-                }
-            });
-        }
-        if msg_count < 10 {
-            let req_msgs =
-                json!({ "method": "GET", "path": format!("/channels/{channel_id}/messages?limit=50") }).to_string();
-            crate::api::rest::send(&req_msgs, move |res| {
-                if let Ok(resp) = res
-                    && (200..300).contains(&resp.status)
-                {
-                    record_message_page(&resp.text);
-                }
-            });
-        }
+        map.insert(channel_id, now);
     }
+    if !has_channel {
+        let req_ch = json!({ "method": "GET", "path": format!("/channels/{key}") }).to_string();
+        crate::api::rest::send(&req_ch, move |res| {
+            if let Ok(resp) = res
+                && (200..300).contains(&resp.status)
+                && let Ok(ch_val) = serde_json::from_str::<Value>(&resp.text)
+            {
+                let gid = ch_val
+                    .get("guild_id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<u64>().ok());
+                with_state_mut(|s| record_channel(s, &ch_val, None));
+                if let Some(gid) = gid {
+                    if crate::plugin_api::extensions::live_context().channel_id == channel_id {
+                        crate::plugin_api::extensions::record_active_guild(gid);
+                    }
+                    hydrate_guild_async(gid);
+                }
+            }
+        });
+    }
+    if msg_count < 10 {
+        let req_msgs =
+            json!({ "method": "GET", "path": format!("/channels/{channel_id}/messages?limit=50") }).to_string();
+        crate::api::rest::send(&req_msgs, move |res| {
+            let reason = match res {
+                Ok(resp) if (200..300).contains(&resp.status) => return record_message_page(&resp.text),
+                Ok(resp) => format!("status {}", resp.status),
+                Err(err) => err,
+            };
+            if let Some(map) = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                map.remove(&channel_id);
+            }
+            if reason == "Discord is not ready yet" {
+                PENDING_HYDRATE.store(channel_id, Ordering::Relaxed);
+            } else if HYDRATE_FAILURE_LOGGED.set(()).is_ok() {
+                crate::log(&format!("state: loading a channel's messages failed: {reason}"));
+            }
+        });
+    }
+}
+
+pub(crate) fn retry_pending_hydrate() {
+    let channel = PENDING_HYDRATE.swap(0, Ordering::Relaxed);
+    if channel == 0 {
+        return;
+    }
+    // Called from Phoenix's spawn hook, and the first REST call can scan the host image.
+    let _ = std::thread::Builder::new()
+        .name("equicord-hydrate".to_owned())
+        .spawn(move || hydrate_channel_async(channel));
 }
 
 /// Returns any live visual override applied via `equicord.messages.updateMessage(...)` for

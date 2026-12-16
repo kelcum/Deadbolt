@@ -3210,6 +3210,7 @@ mod native {
             // SAFETY: the strong count is the first word of the ArcInner.
             unsafe { (*(arc as *const AtomicUsize)).fetch_add(1, Ordering::Relaxed) };
             CORE.store(arc, Ordering::Release);
+            crate::api::state::retry_pending_hydrate();
         }
         // SAFETY: the trampoline is set before the entry is patched. Newer spawns take a sixth
         // stack argument, and where spawn takes five the extra slot is the caller's and goes unread.

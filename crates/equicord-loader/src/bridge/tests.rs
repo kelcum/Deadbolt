@@ -5111,6 +5111,90 @@ fn message_updater_keeps_unpatched_fields_and_only_publishes_a_real_patch() {
     );
 }
 
+const HYDRATE_CHANNEL: &str = "345678901234567890";
+
+fn mock_channel_loads(mut first: Option<Result<crate::api::rest::Response, String>>) -> Arc<Mutex<Vec<String>>> {
+    let loads = Arc::new(Mutex::new(Vec::new()));
+    let sink = loads.clone();
+    crate::api::rest::set_test_mock(Some(move |req: &Value| {
+        let path = req["path"].as_str().unwrap_or_default();
+        let text = if path.ends_with("/messages?limit=50") {
+            sink.lock().unwrap().push(path.to_owned());
+            if let Some(answer) = first.take() {
+                return answer;
+            }
+            json!([{ "id": "456789012345678901", "channel_id": HYDRATE_CHANNEL, "content": "loaded" }]).to_string()
+        } else {
+            json!({ "id": HYDRATE_CHANNEL, "type": 1 }).to_string()
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.clone().into_bytes(),
+            text,
+        })
+    }));
+    loads
+}
+
+fn stored_content(rig: &mut Rig, name: &str) -> Value {
+    rig.load(
+        name,
+        &format!(
+            r#"equicord.definePlugin({{
+                start() {{
+                    equicord.storage.set("content", equicord.stores.message("{HYDRATE_CHANNEL}", "456789012345678901")?.content ?? null);
+                }},
+            }})"#
+        ),
+    );
+    rig.pump();
+    rig.storage(name)["content"].clone()
+}
+
+#[test]
+fn a_failed_channel_load_is_retried_on_the_next_open_and_a_loaded_one_is_not_asked_again() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let channel = HYDRATE_CHANNEL.parse().unwrap();
+    let loads = mock_channel_loads(Some(Ok(crate::api::rest::Response {
+        status: 500,
+        headers: std::collections::BTreeMap::new(),
+        text: String::new(),
+        bytes: Vec::new(),
+    })));
+
+    crate::plugin_api::extensions::record_active_channel(channel);
+    assert_eq!(crate::api::state::query("messages", HYDRATE_CHANNEL, ""), json!([]));
+    crate::plugin_api::extensions::record_active_channel(channel);
+    crate::plugin_api::extensions::record_active_channel(channel);
+    crate::plugin_api::extensions::clear_active_channel();
+
+    assert_eq!(loads.lock().unwrap().len(), 2);
+    assert_eq!(stored_content(&mut rig, "TestHydratedAfterFailure"), "loaded");
+}
+
+#[test]
+fn a_channel_load_refused_before_discord_is_ready_runs_again_once_it_is() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let loads = mock_channel_loads(Some(Err("Discord is not ready yet".to_owned())));
+
+    crate::plugin_api::extensions::record_active_channel(HYDRATE_CHANNEL.parse().unwrap());
+    crate::plugin_api::extensions::clear_active_channel();
+    assert_eq!(loads.lock().unwrap().len(), 1);
+    crate::api::state::retry_pending_hydrate();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while loads.lock().unwrap().len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert_eq!(loads.lock().unwrap().len(), 2);
+    assert_eq!(stored_content(&mut rig, "TestHydratedWhenReady"), "loaded");
+    crate::api::state::retry_pending_hydrate();
+    assert_eq!(loads.lock().unwrap().len(), 2);
+}
+
 #[test]
 fn incoming_message_updates_replace_the_matching_local_visual_fields() {
     use crate::api::state::{ingest, message_override, patch_message, query, reset};
