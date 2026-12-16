@@ -7,6 +7,7 @@
 | [architecture.md](architecture.md) | You want to know how the loader gets into Phoenix and what its parts do |
 | [style.md](style.md) | You are writing Rust or TypeScript here |
 | [plugins.md](plugins.md) | You are writing a plugin |
+| [parity.md](parity.md) | You want to know which plugins and plugin APIs match Equicord |
 | [../AGENTS.md](../AGENTS.md) | You are locating Phoenix code or running the locator tests, or you are a coding agent |
 | [../SECURITY.md](../SECURITY.md) | You found a vulnerability |
 
