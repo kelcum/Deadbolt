@@ -189,14 +189,7 @@ fn box_size(image: &Image, function: usize) -> Option<usize> {
     .flatten()
 }
 
-fn locate_click(image: &Image) -> Result<(usize, usize), String> {
-    let make_mut = image
-        .functions_at_column(b"leyline/src/box_pool.rs", 47)
-        .into_iter()
-        .map(|(start, _)| (image.callers(start).len(), start))
-        .max()
-        .map(|(_, start)| start)
-        .ok_or("AdvancedPermissions: no box_pool.rs make_mut")?;
+fn locate_click(image: &Image, make_mut: usize) -> Result<(usize, usize), String> {
     let mut sites: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     for site in image.callers(make_mut) {
         if let Some(bounds) = image.function_bounds(site) {
@@ -206,7 +199,8 @@ fn locate_click(image: &Image) -> Result<(usize, usize), String> {
     let mut fields: HashMap<usize, usize> = HashMap::new();
     for ((start, end), sites) in sites {
         let mut found = vec![(None, Vec::new(), 0); sites.len()];
-        flow::walk::<()>(image, start, end, |insn, state| {
+        let last = sites.iter().max().map_or(end, |&site| end.min(site + CLICK_WINDOW));
+        flow::walk::<()>(image, start, last, |insn, state| {
             for (&site, (field, stored, seen)) in sites.iter().zip(found.iter_mut()) {
                 if !(site..site + CLICK_WINDOW).contains(&insn.at) {
                     continue;
@@ -320,7 +314,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         .max()
         .map(|(_, start)| start)
         .ok_or("AdvancedPermissions: no box_pool.rs make_mut")?;
-    let click = locate_click(image).ok();
+    let click = locate_click(image, make_mut).ok();
     let drop_slow = unique(
         image
             .callees(make_mut, OUTSIDE_DIRECT_AND_SLOT_CALLS)
