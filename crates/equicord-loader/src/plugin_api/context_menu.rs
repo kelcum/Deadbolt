@@ -41,6 +41,7 @@ const MAX_LABEL_BYTES: usize = 256;
 const MAX_SUBMENU_DEPTH: u8 = 4;
 const MOST_LABELS_PER_ROW: usize = 8;
 pub const OPEN_EVENT: &str = "equicord:context-menu-open";
+pub const PATCH_EVENT: &str = "equicord:context-menu-patch";
 // Menus are rebuilt on every frame they are open, so a new opening is a new context or a pause in the builds.
 const OPENING_GAP: Duration = Duration::from_millis(500);
 
@@ -142,6 +143,7 @@ struct Opening {
 }
 
 static OPENINGS: Mutex<Option<HashMap<String, Opening>>> = Mutex::new(None);
+static PATCH_OPENINGS: Mutex<Option<HashMap<String, Opening>>> = Mutex::new(None);
 
 #[derive(Clone)]
 #[allow(dead_code)]
@@ -286,6 +288,123 @@ fn patch_menu(target: &str, entries: &mut Vec<MenuEntry>, ctx: &extensions::Live
             entries.push(separator_entry());
         }
         entries.extend(group.into_iter().map(|child| child.entry));
+    }
+    true
+}
+
+/// Asks the TS plugins with patches for this menu once per opening and lays the rows out as they answered.
+fn js_patch_menu(target: &str, entries: &mut Vec<MenuEntry>, ctx: &extensions::LiveUiContext) -> bool {
+    if !gateway::has_before(PATCH_EVENT) {
+        return false;
+    }
+    // SAFETY: a `MenuEntry` starts with its tag, 4 is a separator.
+    let is_separator = |entry: &MenuEntry| unsafe { entry.0.as_ptr().cast::<u64>().read_unaligned() } == 4;
+    let children: Vec<MenuChild> = entries.iter().map(|&entry| MenuChild::read(entry)).collect();
+    let key = [ctx.channel_id, ctx.guild_id, ctx.user_id, ctx.message_id];
+    let now = Instant::now();
+    let known = PATCH_OPENINGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .get_mut(target)
+        .filter(|opening| opening.ctx == key && now.duration_since(opening.seen) < OPENING_GAP)
+        .map(|opening| {
+            opening.seen = now;
+            opening.answers.clone()
+        });
+    let answers = known.unwrap_or_else(|| {
+        let mut groups = vec![Vec::new()];
+        for (index, (entry, child)) in entries.iter().zip(&children).enumerate() {
+            if is_separator(entry) {
+                groups.push(Vec::new());
+            } else if let Some(group) = groups.last_mut() {
+                group.push(json!({ "id": child.id, "label": child.label, "native": index }));
+            }
+        }
+        let mut navs = vec![target];
+        navs.extend(nav_ids(target));
+        let mut payload = json!({ "navId": target, "navIds": navs, "children": groups });
+        for (name, id) in [
+            ("channelId", ctx.channel_id),
+            ("guildId", ctx.guild_id),
+            ("userId", ctx.user_id),
+            ("messageId", ctx.message_id),
+        ] {
+            if id != 0 {
+                payload[name] = json!(id.to_string());
+            }
+        }
+        let layout = match gateway::local(PATCH_EVENT, payload.to_string()) {
+            Some(Verdict::Replace(next)) => serde_json::from_str::<serde_json::Value>(&next)
+                .map(|mut next| next["children"].take())
+                .unwrap_or_default(),
+            _ => serde_json::Value::Null,
+        };
+        let natives: Vec<_> = children.iter().map(|child| json!([child.id, child.label])).collect();
+        let answers = json!({ "children": layout, "natives": natives });
+        PATCH_OPENINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(
+                target.to_owned(),
+                Opening {
+                    ctx: key,
+                    seen: now,
+                    answers: answers.clone(),
+                },
+            );
+        answers
+    });
+    let Some(groups) = answers["children"].as_array() else {
+        return false;
+    };
+    let item_new = MENU_ITEM_NEW.load(Ordering::Relaxed);
+    let mut free: Vec<Option<MenuEntry>> = entries.drain(..).map(Some).collect();
+    let mut added = 0;
+    for group in groups.iter().filter_map(serde_json::Value::as_array) {
+        let mut rows = Vec::new();
+        for row in group {
+            if let Some(index) = row["native"].as_u64() {
+                // Rows are found again by what they showed, as a menu can be patched twice.
+                let native = &answers["natives"][index as usize];
+                let (id, label) = (native[0].as_str(), native[1].as_str());
+                let found = free.iter().zip(&children).position(|(entry, child)| {
+                    entry.as_ref().is_some_and(|entry| !is_separator(entry))
+                        && child.id.as_deref() == id
+                        && child.label.as_deref() == label
+                });
+                rows.extend(found.and_then(|at| free[at].take()));
+                continue;
+            }
+            let (Some(owner), Some(id), Some(label)) = (
+                row["owner"].as_str(),
+                row["id"].as_str(),
+                row["label"].as_str().map(str::trim).filter(|label| !label.is_empty()),
+            ) else {
+                continue;
+            };
+            if item_new == 0 || added >= MAX_INJECTED_ITEMS {
+                continue;
+            }
+            added += 1;
+            let submenu = row["children"].as_array().is_some_and(|c| !c.is_empty());
+            // SAFETY: `item_new` is the located row constructor.
+            rows.push(unsafe {
+                if submenu {
+                    build_submenu_entry(item_new, target, owner, id, "", 0, label, row)
+                } else {
+                    build_action_entry(item_new, target, owner, id, label, row)
+                }
+            });
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        if !entries.is_empty() {
+            entries.push(separator_entry());
+        }
+        entries.extend(rows);
     }
     true
 }
@@ -684,33 +803,28 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
     None
 }
 
-fn target_matches_menu(menu_target: &str, entry_target: &str) -> bool {
+/// The navIds of Equicord's web menus whose rows go into `menu_target`, besides its own.
+fn nav_ids(menu_target: &str) -> &'static [&'static str] {
     match menu_target {
-        "message" => matches!(entry_target, "message" | "" | "message-actions"),
-        "user-context" => matches!(
-            entry_target,
-            "user-context" | "user-profile-actions" | "user-profile-overflow-menu" | "avatar-edit-context"
-        ),
-        "channel-category-context" => {
-            matches!(entry_target, "channel-category-context" | "channel-context")
-        }
-        "channel-context" => matches!(
-            entry_target,
-            "channel-context" | "channel-mention-context" | "thread-context" | "forum-tag"
-        ),
-        "gdm-context" => matches!(entry_target, "gdm-context" | "channel-context"),
-        "guild-context" => matches!(entry_target, "guild-context" | "guild-header-popout" | "folder-context"),
-        "image-context" => matches!(
-            entry_target,
-            "image-context" | "attachment-context" | "attachment-link-context"
-        ),
-        "dev-context" => matches!(
-            entry_target,
-            "dev-context" | "role-context" | "guild-settings-role-context"
-        ),
-        "expression-picker" => matches!(entry_target, "expression-picker" | "forum-tag"),
-        other => entry_target == other,
+        "message" => &["", "message-actions"],
+        "user-context" => &[
+            "user-profile-actions",
+            "user-profile-overflow-menu",
+            "avatar-edit-context",
+        ],
+        "channel-category-context" => &["channel-context"],
+        "channel-context" => &["channel-mention-context", "thread-context", "forum-tag"],
+        "gdm-context" => &["channel-context"],
+        "guild-context" => &["guild-header-popout", "folder-context"],
+        "image-context" => &["attachment-context", "attachment-link-context"],
+        "dev-context" => &["role-context", "guild-settings-role-context"],
+        "expression-picker" => &["forum-tag"],
+        _ => &[],
     }
+}
+
+fn target_matches_menu(menu_target: &str, entry_target: &str) -> bool {
+    entry_target == menu_target || nav_ids(menu_target).contains(&entry_target)
 }
 
 fn entry_label(ext: &extensions::ExtensionEntry) -> &str {
@@ -1174,29 +1288,48 @@ struct SubmenuRow<'a> {
 fn submenu_rows(act: &SubmenuAction, mut push: impl FnMut(Option<SubmenuRow>)) {
     let ctx = snapshotted_menu_context();
     let msg_ov = crate::api::state::message_override(ctx.message_id);
-    let Some(ext) = extensions::all_entries().into_iter().find(|e| {
+    let meta = match extensions::all_entries().into_iter().find(|e| {
         e.slot == "context_menu"
             && e.owner == act.owner
             && e.id == act.id
             && (e.target == act.target || e.target.is_empty())
-    }) else {
-        return;
+    }) {
+        Some(ext) => {
+            let answers = if ext.meta["render"] == true {
+                OPENINGS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .and_then(|openings| openings.values().max_by_key(|opening| opening.seen))
+                    .map(|opening| opening.answers.clone())
+                    .unwrap_or_default()
+            } else {
+                serde_json::Value::Null
+            };
+            let Some(ext) = answered(ext, &answers) else {
+                return;
+            };
+            ext.meta
+        }
+        None => {
+            let openings = PATCH_OPENINGS.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(row) = openings
+                .as_ref()
+                .and_then(|openings| openings.get(&act.target))
+                .and_then(|opening| opening.answers["children"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_array)
+                .flatten()
+                .find(|row| row["owner"] == act.owner.as_str() && row["id"] == act.id.as_str())
+                .cloned()
+            else {
+                return;
+            };
+            row
+        }
     };
-    let answers = if ext.meta["render"] == true {
-        OPENINGS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|openings| openings.values().max_by_key(|opening| opening.seen))
-            .map(|opening| opening.answers.clone())
-            .unwrap_or_default()
-    } else {
-        serde_json::Value::Null
-    };
-    let Some(ext) = answered(ext, &answers) else {
-        return;
-    };
-    let mut current_children = ext.meta["children"].as_array();
+    let mut current_children = meta["children"].as_array();
     if !act.path.is_empty() {
         for seg in act.path.split('\x1f') {
             let Some(arr) = current_children else {
@@ -1574,7 +1707,7 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
                 buf.push(entry);
             }
         }
-        let patched = patch_menu(target, &mut buf, &ctx);
+        let patched = patch_menu(target, &mut buf, &ctx) | js_patch_menu(target, &mut buf, &ctx);
         (added || patched || is_deleted_message).then_some((target, buf))
     }))
     .ok()
@@ -3945,22 +4078,51 @@ mod tests {
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Offset, Pins, Size};
 
+    fn row(id: &str) -> MenuEntry {
+        let mut entry = MenuEntry([0xff; ENTRY_LIMIT]);
+        entry.0[0..8].copy_from_slice(&2u64.to_le_bytes());
+        let at = ITEM_OFFSET + ITEM_ID_OFFSET;
+        entry.0[at] = id.len() as u8;
+        entry.0[at + 1..at + 1 + id.len()].copy_from_slice(id.as_bytes());
+        entry
+    }
+
+    fn ids(entries: &[MenuEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|&entry| MenuChild::read(entry).id.unwrap_or_else(|| "-".to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn ts_patches_lay_out_the_rows_they_were_shown_and_find_them_again_on_a_second_pass() {
+        let handler = gateway::before(gateway::Owner::new(), PATCH_EVENT, |_, data| {
+            let mut data: serde_json::Value = serde_json::from_str(data).unwrap();
+            if data["navId"] != "ts-test-menu" {
+                return Verdict::Pass;
+            }
+            let groups = data["children"].take();
+            data["children"] = json!([[groups[1][1]], [groups[0][0], { "native": 99 }]]);
+            Verdict::Replace(data.to_string())
+        });
+        let mut entries = vec![
+            row("reply"),
+            separator_entry(),
+            row("copy-link"),
+            row("copy-id"),
+            separator_entry(),
+            row("delete"),
+        ];
+        let ctx = extensions::LiveUiContext::default();
+        assert!(js_patch_menu("ts-test-menu", &mut entries, &ctx));
+        assert_eq!(ids(&entries), ["copy-id", "-", "reply"]);
+        assert!(js_patch_menu("ts-test-menu", &mut entries, &ctx));
+        assert_eq!(ids(&entries), ["copy-id", "-", "reply"]);
+        gateway::remove(handler);
+    }
+
     #[test]
     fn patches_edit_groups_of_rows() {
-        fn row(id: &str) -> MenuEntry {
-            let mut entry = MenuEntry([0xff; ENTRY_LIMIT]);
-            entry.0[0..8].copy_from_slice(&2u64.to_le_bytes());
-            let at = ITEM_OFFSET + ITEM_ID_OFFSET;
-            entry.0[at] = id.len() as u8;
-            entry.0[at + 1..at + 1 + id.len()].copy_from_slice(id.as_bytes());
-            entry
-        }
-        fn ids(entries: &[MenuEntry]) -> Vec<String> {
-            entries
-                .iter()
-                .map(|&entry| MenuChild::read(entry).id.unwrap_or_else(|| "-".to_owned()))
-                .collect()
-        }
         fn patch(children: &mut Vec<Vec<MenuChild>>, _: &extensions::LiveUiContext) {
             let group = find_group_children_by_child_id(&["copy"], children, true).unwrap();
             group.retain(|child| child.id.as_deref() != Some("copy-link"));

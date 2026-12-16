@@ -172,6 +172,8 @@ A row is `{ id, label, onClick(event) }`, and `event` has the `messageId`, `chan
 
 `children` makes a submenu, with `{ type: "separator" }` for a line, and children can have children of their own. Radio rows show the same check mark as checkboxes. The server menu may show a row with `children` as a plain row.
 
+`addContextMenuPatch(navId, patch)`, or `contextMenus: { [navId]: patch }` in the plugin, works like Equicord's on a list of groups of rows, with a line between groups. It runs once per opening, like `render`, and gets the same `context`. The rows already in the menu carry `native` and can be moved or removed but not changed, rows you add are the rows above. `findGroupChildrenByChildId(id, children)` returns the group that holds a row, and `addGlobalContextMenuPatch(patch)` gets every menu with its `navId` first.
+
 ## Slash commands
 
 The API is Vencord's: `commands: [{ name, description, options, inputType, predicate, execute(args, ctx) }]`, or `registerCommand`, with `findOption`, `sendBotMessage`, `generateId` and the option types from `@api/Commands`. Commands show in Phoenix's command picker with their options, all as text. A message that starts with `/name` is cancelled before it is sent and the command runs with the options parsed from the text: `/name 3 some text` or `/name count:3 text:"some text"`. Words fill the required options first, and a string option with only optional ones after it takes the rest of the text. Content that `execute` returns is sent in place of the command, unless `inputType` is `BUILT_IN`. An error is shown as a bot message. `sendBotMessage` and the removal of the cancelled message go through `dispatchGatewayEvent`, so they show within half a second.

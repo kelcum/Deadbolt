@@ -192,6 +192,17 @@ declare namespace Equicord {
         userId?: string;
     }
 
+    /** A row as a patch sees it. Rows already in the menu carry `native`, they can be moved or removed but not changed. */
+    interface ContextMenuRow extends ContextMenuChildItem {
+        readonly native?: number;
+    }
+
+    /** The menu's rows in groups, a separator between each group. Push a group, or a row into a group, to add one. */
+    type ContextMenuChildren = Array<ContextMenuRow[] | ContextMenuRow | null | undefined>;
+    /** Runs once each time the menu opens, on the JS thread while Phoenix waits up to 100 ms. */
+    type NavContextMenuPatchCallback = (children: ContextMenuChildren, context: ContextMenuContext) => void;
+    type GlobalContextMenuPatchCallback = (navId: string, children: ContextMenuChildren, context: ContextMenuContext) => void;
+
     /** Merged over the row for one opening of the menu. */
     interface ContextMenuPatch {
         label?: string;
@@ -296,6 +307,9 @@ declare namespace Equicord {
         renderMemberListDecorator?: Equicord.MemberListDecoratorFactory;
         /** Render an icon next to the nickname in a user profile. */
         renderNicknameIcon?: Equicord.NicknameIconFactory;
+        /** Context menu patches by navId, see equicord.ui.contextMenus.addPatch. */
+        contextMenus?: Record<string, Equicord.NavContextMenuPatchCallback>;
+        headerBarButton?: Equicord.HeaderBarButtonData;
     }
 
     /** Values of equicord.commands.ApplicationCommandOptionType: SUB_COMMAND 1, STRING 3, INTEGER 4, BOOLEAN 5,
@@ -313,7 +327,9 @@ declare namespace Equicord {
 
     interface CommandOption {
         name: string;
+        displayName?: string;
         description: string;
+        displayDescription?: string;
         type: ApplicationCommandOptionType;
         required?: boolean;
         choices?: CommandChoice[];
@@ -344,7 +360,9 @@ declare namespace Equicord {
      * of the text. A choice matches its value or name. */
     interface Command {
         name: string;
+        displayName?: string;
         description: string;
+        displayDescription?: string;
         usage?: undefined;
         options?: CommandOption[];
         /** BUILT_IN_TEXT, the default, sends the content execute returns in place of the command. BUILT_IN ignores it. */
@@ -928,6 +946,22 @@ declare namespace Equicord {
     type NicknameIcon = UiNode | readonly NicknameIcon[] | string | number | boolean | null | undefined;
     type NicknameIconFactory = (props: NicknameIconProps) => NicknameIcon | Promise<NicknameIcon>;
 
+    /** Returns the button, or null to hide it. Called when added and again at most once a second while the bar is drawn. */
+    type HeaderBarButtonFactory = () => UiSlotMeta | null | undefined;
+
+    interface HeaderBarButtonData {
+        render: HeaderBarButtonFactory;
+        icon?: string;
+        priority?: number;
+        location?: "headerbar" | "channeltoolbar";
+    }
+
+    interface HeaderBarRegistry extends UiSlotRegistry {
+        /** Lower priorities come first. Takes the meta of a static button in place of a factory too. */
+        addHeaderBarButton(id: string, render: HeaderBarButtonFactory | UiSlotMeta, priority?: number): () => void;
+        addChannelToolbarButton(id: string, render: HeaderBarButtonFactory | UiSlotMeta, priority?: number): () => void;
+    }
+
     interface NicknameIconRegistry extends UiSlotRegistry {
         /** Higher priorities render first. The default is zero. */
         addNicknameIcon(id: string, render: NicknameIconFactory, priority?: number): void;
@@ -1125,6 +1159,17 @@ declare const equicord: {
             }): boolean;
             remove(navId: string, id: string): boolean;
             list(navId?: string): Equicord.UiExtensionEntry[];
+            addPatch(navId: string | readonly string[], patch: Equicord.NavContextMenuPatchCallback): void;
+            removePatch(navId: string, patch: Equicord.NavContextMenuPatchCallback): boolean;
+            removePatch(navId: readonly string[], patch: Equicord.NavContextMenuPatchCallback): boolean[];
+            addGlobalPatch(patch: Equicord.GlobalContextMenuPatchCallback): void;
+            removeGlobalPatch(patch: Equicord.GlobalContextMenuPatchCallback): boolean;
+            /** The group that holds a row with one of these ids, searching submenus too. */
+            findGroupChildrenByChildId(
+                id: string | readonly string[],
+                children: readonly unknown[],
+                matchSubstring?: boolean,
+            ): Equicord.ContextMenuRow[] | null;
         };
         readonly messageDecorations: Equicord.UiSlotRegistry;
         readonly messageAccessories: Equicord.MessageAccessoryRegistry;
@@ -1136,7 +1181,7 @@ declare const equicord: {
         /** @deprecated Use chatBox. */
         readonly chatButtons: Equicord.UiSlotRegistry;
         readonly userArea: Equicord.UiSlotRegistry;
-        readonly headerBar: Equicord.UiSlotRegistry;
+        readonly headerBar: Equicord.HeaderBarRegistry;
         readonly memberList: Equicord.UiSlotRegistry;
         readonly serverList: Equicord.UiSlotRegistry;
         readonly nicknameIcons: Equicord.NicknameIconRegistry;
@@ -1223,6 +1268,8 @@ declare const equicord: {
         findOption<T>(args: Equicord.CommandArgument[], name: string, fallbackValue: T): T;
         /** A snowflake for the current time, never the same twice. */
         generateId(): string;
+        /** Fills displayName and displayDescription from name and description, in options and choices too. */
+        prepareOption<O extends Equicord.CommandOption | Equicord.Command>(opt: O): O;
         readonly ApplicationCommandType: { readonly CHAT_INPUT: 1; readonly USER: 2; readonly MESSAGE: 3; readonly PRIMARY_ENTRY_POINT: 4; };
         readonly ApplicationCommandInputType: {
             readonly BUILT_IN: 0;

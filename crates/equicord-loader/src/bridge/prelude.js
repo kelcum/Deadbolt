@@ -10,6 +10,12 @@
     const contextMenuHandlers = new Map();
     const contextMenuRenders = new Map();
     let contextMenuOpens = null;
+    const navPatches = new Map();
+    const globalPatches = new Set();
+    const patchRowHandlers = new Map();
+    let contextMenuPatching = false;
+    const headerBarFactories = new Map();
+    let headerBarRendering = false;
     const extensionHandlers = new Map();
     const accessoryFactories = new Map();
     let stopRenderingAccessories;
@@ -1084,6 +1090,16 @@
 
     const findOption = (args, name, fallbackValue) => args.find(arg => arg.name === name)?.value ?? fallbackValue;
 
+    const prepareOption = opt => {
+        opt.displayName ||= opt.name;
+        opt.displayDescription ||= opt.description;
+        opt.options?.forEach(option => {
+            option.choices?.forEach(choice => choice.displayName ||= choice.name);
+            prepareOption(option);
+        });
+        return opt;
+    };
+
     const mentions = {
         [Opt.USER]: /^(?:<@!?(\d+)>|(\d+))$/,
         [Opt.CHANNEL]: /^(?:<#(\d+)>|(\d+))$/,
@@ -1293,11 +1309,16 @@
         sendBotMessage,
         findOption,
         generateId,
+        prepareOption,
         ApplicationCommandType,
         ApplicationCommandInputType,
         ApplicationCommandOptionType,
-        OptionalMessageOption: Object.freeze({ name: "message", description: "Your message", type: Opt.STRING, required: false }),
-        RequiredMessageOption: Object.freeze({ name: "message", description: "Your message", type: Opt.STRING, required: true }),
+        OptionalMessageOption: Object.freeze({
+            name: "message", displayName: "message", description: "Your message", displayDescription: "Your message", type: Opt.STRING, required: false,
+        }),
+        RequiredMessageOption: Object.freeze({
+            name: "message", displayName: "message", description: "Your message", displayDescription: "Your message", type: Opt.STRING, required: true,
+        }),
     });
 
     const outboundKey = opOrName => {
@@ -2108,8 +2129,79 @@
                 }
                 return data;
             };
+            const patchContextMenu = data => {
+                const patches = new Set(data.navIds.flatMap(navId => [...navPatches.get(navId) ?? []]));
+                if (!patches.size && !globalPatches.size) return;
+                const context = enrichClick({
+                    navId: data.navId,
+                    channelId: data.channelId,
+                    guildId: data.guildId,
+                    userId: data.userId,
+                    messageId: data.messageId,
+                });
+                const children = data.children;
+                for (const patch of patches) guard(`contextMenu:${data.navId}`, () => patch(children, context));
+                for (const patch of globalPatches) guard(`contextMenu:${data.navId}`, () => patch(data.navId, children, context));
+                const rowHandlers = new Map();
+                data.children = children.filter(Boolean).map(group => [group].flat().filter(child => child && typeof child === "object").map(child => {
+                    if (child.native !== undefined || child.owner !== undefined) return child;
+                    const row = { ...child, owner: manifest.name, id: String(child.id ?? child.label ?? "") };
+                    if (typeof child.onClick === "function") rowHandlers.set(row.id, child.onClick);
+                    delete row.onClick;
+                    if (Array.isArray(child.children)) row.children = menuChildren(child.children, rowHandlers);
+                    return row;
+                }));
+                patchRowHandlers.set(data.navId, rowHandlers);
+                return data;
+            };
+            const listenForPatches = () => {
+                if (contextMenuPatching) return;
+                contextMenuPatching = true;
+                listen("before")("equicord:context-menu-patch", patchContextMenu);
+                listen("after")("equicord:context-menu-click", payload => {
+                    if (payload?.owner !== manifest.name) return;
+                    const run = patchRowHandlers.get(payload.target)?.get(payload.id);
+                    if (run) guard(`contextMenu:${payload.id}`, () => run(enrichClick(payload)));
+                });
+            };
+            const findGroupChildrenByChildId = (id, children, matchSubstring = false) => {
+                const ids = [id].flat();
+                for (const child of children) {
+                    if (child == null) continue;
+                    if (Array.isArray(child)) {
+                        const found = findGroupChildrenByChildId(id, child, matchSubstring);
+                        if (found !== null) return found;
+                        continue;
+                    }
+                    if (ids.some(want => matchSubstring ? child.id?.includes(want) : child.id === want)) return children;
+                    if (Array.isArray(child.children)) {
+                        const found = findGroupChildrenByChildId(id, child.children, matchSubstring);
+                        if (found !== null) return found;
+                    }
+                }
+                return null;
+            };
             return Object.freeze({
                 contextMenus: Object.freeze({
+                    addPatch(navId, patch) {
+                        for (const id of [navId].flat().map(String)) {
+                            if (!navPatches.has(id)) navPatches.set(id, new Set());
+                            navPatches.get(id).add(patch);
+                        }
+                        listenForPatches();
+                    },
+                    removePatch(navId, patch) {
+                        const results = [navId].flat().map(id => navPatches.get(String(id))?.delete(patch) ?? false);
+                        return Array.isArray(navId) ? results : results[0];
+                    },
+                    addGlobalPatch(patch) {
+                        globalPatches.add(patch);
+                        listenForPatches();
+                    },
+                    removeGlobalPatch(patch) {
+                        return globalPatches.delete(patch);
+                    },
+                    findGroupChildrenByChildId,
                     add(navId, item) {
                         const target = String(navId);
                         const id = String(item?.id ?? `${target}-${Math.random().toString(36).slice(2, 8)}`);
@@ -2210,7 +2302,44 @@
                 gifPicker: makeSlot("gif_picker"),
                 chatButtons: makeSlot("chat_button"),
                 userArea: makeSlot("user_area"),
-                headerBar: makeSlot("header_bar"),
+                headerBar: (() => {
+                    const slot = makeSlot("header_bar");
+                    const renderButtons = () => {
+                        for (const [id, factory] of headerBarFactories) {
+                            const result = guard(`headerBar:${id}`, factory.render);
+                            factory.latest = result && typeof result === "object" ? result : null;
+                            const meta = { ...factory.latest ?? { visible: false }, priority: factory.priority, location: factory.location, render: true };
+                            const json = JSON.stringify(meta, (_, value) => typeof value === "function" || value);
+                            if (json === factory.json) continue;
+                            factory.json = json;
+                            for (const key of ["onClick", "onContextMenu"]) {
+                                if (typeof meta[key] === "function") meta[key] = event => factory.latest?.[key]?.(event);
+                            }
+                            guard(`headerBar:${id}`, () => slot.add(id, meta));
+                        }
+                    };
+                    const addButton = location => (id, render, priority) => {
+                        if (typeof render !== "function") return slot.add(id, { location, ...render, ...priority === undefined ? {} : { priority } });
+                        id = String(id);
+                        headerBarFactories.set(id, { render, priority: priority ?? 0, location });
+                        if (!headerBarRendering) {
+                            headerBarRendering = true;
+                            listen("after")("equicord:render-header-bar", renderButtons);
+                        }
+                        renderButtons();
+                        return () => headerBarFactories.get(id)?.render === render && remove(id);
+                    };
+                    const remove = (id, target) => {
+                        headerBarFactories.delete(String(id));
+                        return slot.remove(id, target);
+                    };
+                    return Object.freeze({
+                        ...slot,
+                        remove,
+                        addHeaderBarButton: addButton("headerbar"),
+                        addChannelToolbarButton: addButton("channeltoolbar"),
+                    });
+                })(),
                 memberList: makeSlot("member_list"),
                 serverList: makeSlot("server_list"),
                 nicknameIcons,
@@ -2874,6 +3003,12 @@
             if (Array.isArray(plugin.commands)) {
                 for (const cmd of plugin.commands) guard(`command ${cmd?.name}`, () => registerCommand(cmd));
             }
+            for (const [navId, patch] of Object.entries(plugin.contextMenus ?? {})) equicord.ui.contextMenus.addPatch(navId, patch);
+            if (plugin.headerBarButton) {
+                const { render, priority, location } = plugin.headerBarButton;
+                const add = location === "channeltoolbar" ? "addChannelToolbarButton" : "addHeaderBarButton";
+                guard("headerBarButton", () => equicord.ui.headerBar[add](manifest.name, render, priority));
+            }
             if (typeof plugin.audioProcessor === "function") equicord.audio.addAudioProcessor(manifest.name, plugin.audioProcessor.bind(plugin));
             for (const badge of plugin.userProfileBadges ?? []) guard("userProfileBadges", () => addProfileBadge(badge));
             if (plugin.renderMemberListDecorator) addMemberListDecorator(manifest.name, plugin.renderMemberListDecorator.bind(plugin));
@@ -2900,6 +3035,12 @@
             contextMenuHandlers.clear();
             contextMenuRenders.clear();
             contextMenuOpens = null;
+            navPatches.clear();
+            globalPatches.clear();
+            patchRowHandlers.clear();
+            contextMenuPatching = false;
+            headerBarFactories.clear();
+            headerBarRendering = false;
             extensionHandlers.clear();
             accessoryFactories.clear();
             stopRenderingAccessories = undefined;

@@ -11,7 +11,9 @@ pub mod registry;
 pub mod title_bar;
 
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -23,6 +25,8 @@ use crate::utils::arguments;
 use crate::utils::image::Image;
 
 static HEADER_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static FACTORIES_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+const FACTORY_GAP: Duration = Duration::from_secs(1);
 
 const ARGUMENTS: usize = 7;
 
@@ -128,9 +132,18 @@ enum Button {
 
 pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) -> Option<Div> {
     let channel_toolbar = placement == Placement::ChannelToolbar;
-    let mut buttons: Vec<(f64, Button)> = crate::plugin_api::extensions::visible_for_slot("header_bar")
+    let entries = crate::plugin_api::extensions::visible_for_slot("header_bar");
+    if entries.iter().any(|entry| entry.meta["render"] == true) {
+        let mut asked = FACTORIES_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        if asked.is_none_or(|at| at.elapsed() >= FACTORY_GAP) {
+            *asked = Some(Instant::now());
+            crate::bridge::dispatch_event("equicord:render-header-bar", json!({}));
+        }
+    }
+    let mut buttons: Vec<(f64, Button)> = entries
         .into_iter()
         .filter(|entry| (entry.meta["location"].as_str() == Some("channeltoolbar")) == channel_toolbar)
+        .filter(|entry| entry.meta["visible"] != false)
         .map(|entry| (entry.meta["priority"].as_f64().unwrap_or(0.0), Button::Js(entry)))
         .collect();
     buttons.extend(

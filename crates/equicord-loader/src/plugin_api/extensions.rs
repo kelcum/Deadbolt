@@ -240,6 +240,9 @@ pub fn register(owner: &str, slot: &str, target: &str, id: &str, meta: Value) ->
     if slot == "message_accessory" {
         redraw_accessories(accessory_factory);
     }
+    if slot == "header_bar" {
+        crate::components::gpui::redraw_workspace();
+    }
     Ok(())
 }
 

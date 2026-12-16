@@ -9,3 +9,4 @@ export const ApplicationCommandInputType = equicord.commands.ApplicationCommandI
 export const ApplicationCommandOptionType = equicord.commands.ApplicationCommandOptionType;
 export const OptionalMessageOption = equicord.commands.OptionalMessageOption;
 export const RequiredMessageOption = equicord.commands.RequiredMessageOption;
+export const prepareOption = equicord.commands.prepareOption.bind(equicord.commands);

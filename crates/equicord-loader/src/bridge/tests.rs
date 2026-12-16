@@ -9449,3 +9449,114 @@ fn client_theme_applies_only_a_full_hex_and_only_while_running() {
     assert_eq!(rig.storage("ClientTheme")["color"], "313338");
     plugins::unregister("ClientTheme");
 }
+
+#[test]
+fn a_context_menu_patch_moves_and_removes_rows_and_gets_the_clicks_of_rows_it_adds() {
+    let mut rig = Rig::new();
+    rig.load(
+        "CtxMenuPatchTest",
+        r#"equicord.definePlugin({
+            contextMenus: {
+                "channel-context": children => {
+                    const group = equicord.ui.contextMenus.findGroupChildrenByChildId("copy", children, true);
+                    group.splice(group.findIndex(row => row.id === "copy-link"), 1);
+                    group.push({ id: "mark", label: "Mark", onClick: e => equicord.storage.set("mark", e.channelId) });
+                    children.unshift(children.pop());
+                },
+            },
+        })"#,
+    );
+    let open = |nav: &str| {
+        json!({
+            "navId": nav,
+            "navIds": [nav],
+            "channelId": "2",
+            "children": [
+                [{ "id": "mute", "label": "Mute", "native": 0 }],
+                [{ "id": "copy-link", "label": "Copy Link", "native": 2 }, { "id": "copy-id", "label": "Copy ID", "native": 3 }],
+            ],
+        })
+        .to_string()
+    };
+    assert!(!matches!(
+        rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &open("user-context")),
+        Some(Verdict::Replace(_))
+    ));
+    let Some(Verdict::Replace(json)) =
+        rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &open("channel-context"))
+    else {
+        panic!("the patch did not answer");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&json).unwrap()["children"],
+        json!([
+            [{ "id": "copy-id", "label": "Copy ID", "native": 3 }, { "id": "mark", "label": "Mark", "owner": "CtxMenuPatchTest" }],
+            [{ "id": "mute", "label": "Mute", "native": 0 }],
+        ])
+    );
+    rig.click(
+        "context_menu",
+        "CtxMenuPatchTest",
+        "mark",
+        json!({ "target": "channel-context", "channelId": "2" }),
+    );
+    assert_eq!(rig.storage("CtxMenuPatchTest")["mark"], json!("2"));
+    rig.disable("CtxMenuPatchTest");
+}
+
+#[test]
+fn a_header_bar_factory_is_asked_again_and_its_newest_click_handler_runs() {
+    let mut rig = Rig::new();
+    rig.load(
+        "HeaderFactoryTest",
+        r#"let count = 0;
+        equicord.definePlugin({
+            headerBarButton: {
+                location: "channeltoolbar",
+                priority: 3,
+                render: () => count === 1 ? null : { icon: "icons/Pin.svg", tooltip: `Count ${count}`, onClick: () => equicord.storage.set("clicked", ++count) },
+            },
+        })"#,
+    );
+    let meta = || {
+        crate::plugin_api::extensions::all_entries()
+            .into_iter()
+            .find(|entry| entry.owner == "HeaderFactoryTest" && entry.slot == "header_bar")
+            .map(|entry| entry.meta)
+    };
+    let shown = meta().expect("the button was not added");
+    assert_eq!(shown["tooltip"], json!("Count 0"));
+    assert_eq!(shown["location"], json!("channeltoolbar"));
+    assert_eq!(shown["priority"], json!(3));
+    rig.click("header_bar", "HeaderFactoryTest", "HeaderFactoryTest", json!({}));
+    assert_eq!(rig.storage("HeaderFactoryTest")["clicked"], json!(1));
+    rig.after("equicord:render-header-bar", "{}");
+    assert_eq!(meta().expect("the hidden button was removed")["visible"], json!(false));
+    rig.disable("HeaderFactoryTest");
+    assert_eq!(meta(), None);
+}
+
+#[test]
+fn prepare_option_fills_display_names_down_to_the_choices() {
+    let mut rig = Rig::new();
+    rig.load(
+        "PrepareOptionTest",
+        r#"equicord.definePlugin({
+            start() {
+                const { prepareOption, OptionalMessageOption } = equicord.commands;
+                equicord.storage.set("command", prepareOption({
+                    name: "pick",
+                    description: "Pick one",
+                    options: [{ name: "kind", description: "Kind", type: 3, choices: [{ name: "fast", value: 1 }] }, OptionalMessageOption],
+                }));
+            },
+        })"#,
+    );
+    let command = &rig.storage("PrepareOptionTest")["command"];
+    assert_eq!(command["displayName"], json!("pick"));
+    assert_eq!(command["displayDescription"], json!("Pick one"));
+    assert_eq!(command["options"][0]["displayName"], json!("kind"));
+    assert_eq!(command["options"][0]["choices"][0]["displayName"], json!("fast"));
+    assert_eq!(command["options"][1]["displayName"], json!("message"));
+    rig.disable("PrepareOptionTest");
+}
