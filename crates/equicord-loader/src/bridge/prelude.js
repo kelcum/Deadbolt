@@ -918,6 +918,33 @@
     };
     const migrateOldSettingToNewPlugin = (newPlugin, newSetting, oldPlugin, oldSetting) => moveSetting(oldPlugin, oldSetting, newPlugin, newSetting);
 
+    const pluginInfo = name => {
+        const info = JSON.parse(host.pluginInfo(name));
+        return info && Object.freeze({ ...info, authors: Object.freeze(info.authors.map(Object.freeze)), tags: Object.freeze(info.tags) });
+    };
+    const isSettingHidden = (settings, setting) => "hidden" in setting
+        && (typeof setting.hidden === "function" ? Boolean(setting.hidden.call(settings)) : Boolean(setting.hidden));
+    const PluginManager = Object.freeze({
+        plugins: new Proxy({}, {
+            get: (_, key) => typeof key === "string" ? pluginInfo(key) ?? undefined : undefined,
+            set: () => false,
+            deleteProperty: () => false,
+            has: (_, key) => typeof key === "string" && pluginInfo(key) !== null,
+            ownKeys: () => JSON.parse(host.pluginInfo(null)),
+            getOwnPropertyDescriptor(_, key) {
+                const info = typeof key === "string" ? pluginInfo(key) : null;
+                return info ? { enumerable: true, configurable: true, writable: false, value: info } : undefined;
+            },
+        }),
+        isPluginEnabled: name => settingsOp("get", `plugins.${name}.enabled`).value === true,
+        isPluginRequired: name => pluginInfo(String(name))?.required ?? false,
+        pluginRequiresRestart: plugin => plugin.requiresRestart === true,
+        isSettingHidden,
+        isSettingDisabled: (settings, setting) => "disabled" in setting
+            && (typeof setting.disabled === "function" ? Boolean(setting.disabled.call(settings)) : Boolean(setting.disabled)),
+        hasAnyVisibleSettings: ({ settings }) => !!settings && Object.values(settings.def).some(setting => !isSettingHidden(settings, setting)),
+    });
+
     const syncOp = (op, payload) => {
         const res = JSON.parse(host.syncOp(op, JSON.stringify(payload ?? {})));
         if (res.error !== undefined) throw new Error(res.error);
@@ -929,8 +956,8 @@
         host.cloudRequest(op, id, JSON.stringify(payload ?? {}));
     });
     const settingsSync = Object.freeze({
-        async importSettings(data, type = "all") {
-            syncOp("import", { data: String(data), type });
+        async importSettings(data, type = "all", cloud = false) {
+            syncOp("import", { data: String(data), type, cloud: !!cloud });
         },
         async exportSettings({ syncDataStore = true, type = "all", minify = false } = {}) {
             return syncOp("export", { syncDataStore, type, minify });
@@ -943,6 +970,7 @@
         },
         status: () => syncOp("status"),
         getCloudUrl: () => new (getUrlApis().URL)(syncOp("status").url),
+        checkCloudUrlCsp: async () => true,
         areLocalSettingsDirty: () => syncOp("dirty"),
         markLocalSettingsDirty() {
             syncOp("setDirty", { dirty: true });
@@ -1479,6 +1507,7 @@
         migrateSettingsFromPlugin,
         migrateOldSettingToNewPlugin,
         settingsSync,
+        PluginManager,
         log,
         storage,
         SurfaceClasses,

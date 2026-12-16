@@ -8791,6 +8791,8 @@ fn settings_imports_and_exports_carry_what_equicord_would() {
         const { settingsSync } = equicord;
         equicord.definePlugin({ async start() {
             const empty = await settingsSync.importSettings("{}").catch(err => err.message);
+            const plugins = await settingsSync.importSettings("{}", "plugins").catch(err => err.message);
+            const cloud = await settingsSync.importSettings('{"dataStore":[]}', "all", true).then(() => "ok", err => err.message);
             const unsafe = await settingsSync.importSettings('{"settings":{"a":{"constructor":1}}}').catch(err => err.message);
             const full = Object.keys(JSON.parse(await settingsSync.exportSettings()));
             await settingsSync.importSettings(JSON.stringify({ quickCss: "", settings: { someFutureKey: { a: 1 }, useQuickCss: "yes" } }));
@@ -8800,7 +8802,8 @@ fn settings_imports_and_exports_carry_what_equicord_would() {
             const marked = settingsSync.areLocalSettingsDirty();
             settingsSync.markLocalSettingsClean();
             equicord.storage.set("out", {
-                empty, unsafe, full,
+                empty, plugins, cloud, unsafe, full,
+                csp: await settingsSync.checkCloudUrlCsp(),
                 kept: [exported.someFutureKey, exported.useQuickCss],
                 dirty: [before, marked, settingsSync.areLocalSettingsDirty()],
                 origin: settingsSync.getCloudUrl().origin,
@@ -8812,8 +8815,11 @@ fn settings_imports_and_exports_carry_what_equicord_would() {
     assert_eq!(
         rig.storage("TestBackup")["out"],
         json!({
-            "empty": "Plugin settings missing",
+            "empty": "Invalid Settings. Plugin settings is required for this import try a different one.",
+            "plugins": "Plugin settings missing",
+            "cloud": "ok",
             "unsafe": "Unsafe Settings",
+            "csp": true,
             "full": ["dataStore", "quickCss", "settings"],
             "kept": [{ "a": 1 }, "yes"],
             "dirty": [false, true, false],
@@ -9133,6 +9139,50 @@ fn plain_writes_are_quiet_and_bigint_and_ui_elements_read_like_equicord() {
         json!({
             "word": "b", "extra": "c", "quiet": 0, "unknown": "none", "gone": ["b"],
             "imported": false, "exported": false, "online": true, "big": ["bigint", "6"],
+        })
+    );
+}
+
+#[test]
+fn the_plugin_manager_reads_other_plugins_and_setting_checks_like_equicord() {
+    let mut rig = Rig::new();
+    rig.load("TestManaged", "equicord.definePlugin({});");
+    rig.load(
+        "TestManager",
+        r#"
+        const { PluginManager: pm, OptionType: T } = equicord;
+        const settings = equicord.definePluginSettings({
+            shown: { type: T.BOOLEAN, default: false },
+            secret: { type: T.BOOLEAN, default: false, hidden() { return !this.store.shown; } },
+        });
+        const hiddenOnly = equicord.definePluginSettings({ a: { type: T.BOOLEAN, hidden: true } });
+        equicord.definePlugin({ settings, start() {
+            const other = pm.plugins.TestManaged;
+            equicord.Settings.plugins.TestManaged.enabled = false;
+            equicord.storage.set("out", {
+                listed: Object.keys(pm.plugins).includes("TestManaged"),
+                has: ["TestManaged" in pm.plugins, "TestNobody" in pm.plugins],
+                other: [other.started, other.required, pm.isPluginEnabled("TestManaged"), pm.isPluginRequired("TestManaged")],
+                self: [pm.plugins.TestManager.started, pm.isPluginEnabled("TestManager")],
+                missing: [pm.plugins.TestNobody ?? null, pm.isPluginEnabled("TestNobody")],
+                checks: [pm.isSettingHidden(settings, settings.def.secret), pm.isSettingDisabled(settings, settings.def.shown)],
+                visible: [pm.hasAnyVisibleSettings({ settings }), pm.hasAnyVisibleSettings({ settings: hiddenOnly }), pm.hasAnyVisibleSettings({})],
+                restart: pm.pluginRequiresRestart(other),
+            });
+        } });
+        "#,
+    );
+    assert_eq!(
+        rig.storage("TestManager")["out"],
+        json!({
+            "listed": true,
+            "has": [true, false],
+            "other": [true, false, false, false],
+            "self": [true, true],
+            "missing": [null, false],
+            "checks": [true, false],
+            "visible": [true, false, false],
+            "restart": false,
         })
     );
 }

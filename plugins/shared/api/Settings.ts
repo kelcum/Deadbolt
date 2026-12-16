@@ -1,1 +1,1 @@
-export const { definePluginSettings, migratePluginSettings, migratePluginSetting, migrateSettingsFromPlugin, Settings } = equicord;
+export const { definePluginSettings, migratePluginSettings, migratePluginSetting, migratePluginToSettings, migrateSettingToPlugin, migrateSettingsFromPlugin, migrateOldSettingToNewPlugin, Settings, PlainSettings, SettingsStore } = equicord;

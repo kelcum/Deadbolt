@@ -247,6 +247,17 @@ declare namespace Equicord {
 
     type BackupType = "all" | "plugins" | "css" | "datastore";
 
+    interface PluginInfo {
+        readonly name: string;
+        readonly description: string;
+        readonly authors: readonly { readonly name: string; readonly id: string; }[];
+        readonly tags: readonly string[];
+        readonly required: boolean;
+        readonly enabledByDefault: boolean;
+        readonly requiresRestart: boolean;
+        readonly started: boolean;
+    }
+
     /** Event data is the raw gateway payload, not Discord's Flux shape. */
     type Listener = (data: any, event: string) => void | Promise<void>;
     /** Return new data to replace it, false to drop the event, nothing to leave it alone. Answer at once: a promise is ignored. */
@@ -967,7 +978,8 @@ declare const equicord: {
     migrateOldSettingToNewPlugin(newPlugin: string, newSetting: string, oldPlugin: string, oldSetting: string): void;
     /** Equicord's @api/SettingsSync. The cloud calls also report what happened in a notification. */
     readonly settingsSync: {
-        importSettings(data: string, type?: Equicord.BackupType): Promise<void>;
+        /** With cloud, an "all" backup without settings is taken too. */
+        importSettings(data: string, type?: Equicord.BackupType, cloud?: boolean): Promise<void>;
         exportSettings(options?: { syncDataStore?: boolean; type?: Equicord.BackupType; minify?: boolean; }): Promise<string>;
         /** Asks where to save it. */
         downloadSettingsBackup(type?: Equicord.BackupType, options?: { minify?: boolean; }): Promise<void>;
@@ -975,6 +987,8 @@ declare const equicord: {
         uploadSettingsBackup(type?: Equicord.BackupType, showToast?: boolean): Promise<void>;
         status(): Equicord.CloudStatus;
         getCloudUrl(): URL;
+        /** Always true, the cloud is reached from Rust and no CSP applies. */
+        checkCloudUrlCsp(): Promise<boolean>;
         /** Changes not yet pushed go up at the next start. */
         areLocalSettingsDirty(): boolean;
         markLocalSettingsDirty(): void;
@@ -994,6 +1008,16 @@ declare const equicord: {
         getCloudSyncDirection(): string;
         setCloudSyncDirection(direction: "push" | "pull" | "both" | "manual"): void;
         shouldCloudSync(direction: "push" | "pull"): boolean;
+    };
+    /** Equicord's @api/PluginManager. Plugins start and stop with their enabled setting. */
+    readonly PluginManager: {
+        readonly plugins: Readonly<Record<string, Equicord.PluginInfo>>;
+        isPluginEnabled(name: string): boolean;
+        isPluginRequired(name: string): boolean;
+        pluginRequiresRestart(plugin: { requiresRestart?: boolean; }): boolean;
+        isSettingHidden(settings: Equicord.Settings<any>, setting: Equicord.Option): boolean;
+        isSettingDisabled(settings: Equicord.Settings<any>, setting: Equicord.Option): boolean;
+        hasAnyVisibleSettings(plugin: { settings?: Equicord.Settings<any>; }): boolean;
     };
     readonly log: {
         info(...args: unknown[]): void;

@@ -62,8 +62,16 @@ pub fn dispatch(op: &str, payload: &Value) -> Result<Value, String> {
             }
             let json: Value = serde_json::from_str(data).map_err(|err| format!("Failed to parse JSON: {err}"))?;
             let scope = scope(payload)?;
-            if matches!(scope, Scope::All | Scope::Plugins) && json.get("settings").is_none() {
-                return Err("Plugin settings missing".to_owned());
+            match scope {
+                Scope::All if payload["cloud"] != true && json.get("settings").is_none() => {
+                    return Err(
+                        "Invalid Settings. Plugin settings is required for this import try a different one.".to_owned(),
+                    );
+                }
+                Scope::Plugins if json.get("settings").is_none() => {
+                    return Err("Plugin settings missing".to_owned());
+                }
+                _ => {}
             }
             backup_restore::import_json(json, scope)?;
         }

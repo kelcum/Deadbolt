@@ -49,6 +49,7 @@ struct Shared {
     settings: RefCell<HashMap<String, Value>>,
     audio: RefCell<VecDeque<(String, u32, audio_player::Op)>>,
     running: RefCell<HashSet<String>>,
+    scripted: RefCell<HashSet<String>>,
 }
 
 struct LiveContext {
@@ -751,6 +752,34 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                 Ok(value) => value,
                 Err(error) => json!({ "error": error }),
             }
+            .to_string()
+        })?,
+    )?;
+    let state = shared.clone();
+    host.set(
+        "pluginInfo",
+        Function::new(ctx.clone(), move |name: Option<String>| {
+            let all = plugins::all();
+            let Some(name) = name else {
+                return json!(all.iter().map(|plugin| plugin.name).collect::<Vec<_>>()).to_string();
+            };
+            let Some(plugin) = all.into_iter().find(|plugin| plugin.name == name) else {
+                return "null".to_owned();
+            };
+            let started = match state.scripted.borrow().contains(plugin.name) {
+                true => state.running.borrow().contains(plugin.name),
+                false => plugin.enabled(),
+            };
+            json!({
+                "name": plugin.name,
+                "description": plugin.description,
+                "authors": plugin.authors.iter().map(|dev| json!({ "name": dev.name, "id": dev.id.to_string() })).collect::<Vec<_>>(),
+                "tags": plugin.tags,
+                "required": plugin.required,
+                "enabledByDefault": plugin.enabled_by_default,
+                "requiresRestart": plugin.restart_needed,
+                "started": started,
+            })
             .to_string()
         })?,
     )?;
@@ -1458,6 +1487,7 @@ impl Engine {
             toolbox_actions: &[],
         }));
         plugins::register(plugin);
+        self.shared.scripted.borrow_mut().insert(source.name.clone());
         self.loaded.push(Loaded {
             plugin,
             source,
