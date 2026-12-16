@@ -1,5 +1,9 @@
+use std::ops::ControlFlow;
+
 use iced_x86::{Code, Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
+use crate::utils::flow::{self, Value};
+use crate::utils::ops::{Op, Target};
 use crate::utils::{
     arguments,
     image::{Callees, Image, Slots, Survivors, choose},
@@ -30,6 +34,8 @@ pub(super) fn unix_content(image: &Image, row: usize, id: usize) -> Result<usize
 
     // The row's markup path passes these two words to a UTF-8 character
     // iterator. The adjacent snowflake alone cannot prove the type.
+    let first =
+        flow::argument_registers(arguments::abi(image).map_err(|refusal| refusal.describe("message markup"))?)[0];
     let mut tried = HashSet::new();
     for target in prepares
         .into_iter()
@@ -41,69 +47,43 @@ pub(super) fn unix_content(image: &Image, row: usize, id: usize) -> Result<usize
         let Some((start, end)) = image.function_bounds(target).filter(|&(start, _)| start == target) else {
             continue;
         };
-        let Some(code) = image.read(start, end - start) else {
-            continue;
-        };
-        let consumers = if image.arm64 {
-            arm64_text_borrows(code, start, field)
-        } else {
-            sysv_text_borrows(image, code, start, field)
-        };
+        let mut pointer = None;
+        let mut consumers = Vec::new();
+        flow::walk::<()>(image, start, end, |insn, state| {
+            if let Op::Call(callee) = insn.op
+                && let Some((register, from)) = pointer
+                && register == first
+                && state.argument(1)
+                    == (Value::Loaded {
+                        from,
+                        offset: (field + size_of::<usize>()) as i64,
+                        size: 8,
+                    })
+            {
+                consumers.extend(match callee {
+                    Target::Direct(callee) => Some(callee),
+                    Target::Slot(slot) => image.slot(slot, Slots::InImage),
+                    _ => None,
+                });
+            }
+            if let Op::Add { dst, src, imm } = insn.op
+                && imm == ARC_DATA as i64
+                && let Value::Loaded { from, offset, size: 8 } = state.value(src)
+                && offset == field as i64
+            {
+                pointer = Some((dst, from));
+            } else if matches!(insn.op, Op::Call(_))
+                || pointer.is_some_and(|(register, _)| insn.writes & register.bit() != 0)
+            {
+                pointer = None;
+            }
+            ControlFlow::Continue(())
+        });
         if consumers.into_iter().any(|consumer| reads_utf8(image, consumer)) {
             return Ok(field + ARC_DATA);
         }
     }
     Err("message markup does not borrow the expected Arc<str> field".to_owned())
-}
-
-fn sysv_text_borrows(image: &Image, bytes: &[u8], start: usize, field: usize) -> Vec<usize> {
-    let code: Vec<_> = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-        .into_iter()
-        .collect();
-    let mut info = InstructionInfoFactory::new();
-    code.windows(3)
-        .enumerate()
-        .filter_map(|(index, seq)| {
-            let [pointer, length, header] = seq else { return None };
-            let record = pointer.memory_base();
-            let args = [pointer.op0_register(), length.op0_register()];
-            if args != [Register::RDI, Register::RSI]
-                || matches!(record, Register::None | Register::RSP | Register::RBP | Register::RIP)
-                || ![pointer, length]
-                    .into_iter()
-                    .zip([field, field + size_of::<usize>()])
-                    .all(|(ins, offset)| {
-                        ins.code() == Code::Mov_r64_rm64
-                            && ins.memory_base() == record
-                            && ins.memory_index() == Register::None
-                            && ins.memory_displacement64() == offset as u64
-                    })
-                || header.mnemonic() != Mnemonic::Add
-                || header.op0_register() != args[0]
-                || !matches!(header.op1_kind(), OpKind::Immediate8to64 | OpKind::Immediate32to64)
-                || header.immediate(1) != ARC_DATA as u64
-            {
-                return None;
-            }
-            for ins in code.iter().skip(index + seq.len()).take(8) {
-                if ins.mnemonic() == Mnemonic::Call {
-                    return image.branch_target(ins, Slots::InImage);
-                }
-                if ins.flow_control() != iced_x86::FlowControl::Next
-                    || info.info(ins).used_registers().iter().any(|used| {
-                        args.contains(&used.register().full_register())
-                            && matches!(
-                                used.access(),
-                                OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-                            )
-                    })
-                {
-                    break;
-                }
-            }
-            None
-        })
-        .collect()
 }
 
 fn reads_utf8(image: &Image, target: usize) -> bool {
@@ -159,59 +139,6 @@ fn reads_utf8(image: &Image, target: usize) -> bool {
     }) && code.iter().any(|ins| {
         ins.mnemonic() == Mnemonic::And && ins.op1_kind() == OpKind::Immediate8to32 && ins.immediate(1) == 0x3f
     })
-}
-
-fn arm64_text_borrows(bytes: &[u8], start: usize, field: usize) -> Vec<usize> {
-    use crate::utils::arm64::{self, Addressing, Ins};
-
-    let code: Vec<_> = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-        .map(|(index, &word)| arm64::decode(u32::from_le_bytes(word), start + index * 4))
-        .collect();
-    code.iter()
-        .enumerate()
-        .filter_map(|(index, ins)| {
-            let Ins::LoadPair {
-                rt,
-                rt2: 1,
-                rn,
-                offset,
-                size: 8,
-                mode: Addressing::Offset,
-                simd: false,
-            } = *ins
-            else {
-                return None;
-            };
-            if rn == 31 || offset != field as i64 {
-                return None;
-            }
-            let mut pointer_ready = false;
-            for (step, ins) in code.iter().skip(index + 1).take(4).enumerate() {
-                match *ins {
-                    Ins::Add {
-                        rd: 0,
-                        rn,
-                        imm,
-                        flags: false,
-                    } if rn == rt && imm == ARC_DATA as i64 => pointer_ready = true,
-                    Ins::Bl(target) => return pointer_ready.then_some(target),
-                    Ins::Store { .. } => (),
-                    Ins::Add {
-                        rd: 8,
-                        rn: 31,
-                        flags: false,
-                        ..
-                    } if step == 0 => (),
-                    _ => break,
-                }
-            }
-            None
-        })
-        .collect()
 }
 
 fn unique<T: PartialEq>(candidates: Vec<T>, name: &str) -> Result<T, String> {
