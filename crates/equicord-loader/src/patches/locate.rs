@@ -4,6 +4,7 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, OpKind};
 
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::{Arm64Jumps, Arm64Rule, Callees, Follow, Image, Own};
+use crate::utils::ops::{self, Op, Target};
 
 pub(super) const BL_CALLS: Callees = Callees {
     arm64: Arm64Rule {
@@ -65,31 +66,17 @@ pub(super) fn x86_code(image: &Image, start: usize, end: usize) -> Vec<Instructi
         .collect()
 }
 
-/// Follow up to 3 unconditional tail-jump (`B target`) thunks.
+/// Follow up to 3 unconditional tail-jump thunks.
 pub(super) fn follow_tail_branches(image: &Image, mut func: usize) -> usize {
     for _ in 0..3 {
         let Some((start, end)) = image.function_bounds(func) else {
             break;
         };
-        let mut last_b = None;
-        let mut pc = start;
-        while pc + 4 <= end {
-            if let Some(w) = read_u32(image, pc)
-                && let Ins::B(target) = arm64::decode(w, pc)
-                && (target < start || target >= end)
-            {
-                last_b = Some(target);
-            }
-            pc += 4;
+        // Only follow pure thunk functions (very small body ending in a jump).
+        match last_external_b(image, func) {
+            Some(next) if end - start <= 0x20 => func = next,
+            _ => break,
         }
-        // Only follow pure thunk functions (very small body ending in `B`).
-        if end - start <= 0x20
-            && let Some(next) = last_b
-        {
-            func = next;
-            continue;
-        }
-        break;
     }
     func
 }
@@ -170,16 +157,8 @@ pub(super) fn external_callees_of(image: &Image, func: usize) -> Vec<usize> {
 
 pub(super) fn last_external_b(image: &Image, func: usize) -> Option<usize> {
     let (s, e) = image.function_bounds(func)?;
-    let mut last = None;
-    let mut pc = s;
-    while pc + 4 <= e {
-        if let Some(w) = read_u32(image, pc)
-            && let Ins::B(target) = arm64::decode(w, pc)
-            && (target < s || target >= e)
-        {
-            last = Some(target);
-        }
-        pc += 4;
-    }
-    last
+    ops::code(image, s, e).into_iter().rev().find_map(|insn| match insn.op {
+        Op::Jump(Target::Direct(target)) if !(s..e).contains(&target) => Some(target),
+        _ => None,
+    })
 }

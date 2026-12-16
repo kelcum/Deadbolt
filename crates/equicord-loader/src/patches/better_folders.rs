@@ -2,9 +2,7 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::Mnemonic;
-
-use super::locate::{external_callees_of, follow_tail_branches, unique_caller, x86_code};
+use super::locate::{external_callees_of, follow_tail_branches, unique_caller};
 use crate::api::settings_model;
 use crate::utils::flow;
 use crate::utils::hook::Hook;
@@ -55,7 +53,7 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
         ));
     }
     let logger = *fns.iter().next().unwrap();
-    let track_fn = if image.call_refs(logger).is_empty() && (image.arm64 || image.callers(logger).is_empty()) {
+    let track_fn = if image.call_refs(logger).is_empty() && image.callers(logger).is_empty() {
         // The name comes from an analytics event vtable, the tracker leas that vtable.
         let vtable = image
             .pointer_refs(logger)
@@ -82,7 +80,7 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
     let mut toggle_callees: BTreeSet<usize> = image
         .calls_in(ts, te)
         .into_iter()
-        .map(|(_, c)| if image.arm64 { follow_tail_branches(image, c) } else { c })
+        .map(|(_, c)| follow_tail_branches(image, c))
         .collect();
     for (_, c) in image.calls_in(ts, te) {
         toggle_callees.insert(c);
@@ -96,16 +94,7 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
         let Some((cs, ce)) = image.function_bounds(callee) else {
             continue;
         };
-        let loads = if image.arm64 {
-            flow::addresses(image, cs, ce)
-        } else {
-            x86_code(image, cs, ce)
-                .into_iter()
-                .filter(|ins| ins.is_ip_rel_memory_operand())
-                .map(|ins| (ins.ip() as usize, ins.ip_rel_memory_address() as usize))
-                .collect()
-        };
-        for (_, target) in loads {
+        for (_, target) in flow::references(image, cs, ce) {
             if let Some(str_ptr) = image.slot(target, Slots::InImage)
                 && image.read(str_ptr, 27) == Some(b"guilds_bar.expanded_folders")
             {
@@ -128,13 +117,19 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
     desc_users.sort_unstable();
     desc_users.dedup();
     let refs_desc = |f: usize| {
-        image.function_bounds(f).is_some_and(|(s, e)| {
-            x86_code(image, s, e)
-                .iter()
-                .any(|ins| ins.is_ip_rel_memory_operand() && ins.ip_rel_memory_address() as usize == desc)
-        })
+        image
+            .function_bounds(f)
+            .is_some_and(|(s, e)| flow::references(image, s, e).iter().any(|&(_, at)| at == desc))
     };
-    if !image.arm64 && !desc_users.iter().any(|f| toggle_callees.contains(f)) {
+    // The first call after the descriptor is read is its setter.
+    let setter_after_desc = |(s, e): (usize, usize)| {
+        let (read, _) = flow::references(image, s, e).into_iter().find(|&(_, at)| at == desc)?;
+        image
+            .branches(read, e, Callees::CALLS)
+            .first()
+            .map(|&(_, target)| target)
+    };
+    if !desc_users.iter().any(|f| toggle_callees.contains(f)) {
         // `load` is inlined into `toggle` and `set_expanded`, which both call `save`.
         let saves: Vec<usize> = toggle_callees
             .iter()
@@ -157,20 +152,9 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
             ));
         };
         // `collapse_all` writes the pref through the same setter as `save`.
-        let code = image
+        let setter = image
             .function_bounds(save)
-            .map(|(s, e)| x86_code(image, s, e))
-            .unwrap_or_default();
-        let setter = code
-            .iter()
-            .skip_while(|ins| !(ins.is_ip_rel_memory_operand() && ins.ip_rel_memory_address() as usize == desc))
-            .find(|ins| ins.mnemonic() == Mnemonic::Call)
-            .and_then(|call| {
-                image
-                    .branches(call.ip() as usize, call.next_ip() as usize, Callees::CALLS)
-                    .first()
-                    .map(|&(_, target)| target)
-            })
+            .and_then(setter_after_desc)
             .ok_or("guilds_bar.expanded_folders setter not found")?;
         let collapse_hits: BTreeSet<usize> = image
             .callers(setter)
@@ -190,30 +174,13 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
             set_guild_folder_expanded: set_expanded,
         });
     }
-    if !image.arm64 && desc_users.len() == 1 {
+    if desc_users.len() == 1 {
         let mut setters = BTreeSet::new();
         for &save in toggle_callees
             .iter()
             .filter(|&&c| c != desc_users[0] && !(ts..te).contains(&c))
         {
-            let Some((ss, se)) = image.function_bounds(save) else {
-                continue;
-            };
-            let code = x86_code(image, ss, se);
-            let Some(at) = code
-                .iter()
-                .position(|ins| ins.is_ip_rel_memory_operand() && ins.ip_rel_memory_address() as usize == desc)
-            else {
-                continue;
-            };
-            if let Some(call) = code[at..].iter().find(|ins| ins.mnemonic() == Mnemonic::Call) {
-                setters.extend(
-                    image
-                        .branches(call.ip() as usize, call.next_ip() as usize, Callees::CALLS)
-                        .into_iter()
-                        .map(|(_, target)| target),
-                );
-            }
+            setters.extend(image.function_bounds(save).and_then(setter_after_desc));
         }
         if let [setter] = setters.into_iter().collect::<Vec<_>>()[..] {
             desc_users = image
@@ -225,7 +192,7 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
             desc_users.dedup();
         }
     }
-    if let (false, &[load]) = (image.arm64, &desc_users[..]) {
+    if let [load] = desc_users[..] {
         // On Windows only `load` leas the descriptor, the writers copy it with plain loads.
         let load_callees = external_callees_of(image, load);
         let mut writers = Vec::new();
@@ -235,15 +202,7 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
                 continue;
             }
             for f in sites.into_iter().filter_map(|site| image.function_start(site)) {
-                let Some((fs, fe)) = image.function_bounds(f) else {
-                    continue;
-                };
-                if f != load
-                    && f != toggle
-                    && x86_code(image, fs, fe)
-                        .iter()
-                        .any(|ins| ins.is_ip_rel_memory_operand() && ins.ip_rel_memory_address() as usize == desc)
-                {
+                if f != load && f != toggle && refs_desc(f) {
                     writers.push(f);
                 }
             }

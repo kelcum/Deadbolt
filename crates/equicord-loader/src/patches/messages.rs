@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::api::gateway::{self, Verdict};
 use crate::api::rest;
 use crate::log;
-#[cfg(any(target_arch = "aarch64", test))]
-use crate::utils::arm64::{self, Ins};
+#[cfg(target_arch = "aarch64")]
+use crate::utils::arm64;
 use crate::utils::flow::{self, Holder};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Image, Survivors, choose};
@@ -516,22 +516,6 @@ extern "C" fn edit(
     .unwrap_or(false)
 }
 
-#[cfg(any(target_arch = "aarch64", test))]
-fn decoded_arm64(image: &Image, start: usize, end: usize) -> Vec<(usize, u32, Ins)> {
-    let bytes = image.read(start, end.saturating_sub(start)).unwrap_or_default();
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-        .map(|(i, chunk)| {
-            let at = start + i * 4;
-            let word = u32::from_le_bytes(*chunk);
-            (at, word, arm64::decode(word, at))
-        })
-        .collect()
-}
-
 // Of the poll's callees only CreateMessage::new loads "unknown", its default mobile_network_type.
 fn create_fn(image: &Image, (start, end): (usize, usize)) -> Result<usize, String> {
     let mut found: Vec<usize> = image
@@ -557,36 +541,37 @@ fn create_fn(image: &Image, (start, end): (usize, usize)) -> Result<usize, Strin
 }
 
 // On its first poll the op moves the channel id within the future: the first store through the future
-// copies a value just loaded through it. The future is the first argument, or the second after an sret.
+// copies a value just loaded through it. The future is the first argument after the hidden return pointer.
 fn channel_offset(image: &Image, (start, end): (usize, usize)) -> Result<usize, String> {
-    (0..2)
-        .find_map(|future| {
-            flow::walk(image, start, end.min(start + CHANNEL_WINDOW), |insn, state| {
-                let Op::Store {
-                    src: Operand::Reg(src),
-                    pair: None,
-                    mem:
-                        Mem {
-                            base: Some(base),
-                            offset,
-                            mode: Addressing::Offset,
-                        },
-                    size: 8,
-                } = insn.op
-                else {
-                    return ControlFlow::Continue(());
-                };
-                let copied = matches!(
-                    state.value(src),
-                    flow::Value::Loaded { from: Holder::Argument(n), size: 8, .. } if n == future
-                );
-                if copied && offset >= 0 && state.value(base) == flow::Value::Argument(future) {
-                    return ControlFlow::Break(offset as usize);
-                }
-                ControlFlow::Continue(())
-            })
-        })
-        .ok_or_else(|| "messages: channel id offset missing".to_owned())
+    flow::walk_with_output(image, start, end.min(start + CHANNEL_WINDOW), |insn, state| {
+        let Op::Store {
+            src: Operand::Reg(src),
+            pair: None,
+            mem:
+                Mem {
+                    base: Some(base),
+                    offset,
+                    mode: Addressing::Offset,
+                },
+            size: 8,
+        } = insn.op
+        else {
+            return ControlFlow::Continue(());
+        };
+        let copied = matches!(
+            state.value(src),
+            flow::Value::Loaded {
+                from: Holder::Argument(0),
+                size: 8,
+                ..
+            }
+        );
+        if copied && offset >= 0 && state.value(base) == flow::Value::Argument(0) {
+            return ControlFlow::Break(offset as usize);
+        }
+        ControlFlow::Continue(())
+    })
+    .ok_or_else(|| "messages: channel id offset missing".to_owned())
 }
 
 fn locate(image: &Image) -> Result<(usize, usize, usize), String> {
@@ -718,13 +703,10 @@ extern "C-unwind" fn local_delete_detour(client: usize, channel_id: u64, message
 // Locate Phoenix's `Client::delete_message_locally(client, channel_id, message_id)` called
 // by the `delete_message` op right after `DELETE /channels/{id}/messages/{id}` completes.
 // Zero hex byte patterns: anchors on the `/channels/.../messages/` route string, finds the
-// enclosing op function that passes `DELETE_METHOD` (4) in `x1`, and resolves its repeated
-// local-delete callee.
+// enclosing op function that passes a pointer to `DELETE_METHOD` (4) as argument 1, and resolves its
+// repeated local-delete callee.
 #[cfg(any(target_arch = "aarch64", test))]
 pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<usize, String> {
-    if !image.arm64 {
-        return Err("local_delete locator is ARM64-only".to_owned());
-    }
     let mut route_addrs = Vec::new();
     for at in image.find(b"/messages/") {
         // Check if `/channels/` immediately precedes `/messages/` (e.g. `\x0a/channels/\x0a/messages/`).
@@ -749,62 +731,24 @@ pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<u
             let Some((from, to)) = image.function_bounds(site) else {
                 continue;
             };
-            // Verify this function loads `x1 = &DELETE_METHOD` (byte `4`) right before a `bl`.
-            let insns = decoded_arm64(image, from, to);
-            let mut has_delete_method = false;
-            for i in 0..insns.len() {
-                if let Ins::Adrp { rd: 1, page } = insns[i].2 {
-                    for &(_, word, next) in insns[i + 1..].iter().take(6) {
-                        if let Ins::Add {
-                            rd: 1,
-                            rn: 1,
-                            imm,
-                            flags: false,
-                        } = next
-                        {
-                            let ptr = page.wrapping_add(imm as usize);
-                            if image.read(ptr, 1) == Some(&[DELETE_METHOD]) {
-                                has_delete_method = true;
-                            }
-                            break;
-                        }
-                        if arm64::writes_gpr(word, 1) {
-                            break;
-                        }
-                    }
-                    if has_delete_method {
-                        break;
-                    }
-                }
-            }
-            // Newer builds write the method to the stack: `movi vN.16b, #4; str qN, [sp, #off]; add x1, sp, #off`.
-            has_delete_method |= insns.iter().enumerate().any(|(i, &(_, _, ins))| {
-                let Ins::Add {
-                    rd: 1,
-                    rn: 31,
-                    imm,
-                    flags: false,
-                } = ins
-                else {
-                    return false;
+            // Newer builds build the method on the stack instead of pointing at a static byte.
+            let has_delete_method = flow::walk(image, from, to, |insn, state| {
+                let Op::Call(_) = insn.op else {
+                    return ControlFlow::Continue(());
                 };
-                let before = &insns[i.saturating_sub(4)..i];
-                before.iter().any(|&(_, _, store)| match store {
-                    Ins::Store {
-                        rt,
-                        rn: 31,
-                        offset,
-                        simd: true,
-                        ..
-                    } if offset == imm => before.iter().any(|&(_, _, set)| {
-                        set == Ins::MoviBytes {
-                            rd: rt,
-                            imm: DELETE_METHOD,
-                        }
-                    }),
-                    _ => false,
-                })
-            });
+                let method = match state.argument(1) {
+                    flow::Value::Address(at) => image.read(at, 1).map(|byte| byte[0]),
+                    pointer => match state.pointee(pointer) {
+                        flow::Value::Constant(value) => Some(value as u8),
+                        _ => None,
+                    },
+                };
+                match method {
+                    Some(DELETE_METHOD) => ControlFlow::Break(()),
+                    _ => ControlFlow::Continue(()),
+                }
+            })
+            .is_some();
             if has_delete_method {
                 delete_polls.push((from, to));
             }
@@ -834,11 +778,13 @@ pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<u
         if cs != callee || !(0x80..=0x240).contains(&(ce - cs)) {
             continue;
         }
-        let insns = decoded_arm64(image, cs, ce);
-        let has_0xb = insns
-            .iter()
-            .any(|&(_, _, ins)| matches!(ins, Ins::Mov { imm: 0xb, .. }));
-        let has_9 = insns.iter().any(|&(_, _, ins)| matches!(ins, Ins::Mov { imm: 9, .. }));
+        let insns = crate::utils::ops::code(image, cs, ce);
+        let has = |value: u64| {
+            insns
+                .iter()
+                .any(|insn| matches!(insn.op, Op::Immediate { dst, value: set } if dst.0 < 32 && set == value))
+        };
+        let (has_0xb, has_9) = (has(0xb), has(9));
         if has_0xb && has_9 && image.calls_in(cs, ce).len() >= 4 {
             candidates.push(callee);
         }

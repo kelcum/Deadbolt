@@ -1,18 +1,17 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::ops::ControlFlow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use iced_x86::{Mnemonic, OpKind, Register};
+use iced_x86::Register;
 
-use super::locate::{OUTSIDE_DIRECT_AND_SLOT_CALLS, functions_referencing, read_u32, x86_code};
+use super::locate::{OUTSIDE_DIRECT_AND_SLOT_CALLS, functions_referencing};
 use crate::api::{SharedString, settings_model};
 use crate::components::gpui::locate::{Base, field_load};
 use crate::components::gpui::{self, Gpui};
 use crate::utils::arguments::forwards;
-use crate::utils::arm64::{self, Ins};
-use crate::utils::flow::{self, Value};
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image};
 use crate::utils::ops::{self, Insn, Op};
@@ -20,6 +19,8 @@ use crate::utils::ops::{self, Insn, Op};
 const EXPANDED_WINDOW: usize = 0x20;
 const LONGEST_INSTRUCTION: usize = 15;
 const BOX_WINDOW: usize = 0x40;
+const CLICK_WINDOW: usize = 0x60;
+const CLICK_LOAD_WITHIN: usize = 5;
 const MOST_ALIGN: usize = 16;
 const MOST_STATE: usize = 0x10000;
 const TEXT_STYLE_TITLE: u16 = 0x17;
@@ -196,57 +197,47 @@ fn locate_click(image: &Image) -> Result<(usize, usize), String> {
         .max()
         .map(|(_, start)| start)
         .ok_or("AdvancedPermissions: no box_pool.rs make_mut")?;
-    let mut fields: HashMap<usize, usize> = HashMap::new();
+    let mut sites: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     for site in image.callers(make_mut) {
-        let field = if image.arm64 {
-            let words: Vec<Ins> = (site..site + 0x60)
-                .step_by(4)
-                .filter_map(|pc| Some(arm64::decode(read_u32(image, pc)?, pc)))
-                .collect();
-            words[1..]
-                .iter()
-                .take(3)
-                .find_map(|ins| match *ins {
-                    Ins::Load {
-                        rn: 0,
-                        offset,
+        if let Some(bounds) = image.function_bounds(site) {
+            sites.entry(bounds).or_default().push(site);
+        }
+    }
+    let mut fields: HashMap<usize, usize> = HashMap::new();
+    for ((start, end), sites) in sites {
+        let mut found = vec![(None, Vec::new(), 0); sites.len()];
+        flow::walk::<()>(image, start, end, |insn, state| {
+            for (&site, (field, stored, seen)) in sites.iter().zip(found.iter_mut()) {
+                if !(site..site + CLICK_WINDOW).contains(&insn.at) {
+                    continue;
+                }
+                *seen += 1;
+                match insn.op {
+                    Op::Load { mem, size: 8, .. } if field.is_none() && *seen <= CLICK_LOAD_WITHIN => {
+                        if let Value::Loaded {
+                            from: Holder::Returned(_),
+                            offset: offset @ 1..,
+                            ..
+                        } = state.load(mem, 0, 8)
+                        {
+                            *field = Some(offset);
+                        }
+                    }
+                    Op::Store {
+                        src,
+                        pair: None,
+                        mem,
                         size: 8,
-                        simd: false,
-                        ..
-                    } if offset > 0 => Some(offset as usize),
-                    _ => None,
-                })
-                .filter(|&field| {
-                    words.iter().any(|ins| {
-                        matches!(*ins, Ins::Store { offset, size: 8, simd: false, .. } if offset as usize == field + 8)
-                    })
-                })
-        } else {
-            let code = x86_code(image, site, site + 0x60);
-            code[1..]
-                .iter()
-                .take(4)
-                .find_map(|next| {
-                    (next.mnemonic() == Mnemonic::Mov
-                        && next.op1_kind() == OpKind::Memory
-                        && next.memory_base() == Register::RAX
-                        && next.memory_index() == Register::None
-                        && next.memory_displacement64() > 0)
-                        .then(|| next.memory_displacement64() as usize)
-                })
-                .filter(|&field| {
-                    code.windows(2).any(|pair| {
-                        pair[0].mnemonic() == Mnemonic::Lea
-                            && pair[0].is_ip_rel_memory_operand()
-                            && pair[1].mnemonic() == Mnemonic::Mov
-                            && pair[1].op0_kind() == OpKind::Memory
-                            && pair[1].op1_register() == pair[0].op0_register()
-                            && pair[1].memory_displacement64() as usize == field + 8
-                    })
-                })
-        };
-        if let Some(field) = field {
-            *fields.entry(field).or_default() += 1;
+                    } if matches!(state.operand(src), Value::Address(_)) => stored.push(mem.accessed()),
+                    _ => {}
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        for (field, stored, _) in found {
+            if let Some(field) = field.filter(|&field| stored.contains(&(field + 8))) {
+                *fields.entry(field as usize).or_default() += 1;
+            }
         }
     }
     let mut counted: Vec<(usize, usize)> = fields.into_iter().map(|(field, count)| (count, field)).collect();
@@ -683,6 +674,7 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::arm64;
 
     const ARM64_INSTRUCTION: usize = 4;
 

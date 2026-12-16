@@ -7,18 +7,16 @@ use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use iced_x86::{Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
-
 use super::locate::{FEW_CALLERS_SITES_MAX, functions_referencing};
 use crate::api::gateway::{self, GatewayOp, OutboundVerdict};
 use crate::log;
 use crate::utils::arguments::{self, Abi};
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
-use crate::utils::flow::{self, Value};
+use crate::utils::flow::{self, Returns, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Bounded, Callees, Image, Slots};
-use crate::utils::ops::{self, Op, Operand, Target};
+use crate::utils::ops::{self, Mem, Op, Operand, Reg, Target};
 
 type Handle = extern "C-unwind" fn(*mut u8, *mut u8, *const [usize; 2], *const usize, u64, *mut u8) -> *mut u8;
 #[cfg(not(target_arch = "aarch64"))]
@@ -857,13 +855,12 @@ fn commands(image: &Image, (cmd_start, cmd_end): (usize, usize)) -> Result<Comma
         ));
     };
     // push_command tail-jumps to push_foreground, and all three drop commands with the same function.
-    let bytes = image
-        .read(cmd_start, cmd_end - cmd_start)
-        .ok_or("gateway: push_command unreadable")?;
-    let push_fg = Decoder::with_ip(64, bytes, cmd_start as u64, DecoderOptions::NONE)
+    let push_fg = ops::code(image, cmd_start, cmd_end)
         .into_iter()
-        .filter(|ins| ins.mnemonic() == Mnemonic::Jmp && ins.op0_kind() == OpKind::NearBranch64)
-        .map(|ins| ins.near_branch_target() as usize)
+        .filter_map(|insn| match insn.op {
+            Op::Jump(Target::Direct(target)) => Some(target),
+            _ => None,
+        })
         .find(|target| !(cmd_start..cmd_end).contains(target))
         .and_then(start_of)
         .ok_or("gateway: push_foreground tail jump missing")?;
@@ -971,90 +968,34 @@ fn commands(image: &Image, (cmd_start, cmd_end): (usize, usize)) -> Result<Comma
     })
 }
 
-// Every call in `ranges` in order, and whether its first argument still holds the caller's argument `arg`.
-fn x86_calls(image: &Image, ranges: &[(usize, usize)], arg: usize) -> Vec<(usize, bool)> {
-    let (args, preserved): (&[Register], &[Register]) = match arguments::abi(image) {
-        Ok(Abi::Win64) => (
-            &[Register::RCX, Register::RDX, Register::R8, Register::R9],
-            &[
-                Register::RBX,
-                Register::RBP,
-                Register::RSI,
-                Register::RDI,
-                Register::R12,
-                Register::R13,
-                Register::R14,
-                Register::R15,
-            ],
-        ),
-        _ => (
-            &[
-                Register::RDI,
-                Register::RSI,
-                Register::RDX,
-                Register::RCX,
-                Register::R8,
-                Register::R9,
-            ],
-            &[
-                Register::RBX,
-                Register::RBP,
-                Register::R12,
-                Register::R13,
-                Register::R14,
-                Register::R15,
-            ],
-        ),
+// Every call and tail jump out of the function and its funclets in order, and whether its first argument still
+// holds the function's argument `arg`.
+fn calls(
+    image: &Image,
+    returns: Returns,
+    function: (usize, usize),
+    funclets: &[(usize, usize)],
+    arg: u8,
+) -> Vec<(usize, bool)> {
+    let inside = |target: usize| {
+        std::iter::once(&function)
+            .chain(funclets)
+            .any(|&(start, end)| (start..end).contains(&target))
     };
-    let mut info = InstructionInfoFactory::new();
-    let (mut held, mut slots, mut out) = (vec![args[arg]], Vec::new(), Vec::new());
-    for &(from, to) in ranges {
-        let Some(bytes) = image.read(from, to - from) else {
-            continue;
+    let mut out = Vec::new();
+    flow::walk_funclets::<()>(image, returns, function, funclets, |insn, state| {
+        let target = match insn.op {
+            Op::Call(Target::Direct(target)) | Op::Jump(Target::Direct(target)) => Some(target),
+            Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InImage),
+            _ => None,
         };
-        for ins in Decoder::with_ip(64, bytes, from as u64, DecoderOptions::NONE) {
-            match ins.mnemonic() {
-                Mnemonic::Call => {
-                    if let Some(target) = image.branch_target(&ins, Slots::InImage) {
-                        out.push((target, held.contains(&args[0])));
-                    }
-                    held.retain(|reg| preserved.contains(reg));
-                    continue;
-                }
-                // Epilogue pops would hide the argument from landing pads placed after the return.
-                Mnemonic::Pop => continue,
-                _ => {}
-            }
-            let copied = ins.mnemonic() == Mnemonic::Mov
-                && match ins.op1_kind() {
-                    OpKind::Register => held.contains(&ins.op1_register()),
-                    OpKind::Memory => {
-                        ins.memory_index() == Register::None
-                            && slots.contains(&(ins.memory_base(), ins.memory_displacement64()))
-                    }
-                    _ => false,
-                };
-            if ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory {
-                let slot = (ins.memory_base(), ins.memory_displacement64());
-                slots.retain(|&other| other != slot);
-                if copied {
-                    slots.push(slot);
-                }
-                continue;
-            }
-            for used in info.info(&ins).used_registers() {
-                if matches!(
-                    used.access(),
-                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-                ) {
-                    held.retain(|&reg| reg != used.register().full_register());
-                }
-            }
-            if copied && ins.op0_register().is_gpr64() {
-                held.push(ins.op0_register());
-            }
+        if let Some(target) = target
+            && !inside(target)
+        {
+            out.push((target, state.argument(0) == Value::Argument(arg)));
         }
-    }
+        ControlFlow::Continue(())
+    });
     out
 }
 
@@ -1122,51 +1063,45 @@ fn locate_outbound(image: &Image, fh_start: usize) -> Result<Outbound, String> {
             .ok_or("gateway: outbound encoder bounds missing")?,
         _ => (log_start, log_end),
     };
-    let enc_calls: Vec<(usize, bool)> = if image.arm64 {
-        image
-            .calls_in(enc_start, enc_end)
-            .into_iter()
-            .map(|(_, target)| (target, false))
-            .filter(|(target, _)| !(enc_start..enc_end).contains(target))
-            .collect()
-    } else {
-        // Windows keeps the encoder's unwind cleanup in funclets right after it.
-        let mut ranges = vec![(enc_start, enc_end)];
-        while let Some(funclet) = ranges
-            .last()
-            .and_then(|&(_, end)| (end..end + 16).find_map(|at| image.function_bounds(at)))
-            .filter(|&(from, _)| {
-                image.read(from, 16).is_some_and(|bytes| {
-                    let first = Decoder::with_ip(64, bytes, from as u64, DecoderOptions::NONE).decode();
-                    first.memory_base() == Register::RSP && first.op1_register() == Register::RDX
-                })
-            })
-        {
-            ranges.push(funclet);
-        }
-        x86_calls(image, &ranges, 2)
-    };
-    let (wire_pos, alloc) = enc_calls
+    // Windows keeps the encoder's unwind cleanup in funclets right after it, each spilling its establisher frame first.
+    let (mut funclets, mut end) = (Vec::new(), enc_end);
+    while let Ok(abi @ Abi::Win64) = arguments::abi(image)
+        && let Some(funclet) = (end..end + 16).find_map(|at| image.function_bounds(at))
+        && let Some(first) = ops::code(image, funclet.0, funclet.0 + 16).first().copied()
+        && let Op::Store {
+            src: Operand::Reg(spilled),
+            mem: Mem {
+                base: Some(Reg::SP), ..
+            },
+            ..
+        } = first.op
+        && spilled == flow::argument_registers(abi)[1]
+    {
+        funclets.push(funclet);
+        end = funclet.1;
+    }
+    // The encoder writes its frame through a hidden pointer and gets the session and then the text.
+    let enc_calls = calls(image, Returns::ThroughOutput, (enc_start, enc_end), &funclets, 1);
+    let alloc = enc_calls
         .iter()
-        .enumerate()
-        .find_map(|(i, &(target, _))| {
+        .find_map(|&(target, _)| {
             let bounds = image.function_bounds(target).filter(|&(from, _)| from == target)?;
-            locate_alloc_in_encode_wire(image, bounds).ok().map(|alloc| (i, alloc))
+            locate_alloc_in_encode_wire(image, bounds).ok()
         })
         .ok_or("gateway: encode_wire callee missing")?;
-    let drop_string = if image.arm64 {
-        enc_calls.get(wire_pos + 1).map(|&(target, _)| target)
-    } else {
-        let mut drops: Vec<usize> = enc_calls
-            .iter()
-            .filter(|&&(_, text)| text)
-            .map(|&(target, _)| target)
-            .collect();
-        drops.sort_unstable();
-        drops.dedup();
-        (drops.len() == 1).then(|| drops[0])
-    }
-    .ok_or("gateway: drop_string callee missing")?;
+    let mut drops: Vec<usize> = enc_calls
+        .iter()
+        .filter(|&&(_, text)| text)
+        .map(|&(target, _)| target)
+        .collect();
+    drops.sort_unstable();
+    drops.dedup();
+    let [drop_string] = drops[..] else {
+        return Err(format!(
+            "gateway: drop_string callee not unique ({} matches)",
+            drops.len()
+        ));
+    };
 
     // 2. "gateway: background request dropped" -> push_command -> push_foreground.
     let mut cmd_fns: Vec<(usize, usize)> = image
@@ -1181,22 +1116,12 @@ fn locate_outbound(image: &Image, fh_start: usize) -> Result<Outbound, String> {
         return Err(format!("gateway: push_command not unique ({} matches)", cmd_fns.len()));
     };
     // Windows queues typed commands, so there is no string push to hook there.
-    let push_fg = if image.arm64 {
-        let cmd_calls: Vec<usize> = image
-            .calls_in(cmd_start, cmd_end)
-            .into_iter()
-            .map(|(_, target)| target)
-            .filter(|target| !(cmd_start..cmd_end).contains(target))
-            .collect();
-        (cmd_calls.len() >= 3 && cmd_calls[0] == cmd_calls[2]).then(|| cmd_calls[1])
-    } else {
-        let cmd_calls = x86_calls(image, &[(cmd_start, cmd_end)], 0);
-        cmd_calls
-            .windows(2)
-            .find(|pair| pair[1].1 && cmd_calls.first().is_some_and(|first| first.0 == pair[0].0))
-            .map(|pair| pair[1].0)
-    };
-    let commands = if push_fg.is_none() && !image.arm64 {
+    let cmd_calls = calls(image, Returns::InRegister, (cmd_start, cmd_end), &[], 0);
+    let push_fg = cmd_calls
+        .windows(2)
+        .find(|pair| pair[1].1 && cmd_calls.first().is_some_and(|first| first.0 == pair[0].0))
+        .map(|pair| pair[1].0);
+    let commands = if push_fg.is_none() {
         commands(image, (cmd_start, cmd_end))
     } else {
         Err("gateway: this build queues command strings".to_owned())

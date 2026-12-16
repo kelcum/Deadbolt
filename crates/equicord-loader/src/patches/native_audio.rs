@@ -103,15 +103,21 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
             .into_iter()
             .filter(|c| sound_thread_helpers.contains(c))
             .count();
-        // On x86 canary the core reaches the sound thread through one helper, the players call it directly.
-        if (shared >= 2 || (!image.arm64 && shared == 1 && s0.contains(&f)))
-            && (!image.arm64 || image.call_refs(f).iter().any(|site| sound_module.contains(site)))
+        if (shared >= 2 || (shared == 1 && s0.contains(&f)))
+            && image.call_refs(f).iter().any(|site| sound_module.contains(site))
         {
-            hits.push(f);
+            hits.push((shared < 2, f));
         }
     }
     hits.sort_unstable();
     hits.dedup();
+    // On x86 canary the core reaches the sound thread through one helper, the players call it directly.
+    let one_helper = hits.first().is_some_and(|&(one, _)| one);
+    let hits: Vec<usize> = hits
+        .into_iter()
+        .filter(|&(one, _)| one == one_helper)
+        .map(|(_, f)| f)
+        .collect();
     let [play_bundled_core] = hits[..] else {
         return Err(format!("play_bundled_core not unique ({} matches)", hits.len()));
     };

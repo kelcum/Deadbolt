@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::mem::{MaybeUninit, transmute};
+use std::ops::ControlFlow;
 use std::sync::{Mutex, OnceLock};
 
-use iced_x86::{Mnemonic, OpKind, Register};
 use serde_json::{Value, json};
 
 use super::force_owner_crown;
@@ -12,6 +12,7 @@ use crate::components::gpui::{self, Gpui};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::flow;
 use crate::utils::image::{Callees, Image};
+use crate::utils::ops::{self, Op, Operand};
 
 const IMAGE_LIMIT: usize = 0x200;
 const URL_LIMIT: usize = 512;
@@ -123,65 +124,25 @@ fn arm64_code(image: &Image, start: usize, end: usize) -> Vec<(usize, Ins)> {
 }
 
 // The places where a frame slot that was filled from the props is compared with -1, with the slot's props offset.
+// The slot is filled with a vector copy, so it holds a 16-byte load through a pointer.
 fn options(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
-    if image.arm64 {
-        let code = arm64_code(image, start, end);
-        return code
-            .windows(2)
-            .filter_map(|pair| {
-                let (Ins::Load { rt, rn: rn @ (29 | 31), offset: slot, size: 4, simd: false, .. }, Ins::Add { rn: tested, imm: 1, flags: true, .. }) =
-                    (pair[0].1, pair[1].1)
-                else {
-                    return None;
-                };
-                let stored = code.iter().take(160).position(|(_, ins)| {
-                    matches!(*ins, Ins::StorePair { rn: base, offset, size: 16, simd: true, .. } if base == rn && offset == slot)
-                })?;
-                let Ins::StorePair { rt: from, .. } = code[stored].1 else {
-                    return None;
-                };
-                let offset = code[..stored].iter().rev().find_map(|(_, ins)| match *ins {
-                    Ins::LoadPair { rt, rn: base, offset, simd: true, .. } if rt == from => {
-                        (!matches!(base, 29 | 31)).then_some(offset as usize)
-                    }
-                    _ => None,
-                })?;
-                (rt == tested).then_some((pair[1].0, offset))
-            })
-            .collect();
-    }
-    let code = x86_code(image, start, end);
-    let frame = |ins: &iced_x86::Instruction| {
-        matches!(ins.memory_base(), Register::RBP | Register::RSP) && ins.memory_index() == Register::None
-    };
-    let vector = |register: Register| register.is_xmm();
-    code.iter()
-        .filter(|ins| {
-            ins.mnemonic() == Mnemonic::Cmp
-                && ins.op0_kind() == OpKind::Memory
-                && ins.memory_size().size() == 4
-                && ins.op1_kind() == OpKind::Immediate8to32
-                && ins.immediate8to32() == -1
-                && frame(ins)
-        })
-        .filter_map(|test| {
-            let stored = code.iter().take(160).position(|ins| {
-                ins.op_count() == 2
-                    && ins.op0_kind() == OpKind::Memory
-                    && ins.op1_kind() == OpKind::Register
-                    && vector(ins.op1_register())
-                    && ins.memory_base() == test.memory_base()
-                    && ins.memory_displacement64() == test.memory_displacement64()
-            })?;
-            let load = code[..stored].iter().rev().find(|ins| {
-                ins.op_count() == 2
-                    && ins.op0_kind() == OpKind::Register
-                    && ins.op0_register() == code[stored].op1_register()
-            })?;
-            (load.op1_kind() == OpKind::Memory && !frame(load) && !load.is_ip_rel_memory_operand())
-                .then(|| (test.ip() as usize, load.memory_displacement64() as usize))
-        })
-        .collect()
+    let mut found = Vec::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let Op::Compare {
+            lhs,
+            rhs: Operand::Imm(-1 | 0xffff_ffff),
+        } = insn.op
+            && let flow::Value::Loaded {
+                offset: offset @ 0..,
+                size: 16,
+                ..
+            } = state.operand(lhs)
+        {
+            found.push((insn.at, offset as usize));
+        }
+        ControlFlow::Continue(())
+    });
+    found
 }
 
 fn status_line(image: &Image, row: usize) -> Result<Targets, String> {
@@ -325,22 +286,13 @@ fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<()
             let Some((start, end)) = image.function_bounds(*boxed) else {
                 continue;
             };
-            let allocated = if image.arm64 {
-                arm64_code(image, start, end)
-                    .into_iter()
-                    .filter_map(|(_, ins)| match ins {
-                        Ins::Mov { imm, .. } if imm < 0x1000 => Some(imm as usize),
-                        _ => None,
-                    })
-                    .max()
-            } else {
-                x86_code(image, start, end)
-                    .into_iter()
-                    .filter(|ins| ins.op0_kind() == OpKind::Register && ins.op1_kind() == OpKind::Immediate32)
-                    .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.immediate32() < 0x1000)
-                    .map(|ins| ins.immediate32() as usize)
-                    .max()
-            };
+            let allocated = ops::code(image, start, end)
+                .into_iter()
+                .filter_map(|insn| match insn.op {
+                    Op::Immediate { dst, value } if dst.0 < 32 && value < 0x1000 => Some(value as usize),
+                    _ => None,
+                })
+                .max();
             let Some(size) = allocated.and_then(|size| size.checked_sub(0x10)) else {
                 continue;
             };

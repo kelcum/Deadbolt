@@ -112,6 +112,7 @@ pub enum Op {
         dst: Reg,
         src: Reg,
     },
+    /// For a vector register `value` is its low 64 bits.
     Immediate {
         dst: Reg,
         value: u64,
@@ -123,13 +124,16 @@ pub enum Op {
     Other,
 }
 
-/// One decoded instruction. `writes` has a bit for every register it may change, its `op` included.
+/// One decoded instruction. `writes` has a bit for every register it may change, its `op` included, `reads` for
+/// every register it may read. `mem` is the memory it addresses, also when `op` is `Other`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Insn {
     pub at: usize,
     pub len: usize,
     pub op: Op,
     pub writes: u64,
+    pub reads: u64,
+    pub mem: Option<Mem>,
 }
 
 impl Insn {
@@ -155,26 +159,45 @@ pub fn x86_code(bytes: &[u8], start: usize) -> Vec<Insn> {
         .into_iter()
         .map(|ins| {
             let op = x86_op(&ins);
+            let used = info.info(&ins).used_registers();
+            let mask = |accesses: &[OpAccess]| {
+                used.iter()
+                    .filter(|used| accesses.contains(&used.access()))
+                    .filter_map(|used| x86_reg(used.register()))
+                    .fold(0, |mask, reg| mask | reg.bit())
+            };
             let writes = match op {
                 Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap => 0,
-                _ => info
-                    .info(&ins)
-                    .used_registers()
-                    .iter()
-                    .filter(|used| {
-                        matches!(
-                            used.access(),
-                            OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-                        )
-                    })
-                    .filter_map(|used| x86_reg(used.register()))
-                    .fold(0, |mask, reg| mask | reg.bit()),
+                _ => mask(&[
+                    OpAccess::Write,
+                    OpAccess::CondWrite,
+                    OpAccess::ReadWrite,
+                    OpAccess::ReadCondWrite,
+                ]),
+            };
+            let reads = match op {
+                Op::Immediate { .. } => 0,
+                _ => mask(&[
+                    OpAccess::Read,
+                    OpAccess::CondRead,
+                    OpAccess::ReadWrite,
+                    OpAccess::ReadCondWrite,
+                ]),
+            };
+            let mem = match op {
+                Op::Load { mem, .. } | Op::Store { mem, .. } => Some(mem),
+                _ => (0..ins.op_count())
+                    .any(|operand| ins.op_kind(operand) == OpKind::Memory)
+                    .then(|| x86_mem(&ins))
+                    .flatten(),
             };
             Insn {
                 at: ins.ip() as usize,
                 len: ins.len(),
                 op,
                 writes,
+                reads,
+                mem,
             }
         })
         .collect()
@@ -320,6 +343,16 @@ fn x86_op(ins: &Instruction) -> Op {
         {
             Op::Immediate { dst, value: 0 }
         }
+        (Mnemonic::Xorps | Mnemonic::Xorpd | Mnemonic::Pxor, Some(Operand::Reg(dst)), Some(Operand::Reg(src)))
+            if dst == src && dst.0 >= 32 =>
+        {
+            Op::Immediate { dst, value: 0 }
+        }
+        (Mnemonic::Vxorps | Mnemonic::Vxorpd | Mnemonic::Vpxor, Some(Operand::Reg(dst)), Some(Operand::Reg(src)))
+            if dst.0 >= 32 && x86_operand(ins, 2) == Some(Operand::Reg(src)) =>
+        {
+            Op::Immediate { dst, value: 0 }
+        }
         (Mnemonic::Lea, Some(Operand::Reg(dst)), _) if ins.op0_register().is_gpr64() => match x86_mem(ins) {
             Some(Mem { base: None, offset, .. }) => Op::Address {
                 dst,
@@ -394,12 +427,18 @@ pub fn arm64_code(bytes: &[u8], start: usize) -> Vec<Insn> {
         .map(|(i, word)| {
             let at = start + 4 * i;
             let word = u32::from_le_bytes(*word);
-            let op = arm64_op(word, arm64::decode(word, at));
+            let ins = arm64::decode(word, at);
+            let op = arm64_op(word, ins);
             Insn {
                 at,
                 len: 4,
                 op,
                 writes: arm64_writes(word, op),
+                reads: arm64_reads(word, ins),
+                mem: match op {
+                    Op::Load { mem, .. } | Op::Store { mem, .. } => Some(mem),
+                    _ => None,
+                },
             }
         })
         .collect()
@@ -413,6 +452,15 @@ const ARM64_CONDITIONAL_COMPARE: u32 = 0x7a40_0000;
 const ARM64_CONDITIONAL_COMPARE_IMMEDIATE: u32 = 1 << 11;
 const ARM64_HINT_MASK: u32 = 0xffff_e000;
 const ARM64_HINT: u32 = 0xd503_2000;
+const ARM64_MOVI_BITS_MASK: u32 = 0xbff8_fc00;
+const ARM64_MOVI_BITS: u32 = 0x2f00_e400;
+const ARM64_RETURN_MASK: u32 = 0xffff_fc1f;
+const ARM64_RETURN: u32 = 0xd65f_0000;
+const ARM64_LOAD_STORE_MASK: u32 = 0x0a00_0000;
+const ARM64_LOAD_STORE: u32 = 0x0800_0000;
+const ARM64_LOAD_STORE_SIMD: u32 = 1 << 26;
+const ARM64_SIMD_MASK: u32 = 0x0e00_0000;
+const ARM64_SIMD: u32 = 0x0e00_0000;
 
 fn general(reg: u8) -> Reg {
     if reg == 31 { Reg::ZERO } else { Reg(reg) }
@@ -567,6 +615,19 @@ fn arm64_op(word: u32, ins: Ins) -> Op {
             dst: Reg(rd),
             src: Reg(rm),
         },
+        Ins::MoviBytes { rd, imm } => Op::Immediate {
+            dst: vector(rd),
+            value: u64::from(imm) * 0x0101_0101_0101_0101,
+        },
+        Ins::Other if word & ARM64_MOVI_BITS_MASK == ARM64_MOVI_BITS => {
+            let bits = (word >> 11 & 0xe0) | (word >> 5 & 31);
+            Op::Immediate {
+                dst: vector((word & 31) as u8),
+                value: (0..8)
+                    .filter(|bit| bits >> bit & 1 != 0)
+                    .fold(0, |value, bit| value | 0xff << (8 * bit)),
+            }
+        }
         Ins::Other if word & ARM64_CONDITIONAL_COMPARE_MASK == ARM64_CONDITIONAL_COMPARE => {
             let rm = (word >> 16 & 31) as u8;
             Op::Compare {
@@ -607,6 +668,53 @@ fn arm64_writes(word: u32, op: Op) -> u64 {
             let sp = if arm64::writes_sp(word) { Reg::SP.bit() } else { 0 };
             general | sp | vector((word & 31) as u8).bit()
         }
+    }
+}
+
+fn arm64_reads(word: u32, ins: Ins) -> u64 {
+    let field = |at: u32| (word >> at & 31) as u8;
+    let held = |rt: u8, simd: bool| if simd { vector(rt) } else { general(rt) }.bit();
+    let base = |rn: u8| Reg(rn).bit();
+    match ins {
+        Ins::Adrp { .. }
+        | Ins::Adr { .. }
+        | Ins::Mov { .. }
+        | Ins::MoviBytes { .. }
+        | Ins::Bl(_)
+        | Ins::B(_)
+        | Ins::BCond { .. }
+        | Ins::Brk
+        | Ins::Udf
+        | Ins::Nop => 0,
+        Ins::Add { rn, .. } | Ins::Load { rn, .. } | Ins::LoadPair { rn, .. } => base(rn),
+        Ins::AddReg { rn, rm, extended, .. } => general(rm).bit() | if extended { base(rn) } else { general(rn).bit() },
+        Ins::LoadIndexed { rn, rm, .. } => base(rn) | general(rm).bit(),
+        Ins::Store { rt, rn, simd, .. } => base(rn) | held(rt, simd),
+        Ins::StoreIndexed { rt, rn, rm, simd, .. } => base(rn) | general(rm).bit() | held(rt, simd),
+        Ins::StorePair { rt, rt2, rn, simd, .. } => base(rn) | held(rt, simd) | held(rt2, simd),
+        Ins::MovReg { rm: rn, .. }
+        | Ins::And { rn, .. }
+        | Ins::Movk { rd: rn, .. }
+        | Ins::Br(rn)
+        | Ins::Blr(rn)
+        | Ins::Cbz { rt: rn, .. }
+        | Ins::Tbz { rt: rn, .. } => general(rn).bit(),
+        Ins::Csel { rn, rm, .. } | Ins::Csinc { rn, rm, .. } | Ins::Csneg { rn, rm, .. } => {
+            general(rn).bit() | general(rm).bit()
+        }
+        Ins::Ret if word & ARM64_RETURN_MASK == ARM64_RETURN => general(field(5)).bit(),
+        Ins::Ret => Reg(30).bit(),
+        Ins::Other if word & ARM64_HINT_MASK == ARM64_HINT => 0,
+        Ins::Other if word & ARM64_LOAD_STORE_MASK == ARM64_LOAD_STORE => {
+            let simd = word & ARM64_LOAD_STORE_SIMD != 0;
+            base(field(5)) | general(field(16)).bit() | held(field(0), simd) | held(field(10), simd)
+        }
+        Ins::Other if word & ARM64_SIMD_MASK == ARM64_SIMD => [0, 5, 10, 16]
+            .into_iter()
+            .fold(general(field(5)).bit(), |mask, at| mask | vector(field(at)).bit()),
+        Ins::Other => [0, 5, 10, 16]
+            .into_iter()
+            .fold(0, |mask, at| mask | general(field(at)).bit()),
     }
 }
 
@@ -850,5 +958,103 @@ mod tests {
         assert_eq!((code[0].op, code[0].writes & 0xffff_ffff), (Op::Other, Reg(3).bit()));
         assert_eq!((code[1].op, code[1].writes & 0xffff_ffff), (Op::Other, Reg(6).bit()));
         assert_eq!(code[2].writes, Reg(9).bit());
+    }
+
+    #[test]
+    fn x86_reads_name_the_registers_an_instruction_reads() {
+        // ASM: mov rax, [rcx+0x10], mov [rsp+0x20], rcx, xor edx, edx, add rax, rdx, cmp rax, [rbx+0x30], call rax
+        let code = x86_code(
+            &[
+                0x48, 0x8b, 0x41, 0x10, 0x48, 0x89, 0x4c, 0x24, 0x20, 0x31, 0xd2, 0x48, 0x01, 0xd0, 0x48, 0x3b, 0x43,
+                0x30, 0xff, 0xd0,
+            ],
+            AT,
+        );
+        let reads: Vec<u64> = code.iter().map(|insn| insn.reads).collect();
+        assert_eq!(
+            reads[..5],
+            [
+                Reg(1).bit(),
+                Reg(1).bit() | Reg::SP.bit(),
+                0,
+                Reg(0).bit() | Reg(2).bit(),
+                Reg(0).bit() | Reg(3).bit(),
+            ]
+        );
+        assert_eq!(reads[5] & !Reg::SP.bit(), Reg(0).bit());
+    }
+
+    #[test]
+    fn arm64_reads_name_the_registers_an_instruction_reads() {
+        // ASM: ldr x0, [x1, #8], str x1, [sp, #0x18], stp x29, x30, [sp, #-16]!, csel x3, x4, x5, eq, mov w1, #5,
+        // cbz x0, +12, blr x9, ret, madd x0, x1, x2, x3
+        let bytes: Vec<u8> = [
+            0xf940_0420u32,
+            0xf900_0fe1,
+            0xa9bf_7bfd,
+            0x9a85_0083,
+            0x5280_00a1,
+            0xb400_0060,
+            0xd63f_0120,
+            0xd65f_03c0,
+            0x9b02_0c20,
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let code = arm64_code(&bytes, AT);
+        let reads: Vec<u64> = code.iter().map(|insn| insn.reads).collect();
+        assert_eq!(
+            reads[..8],
+            [
+                Reg(1).bit(),
+                Reg(1).bit() | Reg::SP.bit(),
+                Reg(29).bit() | Reg(30).bit() | Reg::SP.bit(),
+                Reg(4).bit() | Reg(5).bit(),
+                0,
+                Reg(0).bit(),
+                Reg(9).bit(),
+                Reg(30).bit(),
+            ]
+        );
+        let sources = Reg(1).bit() | Reg(2).bit() | Reg(3).bit();
+        assert_eq!(reads[8] & sources, sources);
+    }
+
+    #[test]
+    fn vector_immediates_decode_to_the_shared_form_on_both_isas() {
+        // ASM: xorps xmm0, xmm0, pxor xmm1, xmm1, vxorps xmm2, xmm2, xmm2, xorps xmm3, xmm4
+        let ops = x86(&[
+            0x0f, 0x57, 0xc0, 0x66, 0x0f, 0xef, 0xc9, 0xc5, 0xe8, 0x57, 0xd2, 0x0f, 0x57, 0xdc,
+        ]);
+        assert_eq!(
+            ops,
+            [
+                Op::Immediate { dst: Reg(32), value: 0 },
+                Op::Immediate { dst: Reg(33), value: 0 },
+                Op::Immediate { dst: Reg(34), value: 0 },
+                Op::Other,
+            ]
+        );
+        // ASM: movi v0.16b, #4, movi v1.2d, #0, movi v2.2d, #0xff00ff00ff00ff00, movi d3, #0xff
+        let ops = arm64(&[0x4f00_e480, 0x6f00_e401, 0x6f05_e542, 0x2f00_e423]);
+        assert_eq!(
+            ops,
+            [
+                Op::Immediate {
+                    dst: Reg(32),
+                    value: 0x0404_0404_0404_0404
+                },
+                Op::Immediate { dst: Reg(33), value: 0 },
+                Op::Immediate {
+                    dst: Reg(34),
+                    value: 0xff00_ff00_ff00_ff00
+                },
+                Op::Immediate {
+                    dst: Reg(35),
+                    value: 0xff
+                },
+            ]
+        );
     }
 }
