@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 #[cfg(target_arch = "x86_64")]
@@ -23,8 +24,10 @@ use crate::components::gpui;
 use crate::log;
 use crate::plugin_api::extensions;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Bounded, Callees, Follow, Image, Own, Survivors, choose};
+use crate::utils::image::{Bounded, Callees, Follow, Image, Own, Slots, Survivors, choose};
+use crate::utils::ops::{self, Mem, Op, Operand, Target};
 
 const ENTRY_LIMIT: usize = 0x400;
 const ITEM_OFFSET: usize = 0x20;
@@ -1711,8 +1714,7 @@ extern "C" fn record_chat_message_menu_ids(ctx_ptr: *const u8) {
     }));
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-fn unwrap_arm64_tail(image: &Image, mut target: usize) -> usize {
+fn unwrap_tail(image: &Image, mut target: usize) -> usize {
     let Some(code) = image.code() else {
         return target;
     };
@@ -1721,23 +1723,14 @@ fn unwrap_arm64_tail(image: &Image, mut target: usize) -> usize {
         if !range.contains(&target) {
             break;
         }
-        let len = (range.end - target).min(24);
-        let Some(bytes) = image.read(target, len) else {
-            break;
-        };
-        let mut next = None;
-        for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-            let pc = target + i * 4;
-            let word = u32::from_le_bytes(*chunk);
-            match arm64::decode(word, pc) {
-                Ins::B(dest) => {
-                    next = Some(dest);
-                    break;
-                }
-                Ins::Ret | Ins::Bl(_) | Ins::Blr(_) | Ins::Br(_) => break,
-                _ => {}
-            }
-        }
+        let next = ops::code(image, target, target + (range.end - target).min(24))
+            .into_iter()
+            .find_map(|insn| match insn.op {
+                Op::Jump(Target::Direct(dest)) => Some(Some(dest)),
+                Op::Return | Op::Call(_) | Op::Jump(_) => Some(None),
+                _ => None,
+            })
+            .flatten();
         match next {
             Some(dest) if dest != target => target = dest,
             _ => break,
@@ -1836,7 +1829,7 @@ fn locate_menu_from_entries_arm64(image: &Image, menu_from: usize) -> Result<usi
         if image
             .calls_in(from, to)
             .into_iter()
-            .any(|(_, t)| unwrap_arm64_tail(image, t) == menu_from)
+            .any(|(_, t)| unwrap_tail(image, t) == menu_from)
         {
             opener_funcs.push((from, to, site));
         }
@@ -1855,7 +1848,7 @@ fn locate_menu_from_entries_arm64(image: &Image, menu_from: usize) -> Result<usi
     let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
     for (_, raw_target) in image.calls_in(menu_id_site, opener_to) {
-        queue.push_back((unwrap_arm64_tail(image, raw_target), 0usize));
+        queue.push_back((unwrap_tail(image, raw_target), 0usize));
     }
     let mut matches = Vec::new();
     while let Some((func, depth)) = queue.pop_front() {
@@ -1872,7 +1865,7 @@ fn locate_menu_from_entries_arm64(image: &Image, menu_from: usize) -> Result<usi
                 && sets_x0
                 && let Ins::Bl(raw_callee) = win[2].1
             {
-                let callee = unwrap_arm64_tail(image, raw_callee);
+                let callee = unwrap_tail(image, raw_callee);
                 if let Some(((_, _), cwords)) = decode_func_arm64(image, callee) {
                     let bl_count = cwords.iter().filter(|&&(_, ins)| matches!(ins, Ins::Bl(_))).count();
                     if (8..=16).contains(&cwords.len()) && bl_count >= 2 {
@@ -1883,7 +1876,7 @@ fn locate_menu_from_entries_arm64(image: &Image, menu_from: usize) -> Result<usi
         }
         if to - from <= 0x140 {
             for (_, raw_target) in image.calls_in(from, to) {
-                let next = unwrap_arm64_tail(image, raw_target);
+                let next = unwrap_tail(image, raw_target);
                 if !(from..to).contains(&next) {
                     queue.push_back((next, depth + 1));
                 }
@@ -1903,7 +1896,7 @@ fn locate_menu_from_entries_arm64(image: &Image, menu_from: usize) -> Result<usi
         let inner = image
             .calls_in(from, to)
             .into_iter()
-            .map(|(_, raw)| unwrap_arm64_tail(image, raw))
+            .map(|(_, raw)| unwrap_tail(image, raw))
             .find(|&callee| {
                 image
                     .function_bounds(callee)
@@ -1930,7 +1923,7 @@ fn locate_menu_extend_arm64(image: &Image, chat_message_menu: usize, entry_size:
         };
         let scan_to = (call_site + 0x60).min(to);
         for (_, raw_callee) in image.calls_in(call_site + 4, scan_to) {
-            let callee = unwrap_arm64_tail(image, raw_callee);
+            let callee = unwrap_tail(image, raw_callee);
             if (from..to).contains(&callee) || callee == chat_message_menu {
                 continue;
             }
@@ -1991,7 +1984,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
     // 1. Locate `join_menu_groups` and `Vec<MenuEntry>::grow_one` from the callees of message_menu.
     let mut joins = Vec::new();
     for (_, raw_target) in image.calls_in(menu_from, menu_to) {
-        let target = unwrap_arm64_tail(image, raw_target);
+        let target = unwrap_tail(image, raw_target);
         let Some(((f_from, f_to), words)) = decode_func_arm64(image, target) else {
             continue;
         };
@@ -2002,7 +1995,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
         }
         let grow = words.windows(8).find_map(|win| {
             let bl = win.iter().find_map(|&(_, ins)| match ins {
-                Ins::Bl(t) if !(f_from..f_to).contains(&t) => Some(unwrap_arm64_tail(image, t)),
+                Ins::Bl(t) if !(f_from..f_to).contains(&t) => Some(unwrap_tail(image, t)),
                 _ => None,
             })?;
             let writes_sep = win
@@ -2020,7 +2013,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
     }
     if joins.is_empty() {
         for (_, raw_target) in image.calls_in(menu_from, menu_to) {
-            let target = unwrap_arm64_tail(image, raw_target);
+            let target = unwrap_tail(image, raw_target);
             let Some(((f_from, f_to), words)) = decode_func_arm64(image, target) else {
                 continue;
             };
@@ -2049,7 +2042,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
                 continue;
             }
             for (_, raw_push) in image.calls_in(f_from, f_to) {
-                let push = unwrap_arm64_tail(image, raw_push);
+                let push = unwrap_tail(image, raw_push);
                 if let Some(size) = grow_size_arm64(image, push).filter(|&size| {
                     words
                         .iter()
@@ -2092,7 +2085,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
     let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
     for (_, raw_target) in image.calls_in(id_site, scan_to) {
-        queue.push_back((unwrap_arm64_tail(image, raw_target), 0usize));
+        queue.push_back((unwrap_tail(image, raw_target), 0usize));
     }
     let mut item_news = Vec::new();
     while let Some((func, depth)) = queue.pop_front() {
@@ -2105,7 +2098,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
         }
         if let Some((from, to)) = image.function_bounds(func).filter(|&(f, _)| f == func) {
             for (_, raw_target) in image.calls_in(from, to) {
-                let next = unwrap_arm64_tail(image, raw_target);
+                let next = unwrap_tail(image, raw_target);
                 if !(from..to).contains(&next) {
                     queue.push_back((next, depth + 1));
                 }
@@ -2128,7 +2121,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
         let mut collapses: Vec<usize> = image
             .calls_in(gdm, gdm_end)
             .into_iter()
-            .map(|(_, raw)| unwrap_arm64_tail(image, raw))
+            .map(|(_, raw)| unwrap_tail(image, raw))
             .filter(|&callee| {
                 decode_func_arm64(image, callee).is_some_and(|(_, words)| {
                     words
@@ -2778,164 +2771,24 @@ fn header_anchors(image: &Image) -> Result<(usize, usize), String> {
     Ok((builder, click))
 }
 
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn locate_header_x86(image: &Image) -> Result<Header, String> {
+fn locate_header(image: &Image) -> Result<Header, String> {
     let (builder, click) = header_anchors(image)?;
-    let called: Vec<usize> = image
-        .branches_of(click, OUTSIDE_CODE_CALLS)
-        .into_iter()
-        .map(|(_, target)| target)
-        .collect();
-    let views: HashSet<usize> = image
-        .callers(builder)
-        .into_iter()
-        .filter_map(|site| image.function_start(site))
-        .filter(|function| *function != click && !called.contains(function))
-        .collect();
-    let [view] = views.iter().copied().collect::<Vec<_>>()[..] else {
-        return Err(format!(
-            "the server menu items at {builder:#x} have {} views",
-            views.len()
-        ));
+    let direct = |target: Target| match target {
+        Target::Direct(target) => Some(target),
+        Target::Slot(slot) => image.slot(slot, Slots::InCode),
+        Target::Register(_) | Target::Memory(_) => None,
     };
-    let after_div = |function: usize| -> Option<(Option<u64>, Vec<usize>)> {
-        let (start, end) = image.function_bounds(function)?;
-        let code: Vec<Instruction> =
-            Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
-                .into_iter()
-                .collect();
-        let div = code.iter().position(|ins| {
-            ins.mnemonic() == Mnemonic::Div || ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Immediate64
-        })?;
-        let size = code[div..]
-            .iter()
-            .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-            .filter(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && matches!(ins.op1_kind(), OpKind::Immediate32 | OpKind::Immediate32to64)
-                    && ins.immediate(1) >= 0x100
-            })
-            .map(|ins| ins.immediate(1))
-            .last();
-        Some((
-            size,
-            code[div..]
-                .iter()
-                .filter_map(|ins| gpui::call_target(image, ins))
-                .collect(),
-        ))
-    };
-    let mut queue: VecDeque<(usize, u8)> = image
-        .branches_of(view, OUTSIDE_CODE_CALLS)
-        .into_iter()
-        .skip_while(|&(_, target)| target != builder)
-        .skip(1)
-        .map(|(_, target)| (target, 1))
-        .collect();
-    let mut collects = HashSet::new();
-    while let Some((function, depth)) = queue.pop_front() {
-        if let Some((Some(size @ 0x100..), calls)) = after_div(function)
-            && let [_, extend, ..] = calls[..]
-        {
-            collects.insert((function, size as usize, extend));
-        }
-        if depth < 2 {
-            queue.extend(
-                image
-                    .branches_of(function, OUTSIDE_CODE_CALLS)
-                    .into_iter()
-                    .map(|(_, target)| (target, depth + 1)),
-            );
-        }
-    }
-    let [(rows, size, extend)] = collects.iter().copied().collect::<Vec<_>>()[..] else {
-        return Err(format!(
-            "the server menu view at {view:#x} collects rows in {} places",
-            collects.len()
-        ));
-    };
-    if size > LEYLINE_ROW_LIMIT {
-        return Err(format!("server menu rows of {size:#x} bytes"));
-    }
-    let reserve = after_div(extend)
-        .and_then(|(_, calls)| calls.first().copied())
-        .filter(|&reserve| {
-            image.read(reserve, 0x40).is_some_and(|code| {
-                Decoder::with_ip(64, code, reserve as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .any(|ins| {
-                        (0..ins.op_count()).any(|i| {
-                            matches!(ins.op_kind(i), OpKind::Immediate32 | OpKind::Immediate32to64)
-                                && ins.immediate(i) as usize == size
-                        })
-                    })
-            })
-        })
-        .ok_or_else(|| format!("no reserve for {size:#x} byte rows in {extend:#x}"))?;
-    let mut queue = VecDeque::from([(extend, 0u8)]);
-    let mut seen = HashSet::new();
-    while let Some((function, depth)) = queue.pop_front() {
-        if !seen.insert(function) {
-            continue;
-        }
-        let Some((start, end)) = image.function_bounds(function) else {
-            continue;
-        };
-        let Some(code) = image.read(start, end - start) else {
-            continue;
-        };
-        let code: Vec<Instruction> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-            .into_iter()
-            .collect();
-        let icon = code.windows(2).enumerate().find_map(|(i, pair)| {
-            let store = &pair[1];
-            (gpui::call_target(image, &pair[0]).is_some()
-                && store.mnemonic() == Mnemonic::Mov
-                && store.op0_kind() == OpKind::Memory
-                && store.memory_size() == MemorySize::UInt16
-                && store.op1_register() == Register::AX
-                && store.memory_base() != Register::RSP
-                && (store.memory_displacement64() as usize) + 2 <= size)
-                .then(|| (i, store.memory_displacement64() as usize))
-        });
-        if let Some((at, icon)) = icon {
-            let row_new = code[..at]
-                .iter()
-                .rev()
-                .find_map(|ins| gpui::call_target(image, ins))
-                .ok_or_else(|| format!("no row constructor before the icon in {function:#x}"))?;
-            return Ok(Header {
-                rows,
-                click,
-                reserve,
-                row_new,
-                size,
-                icon,
-            });
-        }
-        if depth < 2 {
-            queue.extend(
-                image
-                    .branches_of(function, OUTSIDE_CODE_CALLS)
-                    .into_iter()
-                    .map(|(_, target)| (target, depth + 1)),
-            );
-        }
-    }
-    Err(format!("no server menu row icon under {extend:#x}"))
-}
-
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-fn locate_header_arm64(image: &Image) -> Result<Header, String> {
-    let (builder, click) = header_anchors(image)?;
+    let callee = |target: Target| direct(target).map(|target| unwrap_tail(image, target));
     let outside_calls = |function: usize| -> Vec<usize> {
         let Some((start, end)) = image.function_bounds(function) else {
             return Vec::new();
         };
-        image
-            .calls_in(start, end)
+        ops::code(image, start, end)
             .into_iter()
-            .map(|(_, target)| unwrap_arm64_tail(image, target))
+            .filter_map(|insn| match insn.op {
+                Op::Call(target) | Op::Jump(target @ Target::Direct(_)) => callee(target),
+                _ => None,
+            })
             .filter(|target| !(start..end).contains(target))
             .collect()
     };
@@ -2960,30 +2813,54 @@ fn locate_header_arm64(image: &Image) -> Result<Header, String> {
         .collect();
     let mut collects = HashSet::new();
     while let Some((function, depth)) = queue.pop_front() {
-        if let Some((_, words)) = decode_func_arm64(image, function)
-            && let Some(at) = words
-                .iter()
-                .position(|&(_, ins)| matches!(ins, Ins::Mov { rd: 2 | 3, imm } if imm >= 0x100))
-        {
-            let Ins::Mov { imm: size, .. } = words[at].1 else {
-                continue;
-            };
-            for &(_, ins) in &words[at..] {
-                let Ins::Bl(target) = ins else {
-                    continue;
-                };
-                let extend = unwrap_arm64_tail(image, target);
-                let reserve = outside_calls(extend).into_iter().find(|&reserve| {
-                    image.read(reserve, 0x30).is_some_and(|code| {
-                        code.as_chunks::<4>()
-                            .0
-                            .iter()
-                            .any(|word| arm64::decode(u32::from_le_bytes(*word), 0) == Ins::Mov { rd: 4, imm: size })
-                    })
-                });
-                if let Some(reserve) = reserve {
-                    collects.insert((function, size as usize, extend, reserve));
+        if let Some((start, end)) = image.function_bounds(function) {
+            let mut stored = Vec::new();
+            let mut size = None;
+            let found = flow::walk(image, start, end, |insn, state| {
+                match insn.op {
+                    Op::Store {
+                        src: Operand::Imm(0x100..),
+                        mem,
+                        ..
+                    } => stored.push(state.address(mem, 0)),
+                    Op::Call(target) => match size {
+                        Some(size) => {
+                            if let Some(extend) = callee(target) {
+                                return ControlFlow::Break((size, extend));
+                            }
+                        }
+                        None => {
+                            size = stored
+                                .iter()
+                                .map(|&at| state.pointee(at))
+                                .chain((0..8).map(|n| state.argument(n)))
+                                .filter_map(|value| match value {
+                                    Value::Constant(value @ 0x100..) => Some(value),
+                                    _ => None,
+                                })
+                                .next_back();
+                        }
+                    },
+                    _ => {}
                 }
+                ControlFlow::Continue(())
+            });
+            if let Some((size, extend)) = found
+                && let Some(reserve) = outside_calls(extend).into_iter().find(|&reserve| {
+                    ops::code(image, reserve, reserve + 0x40)
+                        .iter()
+                        .take(12)
+                        .any(|insn| match insn.op {
+                            Op::Immediate { value, .. } => value == size,
+                            Op::Store {
+                                src: Operand::Imm(value),
+                                ..
+                            } => value as u64 == size,
+                            _ => false,
+                        })
+                })
+            {
+                collects.insert((function, size as usize, extend, reserve));
             }
         }
         if depth < 2 {
@@ -2999,82 +2876,90 @@ fn locate_header_arm64(image: &Image) -> Result<Header, String> {
     if size > LEYLINE_ROW_LIMIT {
         return Err(format!("server menu rows of {size:#x} bytes"));
     }
+    let output = flow::output_register(
+        crate::utils::arguments::abi(image).map_err(|refusal| refusal.describe("server menu rows"))?,
+    );
     let mut queue = VecDeque::from([(extend, 0u8)]);
     let mut seen = HashSet::new();
     while let Some((function, depth)) = queue.pop_front() {
         if !seen.insert(function) {
             continue;
         }
-        let Some((_, words)) = decode_func_arm64(image, function) else {
+        let Some((start, end)) = image.function_bounds(function) else {
             continue;
         };
+        let mut built: Vec<(usize, i64)> = Vec::new();
+        let mut called = false;
         let mut found = Vec::new();
-        for (i, pair) in words.windows(2).enumerate() {
-            let icon = match (pair[0].1, pair[1].1) {
-                (
-                    Ins::Bl(_),
-                    Ins::Store {
-                        rt: 0,
-                        rn,
-                        offset,
-                        size: 2,
-                        ..
-                    },
-                ) => words[..i].iter().rev().find_map(|&(_, ins)| match ins {
-                    Ins::Add {
-                        rd: 8,
-                        rn: from,
-                        imm,
-                        flags: false,
-                    } if from == rn => Some(offset - imm),
-                    _ => None,
-                }),
-                // Newer builds pass the icon to a setter that takes the row in x0 and the icon in w1.
-                (Ins::Bl(_), Ins::MovReg { rd: 1, rm: 0 }) => words[i + 2..]
+        flow::walk::<()>(image, start, end, |insn, state| {
+            let row = |at: Value| match at {
+                Value::Stack(at) => built
                     .iter()
-                    .find_map(|&(_, ins)| match ins {
-                        Ins::Bl(setter) => Some(setter),
-                        _ => None,
-                    })
-                    .and_then(|setter| decode_func_arm64(image, setter))
-                    .and_then(|(_, body)| {
-                        let mut row = 0;
-                        body.iter().take(4).find_map(|&(_, ins)| {
-                            match ins {
-                                Ins::MovReg { rd, rm: 0 } => row = rd,
-                                Ins::Store {
-                                    rt: 1,
-                                    rn,
-                                    offset,
-                                    size: 2,
-                                    ..
-                                } if rn == row => return Some(offset),
-                                _ => {}
-                            }
-                            None
-                        })
-                    }),
+                    .rev()
+                    .find(|&&(_, row)| row <= at && at + 2 <= row + size as i64)
+                    .map(|&(row_new, row)| (row_new, at - row)),
                 _ => None,
             };
-            let Some(icon) = icon else {
-                continue;
-            };
-            if icon < 0 || icon as usize + 2 > size {
-                continue;
+            match insn.op {
+                Op::Store {
+                    src: Operand::Reg(src),
+                    mem,
+                    size: 2,
+                    ..
+                } if called && matches!(state.value(src), Value::Returned(_)) => {
+                    found.extend(row(state.address(mem, 0)));
+                }
+                Op::Call(target) => {
+                    let Some(target) = direct(target) else {
+                        called = true;
+                        return ControlFlow::Continue(());
+                    };
+                    // Newer builds pass the icon to a setter that takes the row and the icon.
+                    let set = matches!(state.argument(1), Value::Returned(_))
+                        .then(|| row(state.argument(0)))
+                        .flatten()
+                        .and_then(|(row_new, at)| {
+                            let (from, to) = image.function_bounds(target)?;
+                            let mut seen = 0;
+                            flow::walk(image, from, to, |insn, state| {
+                                seen += 1;
+                                match insn.op {
+                                    Op::Store {
+                                        src: Operand::Reg(src),
+                                        mem: mem @ Mem { base: Some(base), .. },
+                                        size: 2,
+                                        ..
+                                    } if state.value(src) == Value::Argument(1)
+                                        && state.value(base) == Value::Argument(0) =>
+                                    {
+                                        ControlFlow::Break(Some((row_new, at + mem.accessed())))
+                                    }
+                                    _ if seen >= 4 => ControlFlow::Break(None),
+                                    _ => ControlFlow::Continue(()),
+                                }
+                            })
+                            .flatten()
+                        });
+                    match set {
+                        Some((row_new, icon)) => {
+                            if icon >= 0 && icon + 2 <= size as i64 {
+                                found.push((row_new, icon));
+                            }
+                        }
+                        None => {
+                            if let Value::Stack(at) = state.value(output) {
+                                built.push((unwrap_tail(image, target), at));
+                            }
+                        }
+                    }
+                    called = true;
+                    return ControlFlow::Continue(());
+                }
+                _ => {}
             }
-            let row_new = words[..i].iter().rev().find_map(|&(_, ins)| {
-                let Ins::Bl(target) = ins else {
-                    return None;
-                };
-                let target = unwrap_arm64_tail(image, target);
-                decode_func_arm64(image, target)
-                    .is_some_and(|(_, body)| body.len() >= 8)
-                    .then_some(target)
-            });
-            if let Some(row_new) = row_new {
-                found.push((row_new, icon as usize));
-            }
-        }
+            called = false;
+            ControlFlow::Continue(())
+        });
         if let Some(&(_, icon)) = found.first() {
             if found.iter().any(|&(_, other)| other != icon) {
                 return Err(format!("server menu row icons at different offsets in {function:#x}"));
@@ -3094,7 +2979,7 @@ fn locate_header_arm64(image: &Image) -> Result<Header, String> {
                 reserve,
                 row_new,
                 size,
-                icon,
+                icon: icon as usize,
             });
         }
         if depth < 2 {
@@ -3338,7 +3223,7 @@ pub fn install(image: &Image) -> String {
         msg.push_str(&format!("; entity capture [{}]", captured.join(", ")));
     }
 
-    let header = locate_header_arm64(image);
+    let header = locate_header(image);
     let mut hooked = Vec::new();
     for (label, target, detour, tramp) in [
         (
@@ -3985,7 +3870,7 @@ pub fn install(image: &Image) -> String {
     let submenu_rows = leyline
         .clone()
         .and_then(|found| found.submenu_rows.ok_or_else(|| "no server menu submenus".to_owned()));
-    let header = locate_header_x86(image);
+    let header = locate_header(image);
     let [message, user, channel, gdm, guild] = builders.map(|(_, found)| found);
     let capture =
         |found: Result<usize, String>, entry: unsafe extern "C" fn()| (found, None, entry as *const () as usize);
@@ -4411,7 +4296,7 @@ mod tests {
                 leyline.and_then(|found| found.submenu_flag).map(Offset),
             );
             pins.pin("leyline.submenu_rows", submenu_rows.map(|at| Address(at - image.base)));
-            let header = locate_header_x86(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let header = locate_header(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             for (label, target, arguments) in [("header rows", header.rows, 2), ("header click", header.click, 3)] {
                 assert_eq!(
                     crate::utils::arguments::forwards(&image, target, arguments),
@@ -4486,7 +4371,7 @@ mod tests {
         ] {
             pins.pin(&format!("builders.{label}"), target.map(|at| Address(at - image.base)));
         }
-        let header = locate_header_arm64(&image).unwrap_or_else(|err| panic!("{err}"));
+        let header = locate_header(&image).unwrap_or_else(|err| panic!("{err}"));
         pins.address("header.rows", header.rows);
         pins.address("header.click", header.click);
         pins.address("header.reserve", header.reserve);
