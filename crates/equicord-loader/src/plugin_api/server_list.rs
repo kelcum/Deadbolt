@@ -9,9 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use iced_x86::{
-    Code, Decoder, DecoderOptions, FlowControl, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
-};
+use iced_x86::{Code, Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 use serde_json::json;
 
 use crate::components::gpui::locate::{abi, branch_target};
@@ -404,7 +402,7 @@ fn rail(image: &Image) -> Result<Rail, String> {
         return Err("separator literal not loaded".to_owned());
     }
     // The renderer bounds the index by the items' len and reads the item from the ptr just before it.
-    let (loads, cases, next): (Vec<usize>, Vec<usize>, HashMap<usize, Vec<usize>>) = if image.arm64 {
+    let (loads, cases): (Vec<usize>, Vec<usize>) = if image.arm64 {
         let decoded: Vec<(usize, Ins)> = code
             .as_chunks::<4>()
             .0
@@ -466,21 +464,7 @@ fn rail(image: &Image) -> Result<Rail, String> {
             .map(|entry| base + entry * 4)
             .take_while(|target| (start..end).contains(target))
             .collect();
-        let next = decoded
-            .iter()
-            .map(|&(pc, ins)| {
-                let to = match ins {
-                    Ins::B(target) => vec![target],
-                    Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. } => {
-                        vec![target, pc + 4]
-                    }
-                    Ins::Ret | Ins::Br(_) | Ins::Brk | Ins::Udf => Vec::new(),
-                    _ => vec![pc + 4],
-                };
-                (pc, to)
-            })
-            .collect();
-        (loads, cases, next)
+        (loads, cases)
     } else {
         let (registers, _) = abi(image);
         let decoded: Vec<_> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
@@ -514,21 +498,20 @@ fn rail(image: &Image) -> Result<Rail, String> {
             .map(|entry| switch.wrapping_add_signed(entry as isize))
             .take_while(|target| (start..end).contains(target))
             .collect();
-        let next = decoded
-            .iter()
-            .map(|ins| {
-                let after = ins.next_ip() as usize;
-                let to = match ins.flow_control() {
-                    FlowControl::UnconditionalBranch => vec![ins.near_branch_target() as usize],
-                    FlowControl::ConditionalBranch => vec![ins.near_branch_target() as usize, after],
-                    FlowControl::Return | FlowControl::IndirectBranch | FlowControl::Interrupt => Vec::new(),
-                    _ => vec![after],
-                };
-                (ins.ip() as usize, to)
-            })
-            .collect();
-        (loads, cases, next)
+        (loads, cases)
     };
+    let next: HashMap<usize, Vec<usize>> = ops::code(image, start, end)
+        .into_iter()
+        .map(|insn| {
+            let to = match insn.op {
+                Op::Jump(Target::Direct(target)) => vec![target],
+                Op::Branch(target) => vec![target, insn.next()],
+                Op::Return | Op::Jump(_) | Op::Trap => Vec::new(),
+                _ => vec![insn.next()],
+            };
+            (insn.at, to)
+        })
+        .collect();
     let [len, ptr, ..] = loads[..] else {
         return Err("rail items not read".to_owned());
     };
