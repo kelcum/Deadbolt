@@ -24,7 +24,7 @@ use crate::utils::arm64;
 use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Follow, Image, Own, X86Jumps, X86Rule};
-use crate::utils::ops::{self, Op, Reg};
+use crate::utils::ops::{Op, Reg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThemeLayout {
@@ -425,18 +425,23 @@ fn extract_palette_size(
 ) -> Option<usize> {
     let fits =
         |sz: usize| (0x800..=0x2000).contains(&sz) && sz.is_multiple_of(4) && palette_offset + sz <= static_theme_size;
-    ops::code(image, ms, me)
-        .into_iter()
-        .filter_map(|insn| match insn.op {
-            Op::Store {
-                pair: None,
-                mem,
-                size: 4,
-                ..
-            } if mem.offset > 0 => Some(mem.offset as usize + 4).filter(|&sz| fits(sz)),
-            _ => None,
-        })
-        .max()
+    let mut palette_size = None;
+    flow::walk_with_output::<()>(image, ms, me, |insn, state| {
+        if let Op::Store {
+            pair: None,
+            mem,
+            size: 4,
+            ..
+        } = insn.op
+            && mem.base.is_some_and(|base| state.value(base) == Value::Output)
+            && mem.offset > 0
+            && fits(mem.offset as usize + 4)
+        {
+            palette_size = palette_size.max(Some(mem.offset as usize + 4));
+        }
+        ControlFlow::Continue(())
+    });
+    palette_size
 }
 
 pub fn locate_palette_mix(image: &Image) -> Result<(usize, usize, ThemeLayout), String> {
@@ -522,8 +527,7 @@ pub fn locate_token_names(image: &Image, count: usize) -> Result<Vec<String>, St
         while token(last + 16) > token(last) {
             last += 16;
         }
-        // macOS has one more word after its colours than there are names.
-        if count.checked_sub((last - first) / 16 + 1).is_some_and(|rest| rest <= 1) {
+        if (last - first) / 16 + 1 == count {
             return Ok((first..=last)
                 .step_by(16)
                 .filter_map(token)
