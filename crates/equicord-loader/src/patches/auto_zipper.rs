@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -9,8 +10,9 @@ use super::locate::{functions_referencing, read_u32, x86_code, x86_entry, x86_ha
 use crate::api::settings_model;
 use crate::log;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Callees, Image};
+use crate::utils::image::{Callees, Image, Survivors, choose};
 
 const EXTENSIONS: &str = ".psd,.blend,.exe,.dmg,.app,.apk,.iso";
 const MOST_BYTES: usize = 512 << 20;
@@ -284,9 +286,30 @@ fn locate(image: &Image) -> Result<Found, String> {
     let [(stage, dropped, ref adds)] = found[..] else {
         return Err(format!("drop handler not unique ({} matches)", found.len()));
     };
-    let [add] = adds[..] else {
-        return Err(format!("add files not unique ({} matches)", adds.len()));
-    };
+    let add = choose(adds.iter().copied(), Survivors::One, |add| {
+        image
+            .callers(add)
+            .into_iter()
+            .any(|site| {
+                image
+                    .function_bounds(site)
+                    .and_then(|(start, end)| {
+                        flow::walk(image, start, end, |insn, state| {
+                            if insn.at != site {
+                                return ControlFlow::Continue(());
+                            }
+                            ControlFlow::Break(matches!(
+                                (state.argument(2), state.argument(3)),
+                                (Value::Address(at), Value::Constant(len)) if image.read(at, len as usize) == Some(b"file_picker")
+                            ))
+                        })
+                    })
+                    .unwrap_or(false)
+            })
+            .then_some(add)
+            .ok_or_else(|| format!("{add:#x} is not given the file_picker source"))
+    })
+    .named("add files")?;
     Ok(Found {
         stage: x86_entry(image, stage, 3)?,
         add: x86_entry(image, add, 5)?,
