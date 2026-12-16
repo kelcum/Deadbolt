@@ -131,6 +131,16 @@ fn locate_open_url(image: &Image) -> Result<OpenUrl, String> {
             .collect();
         found.sort_unstable();
         found.dedup();
+        // 2.0.101700 split the url opener from the file opener, both log the same failure.
+        if found.len() > 1 {
+            let urls: Vec<usize> = image
+                .find(b"Opening url: ")
+                .into_iter()
+                .flat_map(|at| image.lea_refs(at - 1))
+                .filter_map(|site| image.function_start(site))
+                .collect();
+            found.retain(|function| urls.contains(function));
+        }
         let [open_target] = found[..] else {
             return Err(format!("open_target not unique ({} matches)", found.len()));
         };
