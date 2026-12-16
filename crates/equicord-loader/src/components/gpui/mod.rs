@@ -146,8 +146,8 @@ use locate::{BASICS, Basics, Builders, PREPARED, RasterArg, Style};
 #[cfg(target_arch = "x86_64")]
 pub use locate::{SectionView, abi};
 pub use locate::{
-    SharedString, Sidebar, anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness,
-    sidebar, unzoomed, zoom,
+    SharedString, Sidebar, anchor, asset_loader, call_target, install, mana_asset_loader, readiness, sidebar, unzoomed,
+    zoom,
 };
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 #[cfg(any(windows, target_os = "macos"))]
