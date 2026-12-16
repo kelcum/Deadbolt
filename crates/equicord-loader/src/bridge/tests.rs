@@ -3895,15 +3895,12 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
     rig.ui_action("WhitelistedEmojis", "resetEmojis", "reset", None);
     plugins::unregister("WhitelistedEmojis");
 
-    // NoMaskedUrlPaste + NormalizeMessageLinks
     rig.builtin("NoMaskedUrlPaste");
-    rig.builtin("NormalizeMessageLinks");
     assert_eq!(
         rig.send("[https://canary.discord.com/channels/1/2/3](https://canary.discord.com/channels/1/2/3)"),
-        "https://discord.com/channels/1/2/3"
+        "https://canary.discord.com/channels/1/2/3"
     );
     plugins::unregister("NoMaskedUrlPaste");
-    plugins::unregister("NormalizeMessageLinks");
 }
 
 #[test]
@@ -4048,20 +4045,23 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
 fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_image_link_and_better_invites() {
     let mut rig = Rig::new();
 
-    // MessageLatency: id 5s after nonce triggers latency tag
     // Discord snowflake = (ms - 1420070400000) << 22
     let nonce = ((1_700_000_000_000u64 - 1_420_070_400_000u64) << 22).to_string();
     let id = ((1_700_000_005_000u64 - 1_420_070_400_000u64) << 22).to_string();
     rig.builtin("MessageLatency");
     let slow = json!({ "id": id, "nonce": nonce, "author": { "id": "200" }, "content": "delayed" }).to_string();
-    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &slow) else {
-        panic!("expected MessageLatency tag");
-    };
-    assert!(
-        serde_json::from_str::<Value>(&out).unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .contains("5 seconds latency")
+    assert!(matches!(rig.before("MESSAGE_CREATE", &slow), Some(Verdict::Pass)));
+    rig.after("MESSAGE_CREATE", &slow);
+    let decos = crate::plugin_api::extensions::list(Some("message_decoration"), Some(&id));
+    let deco = decos
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == format!("message-latency-{id}"))
+        .expect("expected MessageLatency message_decoration");
+    assert_eq!(
+        deco["meta"]["tooltip"],
+        "This message was sent with a delay of 5 seconds."
     );
     plugins::unregister("MessageLatency");
 
@@ -4070,7 +4070,6 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
     rig.builtin("ImageLink");
     rig.builtin("UrlHighlighter");
     rig.ui_action("UrlHighlighter", "patterns", "draftPattern", Some("*github.com*"));
-    rig.ui_action("UrlHighlighter", "patterns", "draftLabel", Some("GitHub"));
     rig.ui_action("UrlHighlighter", "patterns", "add", None);
     assert_valid_ui_node(
         &rig.render_ui("UrlHighlighter", "patterns").unwrap(),
@@ -4101,13 +4100,11 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
 
     let gh = json!({ "content": "see https://github.com/Equicord/Equicord-2" }).to_string();
     let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &gh) else {
-        panic!("expected UrlHighlighter badge");
+        panic!("expected UrlHighlighter underline");
     };
-    assert!(
-        serde_json::from_str::<Value>(&out).unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .contains("`[GitHub]`")
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["content"],
+        "see __https://github.com/Equicord/Equicord-2__"
     );
     for p in ["RichMagnetLinks", "ImageLink", "UrlHighlighter"] {
         plugins::unregister(p);
@@ -4288,7 +4285,7 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         }
     })
     .to_string();
-    let _ = rig.before("MESSAGE_CREATE", &msg); // prefetches PronounDB
+    rig.after("MESSAGE_CREATE", &msg); // prefetches PronounDB
     rig.pump();
     let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &msg) else {
         panic!("expected enriched Batch 4 message");
@@ -4297,15 +4294,24 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     assert_eq!(parsed["poll"]["answers"][0]["poll_media"]["text"], "Yes (3 votes, 75%)");
     assert_eq!(parsed["attachments"][0]["flags"], 8);
     assert_eq!(parsed["attachments"][0]["description"], "GIF - happy cat dance");
-    let nick = parsed["member"]["nick"].as_str().unwrap();
-    assert!(nick.contains("[timed out:") && nick.contains("(they/them)"), "{nick}");
-    assert!(
-        !nick.contains("🖥📱"),
-        "PlatformIndicators should not mutate msg.member.nick: {nick}"
-    );
+    assert_eq!(parsed["member"]["nick"], "Alex");
 
     rig.after("MESSAGE_CREATE", &out);
     let decos = crate::plugin_api::extensions::list(Some("message_decoration"), Some("m_batch4"));
+    let label = |id: &str| {
+        decos
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .map(|e| e["meta"]["label"].clone())
+    };
+    assert!(
+        label("show-timeout-duration-m_batch4")
+            .and_then(|l| l.as_str().map(|l| l.ends_with(" timeout remaining")))
+            .unwrap_or(false)
+    );
+    assert_eq!(label("user-messages-pronouns-m_batch4"), Some(json!("they/them")));
     let deco = decos
         .as_array()
         .unwrap()

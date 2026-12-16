@@ -1,9 +1,11 @@
+import { addMessageDecoration } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const AUTO_MODERATION_ACTION = 24;
+const MAX_TRACKED = 500;
 
 const PRONOUN_MAP: Record<string, string> = {
     he: "he/him",
@@ -37,6 +39,7 @@ let selfId: string | null = null;
 const cache = new Map<string, string>(); // userId -> global raw pronouns ("" = none)
 const guildPronouns = new Map<string, string>(); // `${guildId}:${userId}` -> guild profile pronouns
 const inFlight = new Set<string>();
+const decorations = new Map<string, () => void>();
 
 function formatPronouns(raw: string): string {
     const cleaned = raw.trim().replace(/\n+/g, "");
@@ -85,6 +88,8 @@ definePlugin({
     stop() {
         running = false;
         selfId = null;
+        for (const dispose of decorations.values()) dispose();
+        decorations.clear();
         cache.clear();
         guildPronouns.clear();
         inFlight.clear();
@@ -113,12 +118,9 @@ definePlugin({
                 else guildPronouns.delete(key);
             }
         },
-    },
-
-    gatewayBefore: {
         MESSAGE_CREATE(msg: Record<string, any>) {
             const uid = msg?.author?.id;
-            if (typeof uid !== "string" || msg.author?.bot || msg.author?.system || msg.type === AUTO_MODERATION_ACTION) return;
+            if (typeof msg?.id !== "string" || typeof uid !== "string" || msg.author?.bot || msg.author?.system || msg.type === AUTO_MODERATION_ACTION) return;
             const currentSelfId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
             if (!settings.store.showSelf && uid === currentSelfId) return;
 
@@ -144,20 +146,21 @@ definePlugin({
             if (!raw) return;
             const formatted = formatPronouns(raw);
             if (!formatted) return;
-            const tag = `(${formatted})`;
-            if (msg.member && typeof msg.member === "object") {
-                const base = msg.member.nick || msg.author.global_name || msg.author.username || "";
-                if (base && !base.includes(tag)) {
-                    msg.member.nick = `${base} ${tag}`;
-                    return msg;
+
+            if (decorations.size >= MAX_TRACKED) {
+                const oldest = decorations.keys().next().value;
+                if (oldest !== undefined) {
+                    decorations.get(oldest)?.();
+                    decorations.delete(oldest);
                 }
-            } else if (typeof msg.author.global_name === "string" && !msg.author.global_name.includes(tag)) {
-                msg.author.global_name = `${msg.author.global_name} ${tag}`;
-                return msg;
-            } else if (typeof msg.author.username === "string" && !msg.author.username.includes(tag)) {
-                msg.author.global_name = `${msg.author.username} ${tag}`;
-                return msg;
             }
+            decorations.get(msg.id)?.();
+            decorations.set(msg.id, addMessageDecoration(`user-messages-pronouns-${msg.id}`, {
+                label: formatted,
+                color: "muted",
+                messageId: msg.id,
+                channelId: typeof msg.channel_id === "string" ? msg.channel_id : undefined,
+            }, msg.id));
         },
     },
 });

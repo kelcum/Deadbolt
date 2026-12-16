@@ -1,3 +1,4 @@
+import { addMessageDecoration } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import { GuildStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
@@ -20,7 +21,10 @@ const settings = definePluginSettings({
     },
 });
 
+const MAX_TRACKED = 500;
+
 const timeouts = new Map<string, number>(); // guildId:userId -> epoch ms
+const decorations = new Map<string, () => void>();
 
 function recordMember(guildId: string, m: Record<string, any>): void {
     const uid = m?.user?.id ?? m?.user_id;
@@ -56,29 +60,34 @@ function formatRemaining(ms: number): string {
     return `${s}s`;
 }
 
-function enrichMessage(msg: Record<string, any>): boolean {
-    if (typeof msg?.guild_id !== "string" || typeof msg?.author?.id !== "string") return false;
+function enrichMessage(msg: Record<string, any>): void {
+    if (typeof msg?.id !== "string" || typeof msg?.guild_id !== "string" || typeof msg?.author?.id !== "string") return;
     const key = `${msg.guild_id}:${msg.author.id}`;
     if (msg.member && typeof msg.member === "object" && "communication_disabled_until" in msg.member) {
         recordMember(msg.guild_id, { ...msg.member, user: msg.author });
     }
-    if (settings.store.displayStyle === DisplayStyle.Tooltip) return false;
+    if (settings.store.displayStyle === DisplayStyle.Tooltip) return;
     const until = timeouts.get(key);
-    if (!until) return false;
+    if (!until) return;
     const rem = until - Date.now();
     if (rem <= 0) {
         timeouts.delete(key);
-        return false;
+        return;
     }
-    const badge = `[timed out: ${formatRemaining(rem)}]`;
-    if (msg.member && typeof msg.member === "object") {
-        const base = msg.member.nick || msg.author.global_name || msg.author.username || "";
-        if (base && !base.includes("[timed out:")) {
-            msg.member.nick = `${base} ${badge}`;
-            return true;
+    if (decorations.size >= MAX_TRACKED) {
+        const oldest = decorations.keys().next().value;
+        if (oldest !== undefined) {
+            decorations.get(oldest)?.();
+            decorations.delete(oldest);
         }
     }
-    return false;
+    decorations.get(msg.id)?.();
+    decorations.set(msg.id, addMessageDecoration(`show-timeout-duration-${msg.id}`, {
+        label: `${formatRemaining(rem)} timeout remaining`,
+        color: "danger",
+        messageId: msg.id,
+        channelId: typeof msg.channel_id === "string" ? msg.channel_id : undefined,
+    }, msg.id));
 }
 
 definePlugin({
@@ -94,6 +103,8 @@ definePlugin({
     },
 
     stop() {
+        for (const dispose of decorations.values()) dispose();
+        decorations.clear();
         timeouts.clear();
     },
 
@@ -147,14 +158,7 @@ definePlugin({
                 }
             }
         },
-    },
-
-    gatewayBefore: {
-        MESSAGE_CREATE(msg: Record<string, any>) {
-            if (enrichMessage(msg)) return msg;
-        },
-        MESSAGE_UPDATE(msg: Record<string, any>) {
-            if (enrichMessage(msg)) return msg;
-        },
+        MESSAGE_CREATE: enrichMessage,
+        MESSAGE_UPDATE: enrichMessage,
     },
 });

@@ -5,7 +5,6 @@ import definePlugin, { OptionType } from "@utils/types";
 
 interface PatternEntry {
     pattern: string;
-    label: string;
     color?: string;
 }
 
@@ -14,7 +13,6 @@ const STORAGE_KEY = "patterns";
 const URL_RE = /https?:\/\/[^\s<>()*`]+/gi;
 
 let draftPattern = "";
-let draftLabel = "";
 let draftColor = DEFAULT_COLOR;
 
 function loadPatterns(): PatternEntry[] {
@@ -34,19 +32,15 @@ function globToRegex(glob: string): RegExp {
     return new RegExp(escaped, "i");
 }
 
-function highlightSegment(text: string, rules: { re: RegExp; label: string }[]): string {
+function highlightSegment(text: string, rules: RegExp[]): string {
     return text.replace(URL_RE, (url, offset: number, full: string) => {
         const before = full.slice(Math.max(0, offset - 2), offset);
         const after = full.slice(offset + url.length);
-        for (const r of rules) {
-            if (r.re.test(url)) {
-                const badge = r.label ? ` \`[${r.label}]\`` : "";
-                if (badge && after.startsWith(badge)) return url;
+        for (const re of rules) {
+            if (re.test(url)) {
                 if ((before === "**" && after.startsWith("**")) || (before === "__" && after.startsWith("__"))) {
                     return url;
                 }
-                const formatted = settings.store.boldUrls ? `**${url}**` : url;
-                if (r.label) return `${formatted}${badge}`;
                 return settings.store.boldUrls ? `**${url}**` : `__${url}__`;
             }
         }
@@ -54,7 +48,7 @@ function highlightSegment(text: string, rules: { re: RegExp; label: string }[]):
     });
 }
 
-function highlightText(text: string, rules: { re: RegExp; label: string }[]): string {
+function highlightText(text: string, rules: RegExp[]): string {
     const parts = text.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
     return parts.map((part, idx) => (idx % 2 === 1 ? part : highlightSegment(part, rules))).join("");
 }
@@ -64,7 +58,7 @@ const HTTP_RE = /https?:\/\//i;
 function processMessage(msg: Record<string, any>): Record<string, any> | void {
     const entries = loadPatterns();
     if (entries.length === 0) return;
-    const rules = entries.map(e => ({ re: globToRegex(e.pattern), label: e.label ?? "" }));
+    const rules = entries.map(e => globToRegex(e.pattern));
     let changed = false;
     if (typeof msg?.content === "string" && HTTP_RE.test(msg.content)) {
         const next = highlightText(msg.content, rules);
@@ -116,7 +110,6 @@ const settings = definePluginSettings({
                         gap: 8,
                         children: [
                             { type: "input", id: "uh-pat", value: draftPattern, placeholder: "*.example.com", action: "draftPattern" },
-                            { type: "input", id: "uh-lbl", value: draftLabel, placeholder: "Optional badge label", action: "draftLabel" },
                             { type: "color", id: "uh-col", value: draftColor, placeholder: DEFAULT_COLOR, action: "draftColor" },
                             { type: "button", id: "uh-add", label: "Add New", icon: "icons/PlusSmall.svg", variant: "primary", size: "small", action: "add" },
                         ],
@@ -126,7 +119,7 @@ const settings = definePluginSettings({
                         gap: 8,
                         justify: "between",
                         children: [
-                            { type: "text", text: `${entry.pattern}${entry.label ? ` [${entry.label}]` : ""}${entry.color ? ` (${entry.color})` : ""}`, size: 13 },
+                            { type: "text", text: `${entry.pattern}${entry.color ? ` (${entry.color})` : ""}`, size: 13 },
                             { type: "button", id: `uh-del-${idx}`, label: "Remove", icon: "icons/Trash.svg", variant: "danger_secondary", size: "small", action: `delete:${idx}` },
                         ],
                     })),
@@ -135,13 +128,11 @@ const settings = definePluginSettings({
         },
         onAction: (action, value) => {
             if (action === "draftPattern") draftPattern = (value ?? "").trim();
-            else if (action === "draftLabel") draftLabel = (value ?? "").trim();
             else if (action === "draftColor") draftColor = (value ?? "").trim() || DEFAULT_COLOR;
             else if (action === "add" && draftPattern) {
                 const color = /^#[0-9a-fA-F]{6}$/.test(draftColor) ? draftColor : DEFAULT_COLOR;
-                savePatterns([...loadPatterns(), { pattern: draftPattern, label: draftLabel, color }]);
+                savePatterns([...loadPatterns(), { pattern: draftPattern, color }]);
                 draftPattern = "";
-                draftLabel = "";
                 draftColor = DEFAULT_COLOR;
             } else if (action.startsWith("delete:")) {
                 const idx = Number(action.slice("delete:".length));
@@ -174,7 +165,6 @@ definePlugin({
 
     stop() {
         draftPattern = "";
-        draftLabel = "";
         draftColor = DEFAULT_COLOR;
     },
 

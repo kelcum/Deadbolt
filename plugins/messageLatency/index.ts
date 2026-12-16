@@ -1,3 +1,4 @@
+import { addMessageDecoration } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
@@ -17,8 +18,7 @@ interface LatencyRecord {
 }
 
 let selfId: string | null = null;
-let removeDeco: (() => void) | null = null;
-const latencyCache = new Map<string, LatencyRecord>();
+const decorations = new Map<string, () => void>();
 
 function snowflakeToMs(id: unknown): number | null {
     if (typeof id !== "string" || !/^\d{17,20}$/.test(id)) return null;
@@ -105,14 +105,6 @@ function computeLatency(msg: Record<string, any>): LatencyRecord | null {
     return { delta: formatted, ahead, isDiscordKotlin, summary, severity };
 }
 
-function rememberLatency(id: string, record: LatencyRecord): void {
-    if (latencyCache.size >= MAX_TRACKED) {
-        const oldest = latencyCache.keys().next().value;
-        if (oldest !== undefined) latencyCache.delete(oldest);
-    }
-    latencyCache.set(id, record);
-}
-
 const settings = definePluginSettings({
     latency: {
         type: OptionType.NUMBER,
@@ -151,7 +143,8 @@ definePlugin({
     },
 
     stop() {
-        latencyCache.clear();
+        for (const dispose of decorations.values()) dispose();
+        decorations.clear();
         selfId = null;
     },
 
@@ -159,25 +152,31 @@ definePlugin({
         READY(data: { user?: { id?: string } }) {
             if (typeof data?.user?.id === "string") selfId = data.user.id;
         },
-    },
-
-    gatewayBefore: {
         MESSAGE_CREATE(msg: Record<string, any>) {
-            if (!msg || typeof msg.content !== "string") return;
+            if (typeof msg?.id !== "string") return;
             const record = computeLatency(msg);
             if (!record) return;
 
-            if (typeof msg.id === "string") {
-                rememberLatency(msg.id, record);
+            const { id } = msg;
+            if (decorations.size >= MAX_TRACKED) {
+                const oldest = decorations.keys().next().value;
+                if (oldest !== undefined) {
+                    decorations.get(oldest)?.();
+                    decorations.delete(oldest);
+                }
             }
-
-            const shortTag = record.delta
-                ? (record.ahead ? `-# ⏱ ${record.delta} clock ahead` : `-# ⏱ ${record.delta} latency`)
-                : "-# ⏱ Old Discord Android client";
-            if (!msg.content.includes(shortTag)) {
-                msg.content = msg.content ? `${msg.content}\n${shortTag}` : shortTag;
-                return msg;
-            }
+            decorations.get(id)?.();
+            decorations.set(id, addMessageDecoration(`message-latency-${id}`, {
+                icon: record.severity === "danger"
+                    ? "icons/ConnectionBad.svg"
+                    : record.severity === "info" ? "icons/ConnectionFine.svg" : "icons/ConnectionAverage.svg",
+                color: record.severity === "danger" ? "danger" : record.severity === "success" ? "positive" : record.severity === "info" ? "muted" : undefined,
+                tooltip: record.summary,
+                label: record.delta ?? "Old Discord Android client",
+                iconOnly: true,
+                messageId: id,
+                channelId: typeof msg.channel_id === "string" ? msg.channel_id : undefined,
+            }, id));
         },
     },
 });
