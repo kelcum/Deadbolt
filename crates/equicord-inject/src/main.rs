@@ -275,20 +275,19 @@ impl std::fmt::Display for Uninstalled {
 fn app_dir() -> Result<std::path::PathBuf, SetupError> {
     let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(SetupError::NoLocalAppData)?);
     let standalone = local.join("DiscordPhoenix").join("app");
-    if standalone.is_dir() {
-        return Ok(standalone);
-    }
     let launcher = ["Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment"]
         .iter()
         .find_map(|name| {
             let root = local.join(name);
-            let settings = std::fs::read_to_string(root.join("launcher_settings.toml")).ok()?;
-            if !settings.lines().any(|line| {
-                line.trim_start()
-                    .strip_prefix("distribution")
-                    .and_then(|rest| rest.trim_start().strip_prefix('='))
-                    .is_some_and(|value| value.trim_start().starts_with("\"phoenix\""))
-            }) {
+            let settings = std::fs::read_to_string(root.join("launcher_settings.toml")).unwrap_or_default();
+            if !root.join("install-state").join("phoenix.toml").is_file()
+                && !settings.lines().any(|line| {
+                    line.trim_start()
+                        .strip_prefix("distribution")
+                        .and_then(|rest| rest.trim_start().strip_prefix('='))
+                        .is_some_and(|value| value.trim_start().starts_with("\"phoenix\""))
+                })
+            {
                 return None;
             }
             std::fs::read_dir(&root)
