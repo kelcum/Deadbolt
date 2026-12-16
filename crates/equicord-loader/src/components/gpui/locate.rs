@@ -10,9 +10,9 @@ use iced_x86::{
 
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::flow::{self, Returns, Value};
+use crate::utils::flow::{self, Holder, Returns, Value};
 use crate::utils::image::{Image, Slots, Survivors, choose};
-use crate::utils::ops::{self, Mem, Op, Operand, Reg, Target};
+use crate::utils::ops::{self, Insn, Mem, Op, Operand, Reg, Target};
 
 pub static BASICS: OnceLock<Basics> = OnceLock::new();
 pub static PREPARED: OnceLock<bool> = OnceLock::new();
@@ -204,34 +204,50 @@ fn raster_object_fit(image: &Image, construct: usize, extent: usize) -> Option<u
 
 impl Raster {
     fn resolve(image: &Image, limit: usize) -> Result<Self, String> {
-        if image.arm64 {
-            return Self::resolve_arm64(image, limit);
-        }
         // This use of the balance card's PNG constructs an embedded GPUI Img,
         // sets its width and height, then adds it directly to a Div.
-        let (args, _) = abi(image);
+        let app = argument_after_output(image, 2)?;
         let sites = image
             .find(b"features_ui/orbs/balance_widget_card_asset.png")
             .into_iter()
             .flat_map(|literal| image.lea_refs(literal));
         choose(sites, Survivors::One, |site| {
-            let fourth = decode(image, site, 0x20)?
+            let fourth = ops::code(image, site, site + 0x20)
                 .into_iter()
-                .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-                .filter(|ins| {
-                    ins.op0_register() == args[3] && matches!(ins.op1_kind(), OpKind::Memory | OpKind::Register)
-                })
-                .find_map(|ins| match ins.mnemonic() {
-                    Mnemonic::Lea if ins.is_ip_rel_memory_operand() => Some(RasterArg::Location),
-                    Mnemonic::Mov if !ins.is_ip_rel_memory_operand() => Some(RasterArg::App),
+                .take_while(|insn| !matches!(insn.op, Op::Call(_)))
+                .find_map(|insn| match insn.op {
+                    Op::Address { dst, .. } | Op::Page { dst, .. } if dst == app => Some(RasterArg::Location),
+                    Op::Load {
+                        dst,
+                        mem: Mem { base: Some(_), .. },
+                        ..
+                    }
+                    | Op::Move { dst, .. }
+                        if dst == app =>
+                    {
+                        Some(RasterArg::App)
+                    }
                     _ => None,
                 })
                 .ok_or("fourth argument not set")?;
-            let calls = direct_calls(image, site, 0x85, false)?;
+            // All 4 Img builder calls are straight-line, so stop at the first branch after the asset.
+            let mut calls = Vec::new();
+            for insn in ops::code(image, site, site + 0x85) {
+                match insn.op {
+                    Op::Call(_) => calls.extend(callee(image, &insn)),
+                    Op::Jump(_) | Op::Branch(_) | Op::Return => break,
+                    _ => {}
+                }
+            }
             let [construct, width, height, add] = calls[..] else {
                 return Err(format!("{} calls after the asset, not 4", calls.len()));
             };
-            if fourth == RasterArg::App && !reads_before_call(image, construct, args[3])? {
+            if fourth == RasterArg::App
+                && !ops::code(image, construct, construct + 0x60)
+                    .iter()
+                    .take_while(|insn| !matches!(insn.op, Op::Call(_)))
+                    .any(|insn| insn.reads & app.bit() != 0)
+            {
                 return Err("constructor ignores the app".to_owned());
             }
             let style_box = setter_field(image, width, limit)?;
@@ -250,61 +266,6 @@ impl Raster {
         })
         .named("native raster image builders")
     }
-
-    fn resolve_arm64(image: &Image, limit: usize) -> Result<Self, String> {
-        let sites = image
-            .find(b"features_ui/orbs/balance_widget_card_asset.png")
-            .into_iter()
-            .flat_map(|literal| image.lea_refs(literal));
-        choose(sites, Survivors::One, |site| {
-            let fourth = decode_arm64(image, site, 0x20)?
-                .into_iter()
-                .take_while(|&(_, ins)| !matches!(ins, Ins::Bl(_)))
-                .find_map(|(_, ins)| match ins {
-                    Ins::Adrp { rd: 2, .. } => Some(RasterArg::Location),
-                    Ins::Load { rt: 2, simd: false, .. } | Ins::MovReg { rd: 2, .. } => Some(RasterArg::App),
-                    _ => None,
-                })
-                .ok_or("fourth argument not set")?;
-            // Stop at the first branch after the asset (`cbz` / `b`), since all 4 Img builder calls are straight-line.
-            let mut calls = Vec::new();
-            for (pc, ins) in decode_arm64(image, site, 0x85)? {
-                match ins {
-                    Ins::Bl(target) => {
-                        if let Some(real) = unwrap_arm64_call(image, pc, target) {
-                            calls.push(real);
-                        }
-                    }
-                    Ins::B(_) | Ins::BCond { .. } | Ins::Cbz { .. } | Ins::Tbz { .. } | Ins::Ret => break,
-                    _ => {}
-                }
-            }
-            let [construct, width, height, add] = calls[..] else {
-                return Err(format!("{} calls after the asset, not 4", calls.len()));
-            };
-            let style_box = setter_field(image, width, limit)?;
-            let secondary = setter_field(image, height, limit)?;
-            let extent = immediate(image, add, 2)?;
-            if secondary != style_box || style_box + 8 > extent || extent > limit {
-                return Err("unsupported image layout".to_owned());
-            }
-            Ok(Self {
-                construct,
-                add,
-                style_box,
-                fourth,
-                object_fit: raster_object_fit(image, construct, extent),
-            })
-        })
-        .named("native raster image builders")
-    }
-}
-
-fn reads_before_call(image: &Image, function: usize, register: Register) -> Result<bool, String> {
-    Ok(decode(image, function, 0x60)?
-        .into_iter()
-        .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-        .any(|ins| ins.op_count() > 1 && ins.op1_kind() == OpKind::Register && ins.op1_register() == register))
 }
 
 #[derive(PartialEq)]
@@ -321,62 +282,30 @@ impl SvgBuilders {
             .find(b"features_ui/platform-spotify.svg")
             .into_iter()
             .flat_map(|address| image.lea_refs(address));
-        choose(sites, Survivors::Agree, |site| {
-            if image.arm64 {
-                Self::resolve_arm64(image, limit, site)
-            } else {
-                Self::resolve_x64(image, limit, site)
+        choose(sites, Survivors::Agree, |spotify| {
+            let new = (4..=6)
+                .find_map(|len| match ops::code(image, spotify - len, spotify)[..] {
+                    [insn] if insn.len == len => callee(image, &insn),
+                    _ => None,
+                })
+                .ok_or("SVG constructor missing")?;
+            let calls = direct_calls(image, spotify, 0x100, true)?;
+            let [path, _, size, .., into_any] = calls.as_slice() else {
+                return Err("SVG builders missing".to_owned());
+            };
+            let style_box = setter_field(image, *size, limit)?;
+            let size = immediate(image, *into_any, 2)?;
+            if style_box + 8 > size || size > limit {
+                return Err("SVG builders use an unsupported layout".to_owned());
             }
+            Ok(Self {
+                new,
+                path: *path,
+                into_any: *into_any,
+                style_box,
+            })
         })
         .named("SVG builders")
-    }
-
-    fn resolve_arm64(image: &Image, limit: usize, spotify: usize) -> Result<Self, String> {
-        let prev = decode_arm64(image, spotify - 4, 4)?;
-        let new = match prev.as_slice() {
-            [(_, Ins::Bl(target))] => unwrap_arm64_call(image, spotify - 4, *target),
-            _ => None,
-        }
-        .ok_or("SVG constructor missing")?;
-        let calls = direct_calls(image, spotify, 0x100, true)?;
-        let [path, _, size, .., into_any] = calls.as_slice() else {
-            return Err("SVG builders missing".to_owned());
-        };
-        let style_box = setter_field(image, *size, limit)?;
-        let size = immediate(image, *into_any, 2)?;
-        if style_box + 8 > size || size > limit {
-            return Err("SVG builders use an unsupported layout".to_owned());
-        }
-        Ok(Self {
-            new,
-            path: *path,
-            into_any: *into_any,
-            style_box,
-        })
-    }
-
-    fn resolve_x64(image: &Image, limit: usize, spotify: usize) -> Result<Self, String> {
-        let new = (5..=6)
-            .find_map(|len| {
-                let call = decode(image, spotify - len, len).ok()?.decode();
-                (call.len() == len).then(|| call_target(image, &call)).flatten()
-            })
-            .ok_or("SVG constructor missing")?;
-        let calls = direct_calls(image, spotify, 0x100, true)?;
-        let [path, _, size, .., into_any] = calls.as_slice() else {
-            return Err("SVG builders missing".to_owned());
-        };
-        let style_box = setter_field(image, *size, limit)?;
-        let size = immediate(image, *into_any, 2)?;
-        if style_box + 8 > size || size > limit {
-            return Err("SVG builders use an unsupported layout".to_owned());
-        }
-        Ok(Self {
-            new,
-            path: *path,
-            into_any: *into_any,
-            style_box,
-        })
     }
 }
 
@@ -414,194 +343,28 @@ pub struct Layout {
 
 impl Layout {
     fn fields(image: &Image, formatter: usize) -> Result<HashMap<&[u8], usize>, String> {
-        if image.arm64 {
-            return Self::fields_arm64(image, formatter);
-        }
-        let (args, args32) = abi(image);
-        let code = image.read(formatter, 0xe00).ok_or("style formatter outside image")?;
-        let mut fields = HashMap::new();
-        let (mut blocks, mut seen, mut this) = (vec![formatter], HashSet::new(), None);
-        while let Some(start) = blocks.pop() {
-            if !seen.insert(start) {
-                continue;
-            }
-            let (mut name, mut length, mut offset, mut pushed) = (None, None, None, None);
-            for ins in Decoder::with_ip(64, &code[start - formatter..], start as u64, DecoderOptions::NONE) {
-                match (ins.mnemonic(), ins.op0_kind(), ins.op1_kind()) {
-                    (Mnemonic::Lea, OpKind::Register, OpKind::Memory)
-                        if ins.op0_register() == args[1] && ins.is_ip_rel_memory_operand() =>
-                    {
-                        name = Some(ins.ip_rel_memory_address() as usize);
-                    }
-                    (Mnemonic::Lea, OpKind::Register, OpKind::Memory)
-                        if ins.op0_register() == args[3]
-                            && !matches!(ins.memory_base(), Register::RSP | Register::RIP) =>
-                    {
-                        this = Some(ins.memory_base());
-                        offset = Some(ins.memory_displacement64() as usize);
-                    }
-                    (Mnemonic::Mov, OpKind::Register, OpKind::Register)
-                        if ins.op0_register() == args[3] && Some(ins.op1_register()) == this =>
-                    {
-                        offset = Some(0);
-                    }
-                    (Mnemonic::Mov, OpKind::Register, OpKind::Immediate32) if ins.op0_register() == args32[2] => {
-                        length = Some(ins.immediate32() as usize);
-                    }
-                    (Mnemonic::Push, OpKind::Immediate8to64, _) => pushed = Some(ins.immediate8to64() as usize),
-                    (Mnemonic::Pop, OpKind::Register, _) if ins.op0_register() == args[2] => length = pushed,
-                    (Mnemonic::Call, _, _) => {
-                        if let (Some(name), Some(length), Some(offset)) = (name.take(), length.take(), offset.take())
-                            && let Some(field) = image.read(name, length)
-                        {
-                            fields.insert(field, offset);
-                        }
-                    }
-                    (Mnemonic::Ret | Mnemonic::Int3 | Mnemonic::Ud2, _, _) => break,
-                    (mnemonic, OpKind::NearBranch64, _) => {
-                        let target = ins.near_branch_target() as usize;
-                        if (formatter..formatter + code.len()).contains(&target) {
-                            blocks.push(target);
-                        }
-                        if mnemonic == Mnemonic::Jmp {
-                            break;
-                        }
-                    }
-                    (Mnemonic::Jmp, _, _) => break,
-                    _ => {}
-                }
-            }
-        }
-        Ok(fields)
-    }
-
-    fn fields_arm64(image: &Image, formatter: usize) -> Result<HashMap<&[u8], usize>, String> {
-        let end = image
+        let (start, end) = image
             .function_bounds(formatter)
-            .map(|(_, end)| end)
-            .unwrap_or(formatter + 0xe00);
-        let len = end.saturating_sub(formatter).min(0x1800);
-        let code = image.read(formatter, len).ok_or("style formatter outside image")?;
+            .ok_or("style formatter bounds missing")?;
         let mut fields = HashMap::new();
-        // Check just before `formatter` for `mov xReg, x0` saving `self`.
-        let mut this: Option<u8> = None;
-        if let Ok(pre) = decode_arm64(image, formatter.saturating_sub(0x18), 0x18) {
-            for &(_, ins) in pre.iter().rev() {
-                if let Ins::MovReg { rd, rm: 0 } = ins
-                    && rd < 29
-                {
-                    this = Some(rd);
-                    break;
+        flow::walk::<()>(image, start, end, |insn, state| {
+            if insn.at > formatter
+                && let Op::Call(_) = insn.op
+                && let (Value::Address(name), Value::Constant(length)) = (state.argument(1), state.argument(2))
+                && let Some(offset) = match state.argument(3) {
+                    Value::Argument(0) => Some(0),
+                    Value::Offset {
+                        from: Holder::Argument(0),
+                        offset,
+                    } => usize::try_from(offset).ok(),
+                    _ => None,
                 }
+                && let Some(field) = image.read(name, length as usize)
+            {
+                fields.insert(field, offset);
             }
-        }
-        let mut init_derived = HashMap::new();
-        if let Some(t) = this {
-            init_derived.insert(t, 0usize);
-        }
-        let (mut blocks, mut seen) = (vec![(formatter, init_derived)], HashSet::new());
-        while let Some((start, mut derived)) = blocks.pop() {
-            if !seen.insert(start) {
-                continue;
-            }
-            let mut pages = [None::<usize>; 32];
-            let (mut name, mut length) = (None, None);
-            let mut pc = start;
-            while pc + 4 <= formatter + code.len() {
-                let off = pc - formatter;
-                let word = u32::from_le_bytes(code[off..off + 4].try_into().unwrap());
-                let ins = arm64::decode(word, pc);
-                match ins {
-                    Ins::Adrp { rd, page } => {
-                        pages[usize::from(rd)] = Some(page);
-                        derived.remove(&rd);
-                    }
-                    Ins::Add {
-                        rd,
-                        rn,
-                        imm,
-                        flags: false,
-                    } if imm >= 0 => {
-                        if let Some(page) = pages[usize::from(rn)] {
-                            let target = page.wrapping_add(imm as usize);
-                            if rd == 1 {
-                                name = Some(target);
-                            }
-                            pages[usize::from(rd)] = None;
-                            derived.remove(&rd);
-                        } else if rd < 29 {
-                            if let Some(&base_off) = derived.get(&rn) {
-                                derived.insert(rd, base_off + imm as usize);
-                            } else if rd == 3 && rn < 29 && this.is_none() {
-                                this = Some(rn);
-                                derived.insert(rn, 0);
-                                derived.insert(3, imm as usize);
-                            } else {
-                                derived.remove(&rd);
-                            }
-                            pages[usize::from(rd)] = None;
-                        }
-                    }
-                    Ins::MovReg { rd, rm } => {
-                        pages[usize::from(rd)] = pages[usize::from(rm)];
-                        if let Some(&base_off) = derived.get(&rm) {
-                            derived.insert(rd, base_off);
-                        } else {
-                            derived.remove(&rd);
-                        }
-                    }
-                    Ins::Load {
-                        rt,
-                        rn,
-                        offset: ld_off,
-                        mode,
-                        simd,
-                        ..
-                    } => {
-                        if !simd && rt < 31 {
-                            derived.remove(&rt);
-                            pages[usize::from(rt)] = None;
-                        }
-                        if matches!(mode, Addressing::PreIndex | Addressing::PostIndex)
-                            && let Some(&base_off) = derived.get(&rn)
-                        {
-                            if let Some(next) = base_off.checked_add_signed(ld_off as isize) {
-                                derived.insert(rn, next);
-                            } else {
-                                derived.remove(&rn);
-                            }
-                        }
-                    }
-                    Ins::Mov { rd: 2, imm } => {
-                        length = Some(imm as usize);
-                        derived.remove(&2);
-                    }
-                    Ins::Bl(_) => {
-                        if let (Some(n), Some(l), Some(o)) = (name.take(), length.take(), derived.get(&3).copied())
-                            && let Some(field) = image.read(n, l)
-                        {
-                            fields.insert(field, o);
-                        }
-                        pages = [None; 32];
-                        derived.retain(|&r, _| r >= 19);
-                    }
-                    Ins::Ret | Ins::Brk | Ins::Udf | Ins::Br(_) => break,
-                    Ins::B(target) => {
-                        if (formatter..formatter + code.len()).contains(&target) {
-                            blocks.push((target, derived));
-                        }
-                        break;
-                    }
-                    Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. }
-                        if (formatter..formatter + code.len()).contains(&target) =>
-                    {
-                        blocks.push((target, derived.clone()));
-                    }
-                    _ => {}
-                }
-                pc += 4;
-            }
-        }
+            ControlFlow::Continue(())
+        });
         Ok(fields)
     }
 
@@ -719,6 +482,26 @@ fn is_outlined_epilogue(image: &Image, target: usize) -> bool {
         }
     }
     false
+}
+
+pub(super) fn callee(image: &Image, insn: &Insn) -> Option<usize> {
+    match insn.op {
+        Op::Call(Target::Direct(target)) if image.arm64 => unwrap_arm64_call(image, insn.at, target),
+        Op::Call(Target::Direct(target)) => Some(target),
+        Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InCode),
+        _ => None,
+    }
+}
+
+fn argument_after_output(image: &Image, n: usize) -> Result<Reg, String> {
+    let abi = arguments::abi(image).map_err(|_| "GPUI ABI unknown")?;
+    let output = flow::output_register(abi);
+    flow::argument_registers(abi)
+        .iter()
+        .copied()
+        .filter(|&reg| reg != output)
+        .nth(n)
+        .ok_or_else(|| format!("GPUI argument {n} is not in a register"))
 }
 
 // Unwraps LLVM AArch64 machine-outlined call wrappers and filters out pure register/stack-setup
