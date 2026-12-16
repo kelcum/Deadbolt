@@ -140,7 +140,7 @@ fn arm64_prepaint(image: &Image, drawable: usize, div: usize) -> Option<usize> {
                 _,
                 Ins::Add {
                     rd: 4,
-                    rn: 31,
+                    rn: 29 | 31,
                     flags: false,
                     ..
                 },
@@ -157,6 +157,7 @@ fn arm64_prepaint(image: &Image, drawable: usize, div: usize) -> Option<usize> {
             || spill != bounds
             || !code.iter().take(48).any(|&(_, ins)| {
                 matches!(ins, Ins::LoadPair { rn, offset, mode: Addressing::PreIndex, size: 8, simd: false, .. }
+                | Ins::Load { rn, offset, mode: Addressing::PreIndex, size: 8, simd: false, .. }
                 if rn == receiver && usize::try_from(offset).ok() == Some(div))
             })
             || !code
@@ -176,10 +177,19 @@ fn arm64_prepaint(image: &Image, drawable: usize, div: usize) -> Option<usize> {
         }
         let native = locate::decode_arm64(image, entry, end.checked_sub(entry)?).ok()?;
         let saves = |arg| {
-            native
-                .iter()
-                .take(24)
-                .any(|&(_, ins)| matches!(ins, Ins::MovReg { rd: 19..=28, rm } if rm == arg))
+            native.iter().take(24).any(|&(_, ins)| match ins {
+                Ins::MovReg { rd: 19..=28, rm } => rm == arg,
+                Ins::StorePair {
+                    rt,
+                    rt2,
+                    rn: 31,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                } => rt == arg || rt2 == arg,
+                _ => false,
+            })
         };
         (saves(3) && saves(8)).then_some(entry)
     });

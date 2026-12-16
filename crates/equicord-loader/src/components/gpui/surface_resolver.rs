@@ -319,68 +319,49 @@ pub(super) fn x64_interactivity(image: &Image, method: usize, element_id: usize)
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn arm64_interactivity(image: &Image, method: usize, element_id: usize) -> Option<usize> {
+    use crate::utils::flow::{self, Holder, Value};
+    use crate::utils::ops::{Mem, Op, Operand};
+    use std::ops::ControlFlow;
     let (_, end) = image.function_bounds(method)?;
-    let code = locate::decode_arm64(image, method, end.checked_sub(method)?).ok()?;
-    let mut fields = code.windows(7).filter_map(|ops| {
-        let [
-            (
-                _,
-                Ins::MovReg {
-                    rd: owner,
-                    rm: receiver,
-                },
-            ),
-            (
-                _,
-                Ins::LoadPair {
-                    rt2: inter,
-                    rn: base,
-                    offset,
+    let mut fields = BTreeSet::new();
+    let mut tag = None;
+    flow::walk::<()>(image, method, end, |insn, state| {
+        if let (
+            Some((loaded, field)),
+            Op::Compare {
+                lhs,
+                rhs: Operand::Imm(255),
+            },
+        ) = (tag, insn.op)
+            && lhs == Operand::Reg(loaded)
+        {
+            fields.insert(field);
+        }
+        tag = match insn.op {
+            Op::Load {
+                dst,
+                pair: None,
+                mem:
+                    Mem {
+                        base: Some(base),
+                        offset,
+                        mode: Addressing::Offset,
+                    },
+                size: 1,
+            } if usize::try_from(offset).ok() == Some(element_id) => match state.value(base) {
+                Value::Loaded {
+                    from: Holder::Argument(0),
+                    offset: field,
                     size: 8,
-                    mode: Addressing::PreIndex,
-                    simd: false,
-                    ..
-                },
-            ),
-            _,
-            _,
-            _,
-            (
-                _,
-                Ins::Load {
-                    rt: tag,
-                    rn,
-                    offset: id,
-                    size: 1,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-            ),
-            (
-                _,
-                Ins::Add {
-                    rd: 31,
-                    rn: cmp,
-                    imm: -255,
-                    flags: true,
-                },
-            ),
-        ] = *ops
-        else {
-            return None;
+                } => usize::try_from(field).ok().map(|field| (dst, field)),
+                _ => None,
+            },
+            _ => None,
         };
-        (owner == base
-            && inter == rn
-            && tag == cmp
-            && usize::try_from(id).ok() == Some(element_id)
-            && (receiver == 0
-                || code
-                    .iter()
-                    .take(16)
-                    .any(|&(_, ins)| ins == (Ins::MovReg { rd: receiver, rm: 0 }))))
-        .then(|| usize::try_from(offset).ok()?.checked_add(size_of::<usize>()))?
+        ControlFlow::Continue(())
     });
-    fields.next().filter(|_| fields.next().is_none())
+    let field = fields.pop_first()?;
+    fields.is_empty().then_some(field)
 }
 
 fn arm64_element_id_fields(image: &Image, routine: usize) -> Option<BTreeSet<(usize, usize)>> {

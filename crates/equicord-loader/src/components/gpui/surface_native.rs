@@ -39,12 +39,27 @@ fn locate(image: &Image) -> Result<Sites, String> {
             .function_bounds(resolver.entry)
             .ok_or("GPUI resolver body unavailable")?;
         let code = super::locate::decode_arm64(image, resolver.entry, end - resolver.entry)?;
-        use crate::utils::arm64::Ins;
-        let out = code
+        use crate::utils::arm64::{Addressing, Ins};
+        let reload = code
             .iter()
             .take(18)
             .find_map(|&(_, ins)| match ins {
-                Ins::MovReg { rd, rm: 8 } => Some(rd),
+                Ins::MovReg { rd, rm: 8 } => Some(Ins::MovReg { rd: 0, rm: rd }),
+                Ins::Store {
+                    rt: 8,
+                    rn: 31,
+                    offset,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                } => Some(Ins::Load {
+                    rt: 0,
+                    rn: 31,
+                    offset,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                }),
                 _ => None,
             })
             .ok_or("GPUI indirect Style return unavailable")?;
@@ -59,14 +74,14 @@ fn locate(image: &Image) -> Result<Sites, String> {
                         ..
                     },
                 ),
-                (_, Ins::MovReg { rd: 0, rm }),
+                (_, out),
                 (_, Ins::Mov { rd: 2, imm }),
                 (_, Ins::Bl(_)),
             ] = *ops
             else {
                 return false;
             };
-            rm == out && usize::try_from(imm).is_ok_and(|size| size > fields.opacity + 8)
+            out == reload && usize::try_from(imm).is_ok_and(|size| size > fields.opacity + 8)
         }) {
             return Err("GPUI Style return copy unavailable".into());
         }
