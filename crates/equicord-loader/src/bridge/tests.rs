@@ -8628,6 +8628,16 @@ equicord.definePlugin({
 }
 
 #[test]
+fn a_settings_move_the_target_refuses_keeps_the_old_value() {
+    let _rig = Rig::new();
+    settings_model::put("plugins.TestMove.word", json!("text"));
+    let moved = json!({ "path": "plugins.TestMove.word", "value": "useQuickCss" });
+    assert!(crate::plugin_api::settings::dispatch("move", &moved).is_ok());
+    assert_eq!(settings_model::value("plugins.TestMove.word"), Some(json!("text")));
+    assert_ne!(settings_model::value("useQuickCss"), Some(json!("text")));
+}
+
+#[test]
 fn settings_api_reads_writes_watches_and_migrates_like_equicord() {
     let mut rig = Rig::new();
     settings_model::put("plugins.TestOldName.enabled", json!(true));

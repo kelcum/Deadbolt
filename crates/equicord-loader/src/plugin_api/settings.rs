@@ -202,8 +202,9 @@ pub fn dispatch(op: &str, payload: &Value) -> Result<Value, String> {
         }
         "move" => {
             let to = payload["value"].as_str().ok_or("move expects a target path")?;
-            if let Some(value) = settings_model::value(path) {
-                settings_model::put(to, value);
+            if let Some(value) = settings_model::value(path)
+                && set(to, &value, false).is_ok()
+            {
                 settings_model::remove(path);
             }
             Ok(Value::Null)
