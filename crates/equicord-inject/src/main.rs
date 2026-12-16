@@ -161,7 +161,12 @@ fn main() {
         Some("--install") => report(
             app_dir().and_then(|app| {
                 let loader = std::env::current_exe().map_err(SetupError::NoInstallerPath)?;
-                install(&app, &loader.with_file_name("equicord.dll")).map(Some)
+                print!("equicord-inject: apply Equicord branding? [Y/n] ");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                let mut answer = String::new();
+                let _ = std::io::stdin().read_line(&mut answer);
+                let brand = !matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no");
+                install(&app, &loader.with_file_name("equicord.dll"), brand).map(Some)
             }),
             "installed. Launch Equicord normally.",
         ),
@@ -370,7 +375,7 @@ fn remove_if_present(path: &std::path::Path, what: &'static str) -> Result<(), S
 }
 
 #[cfg(windows)]
-fn install(app: &std::path::Path, loader: &std::path::Path) -> Result<Installed, SetupError> {
+fn install(app: &std::path::Path, loader: &std::path::Path, brand: bool) -> Result<Installed, SetupError> {
     if !loader.is_file() {
         return Err(SetupError::LoaderMissing(loader.to_owned()));
     }
@@ -387,7 +392,9 @@ fn install(app: &std::path::Path, loader: &std::path::Path) -> Result<Installed,
         })?;
     if val.allows_app_dir() {
         drop(patching);
-        branding::install(app, &exe).map_err(|err| SetupError::Write("Equicord branding", err))?;
+        if brand {
+            branding::install(app, &exe).map_err(|err| SetupError::Write("Equicord branding", err))?;
+        }
         return Ok(Installed::AlreadyAllowsAppDir);
     }
     std::fs::write(app.join(load_config::RECORD), flags.record())
@@ -395,7 +402,9 @@ fn install(app: &std::path::Path, loader: &std::path::Path) -> Result<Installed,
     let patched = val.with_app_dir();
     write_flags(&exe, &mut patching, flags.offset, patched)?;
     drop(patching);
-    branding::install(app, &exe).map_err(|err| SetupError::Write("Equicord branding", err))?;
+    if brand {
+        branding::install(app, &exe).map_err(|err| SetupError::Write("Equicord branding", err))?;
+    }
     Ok(Installed::Patched { from: val, to: patched })
 }
 
@@ -665,7 +674,7 @@ mod tests {
         let (app, loader) = app_with("roundtrip", &shipped);
 
         assert_eq!(
-            install(&app, &loader).unwrap(),
+            install(&app, &loader, true).unwrap(),
             Installed::Patched {
                 from: DependentFlags(SHIPPED_FLAGS),
                 to: DependentFlags(0x0A00)
@@ -677,7 +686,7 @@ mod tests {
         assert_eq!(std::fs::read(app.join("version.dll")).unwrap(), b"loader bytes");
         assert_eq!(std::fs::read_to_string(app.join(load_config::RECORD)).unwrap(), RECORD);
 
-        assert_eq!(install(&app, &loader).unwrap(), Installed::AlreadyAllowsAppDir);
+        assert_eq!(install(&app, &loader, true).unwrap(), Installed::AlreadyAllowsAppDir);
         assert_eq!(std::fs::read_to_string(app.join(load_config::RECORD)).unwrap(), RECORD);
 
         assert_eq!(
@@ -696,7 +705,10 @@ mod tests {
         let (app, loader) = app_with("install-locked", &shipped);
         let running = hold_like_a_running_image(&app.join("Discord.exe"));
 
-        assert!(matches!(install(&app, &loader), Err(SetupError::ExeNotWritable(..))));
+        assert!(matches!(
+            install(&app, &loader, true),
+            Err(SetupError::ExeNotWritable(..))
+        ));
         drop(running);
         assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
         assert!(!app.join("version.dll").exists());
@@ -710,7 +722,10 @@ mod tests {
         let (app, loader) = app_with("no-loader", &shipped);
         std::fs::remove_file(&loader).unwrap();
 
-        assert!(matches!(install(&app, &loader), Err(SetupError::LoaderMissing(_))));
+        assert!(matches!(
+            install(&app, &loader, true),
+            Err(SetupError::LoaderMissing(_))
+        ));
         assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
         assert!(!app.join(load_config::RECORD).exists());
         std::fs::remove_dir_all(&app).unwrap();
@@ -719,7 +734,7 @@ mod tests {
     #[test]
     fn uninstall_keeps_its_record_while_discord_holds_its_exe() {
         let (app, loader) = app_with("uninstall-locked", &shipped());
-        install(&app, &loader).unwrap();
+        install(&app, &loader, true).unwrap();
         let installed = std::fs::read(app.join("Discord.exe")).unwrap();
         let running = hold_like_a_running_image(&app.join("Discord.exe"));
 
@@ -744,7 +759,7 @@ mod tests {
         ];
         for (case, (updated, other_flags)) in later_builds.into_iter().enumerate() {
             let (app, loader) = app_with(&format!("updated-{case}"), &shipped());
-            install(&app, &loader).unwrap();
+            install(&app, &loader, true).unwrap();
             std::fs::write(app.join("Discord.exe"), &updated).unwrap();
             let exe = app.join("Discord.exe");
             let left_alone = match other_flags {
@@ -807,7 +822,7 @@ mod tests {
     #[test]
     fn uninstall_keeps_its_record_when_discord_cannot_be_read() {
         let (app, loader) = app_with("unreadable", &shipped());
-        install(&app, &loader).unwrap();
+        install(&app, &loader, true).unwrap();
         std::fs::write(app.join("Discord.exe"), b"MZ, cut short by an update").unwrap();
 
         assert!(matches!(uninstall(&app), Err(SetupError::LoadFlagsNotFound(exe)) if exe == app.join("Discord.exe")));
@@ -818,7 +833,7 @@ mod tests {
     #[test]
     fn uninstall_restores_from_a_record_without_a_build() {
         let (app, loader) = app_with("old-record", &shipped());
-        install(&app, &loader).unwrap();
+        install(&app, &loader, true).unwrap();
         std::fs::write(app.join(load_config::RECORD), "8286 2048").unwrap();
 
         uninstall(&app).unwrap();
@@ -832,7 +847,7 @@ mod tests {
         std::fs::remove_file(app.join("Discord.exe")).unwrap();
 
         assert!(
-            matches!(install(&app, &loader), Err(SetupError::DiscordMissing(path)) if path == app.join("Discord.exe"))
+            matches!(install(&app, &loader, true), Err(SetupError::DiscordMissing(path)) if path == app.join("Discord.exe"))
         );
         assert!(matches!(uninstall(&app), Err(SetupError::DiscordMissing(_))));
         assert!(!app.join("version.dll").exists());
@@ -850,7 +865,7 @@ mod tests {
         )
         .unwrap();
 
-        install(&app, &loader).unwrap();
+        install(&app, &loader, true).unwrap();
         assert_ne!(std::fs::read(app.join("DiscordCanary.exe")).unwrap(), shipped);
         assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
         uninstall(&app).unwrap();
@@ -867,7 +882,7 @@ mod tests {
             r#"{"runtime_executable": "DiscordCanary.exe"}"#,
         )
         .unwrap();
-        install(&app, &loader).unwrap();
+        install(&app, &loader, true).unwrap();
         std::fs::write(app.join("DiscordCanary.exe"), b"MZ, cut short by an update").unwrap();
 
         let err = uninstall(&app).unwrap_err().to_string();
@@ -885,7 +900,10 @@ mod tests {
         let loader_copy = loader_dir.join("equicord.dll");
         std::fs::write(&loader_copy, b"loader bytes").unwrap();
 
-        for err in [install(&app, &loader_copy).unwrap_err(), uninstall(&app).unwrap_err()] {
+        for err in [
+            install(&app, &loader_copy, true).unwrap_err(),
+            uninstall(&app).unwrap_err(),
+        ] {
             assert!(matches!(&err, SetupError::NotInstalled(path) if *path == app));
             assert_eq!(
                 err.to_string(),
@@ -912,7 +930,7 @@ mod tests {
                         packaging.display()
                     ))
         };
-        assert!(missing(install(&app, &loader).map(|_| ())));
+        assert!(missing(install(&app, &loader, true).map(|_| ())));
         assert!(missing(uninstall(&app).map(|_| ())));
         assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
         assert!(!app.join("version.dll").exists());
