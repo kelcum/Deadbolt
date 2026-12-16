@@ -8,7 +8,7 @@ body:
           value: |
               Issues are for bugs in this repository. For help with installing or using Equicord, ask in the [Discord server](https://equicord.org/discord).
 
-              This is Equicord for Discord Phoenix, the native client. Bugs in Equicord for the normal Discord app belong in [Equicord/Equicord](https://github.com/Equicord/Equicord/issues).
+              This is Equicord for Discord Phoenix, the native client. Bugs in Equicord for the normal Discord app belong in [Equicord/Equicord](https://github.com/Equicord/Equicord-2/issues).
 
               If Discord crashes, freezes or does not start, use the crash report form instead.
 

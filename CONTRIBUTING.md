@@ -52,8 +52,8 @@ You need:
 - [Node.js](https://nodejs.org) 22.18 or newer and [pnpm](https://pnpm.io).
 
 ```sh
-git clone https://github.com/Equicord/Equicord
-cd Equicord
+git clone https://github.com/Equicord/Equicord-2
+cd Equicord-2
 git switch dev
 just setup
 just build

@@ -92,7 +92,7 @@ body:
       attributes:
           label: Backtrace or crash report
           description: |
-              Linux: follow [Getting a crash backtrace on Linux](https://github.com/Equicord/Equicord/blob/dev/scripts/linux-crash-backtrace.md) and paste `gdb-crash.txt`.
+              Linux: follow [Getting a crash backtrace on Linux](https://github.com/Equicord/Equicord-2/blob/dev/scripts/linux-crash-backtrace.md) and paste `gdb-crash.txt`.
               macOS: the newest `Discord*.ips` from `~/Library/Logs/DiagnosticReports`.
               Windows: whatever the crash showed, if anything.
           render: text

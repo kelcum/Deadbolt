@@ -12,6 +12,6 @@ A change to performance carries one table and nothing else:
 what was measured, old, new, and one line on how the numbers were taken.
 -->
 
-- [ ] I read [CONTRIBUTING.md](https://github.com/Equicord/Equicord/blob/dev/CONTRIBUTING.md) and this pull request follows it.
+- [ ] I read [CONTRIBUTING.md](https://github.com/Equicord/Equicord-2/blob/dev/CONTRIBUTING.md) and this pull request follows it.
 - [ ] I understand all of the code in it, and any AI use is disclosed.
 - [ ] I understand that a pull request that breaks these rules is closed and can get me blocked.

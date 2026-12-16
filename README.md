@@ -1,7 +1,7 @@
-# [<img src="https://equicord.org/assets/favicon.png" width="40" align="left" alt="Equicord">](https://github.com/Equicord/Equicord) Equicord
+# [<img src="https://equicord.org/assets/favicon.png" width="40" align="left" alt="Equicord">](https://github.com/Equicord/Equicord-2) Equicord
 
-[![Equicord](https://img.shields.io/badge/Equicord-grey?style=flat)](https://github.com/Equicord/Equicord)
-[![Tests](https://github.com/Equicord/Equicord/actions/workflows/test.yml/badge.svg?branch=dev)](https://github.com/Equicord/Equicord/actions/workflows/test.yml)
+[![Equicord](https://img.shields.io/badge/Equicord-grey?style=flat)](https://github.com/Equicord/Equicord-2)
+[![Tests](https://github.com/Equicord/Equicord-2/actions/workflows/test.yml/badge.svg?branch=dev)](https://github.com/Equicord/Equicord-2/actions/workflows/test.yml)
 [![Discord](https://img.shields.io/discord/1173279886065029291.svg?color=768AD4&label=Discord&logo=discord&logoColor=white)](https://equicord.org/discord)
 
 Equicord for Discord Phoenix, Discord's native desktop client.
@@ -27,8 +27,8 @@ You can join our [Discord server](https://equicord.org/discord) for commits, cha
 Clone Equicord:
 
 ```shell
-git clone https://github.com/Equicord/Equicord
-cd Equicord
+git clone https://github.com/Equicord/Equicord-2
+cd Equicord-2
 ```
 
 Install dependencies:
