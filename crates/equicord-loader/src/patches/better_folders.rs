@@ -129,13 +129,13 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
             .first()
             .map(|&(_, target)| target)
     };
-    if !desc_users.iter().any(|f| toggle_callees.contains(f)) {
-        // `load` is inlined into `toggle` and `set_expanded`, which both call `save`.
-        let saves: Vec<usize> = toggle_callees
-            .iter()
-            .copied()
-            .filter(|&c| !(ts..te).contains(&c) && refs_desc(c))
-            .collect();
+    // `load` is inlined into `toggle` and `set_expanded`, which both call `save`.
+    let saves: Vec<usize> = toggle_callees
+        .iter()
+        .copied()
+        .filter(|&c| !(ts..te).contains(&c) && refs_desc(c))
+        .collect();
+    if !desc_users.iter().any(|f| toggle_callees.contains(f)) && !saves.is_empty() {
         let [save] = saves[..] else {
             return Err(format!("save_expanded_folders not unique ({} matches)", saves.len()));
         };
