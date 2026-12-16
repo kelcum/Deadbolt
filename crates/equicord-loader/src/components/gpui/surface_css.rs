@@ -17,6 +17,7 @@ static STYLESHEET: RwLock<Stylesheet> = RwLock::new(Stylesheet {
     rules: Vec::new(),
     variables: Vec::new(),
     root: BTreeMap::new(),
+    styles_ids: false,
 });
 static NEEDS_ANCESTRY: AtomicBool = AtomicBool::new(false);
 static NEEDS_HOVER: AtomicBool = AtomicBool::new(false);
@@ -29,6 +30,7 @@ static HAS_TRANSITION: AtomicBool = AtomicBool::new(false);
 static HAS_TRANSFORM_TRANSITION: AtomicBool = AtomicBool::new(false);
 static TRANSLATION_HOVER: AtomicBool = AtomicBool::new(false);
 static VARIABLES_HOVER: AtomicBool = AtomicBool::new(false);
+static STYLES_IDS: AtomicBool = AtomicBool::new(false);
 const MAX_SELECTOR_DEPTH: usize = 32;
 const MAX_PSEUDO_DEPTH: usize = 8;
 const MAX_ANCESTORS: usize = 256;
@@ -66,6 +68,11 @@ pub(crate) fn needs_ancestry() -> bool {
             // Fixed and transformed surfaces need the same element ancestry in layout and paint.
             || has_placement()
             || needs_pointer_events())
+}
+
+/// Whether a stylesheet names elements by id, which needs no plugin to take part.
+pub(crate) fn styles_ids() -> bool {
+    STYLES_IDS.load(Ordering::Acquire)
 }
 
 pub(super) fn needs_hover() -> bool {
@@ -265,6 +272,15 @@ impl Compound {
                 .any(|pseudo| pseudo.branches().iter().any(Self::has_data))
     }
 
+    fn has_id(&self) -> bool {
+        // No native element has the id of the web client's root.
+        self.id.as_deref().is_some_and(|id| id != "app-mount")
+            || self.pseudos.iter().any(|pseudo| {
+                matches!(pseudo, Pseudo::Is(branches) | Pseudo::Where(branches)
+                if !branches.is_empty() && branches.iter().all(Self::has_id))
+            })
+    }
+
     fn requires_attributes(&self) -> bool {
         !self.attributes.is_empty()
             || self.pseudos.iter().any(|pseudo| {
@@ -291,6 +307,7 @@ struct Selector {
     target: Compound,
     ancestors: Vec<(Compound, Relation)>,
     specificity: (usize, usize),
+    has_data: bool,
 }
 
 impl Selector {
@@ -395,6 +412,7 @@ struct Stylesheet {
     rules: Vec<Rule>,
     variables: Vec<Rule>,
     root: Variables,
+    styles_ids: bool,
 }
 
 enum RuleSelector {
@@ -416,6 +434,7 @@ fn selector<'i>(input: &mut Parser<'i, '_>) -> Result<Selector, ParseError<'i, (
     let mut node = compound(input, 0)?;
     let mut ancestors = Vec::new();
     let mut has_data = node.has_data();
+    let mut has_id = node.has_id();
     let mut specificity = node.specificity();
     loop {
         let before = input.position();
@@ -441,14 +460,16 @@ fn selector<'i>(input: &mut Parser<'i, '_>) -> Result<Selector, ParseError<'i, (
         specificity.0 += ids;
         specificity.1 += others;
         has_data |= node.has_data();
+        has_id |= node.has_id();
     }
-    if !has_data {
+    if !has_data && !has_id {
         return Err(input.new_custom_error(()));
     }
     Ok(Selector {
         target: node,
         ancestors,
         specificity,
+        has_data,
     })
 }
 
@@ -685,6 +706,7 @@ fn compile(css: &str) -> Stylesheet {
     inherit_variables(&mut sheet.root, root);
     sheet.rules.sort_by_key(|rule| rule.selector.specificity);
     sheet.variables.sort_by_key(|rule| rule.selector.specificity);
+    sheet.styles_ids = sheet.rules.iter().any(|rule| !rule.selector.has_data);
     sheet
 }
 
@@ -777,7 +799,10 @@ impl Stylesheet {
         important: bool,
         mut apply: impl FnMut(&'a str, &'a PropertyValue),
     ) {
-        if target.attributes.is_empty() && !target.ancestors.iter().any(|element| !element.attributes.is_empty()) {
+        if !self.styles_ids
+            && target.attributes.is_empty()
+            && !target.ancestors.iter().any(|element| !element.attributes.is_empty())
+        {
             return;
         }
         for rule in &self.rules {
@@ -797,9 +822,10 @@ impl Stylesheet {
 }
 
 pub(crate) fn refresh(revision: u64) {
-    if !crate::plugin_api::surface_classes::active() || REVISION.swap(revision, Ordering::AcqRel) == revision {
+    if REVISION.swap(revision, Ordering::AcqRel) == revision {
         return;
     }
+    let was_active = crate::plugin_api::surface_classes::active();
     let css = crate::api::styles::active_css(crate::api::styles::host_light_mode());
     let sheet = compile(&css);
     let all_rules = || sheet.rules.iter().chain(&sheet.variables);
@@ -834,6 +860,7 @@ pub(crate) fn refresh(revision: u64) {
             DeclarationValue::Property(PropertyValue::Deferred(_)) => true,
             _ => false,
         });
+    let styles_ids = sheet.styles_ids;
     let variables_hover = sheet.variables.iter().any(hovers);
     let translation_hover = sheet.rules.iter().filter(|rule| hovers(rule)).any(|rule| {
         rule.declarations.iter().any(|declaration| {
@@ -852,7 +879,10 @@ pub(crate) fn refresh(revision: u64) {
     HAS_TRANSFORM_TRANSITION.store(has_transform_transition, Ordering::Release);
     TRANSLATION_HOVER.store(translation_hover, Ordering::Release);
     VARIABLES_HOVER.store(variables_hover, Ordering::Release);
-    crate::plugin_api::surface_classes::redraw();
+    STYLES_IDS.store(styles_ids, Ordering::Release);
+    if was_active || styles_ids {
+        crate::plugin_api::surface_classes::redraw();
+    }
 }
 
 fn property_resolver<'a>(
@@ -1184,6 +1214,7 @@ pub(super) fn apply(identity: usize, id: &str, state: State, mut apply: impl FnM
             });
             let ancestors = &path[..current.unwrap_or(path.len())];
             if styles.is_empty()
+                && !styles_ids()
                 && attributes.is_empty()
                 && !ancestors.iter().any(|element| !element.attributes.is_empty())
             {
@@ -1851,4 +1882,40 @@ fn surface_grid_uses_scoped_variables_and_important_cascade_order() {
             style::parse("grid-template-columns", &format!("[start] {expected} 1fr [end]"))
         );
     }
+}
+
+#[test]
+fn surface_css_names_elements_by_id_without_plugin_attributes() {
+    let sheet = compile(
+        r##"
+        #home { opacity: .5; }
+        #chat-pane > * { background: transparent; }
+        * { opacity: 0; }
+        :not(#home) { opacity: 0; }
+        #app-mount { opacity: 0; }
+        .theme-dark #home { opacity: 0; }
+    "##,
+    );
+    assert!(sheet.styles_ids);
+    assert_eq!(sheet.rules.len(), 2);
+    assert!(!compile("[data-mode] { opacity: 0; }").styles_ids);
+    let styled = |id: &str, ancestors: &[Element]| {
+        let mut names = Vec::new();
+        visit_rules(&sheet, id, &Variables::new(), false, ancestors, false, |name, _| {
+            names.push(name.to_owned())
+        });
+        names
+    };
+    let pane = [Element {
+        identity: 1,
+        id: "chat-pane".into(),
+        attributes: Variables::new(),
+        inline: Variables::new(),
+        state: State::default(),
+        prepaint_hover: None,
+        pointer_events: None,
+    }];
+    assert_eq!(styled("home", &[]), ["opacity"]);
+    assert_eq!(styled("", &pane), ["background"]);
+    assert!(styled("guild", &[]).is_empty());
 }

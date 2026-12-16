@@ -567,7 +567,7 @@ pub(crate) fn data(surface: &str) -> Strings {
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub(crate) fn active() -> bool {
-    ACTIVE.load(Ordering::Acquire)
+    ACTIVE.load(Ordering::Acquire) || crate::components::gpui::surface_css::styles_ids()
 }
 
 #[cfg(any(
