@@ -778,14 +778,16 @@ pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<u
         if cs != callee || !(0x80..=0x240).contains(&(ce - cs)) {
             continue;
         }
-        let insns = crate::utils::ops::code(image, cs, ce);
-        let has = |value: u64| {
-            insns
-                .iter()
-                .any(|insn| matches!(insn.op, Op::Immediate { dst, value: set } if dst.0 < 32 && set == value))
-        };
-        let (has_0xb, has_9) = (has(0xb), has(9));
-        if has_0xb && has_9 && image.calls_in(cs, ce).len() >= 4 {
+        let mut stored = Vec::new();
+        flow::walk::<()>(image, cs, ce, |insn, state| {
+            if let Op::Store { src, .. } = insn.op
+                && let flow::Value::Constant(value) = state.operand(src)
+            {
+                stored.push(value);
+            }
+            ControlFlow::Continue(())
+        });
+        if stored.contains(&0xb) && stored.contains(&9) && image.calls_in(cs, ce).len() >= 4 {
             candidates.push(callee);
         }
     }
