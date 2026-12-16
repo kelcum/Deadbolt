@@ -389,9 +389,61 @@ fn jobs_that_queue_themselves_again_end_with_the_time_limit() {
     );
     let started = Instant::now();
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < Duration::from_secs(3));
     let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
     assert_eq!(log.matches("TestChain: took too long and was interrupted").count(), 1);
+}
+
+#[test]
+fn jobs_left_queued_do_not_count_against_the_next_plugin() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestLeaver",
+        "equicord.definePlugin({ gatewayBefore: { TEST: () => { for (let n = 0; n < 5000; n++) Promise.resolve().then(() => { for (let i = 0; i < 1e6; i++); }); } } })",
+    );
+    rig.load(
+        "TestVictim",
+        "equicord.definePlugin({ gatewayBefore: { OTHER: () => false } })",
+    );
+    rig.before("TEST", "{}");
+    for _ in 0..4 {
+        let started = Instant::now();
+        assert!(matches!(rig.before("OTHER", "{}"), Some(Verdict::Drop)));
+        assert!(started.elapsed() < Duration::from_millis(50));
+    }
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    assert_eq!(log.matches("TestLeaver: took too long and was interrupted").count(), 1);
+    assert!(!log.contains("TestVictim"));
+}
+
+#[test]
+fn jobs_that_outlive_the_flush_stop_their_plugin_and_restart_the_rest() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestChains",
+        "equicord.definePlugin({ gatewayBefore: { TEST: () => { const again = () => Promise.resolve().then(again); for (let n = 0; n < 5000; n++) again(); } } })",
+    );
+    rig.load(
+        "TestKept",
+        "equicord.definePlugin({ start() { equicord.storage.set('starts', equicord.storage.get('starts', 0) + 1) }, gatewayBefore: { OTHER: () => false } })",
+    );
+    rig.before("TEST", "{}");
+    for _ in 0..4 {
+        let started = Instant::now();
+        assert!(matches!(rig.before("OTHER", "{}"), Some(Verdict::Drop)));
+        assert!(started.elapsed() < Duration::from_millis(50));
+    }
+    let started = Instant::now();
+    assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
+    assert!(started.elapsed() < Duration::from_millis(50));
+    assert_eq!(rig.storage("TestKept")["starts"], json!(2));
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    assert_eq!(
+        log.matches("TestChains: left work queued that could not be stopped")
+            .count(),
+        1
+    );
+    assert!(!log.contains("TestKept"));
 }
 
 #[test]

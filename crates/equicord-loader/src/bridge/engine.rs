@@ -25,8 +25,9 @@ use crate::{home, log};
 const PRELUDE: &str = include_str!(concat!(env!("OUT_DIR"), "/prelude.min.js"));
 static PRELUDE_HASH: LazyLock<u64> = LazyLock::new(|| fnv1a_64(FNV1A_64_OFFSET, PRELUDE.as_bytes()));
 const TASK_LIMIT: Duration = Duration::from_secs(2);
-// How long past a time limit the jobs still queued keep being run.
-const FLUSH_LIMIT: Duration = Duration::from_millis(50);
+// How long past a time limit the jobs still queued keep being run. Each one is
+// interrupted at its next check, so this only has to outlast a long queue.
+const FLUSH_LIMIT: Duration = TASK_LIMIT;
 const MEMORY_LIMIT: usize = 256 << 20;
 const STACK_LIMIT: usize = 1 << 20;
 // A plugin that keeps hitting the time limit is stopped.
@@ -1195,11 +1196,19 @@ impl Drop for Engine {
 
 impl Engine {
     pub fn new() -> Result<Engine, String> {
+        let shared = Rc::new(Shared::default());
+        Ok(Engine {
+            loaded: Vec::new(),
+            runtime: Engine::new_runtime(&shared)?,
+            shared,
+        })
+    }
+
+    fn new_runtime(shared: &Rc<Shared>) -> Result<Runtime, String> {
         let runtime = Runtime::new().map_err(|err| err.to_string())?;
         runtime.set_memory_limit(MEMORY_LIMIT);
         runtime.set_max_stack_size(STACK_LIMIT);
         runtime.set_gc_threshold(4 << 20);
-        let shared = Rc::new(Shared::default());
         let state = shared.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || {
             let late = state.deadline.get().is_some_and(|deadline| Instant::now() > deadline);
@@ -1224,11 +1233,37 @@ impl Engine {
                 .unwrap_or_else(|| "unknown error".to_owned());
             log(&format!("{name}: unhandled rejection: {reason}"));
         })));
-        Ok(Engine {
-            loaded: Vec::new(),
-            shared,
-            runtime,
-        })
+        Ok(runtime)
+    }
+
+    // A job chain can outlive every interrupt and the queue is shared, so only a
+    // new runtime drops it. Every other plugin restarts in it.
+    fn rebuild(&mut self, name: &str) {
+        log(&format!(
+            "{name}: left work queued that could not be stopped, stopped until the next restart"
+        ));
+        if let Some(loaded) = self.loaded.iter_mut().find(|loaded| loaded.plugin.name == name) {
+            loaded.strikes = MAX_STRIKES;
+        }
+        let running: Vec<usize> = (0..self.loaded.len())
+            .filter(|&index| self.loaded[index].running)
+            .collect();
+        for &index in &running {
+            let name = self.loaded[index].plugin.name;
+            self.loaded[index].running = false;
+            self.shared.running.borrow_mut().remove(name);
+            self.release(name);
+        }
+        for loaded in &mut self.loaded {
+            loaded.live = None;
+        }
+        match Engine::new_runtime(&self.shared) {
+            Ok(runtime) => self.runtime = runtime,
+            Err(err) => return log(&format!("plugins: the JS engine could not restart: {err}")),
+        }
+        for index in running {
+            self.sync(index);
+        }
     }
 
     pub fn active_count(&self) -> usize {
@@ -1246,6 +1281,9 @@ impl Engine {
             self.release(&name);
             plugins::unregister(&name);
             log(&format!("{name}: failed to load: {err}"));
+            if self.runtime.is_job_pending() {
+                self.rebuild(&name);
+            }
         }
         self.run_audio();
     }
@@ -1261,6 +1299,9 @@ impl Engine {
             self.release(&name);
             plugins::unregister(&name);
             log(&format!("{name}: failed to load: {err}"));
+            if self.runtime.is_job_pending() {
+                self.rebuild(&name);
+            }
         }
     }
 
@@ -1319,6 +1360,9 @@ impl Engine {
                 self.shared.settings.borrow_mut().remove(name);
                 self.release(name);
                 log(&format!("{name}: failed to start: {err}"));
+                if self.runtime.is_job_pending() {
+                    self.rebuild(name);
+                }
                 false
             }
         }
@@ -1440,11 +1484,9 @@ impl Engine {
 
     // Runs the queued promise jobs under the armed time limit. A job that throws
     // does not stop the rest. Past the limit a job runs until an interrupt check
-    // lands in it, short ones finish. The run goes on a moment past the limit to
-    // get through the jobs still waiting.
-    // TODO: jobs still queued after that, such as ones that queue themselves
-    // again, run in the next call and count against its plugin. All plugins
-    // share one runtime and so one job queue.
+    // lands in it, short ones finish. The run goes on past the limit to get
+    // through the jobs still waiting, since all plugins share one runtime and
+    // one job queue, and what is left runs in the next call.
     fn drain(&self, context: &Context, deadline: Instant) {
         context.with(|ctx| while ctx.drain_jobs().is_err() && Instant::now() < deadline + FLUSH_LIMIT {});
     }
@@ -1468,6 +1510,7 @@ impl Engine {
         self.drain(&live.context, deadline);
         let interrupted = self.shared.interrupted.get();
         self.disarm();
+        let leftover = self.runtime.is_job_pending();
         let mut retire = false;
         let loaded = &mut self.loaded[index];
         if interrupted && began.elapsed() < OWN_TIME {
@@ -1497,7 +1540,9 @@ impl Engine {
         } else {
             loaded.excused = 0;
         }
-        if retire {
+        if leftover {
+            self.rebuild(self.loaded[index].plugin.name);
+        } else if retire {
             if self.loaded[index].running {
                 self.stop(index);
             } else {
