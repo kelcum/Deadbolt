@@ -1,19 +1,15 @@
+use std::ops::ControlFlow;
 use std::sync::Mutex;
 
-use iced_x86::{Code, Mnemonic};
-
-use super::locate::{FMOV_S0_1_0, LivePatchTarget, functions_referencing, read_u32, x86_code};
+use super::locate::{LivePatchTarget, functions_referencing, read_u32};
 use crate::api::settings_model;
-use crate::utils::arm64::{self, Ins};
+use crate::utils::arm64;
+use crate::utils::flow::{self, Value};
 use crate::utils::image::Image;
+use crate::utils::ops::{Cond, Op};
 
 // Live-patchable `(addr, orig_word, enabled_word)` for PlainFolderIcon.
 static PLAIN_FOLDER_SITE: Mutex<Option<(usize, u32, u32)>> = Mutex::new(None);
-
-fn is_fcmp_sn_s0(w: u32) -> bool {
-    // FCMP Sn, S0: 000 11110 00 1 Rm(00000) 00 1000 Rn 00000
-    (w & 0xffff_fc1f) == 0x1e20_2000
-}
 
 pub fn locate_plain_folder_icon(image: &Image) -> Result<LivePatchTarget, String> {
     let fns = functions_referencing(image, b"rail-folder");
@@ -24,58 +20,37 @@ pub fn locate_plain_folder_icon(image: &Image) -> Result<LivePatchTarget, String
     let Some((fs, fe)) = image.function_bounds(rf) else {
         return Err("rail-folder renderer missing bounds".to_owned());
     };
+    let one = |value| match value {
+        Value::Constant(bits) => bits == u64::from(1.0f32.to_bits()),
+        Value::Static(at) => read_u32(image, at) == Some(1.0f32.to_bits()),
+        _ => false,
+    };
     let mut hits = Vec::new();
-    if !image.arm64 {
-        // `ucomiss xmm, [1.0]; jae plain` becomes `jmp plain`: `0f 83` to `90 e9` or `73` to `eb`, same rel.
-        let code = x86_code(image, fs, fe);
-        for (i, cmp) in code.iter().enumerate() {
-            let Some(jae) = code[i + 1..].iter().find(|ins| ins.mnemonic() != Mnemonic::Mov) else {
-                continue;
+    flow::walk::<()>(image, fs, fe, |insn, state| {
+        if let Op::Branch(target) = insn.op
+            && let Some(test) = state.float_test(insn)
+            && test.size == 4
+            && test.cond == Cond::GreaterOrEqual
+            && one(test.rhs)
+            && let Some(orig_word) = read_u32(image, insn.at)
+        {
+            // `jae` becomes `jmp` to the same target: `0f 83` to `90 e9` or `73` to `eb`, same rel.
+            let enabled_word = match (image.arm64, insn.len) {
+                (true, _) => arm64::encode_b(insn.at, target),
+                (false, 6) => Some((orig_word & 0xffff_0000) | 0xe990),
+                (false, 2) => Some((orig_word & 0xffff_ff00) | 0xeb),
+                _ => None,
             };
-            if cmp.mnemonic() != Mnemonic::Ucomiss
-                || !cmp.is_ip_rel_memory_operand()
-                || read_u32(image, cmp.ip_rel_memory_address() as usize) != Some(1.0f32.to_bits())
-                || jae.mnemonic() != Mnemonic::Jae
-            {
-                continue;
-            }
-            let site = jae.ip() as usize;
-            let Some(orig_word) = read_u32(image, site) else {
-                continue;
-            };
-            let enabled_word = match jae.code() {
-                Code::Jae_rel32_64 => (orig_word & 0xffff_0000) | 0xe990,
-                Code::Jae_rel8_64 => (orig_word & 0xffff_ff00) | 0xeb,
-                _ => continue,
-            };
-            hits.push(LivePatchTarget {
-                site,
-                orig_word,
-                enabled_word,
-            });
-        }
-    }
-    let mut pc = fs;
-    while image.arm64 && pc + 12 <= fe {
-        if read_u32(image, pc) == Some(FMOV_S0_1_0) {
-            for off in [4usize, 8] {
-                if pc + off + 8 <= fe && read_u32(image, pc + off).is_some_and(is_fcmp_sn_s0) {
-                    let b_pc = pc + off + 4;
-                    if let Some(w) = read_u32(image, b_pc)
-                        && let Ins::BCond { cond: 0xa, target } = arm64::decode(w, b_pc)
-                        && let Some(enabled_word) = arm64::encode_b(b_pc, target)
-                    {
-                        hits.push(LivePatchTarget {
-                            site: b_pc,
-                            orig_word: w,
-                            enabled_word,
-                        });
-                    }
-                }
+            if let Some(enabled_word) = enabled_word {
+                hits.push(LivePatchTarget {
+                    site: insn.at,
+                    orig_word,
+                    enabled_word,
+                });
             }
         }
-        pc += 4;
-    }
+        ControlFlow::Continue(())
+    });
     hits.dedup_by_key(|t| t.site);
     match hits[..] {
         [only] => Ok(only),
