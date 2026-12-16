@@ -198,7 +198,7 @@ pub enum Cond {
     NotNegative,
     Overflow,
     NoOverflow,
-    /// x86 only.
+    /// x86, and unordered after a float compare.
     Parity,
     NoParity,
     Always,
@@ -219,6 +219,8 @@ pub struct Compared<T = Operand> {
 pub enum Flags {
     Kept,
     Compared(Compared),
+    /// From a float compare of `lhs` with `rhs`: x86 `ucomiss` and friends, arm64 `fcmp`.
+    Float(Compared),
     /// Set some other way, or left undefined.
     Changed,
 }
@@ -339,6 +341,22 @@ fn x86_flags(ins: &Instruction) -> (Flags, Option<Condition>) {
     .map(Condition::Flags);
     if ins.rflags_modified() == 0 && !matches!(ins.flow_control(), FlowControl::Call | FlowControl::IndirectCall) {
         return (Flags::Kept, condition);
+    }
+    if let (Mnemonic::Ucomiss | Mnemonic::Comiss | Mnemonic::Vucomiss | Mnemonic::Vcomiss, Some(lhs), Some(rhs))
+    | (Mnemonic::Ucomisd | Mnemonic::Comisd | Mnemonic::Vucomisd | Mnemonic::Vcomisd, Some(lhs), Some(rhs)) =
+        (ins.mnemonic(), x86_operand(ins, 0), x86_operand(ins, 1))
+    {
+        let size = match ins.mnemonic() {
+            Mnemonic::Ucomiss | Mnemonic::Comiss | Mnemonic::Vucomiss | Mnemonic::Vcomiss => 4,
+            _ => 8,
+        };
+        let compared = Compared {
+            lhs,
+            rhs,
+            and: false,
+            size,
+        };
+        return (Flags::Float(compared), condition);
     }
     let and = match ins.mnemonic() {
         Mnemonic::Cmp | Mnemonic::Sub => false,
@@ -743,6 +761,12 @@ const ARM64_CARRY_FLAGS: u32 = 0x3a00_0000;
 const ARM64_CONDITIONAL_FLAGS: u32 = 0x3a40_0000;
 const ARM64_FLOAT_COMPARE_MASK: u32 = 0xff20_fc07;
 const ARM64_FLOAT_COMPARE: u32 = 0x1e20_2000;
+const ARM64_FLOAT_COMPARE_ZERO: u32 = 1 << 3;
+const ARM64_FLOAT_IMMEDIATE_MASK: u32 = 0xff20_1fe0;
+const ARM64_FLOAT_IMMEDIATE: u32 = 0x1e20_1000;
+const ARM64_FLOAT_MOVE_MASK: u32 = 0x7f3e_fc00;
+const ARM64_FLOAT_MOVE: u32 = 0x1e26_0000;
+const ARM64_FLOAT_MOVE_TO_VECTOR: u32 = 1 << 16;
 const ARM64_FLOAT_CONDITIONAL_COMPARE_MASK: u32 = 0xff20_0c00;
 const ARM64_FLOAT_CONDITIONAL_COMPARE: u32 = 0x1e20_0400;
 const ARM64_MSR_NZCV_MASK: u32 = 0xffff_ffe0;
@@ -997,6 +1021,33 @@ fn arm64_op(word: u32, ins: Ins) -> Op {
             shift,
             size: if wide { 8 } else { 4 },
         },
+        Ins::Other if word & ARM64_FLOAT_IMMEDIATE_MASK == ARM64_FLOAT_IMMEDIATE && word >> 22 & 3 < 2 => {
+            let imm8 = u64::from(word >> 13 & 0xff);
+            let (sign, high, low, fraction) = (imm8 >> 7, imm8 >> 6 & 1, imm8 >> 4 & 3, imm8 & 15);
+            let value = if word >> 22 & 1 == 0 {
+                sign << 31 | (high ^ 1) << 30 | high * 0x1f << 25 | low << 23 | fraction << 19
+            } else {
+                sign << 63 | (high ^ 1) << 62 | high * 0xff << 54 | low << 52 | fraction << 48
+            };
+            Op::Immediate {
+                dst: vector((word & 31) as u8),
+                value,
+            }
+        }
+        Ins::Other if word & ARM64_FLOAT_MOVE_MASK == ARM64_FLOAT_MOVE && (word >> 22 & 3) == (word >> 31) => {
+            let (rd, rn) = ((word & 31) as u8, (word >> 5 & 31) as u8);
+            if word & ARM64_FLOAT_MOVE_TO_VECTOR != 0 {
+                Op::Move {
+                    dst: vector(rd),
+                    src: general(rn),
+                }
+            } else {
+                Op::Move {
+                    dst: general(rd),
+                    src: vector(rn),
+                }
+            }
+        }
         Ins::Other if word & ARM64_MULTIPLY_ADD_MASK == ARM64_MULTIPLY_ADD => {
             let ra = (word >> 10 & 31) as u8;
             Op::Multiply {
@@ -1112,6 +1163,20 @@ fn arm64_flags(word: u32, ins: Ins) -> (Flags, Option<Condition>) {
             ),
             None,
         ),
+        _ if word & ARM64_FLOAT_COMPARE_MASK == ARM64_FLOAT_COMPARE && word >> 22 & 3 < 2 => {
+            let rhs = if word & ARM64_FLOAT_COMPARE_ZERO != 0 {
+                Operand::Imm(0)
+            } else {
+                Operand::Reg(vector((word >> 16 & 31) as u8))
+            };
+            let compared = Compared {
+                lhs: Operand::Reg(vector((word >> 5 & 31) as u8)),
+                rhs,
+                and: false,
+                size: if word >> 22 & 1 != 0 { 8 } else { 4 },
+            };
+            (Flags::Float(compared), None)
+        }
         _ if [
             (ARM64_ANDS_REGISTER_MASK & !ARM64_NEGATED, ARM64_ANDS_REGISTER),
             (ARM64_FLAG_SETTING_MASK, ARM64_CARRY_FLAGS),
@@ -1153,6 +1218,7 @@ fn arm64_writes(word: u32, op: Op) -> u64 {
         | Op::LoadIndexed { dst, .. } => dst.bit(),
         Op::Copy { dst, src, count, .. } => dst.bit() | src.bit() | count.bit(),
         Op::Other if word & ARM64_HINT_MASK == ARM64_HINT || word == arm64::NOP => 0,
+        Op::Other if word & ARM64_FLOAT_COMPARE_MASK == ARM64_FLOAT_COMPARE => 0,
         Op::Other => {
             let fields = [word & 31, word >> 5 & 31, word >> 10 & 31, word >> 16 & 31];
             let general = fields
@@ -1692,7 +1758,7 @@ mod tests {
                 Flags::Compared(compared(Operand::Reg(Reg(0)), Operand::Imm(1), true, 4)),
                 Flags::Compared(compared(Operand::Reg(Reg(1)), Operand::Reg(Reg(2)), true, 8)),
                 Flags::Compared(compared(Operand::Reg(Reg(1)), Operand::Imm(0), false, 8)),
-                Flags::Changed,
+                Flags::Float(compared(Operand::Reg(Reg(32)), Operand::Reg(Reg(33)), false, 4)),
                 Flags::Changed,
                 Flags::Changed,
                 Flags::Kept,
@@ -1941,6 +2007,75 @@ mod tests {
                 indexed(9, 8, 9, 2, 0, 4, true),
                 indexed(10, 9, 8, 0, 0, 1, false),
                 indexed(10, 9, 8, 1, 0, 2, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn float_compares_and_immediates_decode_on_both_isas() {
+        let float = |lhs, rhs, size| {
+            Flags::Float(Compared {
+                lhs,
+                rhs,
+                and: false,
+                size,
+            })
+        };
+        // ASM: ucomiss xmm1, [rip+0x10], comisd xmm0, xmm2
+        let code = x86_code(&[0x0f, 0x2e, 0x0d, 0x10, 0x00, 0x00, 0x00, 0x66, 0x0f, 0x2f, 0xc2], AT);
+        let flags: Vec<Flags> = code.iter().map(|insn| insn.flags).collect();
+        let pool = Mem {
+            base: None,
+            offset: (AT + 7 + 0x10) as i64,
+            mode: Addressing::Offset,
+        };
+        assert_eq!(
+            flags,
+            [
+                float(Operand::Reg(Reg(33)), Operand::Mem(pool), 4),
+                float(Operand::Reg(Reg(32)), Operand::Reg(Reg(34)), 8),
+            ]
+        );
+        // ASM: fcmp s1, s0, fcmp d3, #0.0, fmov s0, #1.0, fmov d1, #-2.5, fmov s2, w8, fmov x9, d1
+        let bytes: Vec<u8> = [
+            0x1e20_2020u32,
+            0x1e60_2068,
+            0x1e2e_1000,
+            0x1e70_9001,
+            0x1e27_0102,
+            0x9e66_0029,
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let code = arm64_code(&bytes, AT);
+        assert_eq!(
+            [code[0].flags, code[1].flags],
+            [
+                float(Operand::Reg(Reg(33)), Operand::Reg(Reg(32)), 4),
+                float(Operand::Reg(Reg(35)), Operand::Imm(0), 8),
+            ]
+        );
+        let ops: Vec<Op> = code[2..].iter().map(|insn| insn.op).collect();
+        assert_eq!(
+            ops,
+            [
+                Op::Immediate {
+                    dst: Reg(32),
+                    value: 1.0f32.to_bits().into()
+                },
+                Op::Immediate {
+                    dst: Reg(33),
+                    value: (-2.5f64).to_bits()
+                },
+                Op::Move {
+                    dst: Reg(34),
+                    src: Reg(8)
+                },
+                Op::Move {
+                    dst: Reg(9),
+                    src: Reg(33)
+                },
             ]
         );
     }

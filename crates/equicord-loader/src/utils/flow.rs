@@ -63,6 +63,7 @@ pub struct State {
     slots: BTreeMap<i64, Value>,
     abi: Abi,
     flags: Option<Compared<Value>>,
+    float: bool,
 }
 
 // Arguments past the registers sit in 8 byte slots above the return address, after the 32 byte home area on
@@ -127,6 +128,7 @@ impl State {
             slots: entry_slots(abi, argument_registers(abi).len()),
             abi,
             flags: None,
+            float: false,
         }
     }
 
@@ -147,6 +149,7 @@ impl State {
             slots,
             abi,
             flags: None,
+            float: false,
         }
     }
 
@@ -170,11 +173,39 @@ impl State {
         self.slots.get(&at).copied().unwrap_or(Value::Unknown)
     }
 
-    /// What a conditional branch or select tests, with the values it compares.
+    /// What a conditional branch or select tests, with the values it compares. None after a float compare, see
+    /// `float_test`.
     pub fn test(&self, insn: &Insn) -> Option<Test> {
         let (compared, cond) = match insn.condition? {
+            Condition::Flags(_) if self.float => return None,
             Condition::Flags(cond) => (self.flags?, cond),
             Condition::Compared(compared, cond) => (self.compared(compared), cond),
+        };
+        Some(Test {
+            lhs: compared.lhs,
+            rhs: compared.rhs,
+            and: compared.and,
+            size: compared.size,
+            cond,
+        })
+    }
+
+    /// What a conditional branch or select on the flags of a float compare tests. Its condition is named for the
+    /// ordered result it takes, the same on both ISAs: x86 `jae` and arm64 `b.ge` or `b.pl` are all
+    /// `GreaterOrEqual`, unordered is `Parity`. Whether an unordered result also takes it is not kept.
+    pub fn float_test(&self, insn: &Insn) -> Option<Test> {
+        let Some(Condition::Flags(cond)) = insn.condition else {
+            return None;
+        };
+        let compared = self.flags.filter(|_| self.float)?;
+        let cond = match (self.abi, cond) {
+            (_, Cond::Above) | (Abi::Arm64, Cond::Greater) => Cond::Greater,
+            (_, Cond::AboveOrEqual) | (Abi::Arm64, Cond::GreaterOrEqual | Cond::NotNegative) => Cond::GreaterOrEqual,
+            (_, Cond::Below) | (Abi::Arm64, Cond::Less | Cond::Negative) => Cond::Less,
+            (_, Cond::BelowOrEqual) | (Abi::Arm64, Cond::LessOrEqual) => Cond::LessOrEqual,
+            (Abi::Arm64, Cond::Overflow) => Cond::Parity,
+            (Abi::Arm64, Cond::NoOverflow) => Cond::NoParity,
+            (_, cond) => cond,
         };
         Some(Test {
             lhs: compared.lhs,
@@ -257,7 +288,7 @@ impl State {
             }
         }
         self.slots.retain(|at, value| other.slots.get(at) == Some(value));
-        if self.flags != other.flags {
+        if self.flags != other.flags || self.float != other.float {
             self.flags = None;
         }
     }
@@ -297,10 +328,11 @@ impl State {
                 return;
             }
         }
-        let flags = match insn.flags {
-            Flags::Kept => self.flags,
-            Flags::Compared(compared) => Some(self.compared(compared)),
-            Flags::Changed => None,
+        let (flags, float) = match insn.flags {
+            Flags::Kept => (self.flags, self.float),
+            Flags::Compared(compared) => (Some(self.compared(compared)), false),
+            Flags::Float(compared) => (Some(self.compared(compared)), true),
+            Flags::Changed => (None, false),
         };
         let mut set: Vec<(Reg, Value)> = Vec::new();
         let written_back = |state: &State, mem: Mem| match (mem.mode, mem.base) {
@@ -482,6 +514,7 @@ impl State {
             }
         }
         self.flags = flags;
+        self.float = float;
     }
 }
 
@@ -570,6 +603,7 @@ pub fn walk_funclets<T>(
                 slots: resume.slots.clone(),
                 abi,
                 flags: None,
+                float: false,
             };
             resume = state.clone();
         }
@@ -1205,5 +1239,63 @@ mod tests {
         let (_, call) = states(&arm).pop().unwrap();
         assert_eq!(call.value(Reg(10)), Value::Static(arm.base + CODE + 0x40 + 8));
         assert_eq!(call.value(Reg(11)), Value::Unknown);
+    }
+
+    #[test]
+    fn a_float_branch_tests_by_its_ordered_meaning_on_both_isas() {
+        let tests = |image: &Image| {
+            let mut tests = Vec::new();
+            walk::<()>(image, image.base + CODE, image.base + image.size, |insn, state| {
+                if let Op::Branch(_) = insn.op {
+                    tests.push((state.test(insn), state.float_test(insn)));
+                }
+                ControlFlow::Continue(())
+            });
+            tests
+        };
+        let test = |rhs, cond| Test {
+            lhs: Value::Unknown,
+            rhs,
+            and: false,
+            size: 4,
+            cond,
+        };
+        // ASM: ucomiss xmm0, [rip+0x20], jae +0, jb +0
+        let code = [0x0f, 0x2e, 0x05, 0x20, 0x00, 0x00, 0x00, 0x73, 0x00, 0x72, 0x00];
+        let (_memory, x86) = image(&code, PE, false);
+        let pool = Value::Static(x86.base + CODE + 7 + 0x20);
+        assert_eq!(
+            tests(&x86),
+            [
+                (None, Some(test(pool, Cond::GreaterOrEqual))),
+                (None, Some(test(pool, Cond::Less))),
+            ]
+        );
+        // ASM: fmov s0, #1.0, fcmp s1, s0, b.ge +0x100, b.mi +0x100, cmp x0, #1, b.eq +8
+        let code = words(&[
+            0x1e2e_1000,
+            0x1e20_2020,
+            0x5400_080a,
+            0x5400_0804,
+            0xf100_041f,
+            0x5400_0040,
+        ]);
+        let (_memory, arm) = image(&code, &[], true);
+        let one = Value::Constant(1.0f32.to_bits().into());
+        let int = Test {
+            lhs: Value::Argument(0),
+            rhs: Value::Constant(1),
+            and: false,
+            size: 8,
+            cond: Cond::Equal,
+        };
+        assert_eq!(
+            tests(&arm),
+            [
+                (None, Some(test(one, Cond::GreaterOrEqual))),
+                (None, Some(test(one, Cond::Less))),
+                (Some(int), None),
+            ]
+        );
     }
 }
