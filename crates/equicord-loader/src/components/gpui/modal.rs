@@ -3889,7 +3889,7 @@ fn locate_modal_size_offset(image: &Image, modal_size: usize) -> Option<usize> {
         return None;
     };
     let mut hits: Vec<usize> = Vec::new();
-    flow::walk::<()>(image, render_once, render_once + 0x500, |insn, state| {
+    flow::walk_with_output::<()>(image, render_once, render_once + 0x500, |insn, state| {
         let Op::Compare {
             lhs,
             rhs: Operand::Imm(imm),
@@ -3903,7 +3903,7 @@ fn locate_modal_size_offset(image: &Image, modal_size: usize) -> Option<usize> {
         };
         if imm & 0xff == 0xff
             && let Value::Loaded {
-                from: Holder::Argument(0 | 1),
+                from: Holder::Argument(0),
                 offset,
                 size: 1,
             } = field

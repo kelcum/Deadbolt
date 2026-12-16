@@ -1276,7 +1276,8 @@ mod native {
     // inlined it loads that byte into a register and compares the register.
     fn no_token_check(image: &Image, target: usize) -> Option<usize> {
         let (start, end) = image.function_bounds(target).filter(|&(start, _)| start == target)?;
-        flow::walk(image, start, end.min(start + 0x100), |insn, state| {
+        let code = ops::code(image, start, end.min(start + 0x80));
+        flow::walk(image, start, end.min(start + 0x80), |insn, state| {
             let Op::Compare {
                 lhs,
                 rhs: Operand::Imm(0xff),
@@ -1284,6 +1285,13 @@ mod native {
             else {
                 return ControlFlow::Continue(());
             };
+            let sets = code
+                .iter()
+                .find(|set| set.at == insn.next())
+                .is_some_and(|set| set.op == Op::Other && set.reads == 0 && set.writes & (Reg::SP.bit() - 1) != 0);
+            if !sets {
+                return ControlFlow::Continue(());
+            }
             let field = match lhs {
                 Operand::Mem(mem) => state.load(mem, 0, 1),
                 lhs => state.operand(lhs),
