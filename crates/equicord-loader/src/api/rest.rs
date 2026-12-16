@@ -1149,86 +1149,26 @@ mod native {
             .filter(|&(start, _)| start == poll)
             .ok_or_else(|| format!("reply poll {poll:#x} is not a function start"))?;
         let mut stores = Vec::new();
-        if image.arm64 {
-            let code = decoded_arm64(image, start, end);
-            let after_fp = code
-                .iter()
-                .take(12)
-                .position(|&(_, _, ins)| {
-                    matches!(
-                        ins,
-                        Ins::Add {
-                            rd: 29,
-                            rn: 31,
-                            flags: false,
-                            ..
-                        }
-                    )
-                })
-                .map_or(0, |at| at + 1);
-            let mut out = vec![8u8];
-            for &(_, word, ins) in &code[after_fp..] {
-                match ins {
-                    Ins::Store {
-                        rn,
-                        offset,
-                        size: 2,
-                        mode: Addressing::Offset,
-                        simd: false,
+        flow::walk_outlined(image, flow::Returns::ThroughOutput, start, end, |insn, state| {
+            if let Op::Store {
+                src: Operand::Reg(_),
+                mem:
+                    mem @ ops::Mem {
+                        mode: ops::Addressing::Offset,
                         ..
-                    } if out.contains(&rn) => stores.push(offset as usize),
-                    Ins::MovReg { rd, rm } if rd < 31 && out.contains(&rm) => {
-                        out.push(rd);
-                        continue;
-                    }
-                    Ins::Bl(_) | Ins::Blr(_) => out.retain(|&register| register >= 19),
-                    _ => {}
-                }
-                out.retain(|&register| !arm64::writes_gpr(word, register));
+                    },
+                size: 2,
+                ..
+            } = insn.op
+                && let flow::Value::Offset {
+                    from: flow::Holder::Output,
+                    offset,
+                } = state.address(mem, 0)
+            {
+                stores.push(offset as usize);
             }
-        } else {
-            let abi = arguments::abi(image).unwrap_or(arguments::Abi::Win64);
-            let mut out = vec![match abi {
-                arguments::Abi::SysV => Register::RDI,
-                _ => Register::RCX,
-            }];
-            let probe = arguments::stack_probe(image, abi);
-            let mut info = InstructionInfoFactory::new();
-            for ins in decoded(image, start, end) {
-                if ins.code() == Code::Mov_rm16_r16
-                    && ins.memory_index() == Register::None
-                    && out.contains(&ins.memory_base())
-                {
-                    stores.push(ins.memory_displacement64() as usize);
-                }
-                let copy = matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
-                    && ins.op0_kind() == OpKind::Register
-                    && ins.op1_kind() == OpKind::Register
-                    && out.contains(&ins.op1_register());
-                if ins.mnemonic() == Mnemonic::Call && !probe(ins.near_branch_target() as usize) {
-                    out.retain(|register| {
-                        !matches!(
-                            register,
-                            Register::RAX
-                                | Register::RCX
-                                | Register::RDX
-                                | Register::R8
-                                | Register::R9
-                                | Register::R10
-                                | Register::R11
-                        )
-                    });
-                }
-                for used in info.info(&ins).used_registers() {
-                    if writes(used.access()) {
-                        out.retain(|&register| register != used.register().full_register());
-                    }
-                }
-                if copy {
-                    out.push(ins.op0_register());
-                }
-            }
-        }
+            ControlFlow::<()>::Continue(())
+        });
         stores.sort_unstable();
         stores.dedup();
         let [status] = stores[..] else {
@@ -1382,157 +1322,37 @@ mod native {
         let Some((start, end)) = image.function_bounds(body).filter(|&(start, _)| start == body) else {
             return Vec::new();
         };
-        if image.arm64 {
-            let insns = decoded_arm64(image, start, end.min(start + 0x100));
-            // On arm64, `options` arrives in x1 (when sret is x8) or x2 (when sret is x0).
-            let mut found = Vec::new();
-            for start_reg in [1u8, 2u8] {
-                let mut options = vec![start_reg];
-                let mut loaded: [Option<usize>; 32] = [None; 32];
-                let mut offsets = Vec::new();
-                for &(_, word, ins) in &insns {
-                    match ins {
-                        Ins::Load {
-                            rt,
-                            rn,
+        [1, 2]
+            .into_iter()
+            .map(|options| {
+                let mut found = Vec::new();
+                flow::walk_with_output(image, start, end.min(start + 0x100), |insn, state| {
+                    if let ops::Flags::Compared(ops::Compared {
+                        lhs,
+                        rhs: Operand::Imm(-1),
+                        and: false,
+                        size: 8,
+                    }) = insn.flags
+                        && let Op::Compare { .. } = insn.op
+                        && let flow::Value::Loaded {
+                            from: flow::Holder::Argument(n),
                             offset,
                             size: 8,
-                            mode: Addressing::Offset,
-                            simd: false,
-                        } if options.contains(&rn) && offset >= 0 && rt < 31 => {
-                            loaded[rt as usize] = Some(offset as usize);
-                            options.retain(|&r| r != rt);
-                            continue;
+                        } = match lhs {
+                            Operand::Mem(mem) => state.load(mem, 0, 8),
+                            lhs => state.operand(lhs),
                         }
-                        Ins::Add {
-                            rd: 31,
-                            rn,
-                            imm: 1,
-                            flags: true,
-                        } if rn < 31 => {
-                            if let Some(off) = loaded[rn as usize] {
-                                offsets.push(off);
-                            }
-                        }
-                        Ins::MovReg { rd, rm } if rd < 31 => {
-                            if options.contains(&rm) {
-                                if !options.contains(&rd) {
-                                    options.push(rd);
-                                }
-                                loaded[rd as usize] = None;
-                                continue;
-                            }
-                            loaded[rd as usize] = loaded.get(rm as usize).copied().flatten();
-                        }
-                        Ins::Bl(mut helper) => {
-                            // Follow linker branch islands and simulate pure register-copy outlined helpers
-                            // (e.g. `mov x19, x8; mov x20, x1; ret`) without clobbering `options`.
-                            for _ in 0..2 {
-                                let Some(bytes) = image.read(helper, 4) else { break };
-                                let w = u32::from_le_bytes(bytes.try_into().unwrap());
-                                if let Ins::B(dest) = arm64::decode(w, helper) {
-                                    helper = dest;
-                                } else {
-                                    break;
-                                }
-                            }
-                            let h_insns = decoded_arm64(image, helper, helper + 32);
-                            let pure_copy =
-                                h_insns
-                                    .iter()
-                                    .position(|&(_, _, hi)| matches!(hi, Ins::Ret))
-                                    .filter(|&ret| {
-                                        ret > 0
-                                            && h_insns[..ret].iter().all(|&(_, _, hi)| {
-                                                matches!(hi, Ins::MovReg { .. } | Ins::Mov { .. } | Ins::Add { .. })
-                                            })
-                                    });
-                            if let Some(ret) = pure_copy {
-                                for &(_, _, hi) in &h_insns[..ret] {
-                                    if let Ins::MovReg { rd, rm } = hi
-                                        && rd < 31
-                                    {
-                                        if options.contains(&rm) {
-                                            if !options.contains(&rd) {
-                                                options.push(rd);
-                                            }
-                                        } else {
-                                            options.retain(|&r| r != rd);
-                                        }
-                                        loaded[rd as usize] = loaded.get(rm as usize).copied().flatten();
-                                    }
-                                }
-                                continue;
-                            }
-                            options.retain(|&r| r >= 19);
-                            for slot in &mut loaded[..19] {
-                                *slot = None;
-                            }
-                        }
-                        Ins::Blr(_) => {
-                            options.retain(|&r| r >= 19);
-                            for slot in &mut loaded[..19] {
-                                *slot = None;
-                            }
-                        }
-                        _ => {}
+                        && n == options
+                        && offset >= 0
+                    {
+                        found.push(offset as usize);
                     }
-                    for r in 0..31u8 {
-                        if arm64::writes_gpr(word, r) {
-                            options.retain(|&reg| reg != r);
-                            loaded[r as usize] = None;
-                        }
-                    }
-                }
-                if !offsets.is_empty() {
-                    found = offsets;
-                    break;
-                }
-            }
-            return found;
-        }
-        let mut options = vec![options_register(image)];
-        let mut info = InstructionInfoFactory::new();
-        let mut found = Vec::new();
-        for ins in decoded(image, start, end.min(start + 0x100)) {
-            if ins.code() == Code::Cmp_rm64_imm8
-                && ins.immediate8to64() == -1
-                && ins.memory_index() == Register::None
-                && options.contains(&ins.memory_base())
-            {
-                found.push(ins.memory_displacement64() as usize);
-            }
-            let copy = matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
-                && ins.op0_kind() == OpKind::Register
-                && ins.op1_kind() == OpKind::Register
-                && options.contains(&ins.op1_register());
-            if ins.mnemonic() == Mnemonic::Call {
-                options.retain(|register| {
-                    !matches!(
-                        register,
-                        Register::RAX
-                            | Register::RCX
-                            | Register::RDX
-                            | Register::R8
-                            | Register::R9
-                            | Register::R10
-                            | Register::R11
-                    )
+                    ControlFlow::<()>::Continue(())
                 });
-            }
-            for used in info.info(&ins).used_registers() {
-                if matches!(
-                    used.access(),
-                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-                ) {
-                    options.retain(|&register| register != used.register().full_register());
-                }
-            }
-            if copy {
-                options.push(ins.op0_register());
-            }
-        }
-        found
+                found
+            })
+            .find(|found| !found.is_empty())
+            .unwrap_or_default()
     }
 
     fn content_types(image: &Image, body: usize) -> (Option<usize>, Option<usize>) {
