@@ -981,7 +981,7 @@ fn typed_child_constructor(image: &Image, table: usize, pushes: &[usize], size: 
                 .any(|callee| pushes.contains(callee))
     };
 
-    let mut tags = image.lea_refs(table).into_iter().filter_map(|site| {
+    let sites = image.lea_refs(table).into_iter().filter_map(|site| {
         let (start, end) = image.function_bounds(site)?;
         if image.arm64 {
             let from = site.checked_sub(8)?.max(start);
@@ -993,49 +993,48 @@ fn typed_child_constructor(image: &Image, table: usize, pushes: &[usize], size: 
                 .enumerate()
                 .map(|(index, &bytes)| decode(u32::from_le_bytes(bytes), from + index * 4))
                 .collect();
-            let [
-                Ins::Mov { rd: tag, imm },
-                Ins::Store {
-                    rt: tag_src,
-                    rn: 31,
-                    offset,
-                    size: 4,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-                Ins::Adrp { rd: table_reg, page },
-                Ins::Add {
-                    rd,
-                    rn,
-                    imm: table_offset,
-                    flags: false,
-                },
-                Ins::StorePair {
-                    rt: 0,
-                    rt2,
-                    rn: 31,
-                    offset: child,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-                ..,
-            ] = code.as_slice()
-            else {
-                return None;
+            let tag = match code.as_slice() {
+                [
+                    Ins::Mov { rd: tag, imm },
+                    Ins::Store {
+                        rt: tag_src,
+                        rn: 31,
+                        offset,
+                        size: 4,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    },
+                    Ins::Adrp { rd: table_reg, page },
+                    Ins::Add {
+                        rd,
+                        rn,
+                        imm: table_offset,
+                        flags: false,
+                    },
+                    Ins::StorePair {
+                        rt: 0,
+                        rt2,
+                        rn: 31,
+                        offset: child,
+                        size: 8,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    },
+                    ..,
+                ] if tag == tag_src
+                    && table_reg == rd
+                    && table_reg == rn
+                    && table_reg == rt2
+                    && offset.checked_add(8) == Some(*child)
+                    && page.checked_add_signed(*table_offset as isize) == Some(table)
+                    && code[5..]
+                        .iter()
+                        .any(|ins| matches!(*ins, Ins::Bl(target) if pushes_child(target))) =>
+                {
+                    u32::try_from(*imm).ok()
+                }
+                _ => None,
             };
-            if !(tag == tag_src
-                && table_reg == rd
-                && table_reg == rn
-                && table_reg == rt2
-                && *child == offset.checked_add(8)?
-                && page.checked_add_signed(*table_offset as isize)? == table
-                && code[5..]
-                    .iter()
-                    .any(|ins| matches!(*ins, Ins::Bl(target) if pushes_child(target))))
-            {
-                return None;
-            }
             let before = start.max(site.saturating_sub(0x90));
             let preceding: Vec<_> = image
                 .read(before, site - before)?
@@ -1055,35 +1054,36 @@ fn typed_child_constructor(image: &Image, table: usize, pushes: &[usize], size: 
                     },
                 ] if imm == size as u64 => Some(allocate),
                 _ => None,
-            })?;
-            return Some((u32::try_from(*imm).ok()?, allocate));
+            });
+            return Some((tag, allocate));
         }
         let code = instructions(image, start, end - start)?;
         let index = code.iter().position(|ins| ins.ip() as usize == site)?;
-        let [tag, entity, load, store] = code.get(index.checked_sub(2)?..index + 2)? else {
-            return None;
-        };
-        let field = |ins: &Instruction, offset| {
-            ins.memory_base() == Register::RSP
-                && ins.memory_index() == Register::None
-                && ins.memory_displacement64() == tag.memory_displacement64().wrapping_add(offset)
-        };
-        if !(tag.code() == Code::Mov_rm32_imm32
-            && field(tag, 0)
-            && entity.code() == Code::Mov_rm64_r64
-            && field(entity, 8)
-            && load.code() == Code::Lea_r64_m
-            && load.is_ip_rel_memory_operand()
-            && load.ip_rel_memory_address() as usize == table
-            && store.code() == Code::Mov_rm64_r64
-            && field(store, 16)
-            && store.op1_register() == load.op0_register()
-            && code[index + 2..].iter().take(12).any(|ins| {
-                ins.mnemonic() == Mnemonic::Call && image.branch_target(ins, Slots::InImage).is_some_and(pushes_child)
-            }))
-        {
-            return None;
-        }
+        let tag = code.get(index.saturating_sub(2)..index + 2).and_then(|parts| {
+            let [tag, entity, load, store] = parts else {
+                return None;
+            };
+            let field = |ins: &Instruction, offset| {
+                ins.memory_base() == tag.memory_base()
+                    && ins.memory_index() == Register::None
+                    && ins.memory_displacement64() == tag.memory_displacement64().wrapping_add(offset)
+            };
+            (tag.code() == Code::Mov_rm32_imm32
+                && field(tag, 0)
+                && entity.code() == Code::Mov_rm64_r64
+                && field(entity, 8)
+                && load.code() == Code::Lea_r64_m
+                && load.is_ip_rel_memory_operand()
+                && load.ip_rel_memory_address() as usize == table
+                && store.code() == Code::Mov_rm64_r64
+                && field(store, 16)
+                && store.op1_register() == load.op0_register()
+                && code[index + 2..].iter().take(12).any(|ins| {
+                    ins.mnemonic() == Mnemonic::Call
+                        && image.branch_target(ins, Slots::InImage).is_some_and(pushes_child)
+                }))
+            .then(|| tag.immediate32())
+        });
         let allocate = code[..index].windows(5).rev().take(40).find_map(|seq| {
             let [bytes, align, call, test, branch] = seq else {
                 return None;
@@ -1101,11 +1101,14 @@ fn typed_child_constructor(image: &Image, table: usize, pushes: &[usize], size: 
                 && branch.mnemonic() == Mnemonic::Je)
                 .then(|| image.branch_target(call, Slots::InImage))
                 .flatten()
-        })?;
-        Some((tag.immediate32(), allocate))
+        });
+        Some((tag, allocate))
     });
-    let tag = tags.next()?;
-    tags.all(|other| other == tag).then_some(tag)
+    let (tags, allocates): (Vec<_>, Vec<_>) = sites.unzip();
+    let mut tags = tags.into_iter().flatten();
+    let mut allocates = allocates.into_iter().flatten();
+    let (tag, allocate) = (tags.next()?, allocates.next()?);
+    (tags.all(|other| other == tag) && allocates.all(|other| other == allocate)).then_some((tag, allocate))
 }
 
 fn locate_leyline_native_view(
