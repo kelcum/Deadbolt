@@ -150,6 +150,47 @@ fn request_layout(image: &Image, into_any: usize, div_field: usize, id_field: us
     loads.next().is_none().then_some((layout, offset))
 }
 
+// Plain and stateful Divs both pass this closure the Div, its children and, fifth, the App.
+pub(super) fn div_layout(image: &Image, layout: usize, div: usize, children: usize) -> Option<usize> {
+    let code = body(image, layout)?;
+    let app = code
+        .iter()
+        .take(16)
+        .find(|i| {
+            i.mnemonic() == Mnemonic::Mov && i.op0_kind() == OpKind::Register && i.op1_register() == Register::R8
+        })?
+        .op0_register();
+    let mut found = code.iter().enumerate().filter_map(|(at, call)| {
+        let f = target(call)?;
+        let before = &code[at.saturating_sub(24)..at];
+        let captures = before.iter().rev().find(|i| {
+            i.mnemonic() == Mnemonic::Lea && i.op0_register() == Register::R8 && i.memory_index() == Register::None
+        })?;
+        let (frame, slot) = (captures.memory_base(), captures.memory_displacement64());
+        let stored = |offset: u64| {
+            before.iter().rev().find_map(|i| {
+                (i.mnemonic() == Mnemonic::Mov
+                    && i.op0_kind() == OpKind::Memory
+                    && i.memory_base() == frame
+                    && i.memory_displacement64() == slot + offset
+                    && i.op1_kind() == OpKind::Register)
+                    .then(|| i.op1_register())
+            })
+        };
+        let address_of = |register: Register, displacement: usize| {
+            before.iter().any(|i| {
+                i.mnemonic() == Mnemonic::Lea
+                    && i.op0_register() == register
+                    && i.memory_base() != frame
+                    && i.memory_displacement64() == displacement as u64
+            })
+        };
+        (address_of(stored(0)?, div) && address_of(stored(8)?, div + children) && stored(0x20)? == app).then_some(f)
+    });
+    let first = found.next()?;
+    found.all(|other| other == first).then_some(first)
+}
+
 pub(super) fn prepaint(image: &Image, into_any: usize) -> Option<usize> {
     let prepaint = drawable(image, into_any)?.prepaint;
     let paint = body(image, prepaint)?;

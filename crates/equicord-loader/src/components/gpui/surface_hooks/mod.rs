@@ -129,6 +129,7 @@ type Prepaint =
     unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize, usize, *const [f32; 4], usize, usize, usize) -> *mut u8;
 type PaintElement = unsafe extern "C-unwind" fn(*mut u8, usize, usize);
 type RequestLayout = unsafe extern "C-unwind" fn(*mut u8, usize, usize) -> usize;
+type DivLayout = unsafe extern "C-unwind" fn(usize, *const u8, *const *mut u8) -> usize;
 type Resolve = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, usize, usize, usize) -> *mut u8;
 static DRAW: Trampoline<Draw> = Trampoline::new();
 static REDRAW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -138,6 +139,7 @@ static REQUEST_LAYOUT: Trampoline<RequestLayout> = Trampoline::new();
 static PAINT_ELEMENT: Trampoline<PaintElement> = Trampoline::new();
 static TRANSLATE_PREPAINT: Trampoline<PaintElement> = Trampoline::new();
 static RESOLVE: Trampoline<Resolve> = Trampoline::new();
+static DIV_LAYOUT: Trampoline<DivLayout> = Trampoline::new();
 static SURFACE_STYLE: OnceLock<locate::StyleSites> = OnceLock::new();
 static IMAGE: OnceLock<Image> = OnceLock::new();
 
@@ -171,6 +173,19 @@ pub(crate) fn install_surface_styles(image: &Image) -> Result<(), String> {
         hooks.push((layout, request_layout as *const () as usize, &REQUEST_LAYOUT.0));
     }
     unsafe { Hook::install_all(&hooks) }.map_err(|(_, error)| error)?;
+    let pictures = super::surface_layers::prepare_children(image).and_then(|()| {
+        let sites = SURFACE_STYLE.get().ok_or("surface style unavailable")?;
+        let (layout, offset) = sites.request_layout.ok_or("GPUI Drawable<Div> layout unavailable")?;
+        let target = locate::div_layout(image, layout, offset - sites.div_field, basics.children)
+            .ok_or("GPUI Div layout closure unavailable")?;
+        crate::utils::arguments::forwards(image, target, 3)
+            .map_err(|error| error.describe("GPUI Div layout closure"))?;
+        // SAFETY: the locator matched the call that hands the Div, its children and the App to this closure.
+        unsafe { Hook::install(target, div_layout as *const () as usize, &DIV_LAYOUT.0) }.map(std::mem::forget)
+    });
+    if let Err(error) = pictures {
+        crate::log(&format!("surface classes: background images unavailable, {error}"));
+    }
     if let Err(error) = header_cache::install(image) {
         crate::log(&format!("CollapsibleUI: {error}"));
     }
@@ -316,6 +331,29 @@ unsafe extern "C-unwind" fn request_layout(drawable: *mut u8, window: usize, app
         unsafe { css_ancestor(drawable, offset, sites.id_field) }
     });
     unsafe { original(drawable, window, app) }
+}
+
+unsafe extern "C-unwind" fn div_layout(window: usize, id: *const u8, captures: *const *mut u8) -> usize {
+    if surface_css::has_pictures()
+        && !captures.is_null()
+        && let Some(sites) = SURFACE_STYLE.get()
+    {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the closure captures the live Div first and the App fifth, as the locator checked.
+            unsafe {
+                let div = captures.read();
+                let inter = div.add(sites.div_field).cast::<*const u8>().read_unaligned();
+                if !div.is_null() && !inter.is_null() {
+                    let app = captures.add(4).read() as usize;
+                    with_id(inter.add(sites.id_field), |name, _| {
+                        super::surface_picture::add(div.cast(), sites.div_field, name, app);
+                    });
+                }
+            }
+        }));
+    }
+    // SAFETY: forward the native arguments unchanged.
+    unsafe { DIV_LAYOUT.original()(window, id, captures) }
 }
 
 struct PlacementFill {
@@ -696,6 +734,11 @@ fn locates_the_surface_style_hooks_on_phoenix() {
         .expect("native hitbox lookup")
         .assert_hit_order();
     let draw = locate::draw(&image).expect("native surface redraw");
+    let (layout_entry, interactivity) = sites.request_layout.expect("native surface layout");
+    let closure = locate::div_layout(&image, layout_entry, interactivity - sites.div_field, basics.children)
+        .expect("native Div layout closure");
+    assert!(crate::utils::arguments::forwards(&image, closure, 3).is_ok());
+    assert!(![layout_entry, sites.resolver, draw].contains(&closure));
     assert!(sites.paint.is_some(), "Drawable<Div>::paint ancestry hook");
     assert!(style::field("opacity", &sites.style).is_some());
     assert!(style::field("display", &sites.style).is_some());

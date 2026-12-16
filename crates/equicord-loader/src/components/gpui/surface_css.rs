@@ -31,6 +31,7 @@ static HAS_TRANSFORM_TRANSITION: AtomicBool = AtomicBool::new(false);
 static TRANSLATION_HOVER: AtomicBool = AtomicBool::new(false);
 static VARIABLES_HOVER: AtomicBool = AtomicBool::new(false);
 static STYLES_IDS: AtomicBool = AtomicBool::new(false);
+static HAS_PICTURES: AtomicBool = AtomicBool::new(false);
 const MAX_SELECTOR_DEPTH: usize = 32;
 const MAX_PSEUDO_DEPTH: usize = 8;
 const MAX_ANCESTORS: usize = 256;
@@ -47,6 +48,7 @@ struct Element {
     state: State,
     prepaint_hover: Option<bool>,
     pointer_events: Option<bool>,
+    own: bool,
 }
 
 pub(super) struct ElementScope(bool);
@@ -73,6 +75,11 @@ pub(crate) fn needs_ancestry() -> bool {
 /// Whether a stylesheet names elements by id, which needs no plugin to take part.
 pub(crate) fn styles_ids() -> bool {
     STYLES_IDS.load(Ordering::Acquire)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn has_pictures() -> bool {
+    HAS_PICTURES.load(Ordering::Acquire)
 }
 
 pub(super) fn needs_hover() -> bool {
@@ -160,6 +167,7 @@ pub(super) fn enter(identity: usize, id: &str) -> ElementScope {
             state: State::default(),
             prepaint_hover: None,
             pointer_events: None,
+            own: super::surface_refs::is_own(identity),
         })
     });
     ElementScope(true)
@@ -860,6 +868,14 @@ pub(crate) fn refresh(revision: u64) {
             DeclarationValue::Property(PropertyValue::Deferred(_)) => true,
             _ => false,
         });
+    let has_pictures = declarations().any(|declaration| match declaration.property.as_str() {
+        "background-image" | "content" => true,
+        "background" => !matches!(
+            declaration.value,
+            DeclarationValue::Property(PropertyValue::Native(style::Value::Color(_)))
+        ),
+        _ => false,
+    });
     let styles_ids = sheet.styles_ids;
     let variables_hover = sheet.variables.iter().any(hovers);
     let translation_hover = sheet.rules.iter().filter(|rule| hovers(rule)).any(|rule| {
@@ -879,6 +895,7 @@ pub(crate) fn refresh(revision: u64) {
     HAS_TRANSFORM_TRANSITION.store(has_transform_transition, Ordering::Release);
     TRANSLATION_HOVER.store(translation_hover, Ordering::Release);
     VARIABLES_HOVER.store(variables_hover, Ordering::Release);
+    HAS_PICTURES.store(has_pictures, Ordering::Release);
     STYLES_IDS.store(styles_ids, Ordering::Release);
     if was_active || styles_ids {
         crate::plugin_api::surface_classes::redraw();
@@ -1197,6 +1214,9 @@ pub(super) fn apply(identity: usize, id: &str, state: State, mut apply: impl FnM
             (attributes, inline)
         };
         ANCESTORS.with_borrow_mut(|path| {
+            if path.iter().any(|element| element.own) {
+                return;
+            }
             let current = path.iter().rposition(|element| element.identity == identity);
             let state = current.map_or(state, |index| {
                 let element = &mut path[index];
@@ -1432,6 +1452,7 @@ fn selector_ancestry_keeps_child_boundaries_and_considers_farther_matches() {
         state: State::default(),
         prepaint_hover: None,
         pointer_events: None,
+        own: false,
     };
     let outer = node("workspace", BTreeMap::from([("data-layout".into(), "compact".into())]));
     let rail = node("rail-nav", BTreeMap::new());
@@ -1491,6 +1512,7 @@ fn hover_rules_require_native_hover_on_the_selected_element() {
         state: State::default(),
         prepaint_hover: None,
         pointer_events: None,
+        own: false,
     }];
     let data = BTreeMap::from([("data-hover".into(), "".into())]);
     let mut applied = Vec::new();
@@ -1547,6 +1569,7 @@ fn surface_css_custom_properties_follow_their_declaring_surface() {
         state: State::default(),
         prepaint_hover: None,
         pointer_events: None,
+        own: false,
     }];
     let mut values = BTreeMap::new();
     for (hovered, expected_width) in [(false, "32px"), (true, "40px")] {
@@ -1593,6 +1616,7 @@ fn surface_css_focus_within_composes_with_hover_and_selector_lists() {
         state: State::default(),
         prepaint_hover: None,
         pointer_events: None,
+        own: false,
     }];
     let focus = State {
         focus_within: true,
@@ -1672,6 +1696,7 @@ fn surface_css_inline_custom_properties_cascade_across_providers_and_children() 
             state: State::default(),
             prepaint_hover: None,
             pointer_events: None,
+            own: false,
         }];
         let mut widths = Vec::new();
         visit_rules(
@@ -1813,6 +1838,7 @@ fn surface_pointer_events_inherit_and_explicit_auto_restores_hit_testing() {
         state: State::default(),
         prepaint_hover: None,
         pointer_events: None,
+        own: false,
     };
     let mut panel = element(1, "channel-header", hidden);
     let mut pointer_events = None;
@@ -1888,12 +1914,12 @@ fn surface_grid_uses_scoped_variables_and_important_cascade_order() {
 fn surface_css_names_elements_by_id_without_plugin_attributes() {
     let sheet = compile(
         r##"
-        #home { opacity: .5; }
+        #rail-home { opacity: .5; background-image: url("https://a.test/a.png"); }
         #chat-pane > * { background: transparent; }
         * { opacity: 0; }
-        :not(#home) { opacity: 0; }
+        :not(#rail-home) { opacity: 0; }
         #app-mount { opacity: 0; }
-        .theme-dark #home { opacity: 0; }
+        .theme-dark #rail-home { opacity: 0; }
     "##,
     );
     assert!(sheet.styles_ids);
@@ -1914,8 +1940,9 @@ fn surface_css_names_elements_by_id_without_plugin_attributes() {
         state: State::default(),
         prepaint_hover: None,
         pointer_events: None,
+        own: false,
     }];
-    assert_eq!(styled("home", &[]), ["opacity"]);
+    assert_eq!(styled("rail-home", &[]), ["opacity", "background-image"]);
     assert_eq!(styled("", &pane), ["background"]);
-    assert!(styled("guild", &[]).is_empty());
+    assert!(styled("rail-guild", &[]).is_empty());
 }

@@ -12,6 +12,8 @@ const INLINE_COUNT: usize = 2;
 const INLINE_BYTES: usize = INLINE_COUNT * size_of::<AnyElement>();
 
 static USER_PANEL: OnceLock<Layer> = OnceLock::new();
+#[cfg(all(windows, target_arch = "x86_64"))]
+static CHILDREN: OnceLock<usize> = OnceLock::new();
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod host_layer;
@@ -70,19 +72,30 @@ pub(crate) fn prepare_user_panel(image: &Image) -> Result<(), String> {
         .map_err(|_| "account panel stacking already prepared".into())
 }
 
-fn prepare(image: &Image, basics: &locate::Basics) -> Result<Layer, String> {
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn prepare_children(image: &Image) -> Result<(), String> {
+    let resolved = BASICS.get().is_none().then(|| locate::basics(image)).transpose()?;
+    let basics = BASICS.get().or(resolved.as_ref()).ok_or("GPUI builders unavailable")?;
+    CHILDREN
+        .set(children_field(image, basics)?)
+        .map_err(|_| "GPUI Div children already prepared".into())
+}
+
+fn children_field(image: &Image, basics: &locate::Basics) -> Result<usize, String> {
     if basics.children + INLINE_BYTES + size_of::<usize>() > size_of::<Div>() || !verified_children(image, basics.push)
     {
         return Err("GPUI Div children storage changed".into());
     }
+    Ok(basics.children)
+}
+
+fn prepare(image: &Image, basics: &locate::Basics) -> Result<Layer, String> {
+    let children = children_field(image, basics)?;
     let (boxer, _) = OVERLAY
         .get()
         .copied()
         .map_or_else(|| prepare_overlay(image, basics.style_mut), Ok)?;
-    Ok(Layer {
-        children: basics.children,
-        boxer,
-    })
+    Ok(Layer { children, boxer })
 }
 
 fn appends_element(image: &Image, mut entry: usize, basics: &locate::Basics) -> bool {
@@ -320,38 +333,70 @@ struct Children {
     count: usize,
 }
 
-impl Layer {
-    unsafe fn children(&self, div: *mut Div) -> Option<Children> {
-        if div.is_null() {
-            return None;
-        }
-        // SAFETY: prepare verified the Div field and native push's SmallVec layout.
-        let storage = unsafe { div.cast::<u8>().add(self.children) };
-        let header = unsafe { storage.add(INLINE_BYTES).cast::<usize>() };
-        let capacity = unsafe { header.read() };
-        let (elements, length) = if capacity <= INLINE_COUNT {
-            (storage.cast::<AnyElement>(), header)
-        } else {
-            (unsafe { storage.cast::<*mut AnyElement>().read() }, unsafe {
-                storage.add(size_of::<usize>()).cast::<usize>()
-            })
-        };
-        let count = unsafe { length.read() };
-        if elements.is_null()
-            || !elements.is_aligned()
-            || (capacity > INLINE_COUNT && count > capacity)
-            || count > isize::MAX as usize / size_of::<AnyElement>()
-        {
-            return None;
-        }
-        Some(Children {
-            elements,
-            length,
-            count,
-        })
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn children_ready() -> bool {
+    CHILDREN.get().is_some()
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) unsafe fn take_children(div: *mut Div) -> Vec<AnyElement> {
+    // SAFETY: the caller owns this live Div and CHILDREN holds its verified field.
+    let Some(children) = CHILDREN.get().and_then(|&field| unsafe { children(div, field) }) else {
+        return Vec::new();
+    };
+    // SAFETY: the count covers initialized elements, which move out as the length drops to zero.
+    unsafe {
+        let taken = std::slice::from_raw_parts(children.elements, children.count).to_vec();
+        children.length.write(0);
+        taken
     }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) unsafe fn last_child_first(div: *mut Div) {
+    // SAFETY: the caller owns this live Div and CHILDREN holds its verified field.
+    if let Some(children) = CHILDREN.get().and_then(|&field| unsafe { children(div, field) }) {
+        // SAFETY: the count covers initialized elements of the vector this call has to itself.
+        unsafe { std::slice::from_raw_parts_mut(children.elements, children.count) }.rotate_right(1);
+    }
+}
+
+impl Layer {
+    unsafe fn children(&self, div: *mut Div) -> Option<Children> {
+        // SAFETY: prepare verified the Div field and native push's SmallVec layout.
+        unsafe { children(div, self.children) }
+    }
+}
+
+unsafe fn children(div: *mut Div, field: usize) -> Option<Children> {
+    if div.is_null() {
+        return None;
+    }
+    // SAFETY: children_field verified the Div field and native push's SmallVec layout.
+    let storage = unsafe { div.cast::<u8>().add(field) };
+    let header = unsafe { storage.add(INLINE_BYTES).cast::<usize>() };
+    let capacity = unsafe { header.read() };
+    let (elements, length) = if capacity <= INLINE_COUNT {
+        (storage.cast::<AnyElement>(), header)
+    } else {
+        (unsafe { storage.cast::<*mut AnyElement>().read() }, unsafe {
+            storage.add(size_of::<usize>()).cast::<usize>()
+        })
+    };
+    let count = unsafe { length.read() };
+    if elements.is_null()
+        || !elements.is_aligned()
+        || (capacity > INLINE_COUNT && count > capacity)
+        || count > isize::MAX as usize / size_of::<AnyElement>()
+    {
+        return None;
+    }
+    Some(Children {
+        elements,
+        length,
+        count,
+    })
+}
 #[test]
 fn surface_layers_locate_the_native_child_storage_and_boxer() {
     for fixture in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {

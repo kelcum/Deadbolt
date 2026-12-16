@@ -79,6 +79,8 @@ mod surface_native_input;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod surface_offset;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod surface_picture;
 #[cfg(any(
     all(any(windows, target_os = "linux"), target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
@@ -2978,22 +2980,39 @@ impl Gpui {
         self.raster(asset, [width, height], radius, true, Some(id))
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn fill_image(&self, asset: &str, radius: f32, cover: bool, tint: Option<[f32; 4]>) -> Div {
+        let full = [(u64::from(1.0f32.to_bits()) << 32) | 2; 2];
+        let fill = |style: &Style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<4>(style.layout.inset, 0.0);
+        };
+        let image = self.style(self.sized_raster(asset, full, radius, cover, None), |style| {
+            fill(&style)
+        });
+        let Some(tint) = tint else { return image };
+        let shade = self.style(self.div(), |style| {
+            fill(&style);
+            style.put(style.layout.size, full);
+            style.background(tint);
+            if radius > 0.0 {
+                style.px::<4>(style.layout.corner_radii, radius);
+            }
+        });
+        self.child(image, shade)
+    }
+
     pub fn wide_image(&self, asset: &str, width: f32, height: f32) -> Div {
         self.raster(asset, [width, height], 0.0, false, None)
     }
 
-    fn raster(
-        &self,
-        asset: &str,
-        [width, height]: [f32; 2],
-        radius: f32,
-        cover: bool,
-        _animation_id: Option<u64>,
-    ) -> Div {
-        let mut layer = self.style(self.div(), |style| {
-            style.px::<1>(style.layout.size, width);
-            style.px::<1>(style.layout.size + 8, height);
-        });
+    fn raster(&self, asset: &str, size: [f32; 2], radius: f32, cover: bool, animation_id: Option<u64>) -> Div {
+        let size = size.map(|side| u64::from((side * zoom()).to_bits()) << 32);
+        self.sized_raster(asset, size, radius, cover, animation_id)
+    }
+
+    fn sized_raster(&self, asset: &str, size: [u64; 2], radius: f32, cover: bool, _animation_id: Option<u64>) -> Div {
+        let mut layer = self.style(self.div(), |style| style.put(style.layout.size, size));
         let controls = &CONTROLS.get().unwrap().builders;
         let Ok(raster) = &controls.raster else {
             return layer;
@@ -3048,8 +3067,7 @@ impl Gpui {
                 ptr,
                 layout: &controls.layout,
             };
-            style.px::<1>(controls.layout.size, width);
-            style.px::<1>(controls.layout.size + 8, height);
+            style.put(controls.layout.size, size);
             if radius > 0.0 {
                 style.px::<4>(controls.layout.corner_radii, radius);
             }

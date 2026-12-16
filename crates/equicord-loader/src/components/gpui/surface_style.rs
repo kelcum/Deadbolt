@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use cssparser::{ParseError, Parser, ParserInput, Token};
 use serde_json::Value as Json;
 
 use super::surface_style_layout::ComputedFields;
@@ -46,6 +47,13 @@ pub(super) enum Value {
     Transition(super::surface_transition::Declaration),
     PointerEvents(Option<bool>),
     GridTemplate(std::sync::Arc<super::surface_grid::template::Template>),
+    Picture(Option<std::sync::Arc<Picture>>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Picture {
+    pub(super) url: String,
+    pub(super) tint: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -167,6 +175,7 @@ pub(super) fn enum_values(name: &str) -> &'static [(u8, &'static str)] {
     match name {
         "display" => &[(0, "block"), (1, "flex"), (2, "grid"), (3, "none")],
         "position" => &[(0, "relative"), (1, "absolute")],
+        "background-size" | "object-fit" => &[(1, "contain"), (2, "cover")],
         "flex-wrap" => &[(0, "nowrap"), (1, "wrap"), (2, "wrap-reverse")],
         "overflow-x" | "overflow-y" => &[(0, "visible"), (2, "hidden")],
         "align-items" => &ALIGN[..5],
@@ -180,6 +189,9 @@ pub(super) fn parse(name: &str, text: &str) -> Option<Value> {
         return super::surface_grid::template::Template::parse(text)
             .map(std::sync::Arc::new)
             .map(Value::GridTemplate);
+    }
+    if matches!(name, "background-image" | "content") || (name == "background" && text.contains("url(")) {
+        return picture(text).map(Value::Picture);
     }
     if name == "pointer-events" {
         return match text.to_ascii_lowercase().as_str() {
@@ -258,6 +270,50 @@ pub(super) fn parse(name: &str, text: &str) -> Option<Value> {
     };
     let value: f32 = text.trim().parse().ok()?;
     (value.is_finite() && (value >= 0.0 || INSET.contains(&name))).then_some(Value::Scalar(tag, value * scale))
+}
+
+fn picture(text: &str) -> Option<Option<std::sync::Arc<Picture>>> {
+    if text.eq_ignore_ascii_case("none") {
+        return Some(None);
+    }
+    let mut input = ParserInput::new(text);
+    let mut layers = Parser::new(&mut input);
+    let mut tint = None;
+    loop {
+        let url = match layers.next().ok()?.clone() {
+            Token::UnquotedUrl(url) => url,
+            Token::Function(name) => {
+                let parsed: Result<_, ParseError<()>> = layers.parse_nested_block(|block| {
+                    if name.eq_ignore_ascii_case("url") {
+                        return Ok(Some(block.expect_string_cloned()?));
+                    }
+                    if name.eq_ignore_ascii_case("linear-gradient") {
+                        let stops = block.parse_comma_separated(|stop| {
+                            let start = stop.position();
+                            while stop.next().is_ok() {}
+                            Ok(stop.slice_from(start).trim())
+                        })?;
+                        // One colour all the way through is how CSS dims the picture below it.
+                        if stops.iter().all(|stop| stop == &stops[0]) {
+                            tint = crate::api::styles::parse_css_color(stops[0]).map(|(hsla, _)| hsla);
+                        }
+                    }
+                    Ok(None)
+                });
+                match parsed.ok()? {
+                    Some(url) => url,
+                    None => continue,
+                }
+            }
+            _ => continue,
+        };
+        return url.starts_with("https://").then(|| {
+            Some(std::sync::Arc::new(Picture {
+                url: url.to_string(),
+                tint,
+            }))
+        });
+    }
 }
 
 fn shorthand(name: &str, text: &str) -> Option<Box<[(&'static str, Value)]>> {
@@ -350,7 +406,8 @@ pub(super) unsafe fn apply(out: *mut u8, fields: &ComputedFields, name: &str, va
             | Value::TransformOrigin(_)
             | Value::Transition(_)
             | Value::PointerEvents(_)
-            | Value::GridTemplate(_) => {}
+            | Value::GridTemplate(_)
+            | Value::Picture(_) => {}
             Value::Color(color) => {
                 slot.cast::<u32>().write_unaligned(1);
                 slot.add(4).cast::<[f32; 4]>().write_unaligned(color);
@@ -447,6 +504,40 @@ fn surface_style_serializes_supported_native_inputs() {
     assert_eq!(translation("translate3d(12px, 0, 1px)"), None);
     assert_eq!(translation("translate3d(12px, 0, 0%)"), None);
     assert_eq!(translation("translate(2px) scale(2)"), None);
+}
+
+#[test]
+fn surface_style_reads_pictures_with_one_flat_tint() {
+    let read = |name: &str, text: &str| match parse(name, text) {
+        Some(Value::Picture(Some(picture))) => Some((picture.url.clone(), picture.tint)),
+        _ => None,
+    };
+    let url = || "https://a.test/a.png".to_owned();
+    assert_eq!(
+        read("background-image", "url(https://a.test/a.png)"),
+        Some((url(), None))
+    );
+    assert_eq!(
+        read("content", "url('https://a.test/a.png') / \"home\""),
+        Some((url(), None))
+    );
+    assert_eq!(
+        read(
+            "background",
+            "linear-gradient(rgba(0, 0, 0, .5), rgba(0, 0, 0, .5)), url(\"https://a.test/a.png\") center / cover"
+        ),
+        Some((url(), Some([0.0, 0.0, 0.0, 0.5])))
+    );
+    assert_eq!(
+        read(
+            "background-image",
+            "linear-gradient(red, blue), url(https://a.test/a.png)"
+        ),
+        Some((url(), None))
+    );
+    assert_eq!(parse("background-image", "none"), Some(Value::Picture(None)));
+    assert_eq!(parse("background-image", "url(file:///c:/a.png)"), None);
+    assert_eq!(parse("background", "#000"), Some(Value::Color([0.0, 0.0, 0.0, 1.0])));
 }
 
 #[derive(Default)]

@@ -168,6 +168,7 @@ mod runtime {
         if let Err(error) = &sites.offset_stack {
             crate::log(&format!("surface classes: translation unavailable, {error}"));
         }
+        crate::log("surface classes: background images unavailable, the Div layout closure is located on Windows only");
         if sites.pointer_hits.is_none() {
             crate::log("surface classes: GPUI pointer hit lookup unavailable");
         }

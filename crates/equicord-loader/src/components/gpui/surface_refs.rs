@@ -51,6 +51,7 @@ struct Frame {
     provider_budget: Duration,
     focus: Option<FocusFrame>,
     targets: Option<TargetFrame>,
+    own: HashSet<usize>,
 }
 
 struct Window {
@@ -217,6 +218,24 @@ impl Frame {
         }
         self.painted
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn drawing() -> bool {
+    CURRENT.with_borrow(Option::is_some)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn adopt(identity: usize) {
+    CURRENT.with_borrow_mut(|current| {
+        if let Some(frame) = current {
+            frame.own.insert(identity);
+        }
+    });
+}
+
+pub(super) fn is_own(identity: usize) -> bool {
+    CURRENT.with_borrow(|current| current.as_ref().is_some_and(|frame| frame.own.contains(&identity)))
 }
 
 pub(super) fn collecting() -> bool {
