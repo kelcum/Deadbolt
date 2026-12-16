@@ -249,19 +249,19 @@ unsafe extern "C-unwind" fn on_dialog_press(
     }
 }
 
-// The mouse down, up and move listener Vecs. DISMISS's mouse_down is the drain after the first, the up Vec on Windows.
-fn pointer_vectors() -> Option<[usize; 3]> {
+// The mouse down, up, move and exit listener Vecs. DISMISS's mouse_down is the second drain, the up Vec on Windows.
+fn pointer_vectors() -> Option<[usize; 4]> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     return super::surface_hooks::surface_input::POINTER
         .get()
-        .map(|sites| [sites.down, sites.up, sites.movement]);
+        .map(|sites| [sites.down, sites.up, sites.movement, sites.exit]);
     #[cfg(any(
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
     return super::surface_native_input::INPUT.get().map(|(sites, _)| {
         let listeners = &sites.listeners;
-        [listeners.down, listeners.up, listeners.movement]
+        [listeners.down, listeners.up, listeners.movement, listeners.exit]
     });
     #[cfg(not(any(
         all(any(windows, target_os = "linux"), target_arch = "x86_64"),
@@ -1263,9 +1263,9 @@ impl Gpui {
         }
     }
 
-    /// Attach a native GPUI right-click listener to `div` (using `mouse_down_listeners` + AppKit right-click tracking).
+    /// Attach a native GPUI right-click listener to `div` (using `mouse_up_listeners` + AppKit right-click tracking).
     pub fn attach_right_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
-        self.attach_mouse_down(
+        self.attach_mouse_up(
             div,
             || [handler as usize, arg.as_ptr() as usize, arg.len()],
             &RIGHT_CLICK_CALLBACK,
@@ -1273,7 +1273,7 @@ impl Gpui {
     }
 
     pub fn attach_right_click_owned(&self, div: Div, arg: &str, handler: fn(&str, *mut c_void)) -> Div {
-        self.attach_mouse_down(
+        self.attach_mouse_up(
             div,
             || {
                 let [arg, len] = leaked_text::leak(arg);
@@ -1284,7 +1284,7 @@ impl Gpui {
     }
 
     pub fn attach_middle_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
-        self.attach_mouse_down(
+        self.attach_mouse_up(
             div,
             || [handler as usize, arg.as_ptr() as usize, arg.len()],
             &MIDDLE_CLICK_CALLBACK,
@@ -1293,10 +1293,8 @@ impl Gpui {
 
     /// Wraps a dialog's content so a press on the dialog, or beside it, does not reach what is painted under it.
     pub fn block_presses_behind(&self, body: Div) -> Div {
-        let div = self.attach_mouse_down(self.child(self.stack(0.0), body), || [0; 3], &DIALOG_CALLBACK);
-        let Some([down, ..]) =
-            pointer_vectors().filter(|[down, ..]| DISMISS.get().is_none_or(|dismiss| dismiss.0 != *down))
-        else {
+        let div = self.attach_mouse_up(self.child(self.stack(0.0), body), || [0; 3], &DIALOG_CALLBACK);
+        let Some([down, ..]) = pointer_vectors() else {
             return div;
         };
         self.attach_listener(div, down, [0; 3], &DIALOG_CALLBACK)
@@ -1304,7 +1302,7 @@ impl Gpui {
 
     /// Attach a lightweight native GPUI left-click listener to `div` (no heavy Mana Button allocation).
     pub fn attach_left_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
-        self.attach_mouse_down(
+        self.attach_mouse_up(
             div,
             || [handler as usize, arg.as_ptr() as usize, arg.len()],
             &LEFT_CLICK_CALLBACK,
@@ -1313,7 +1311,7 @@ impl Gpui {
 
     /// Attach a listener for a press of any button, the web's `onMouseDown`.
     pub fn attach_any_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
-        self.attach_mouse_down(
+        self.attach_mouse_up(
             div,
             || [handler as usize, arg.as_ptr() as usize, arg.len()],
             &ANY_CLICK_CALLBACK,
@@ -1321,7 +1319,7 @@ impl Gpui {
     }
 
     pub fn attach_left_click_owned(&self, div: Div, arg: &str, handler: fn(&str, *mut c_void)) -> Div {
-        self.attach_mouse_down(
+        self.attach_mouse_up(
             div,
             || {
                 let [arg, len] = leaked_text::leak(arg);
@@ -1333,54 +1331,29 @@ impl Gpui {
 
     /// Attach a left-click listener that hands `handler` two ids.
     pub fn attach_left_click_ids(&self, div: Div, ids: [u64; 2], handler: fn([u64; 2], *mut c_void)) -> Div {
-        self.attach_mouse_down(
+        self.attach_mouse_up(
             div,
             || [handler as usize, ids[0] as usize, ids[1] as usize],
             &ID_CLICK_CALLBACK,
         )
     }
 
-    fn attach_mouse_down(
-        &self,
-        mut div: Div,
-        words: impl FnOnce() -> [usize; 3],
-        callback: &'static CallbackVtable,
-    ) -> Div {
-        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
+    fn attach_mouse_up(&self, div: Div, words: impl FnOnce() -> [usize; 3], callback: &'static CallbackVtable) -> Div {
+        let Some([_, up, ..]) = pointer_vectors() else {
             return div;
         };
-        // SAFETY: a fresh Div has an empty `mouse_down_listeners` Vec (cap, ptr, len), and gpui
-        // frees both the boxed listener and its Vec buffer with the host allocator.
-        unsafe {
-            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
-                transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-            listener.write(words());
-            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
-            boxed.write([listener as usize, callback as *const CallbackVtable as usize]);
-            let interactivity = div
-                .0
-                .as_mut_ptr()
-                .add(interactivity_off)
-                .cast::<*mut u8>()
-                .read_unaligned();
-            interactivity
-                .add(mouse_down)
-                .cast::<[usize; 3]>()
-                .write_unaligned([1, boxed as usize, 1]);
-        }
-        div
+        self.attach_listener(div, up, words(), callback)
     }
 
     /// Attach a pixel-accurate seek bar click listener to `div` (passes normalized `[0.0, 1.0]` X fraction).
     pub fn attach_seek_bar(&self, div: Div, handler: fn(f32, *mut c_void)) -> Div {
-        self.attach_mouse_down(div, || [handler as usize, 0, 0], &SEEK_CLICK_CALLBACK)
+        self.attach_mouse_up(div, || [handler as usize, 0, 0], &SEEK_CLICK_CALLBACK)
     }
 
     /// Call `handler` with `arg` and the X fraction of a left press on `div`, and of every move until the button is
     /// released.
     pub fn attach_slider(&self, div: Div, arg: &str, handler: fn(&str, f32, *mut c_void)) -> Div {
-        let Some([down, up, movement]) = pointer_vectors() else {
+        let Some([down, up, movement, _]) = pointer_vectors() else {
             return div;
         };
         let words = || {
@@ -1497,7 +1470,8 @@ impl Gpui {
                 style.px::<1>(style.layout.padding + 8, 8.0);
                 style.px::<1>(style.layout.padding + 24, 8.0);
                 style.px::<4>(style.layout.corner_radii, 4.0);
-                style.background(MENU);
+                style.background([0.63, 0.08, 0.07, 1.0]);
+                style.border_with_color(MENU_OUTLINE);
             });
             let mut tip = self.style(pin(0.5, bubble), |style| {
                 style.px::<1>(style.layout.inset, -30.0);
@@ -1530,45 +1504,14 @@ impl Gpui {
     }
 
     /// Track live pointer enter/leave across the full bounds of `div` into `state` via GPUI's
-    /// `mouse_move_listeners` (the 4th listener Vec at `mouse_down + 0x48`), invoking `on_change`
-    /// ONLY when `state` flips between `false` and `true`.
-    pub fn attach_hover_state(
-        &self,
-        mut div: Div,
-        state: &'static AtomicBool,
-        on_change: fn(bool, *mut c_void),
-    ) -> Div {
-        // In GPUI `Interactivity`, the 4 mouse listener Vecs (24 bytes each) sit contiguously:
-        // +0x00 mouse_down, +0x18 mouse_up, +0x30 mouse_pressure, +0x48 mouse_move.
-        const MOUSE_MOVE_DELTA: usize = 3 * size_of::<[usize; 3]>();
-        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
+    /// mouse move and exit listeners, invoking `on_change` ONLY when `state` flips between `false` and `true`.
+    pub fn attach_hover_state(&self, div: Div, state: &'static AtomicBool, on_change: fn(bool, *mut c_void)) -> Div {
+        let Some([.., movement, exit]) = pointer_vectors() else {
             return div;
         };
-        // SAFETY: a fresh Div has an empty `mouse_move_listeners` Vec (cap, ptr, len), and
-        // `MouseMoveEvent` begins with `position: Point<Pixels>` (`[f32; 2]`) with the exact same
-        // 6-argument listener ABI as `mouse_down_listeners`.
-        unsafe {
-            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
-                transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-            listener.write([state as *const AtomicBool as usize, on_change as usize, 0]);
-            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
-            boxed.write([
-                listener as usize,
-                &HOVER_MOVE_CALLBACK as *const CallbackVtable as usize,
-            ]);
-            let interactivity = div
-                .0
-                .as_mut_ptr()
-                .add(interactivity_off)
-                .cast::<*mut u8>()
-                .read_unaligned();
-            interactivity
-                .add(mouse_down + MOUSE_MOVE_DELTA)
-                .cast::<[usize; 3]>()
-                .write_unaligned([1, boxed as usize, 1]);
-        }
-        div
+        let words = [state as *const AtomicBool as usize, on_change as usize, 0];
+        let div = self.attach_listener(div, movement, words, &HOVER_MOVE_CALLBACK);
+        self.attach_listener(div, exit, words, &HOVER_MOVE_CALLBACK)
     }
 
     /// Track live pointer enter/leave across a keyed item (such as a `MessageRow`) into a shared
@@ -1576,40 +1519,21 @@ impl Gpui {
     /// leave only when `current` still equals `target_id`.
     pub fn attach_hover_id(
         &self,
-        mut div: Div,
+        div: Div,
         target_id: u64,
         current: &'static AtomicU64,
         on_change: fn(u64, bool, *mut c_void),
     ) -> Div {
-        const MOUSE_MOVE_DELTA: usize = 3 * size_of::<[usize; 3]>();
-        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
+        let Some([.., movement, exit]) = pointer_vectors() else {
             return div;
         };
-        // SAFETY: a fresh Div has an empty `mouse_move_listeners` Vec (cap, ptr, len), and
-        // `MouseMoveEvent` shares the exact 6-argument listener ABI as `mouse_down_listeners`.
-        unsafe {
-            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
-                transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-            listener.write([
-                target_id as usize,
-                current as *const AtomicU64 as usize,
-                on_change as usize,
-            ]);
-            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
-            boxed.write([listener as usize, &HOVER_ID_CALLBACK as *const CallbackVtable as usize]);
-            let interactivity = div
-                .0
-                .as_mut_ptr()
-                .add(interactivity_off)
-                .cast::<*mut u8>()
-                .read_unaligned();
-            interactivity
-                .add(mouse_down + MOUSE_MOVE_DELTA)
-                .cast::<[usize; 3]>()
-                .write_unaligned([1, boxed as usize, 1]);
-        }
-        div
+        let words = [
+            target_id as usize,
+            current as *const AtomicU64 as usize,
+            on_change as usize,
+        ];
+        let div = self.attach_listener(div, movement, words, &HOVER_ID_CALLBACK);
+        self.attach_listener(div, exit, words, &HOVER_ID_CALLBACK)
     }
 
     /// Add a hover-only background highlight refinement to `div`.

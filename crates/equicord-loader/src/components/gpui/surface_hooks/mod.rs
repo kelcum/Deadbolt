@@ -670,7 +670,12 @@ fn locates_the_surface_style_hooks_on_phoenix() {
     let basics = super::locate::basics(&image).expect("native GPUI builders");
     let _controls = super::controls(&image, &basics).expect("native GPUI controls for surface listeners");
     let pointer = surface_input::locate(&image).expect("native pointer listener vectors and growth");
-    assert!(pointer.down < pointer.up && pointer.up < pointer.movement);
+    assert!(pointer.down < pointer.up && pointer.up < pointer.movement && pointer.movement < pointer.exit);
+    assert_eq!(
+        super::prepare_dismiss(&image, basics.into_any).map(|dismiss| dismiss.0),
+        Ok(pointer.up)
+    );
+    assert_eq!(super::MENU_MOVEMENT.get(), Some(&pointer.movement));
     assert!(
         pointer.window_position_available(),
         "Window::mouse_position unavailable"
