@@ -2,17 +2,16 @@ use std::ffi::c_void;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::{Code, Mnemonic};
-
-use super::locate::{follow_tail_branches, functions_referencing, read_u32, x86_code, x86_entry};
+use super::locate::{follow_tail_branches, functions_referencing, x86_entry};
 use crate::api::settings_model;
-use crate::utils::arm64::{self, Ins};
 use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image, Slots};
-use crate::utils::ops::{Op, Operand};
+use crate::utils::ops::{self, Op, Operand, Target};
 
 static UNLIMITED_ACC_TRAMP: AtomicUsize = AtomicUsize::new(0);
+
+const THUNK_WINDOW: usize = 0x20;
 
 pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
     let refs: Vec<usize> = image
@@ -54,19 +53,14 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
             Some(callees(site, (site + 0x120).min(render_end)))
         })
         .collect();
-    if !image.arm64 {
-        // Canary boxes the page's view from the accounts modal, with a wrapper around each closure body.
-        roots.push(
-            functions_referencing(image, b"SWITCH_ACCOUNTS_MODAL_SUBHEADER")
-                .into_iter()
-                .collect(),
-        );
-    }
+    // Canary boxes the page's view from the accounts modal, with a wrapper around each closure body.
+    roots.push(
+        functions_referencing(image, b"SWITCH_ACCOUNTS_MODAL_SUBHEADER")
+            .into_iter()
+            .collect(),
+    );
     let with_callees = |function: usize| -> Vec<usize> {
-        let inner = image
-            .function_bounds(function)
-            .filter(|_| !image.arm64)
-            .map(|(start, end)| callees(start, end));
+        let inner = image.function_bounds(function).map(|(start, end)| callees(start, end));
         std::iter::once(function).chain(inner.into_iter().flatten()).collect()
     };
 
@@ -88,17 +82,21 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
                     let Some(cb2) = image.slot(vt2 + 32, Slots::InImage) else {
                         continue;
                     };
-                    let on_add = if image.arm64 {
-                        follow_tail_branches(image, cb2)
-                    } else {
-                        x86_code(image, cb2, cb2 + 0x20)
-                            .into_iter()
-                            .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Ret))
-                            .find(|ins| ins.code() == Code::Jmp_rel32_64)
-                            .map_or(cb2, |ins| ins.near_branch_target() as usize)
-                    };
-                    for (os, oe) in with_callees(on_add)
+                    // The callback may tail-jump to the body, directly or through a thunk.
+                    let (c2s, c2e) = image.function_bounds(cb2).unwrap_or((cb2, cb2 + THUNK_WINDOW));
+                    let jumps = ops::code(image, c2s, c2e).into_iter().filter_map(|insn| match insn.op {
+                        Op::Jump(Target::Direct(target)) if !(c2s..c2e).contains(&target) => Some(target),
+                        _ => None,
+                    });
+                    let mut on_add: Vec<usize> = std::iter::once(cb2)
+                        .chain(jumps)
+                        .flat_map(|at| [at, follow_tail_branches(image, at)])
+                        .collect();
+                    on_add.sort_unstable();
+                    on_add.dedup();
+                    for (os, oe) in on_add
                         .into_iter()
+                        .flat_map(with_callees)
                         .filter_map(|body| image.function_bounds(body))
                     {
                         for callee in callees(os, oe) {
@@ -106,27 +104,6 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
                                 hits.push(callee);
                             }
                         }
-                    }
-                    // Also follow a single non-thunk tail `B` inside `cb2`.
-                    let Some((c2s, c2e)) = image.function_bounds(cb2).filter(|_| image.arm64) else {
-                        continue;
-                    };
-                    let mut pc = c2s;
-                    while pc + 4 <= c2e {
-                        if let Some(w) = read_u32(image, pc)
-                            && let Ins::B(target) = arm64::decode(w, pc)
-                            && (target < c2s || target >= c2e)
-                        {
-                            let dest = follow_tail_branches(image, target);
-                            if let Some((ds, de)) = image.function_bounds(dest) {
-                                for (_, callee) in image.calls_in(ds, de) {
-                                    if has_cmp_x1_5(callee) {
-                                        hits.push(callee);
-                                    }
-                                }
-                            }
-                        }
-                        pc += 4;
                     }
                 }
             }
@@ -157,30 +134,6 @@ extern "C-unwind" fn can_add_account_detour(notice_state: *mut c_void, count: us
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-pub fn install(image: &Image) -> String {
-    match locate_unlimited_accounts(image) {
-        Ok(target) => match unsafe {
-            Hook::install(
-                target,
-                can_add_account_detour as *const () as usize,
-                &UNLIMITED_ACC_TRAMP,
-            )
-        } {
-            Ok(h) => {
-                std::mem::forget(h);
-                format!(
-                    "UnlimitedAccounts: hooked can_add_account at {:#x}",
-                    target - image.base
-                )
-            }
-            Err(e) => format!("UnlimitedAccounts: hook failed: {e}"),
-        },
-        Err(e) => format!("UnlimitedAccounts: {e}"),
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
     match locate_unlimited_accounts(image) {
         // SAFETY: `target` starts can_add_account and the detour forwards both arguments.
