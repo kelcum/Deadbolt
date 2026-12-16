@@ -5,21 +5,20 @@
 
 use crate::utils::intern::Interner;
 use std::collections::{BTreeSet, HashSet};
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, Register};
-
-use crate::components::gpui::call_target;
 use crate::log;
 use crate::plugin_api::commands;
 use crate::utils::arguments;
-use crate::utils::arm64::{self, Ins};
-use crate::utils::flow;
+#[cfg(target_arch = "aarch64")]
+use crate::utils::arm64;
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Callees, Image};
-use crate::utils::ops::{self, Op, Operand};
+use crate::utils::image::{Callees, Image, Slots};
+use crate::utils::ops::{self, Op, Operand, Target};
 
 const BUILT_IN_STRIDE: usize = 0x58;
 const COMMAND_SIZES: [usize; 2] = [0x238, 0xa0];
@@ -576,40 +575,24 @@ pub fn locate_executor(image: &Image) -> Result<(usize, usize), String> {
     let (start, end) = image
         .function_bounds(rewrite_fn)
         .ok_or("rewrite_built_in_command bounds missing")?;
-    let bytes = image
-        .read(start, end - start)
-        .ok_or("rewrite_built_in_command bytes unreadable")?;
+    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("rewrite_built_in_command"))?;
+    // The allocator returns its Result through a hidden pointer, which takes the first argument register on x86.
+    let skip = usize::from(flow::output_register(abi) == flow::argument_registers(abi)[0]);
     let mut allocs = Vec::new();
-    if image.arm64 {
-        let mut saw_align_one = 0usize;
-        for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-            let pc = start + idx * 4;
-            let word = u32::from_le_bytes(*chunk);
-            match arm64::decode(word, pc) {
-                Ins::Mov { rd: 3, imm: 1 } => saw_align_one = 3,
-                Ins::Bl(target) if saw_align_one > 0 => {
-                    allocs.push(target);
-                    saw_align_one = 0;
-                }
-                _ => saw_align_one = saw_align_one.saturating_sub(1),
-            }
+    flow::walk::<()>(image, start, end, |insn, state| {
+        let target = match insn.op {
+            Op::Call(Target::Direct(target)) => Some(target),
+            Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InCode),
+            _ => None,
+        };
+        if let Some(target) = target
+            && state.argument(skip + 2) == Value::Constant(1)
+            && state.argument(skip + 3) == Value::Constant(1)
+        {
+            allocs.push(target);
         }
-    } else {
-        let code: Vec<Instruction> = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-            .into_iter()
-            .collect();
-        for window in code.windows(3) {
-            let checks_result = window[1..].iter().any(|ins| {
-                ins.mnemonic() == Mnemonic::Cmp
-                    && ins.memory_size() == MemorySize::UInt32
-                    && matches!(ins.memory_base(), Register::RSP | Register::RBP)
-                    && ins.try_immediate(1).ok() == Some(1)
-            });
-            if checks_result {
-                allocs.extend(call_target(image, &window[0]));
-            }
-        }
-    }
+        ControlFlow::Continue(())
+    });
     allocs.sort_unstable();
     allocs.dedup();
     let [try_alloc] = allocs[..] else {
