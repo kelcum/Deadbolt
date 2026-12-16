@@ -1,14 +1,14 @@
 use std::cell::Cell;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-use iced_x86::{Code, ConditionCode, Decoder, DecoderOptions, Register};
 
 use super::BADGES;
 use crate::api::settings_model::{self, ANALYTICS};
-use crate::utils::arguments::{self, Abi, Refusal};
-use crate::utils::arm64::{self, Addressing, Ins};
+use crate::utils::arguments::{self, Refusal};
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image, Slots, X86Rule};
+use crate::utils::ops::{Cond, Op, Reg};
 
 static GATE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TRACK_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -223,85 +223,36 @@ fn locate(image: &Image) -> Result<([usize; 2], bool), String> {
                 .filter(|&function| matches!(calls(function)[..], [check] if checks.contains(&check)))
                 .collect(),
         )?;
-        if image.arm64 {
-            let (start, end) = image.function_bounds(track).unwrap_or((track, track));
-            let words = image.read(start, end - start).unwrap_or_default();
-            let insns: Vec<Ins> = words
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .enumerate()
-                .map(|(i, chunk)| arm64::decode(u32::from_le_bytes(*chunk), start + i * 4))
-                .collect();
-            let pos = insns.iter().position(|ins| {
-                matches!(
-                    ins,
-                    Ins::Load { rn: 0, .. }
-                        | Ins::LoadPair { rn: 0, .. }
-                        | Ins::Store { rn: 0, .. }
-                        | Ins::Add { rn: 0, .. }
-                        | Ins::AddReg { rn: 0, .. }
-                        | Ins::AddReg { rm: 0, .. }
-                        | Ins::MovReg { rm: 0, .. }
-                        | Ins::Cbz { rt: 0, .. }
-                        | Ins::Tbz { rt: 0, .. }
-                )
-            });
-            let checked = pos.is_some_and(|i| {
-                matches!(
-                    (insns.get(i), insns.get(i + 1)),
-                    (
-                        Some(Ins::Load {
-                            rt,
-                            rn: 0,
-                            offset,
-                            size: 1,
-                            mode: Addressing::Offset,
-                            simd: false,
-                        }),
-                        Some(Ins::Tbz {
-                            rt: brt,
-                            bit: 0,
-                            nonzero: false,
-                            ..
-                        } | Ins::Cbz {
-                            rt: brt,
-                            nonzero: false,
-                            ..
-                        }),
-                    ) if brt == rt && (0..size_of_val(&NO_ANALYTICS) as i64).contains(offset)
-                )
-            });
-            if !checked {
-                return Err(format!(
-                    "notrack: event tracker at {track:#x} does not test the analytics flag first"
-                ));
+        let (start, end) = image.function_bounds(track).unwrap_or((track, track));
+        let mut read = false;
+        let checked = flow::walk_with_output(image, start, end, |insn, state| {
+            if read {
+                return ControlFlow::Break(state.test(insn).is_some_and(|test| {
+                    let Value::Loaded {
+                        from: Holder::Argument(0),
+                        offset,
+                        size: 1,
+                    } = test.lhs
+                    else {
+                        return false;
+                    };
+                    matches!(insn.op, Op::Branch(_))
+                        && test.cond == Cond::Equal
+                        && matches!(
+                            (test.rhs, test.and),
+                            (Value::Constant(0), false) | (Value::Constant(1), true)
+                        )
+                        && (0..size_of_val(&NO_ANALYTICS) as i64).contains(&offset)
+                }));
             }
-        } else {
-            let analytics = match arguments::abi(image) {
-                Ok(Abi::Win64) => Register::RDX,
-                _ => Register::RSI,
-            };
-            let (start, end) = image.function_bounds(track).unwrap_or((track, track));
-            let code = image.read(start, end - start).unwrap_or_default();
-            let mut decoder = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE);
-            let read = decoder.iter().find(|ins| {
-                ins.memory_base() == analytics || (0..ins.op_count()).any(|op| ins.op_register(op) == analytics)
-            });
-            let next = decoder.iter().next();
-            let checked = read.zip(next).is_some_and(|(read, next)| {
-                read.code() == Code::Cmp_rm8_imm8
-                    && read.memory_base() == analytics
-                    && read.memory_index() == Register::None
-                    && read.immediate8() == 0
-                    && read.memory_displacement64() < size_of_val(&NO_ANALYTICS) as u64
-                    && next.condition_code() == ConditionCode::e
-            });
-            if !checked {
-                return Err(format!(
-                    "notrack: event tracker at {track:#x} does not test the analytics flag first"
-                ));
-            }
+            read = (0..Reg::SP.0)
+                .any(|reg| insn.reads & Reg(reg).bit() != 0 && state.value(Reg(reg)) == Value::Argument(0));
+            ControlFlow::Continue(())
+        });
+        if checked != Some(true) {
+            return Err(format!(
+                "notrack: event tracker at {track:#x} does not test the analytics flag first"
+            ));
         }
         (gate, track)
     } else {
