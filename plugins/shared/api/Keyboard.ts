@@ -52,6 +52,7 @@ const modifierKeys = [["ctrl", "control"], ["alt", "alt"], ["shift", "shift"], [
 
 const listeners = { keydown: new Map<KeyListener, boolean>(), keyup: new Map<KeyListener, boolean>() };
 let held: Equicord.Modifiers = { ctrl: false, alt: false, shift: false, meta: false };
+const pressed = new Map<string, [key: string, code: string]>();
 let stopPreventing: (() => void) | undefined;
 let stopListening: (() => void)[] = [];
 
@@ -59,11 +60,18 @@ function dispatch(type: KeyboardEvent["type"], data: Equicord.KeyEvent, passive:
     held = { ctrl: data.ctrl, alt: data.alt, shift: data.shift, meta: data.meta };
     const [namedKey, namedCode] = named[data.key] ?? [];
     const fn = /^f\d+$/.test(data.key) ? data.key.toUpperCase() : undefined;
+    // Phoenix's key up carries no keyChar, so it reuses what the key went down as.
+    const [key, code] = type === "keyup" && pressed.get(data.key) || [
+        data.key.length > 1 ? namedKey ?? fn ?? data.key : data.keyChar && !/[\u0000-\u001f\u007f]/.test(data.keyChar) ? data.keyChar : data.key,
+        namedCode ?? fn ?? (/^[a-z]$/.test(data.key) ? `Key${data.key.toUpperCase()}` : /^\d$/.test(data.key) ? `Digit${data.key}` : ""),
+    ];
+    if (type === "keydown") pressed.set(data.key, [key, code]);
+    else pressed.delete(data.key);
     let prevented = false;
     const event: KeyboardEvent = {
         type,
-        key: data.key.length > 1 ? namedKey ?? fn ?? data.key : data.keyChar && !/[\u0000-\u001f\u007f]/.test(data.keyChar) ? data.keyChar : data.key,
-        code: namedCode ?? fn ?? (/^[a-z]$/.test(data.key) ? `Key${data.key.toUpperCase()}` : /^\d$/.test(data.key) ? `Digit${data.key}` : ""),
+        key,
+        code,
         ctrlKey: data.ctrl,
         altKey: data.alt,
         shiftKey: data.shift,

@@ -9186,3 +9186,42 @@ fn a_keybind_takes_its_key_from_phoenix_with_dom_key_names() {
     ));
     rig.disable("RandomVoice");
 }
+
+#[test]
+fn a_key_going_up_keeps_the_key_it_went_down_with() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().ok_or("expected a string")?.to_owned());
+        Ok(Value::Null)
+    });
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(label, _)| label.starts_with("keyboardSounds"))
+        .unwrap();
+    let mut code = code.to_string();
+    for handler in ["var keydown = (e) => {", "var keyup = (e) => {"] {
+        assert!(code.contains(handler));
+        code = code.replace(
+            handler,
+            &format!("{handler} equicord.native.showToast(`${{e.type}} ${{e.key}} ${{e.code}}`);"),
+        );
+    }
+    settings_model::set("plugins.KeyboardSounds.enabled", true);
+    rig.engine.load(parse(&code, false).unwrap());
+    let key = |key_char: Option<&str>, shift: bool| {
+        json!({ "key": "a", "keyChar": key_char, "ctrl": false, "alt": false, "shift": shift, "meta": false, "repeat": false })
+            .to_string()
+    };
+    rig.after("equicord:keydown", &key(Some("A"), true));
+    rig.after("equicord:keyup", &key(None, true));
+    rig.after("equicord:keyup", &key(None, false));
+    assert_eq!(
+        *TOASTS.lock().unwrap(),
+        ["keydown A KeyA", "keyup A KeyA", "keyup a KeyA"]
+    );
+    plugins::unregister("KeyboardSounds");
+}
