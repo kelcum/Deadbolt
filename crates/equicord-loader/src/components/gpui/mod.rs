@@ -138,11 +138,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::components::artwork;
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::flow::{self, Value};
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::image::{Image, Slots, Survivors, choose};
 pub use crate::utils::intern::PoolFull;
 use crate::utils::leaked_text;
-use crate::utils::ops::{self, Compared, Cond, Condition, Flags, Insn, Op, Target};
+use crate::utils::ops::{self, Compared, Cond, Condition, Flags, Insn, Op, Operand, Target};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 #[cfg(test)]
 pub use intern::interned_count;
@@ -1081,10 +1081,6 @@ fn entity_id_halves(code: &[Instruction], args: [Register; 4], args32: [Register
 }
 
 fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usize; 2], usize), String> {
-    if image.arm64 {
-        return prepare_dismiss_arm64(image, into_any);
-    }
-    let (args, args32) = locate::abi(image);
     let functions = |what: &str, file: &[u8], col: u32| -> Result<Vec<usize>, String> {
         let file_name = String::from_utf8_lossy(file);
         let locations = image.locations_at_column(file, col);
@@ -1105,39 +1101,98 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
         }
         Ok(functions)
     };
-    let body = |function: usize| -> Vec<Instruction> {
-        image
-            .function_bounds(function)
-            .and_then(|(start, end)| image.read(start, end - start))
-            .map(|code| {
-                Decoder::with_ip(64, code, function as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    // WindowInvalidator::invalidate_view's borrow, inlined into App::notify.
-    let notify = choose(
-        functions("App::notify", b"src/window.rs", 36)?,
-        Survivors::One,
-        |function| entity_id_halves(&body(function), args, args32).map(|()| function),
-    )
+    let notify = if image.arm64 {
+        // App::notify may inline WindowInvalidator::invalidate_view or call it directly; check both.
+        let direct = functions("App::notify", b"src/window.rs", 36)?;
+        let mut notify_cands: Vec<usize> = direct.clone();
+        for &f in &direct {
+            for site in modal::callers(image, f) {
+                if let Some(caller) = image.function_start(site) {
+                    notify_cands.push(caller);
+                }
+            }
+        }
+        notify_cands.sort_unstable();
+        notify_cands.dedup();
+        choose(notify_cands, Survivors::One, |function| {
+            let insns = image
+                .function_bounds(function)
+                .and_then(|(start, end)| decode_arm64(image, start, end - start).ok())
+                .unwrap_or_default();
+            let mut has_pair = false;
+            let mut reads_x3 = false;
+            for &(_, ins) in insns.iter().take_while(|&&(_, ins)| !matches!(ins, Ins::Bl(_))) {
+                match ins {
+                    Ins::StorePair {
+                        rt: 1,
+                        rt2: 2,
+                        size: 4,
+                        simd: false,
+                        ..
+                    } => has_pair = true,
+                    Ins::MovReg { rm: 3, .. }
+                    | Ins::Store { rt: 3, .. }
+                    | Ins::StorePair { rt: 3, .. }
+                    | Ins::StorePair { rt2: 3, .. } => {
+                        reads_x3 = true;
+                    }
+                    _ => {}
+                }
+            }
+            if has_pair && !reads_x3 {
+                Ok(function)
+            } else {
+                Err(format!("{function:#x} does not take (app, w1, w2)"))
+            }
+        })
+    } else {
+        let (args, args32) = locate::abi(image);
+        // WindowInvalidator::invalidate_view's borrow, inlined into App::notify.
+        choose(
+            functions("App::notify", b"src/window.rs", 36)?,
+            Survivors::One,
+            |function| {
+                let code: Vec<Instruction> = image
+                    .function_bounds(function)
+                    .and_then(|(start, end)| image.read(start, end - start))
+                    .map(|code| {
+                        Decoder::with_ip(64, code, function as u64, DecoderOptions::NONE)
+                            .into_iter()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                entity_id_halves(&code, args, args32).map(|()| function)
+            },
+        )
+    }
     .named("App::notify")?;
     // Window::current_view reads the rendered view stack's len, then its ptr.
     let mut views: Vec<[usize; 2]> = functions("Window::current_view", b"src/window.rs", 52)?
         .into_iter()
         .filter_map(|function| {
-            let loads: Vec<usize> = body(function)
-                .into_iter()
-                .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-                .filter(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && ins.op1_kind() == OpKind::Memory
-                        && ins.memory_base() == args[0]
-                        && ins.memory_index() == Register::None
-                })
-                .map(|ins| ins.memory_displacement64() as usize)
-                .collect();
+            let mut loads = Vec::new();
+            let (start, end) = image.function_bounds(function)?;
+            flow::walk::<()>(image, start, end, |insn, state| {
+                if let Op::Return | Op::Jump(_) = insn.op {
+                    return ControlFlow::Break(());
+                }
+                if let Op::Load {
+                    mem,
+                    pair: None,
+                    size: 8,
+                    ..
+                } = insn.op
+                    && let Value::Loaded {
+                        from: Holder::Argument(0),
+                        offset,
+                        ..
+                    } = state.load(mem, 0, 8)
+                    && offset >= 0
+                {
+                    loads.push(offset as usize);
+                }
+                ControlFlow::Continue(())
+            });
             match loads[..] {
                 [len, ptr] if ptr + 8 == len => Some([ptr, len]),
                 _ => None,
@@ -1149,22 +1204,44 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
     let [views] = views[..] else {
         return Err(format!("Window::current_view not unique ({} matches)", views.len()));
     };
-    // Interactivity::paint drains mouse_down_listeners first: lea of the Vec, then its len.
+    // Interactivity::paint drains mouse_down_listeners first: the Vec's address, then its len.
     let paints = functions("Interactivity::paint", b"elements/div.rs", 35)?;
     let [paint] = paints[..] else {
         return Err(format!("Interactivity::paint not unique ({} functions)", paints.len()));
     };
-    let paint = body(paint);
-    let mut listeners = paint.windows(2).filter_map(|window| {
-        let [vec, len] = window else { return None };
-        (vec.mnemonic() == Mnemonic::Lea
-            && !matches!(vec.memory_base(), Register::RSP | Register::RBP | Register::RIP)
-            && len.mnemonic() == Mnemonic::Mov
-            && len.op1_kind() == OpKind::Memory
-            && len.memory_base() == vec.memory_base()
-            && len.memory_displacement64() == vec.memory_displacement64() + 0x10)
-            .then(|| (vec.memory_base(), vec.memory_displacement64() as usize))
+    let (start, end) = image
+        .function_bounds(paint)
+        .ok_or("Interactivity::paint bounds missing")?;
+    let mut listeners = Vec::new();
+    let mut vec = None;
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let Some((base, offset)) = vec
+            && let Op::Load {
+                mem:
+                    ops::Mem {
+                        base: Some(len_base),
+                        offset: len,
+                        mode: Addressing::Offset,
+                    },
+                size: 8,
+                ..
+            } = insn.op
+            && len_base == base
+            && len == offset + 0x10
+        {
+            listeners.push((base, offset as usize));
+        }
+        vec = match insn.op {
+            Op::Add { src, imm, .. }
+                if imm > 0 && src != ops::Reg::SP && !matches!(state.value(src), Value::Stack(_)) =>
+            {
+                Some((src, imm))
+            }
+            _ => None,
+        };
+        ControlFlow::Continue(())
     });
+    let mut listeners = listeners.into_iter();
     let (_base, mouse_down) = listeners.next().ok_or("mouse_down_listeners missing")?;
     #[cfg(windows)]
     if listeners
@@ -1175,11 +1252,10 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
     }
     // Drawable<Div>::request_layout first checks the Div's element_id for None.
     let code = image.code().ok_or("code section missing")?;
-    let element_id = body(into_any)
+    let (start, end) = image.function_bounds(into_any).ok_or("Div into_any bounds missing")?;
+    let element_id = flow::addresses(image, start, end)
         .into_iter()
-        .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
-        .filter_map(|ins| {
-            let vtable = ins.ip_rel_memory_address() as usize;
+        .filter_map(|(_, vtable)| {
             let word = |at: usize| {
                 image
                     .read(at, 8)
@@ -1189,228 +1265,31 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
             if !(code.base..code.base + code.size).contains(&layout) {
                 return None;
             }
-            let thunk = Decoder::with_ip(64, image.read(layout, 0x10)?, layout as u64, DecoderOptions::NONE).decode();
-            if thunk.mnemonic() == Mnemonic::Jmp {
-                layout = locate::branch_target(image, &thunk).unwrap_or(layout);
-            }
-            Decoder::with_ip(64, image.read(layout, 0x100)?, layout as u64, DecoderOptions::NONE)
-                .into_iter()
-                .find(|ins| {
-                    ins.mnemonic() == Mnemonic::Cmp
-                        && ins.memory_size() == MemorySize::UInt8
-                        && ins.op1_kind() == OpKind::Immediate8
-                        && ins.immediate8() == 0xff
-                        && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
-                })
-                .map(|ins| (vtable, ins.memory_displacement64() as usize))
-        })
-        .next()
-        .ok_or("Div element_id missing")?;
-    let (div_vtable, element_id) = element_id;
-    DIV_VTABLE.store(div_vtable, Ordering::Release);
-    Ok((mouse_down, element_id, views, notify))
-}
-
-fn prepare_dismiss_arm64(image: &Image, into_any: usize) -> Result<(usize, usize, [usize; 2], usize), String> {
-    let functions = |what: &str, file: &[u8], col: u32| -> Result<Vec<usize>, String> {
-        let file_name = String::from_utf8_lossy(file);
-        let locations = image.locations_at_column(file, col);
-        if locations.is_empty() {
-            return Err(format!("{what}: no {file_name} column {col} location"));
-        }
-        let mut functions: Vec<usize> = locations
-            .into_iter()
-            .flat_map(|location| image.lea_refs(location))
-            .filter_map(|site| image.function_start(site))
-            .collect();
-        functions.sort_unstable();
-        functions.dedup();
-        if functions.is_empty() {
-            return Err(format!(
-                "{what}: no function references a {file_name} column {col} location"
-            ));
-        }
-        Ok(functions)
-    };
-    let body = |function: usize| -> Vec<(usize, Ins)> {
-        image
-            .function_bounds(function)
-            .and_then(|(start, end)| decode_arm64(image, start, end - start).ok())
-            .unwrap_or_default()
-    };
-    // App::notify may inline WindowInvalidator::invalidate_view or call it directly; check both.
-    let direct = functions("App::notify", b"src/window.rs", 36)?;
-    let mut notify_cands: Vec<usize> = direct.clone();
-    for &f in &direct {
-        for site in modal::callers(image, f) {
-            if let Some(caller) = image.function_start(site) {
-                notify_cands.push(caller);
-            }
-        }
-    }
-    notify_cands.sort_unstable();
-    notify_cands.dedup();
-    let notify = choose(notify_cands, Survivors::One, |function| {
-        let insns = body(function);
-        let mut has_pair = false;
-        let mut reads_x3 = false;
-        for &(_, ins) in insns.iter().take_while(|&&(_, ins)| !matches!(ins, Ins::Bl(_))) {
-            match ins {
-                Ins::StorePair {
-                    rt: 1,
-                    rt2: 2,
-                    size: 4,
-                    simd: false,
-                    ..
-                } => has_pair = true,
-                Ins::MovReg { rm: 3, .. }
-                | Ins::Store { rt: 3, .. }
-                | Ins::StorePair { rt: 3, .. }
-                | Ins::StorePair { rt2: 3, .. } => {
-                    reads_x3 = true;
-                }
-                _ => {}
-            }
-        }
-        if has_pair && !reads_x3 {
-            Ok(function)
-        } else {
-            Err(format!("{function:#x} does not take (app, w1, w2)"))
-        }
-    })
-    .named("App::notify")?;
-
-    // Window::current_view reads rendered view stack len then ptr from x0.
-    let mut views: Vec<[usize; 2]> = functions("Window::current_view", b"src/window.rs", 52)?
-        .into_iter()
-        .filter_map(|function| {
-            let loads: Vec<usize> = body(function)
-                .into_iter()
-                .take_while(|&(_, ins)| !matches!(ins, Ins::Ret | Ins::B(_)))
-                .filter_map(|(_, ins)| match ins {
-                    Ins::Load {
-                        rn: 0,
-                        offset,
-                        size: 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                        ..
-                    } if offset >= 0 => Some(offset as usize),
-                    _ => None,
-                })
-                .collect();
-            match loads[..] {
-                [len, ptr] if ptr + 8 == len => Some([ptr, len]),
-                _ => None,
-            }
-        })
-        .collect();
-    views.sort_unstable();
-    views.dedup();
-    let [views] = views[..] else {
-        return Err(format!("Window::current_view not unique ({} matches)", views.len()));
-    };
-
-    // Interactivity::paint drains mouse_down_listeners first: `add xD, xBase, #off; ldr xL, [xBase, #off+0x10]`.
-    let paints = functions("Interactivity::paint", b"elements/div.rs", 35)?;
-    let [paint] = paints[..] else {
-        return Err(format!("Interactivity::paint not unique ({} functions)", paints.len()));
-    };
-    let mouse_down = body(paint)
-        .windows(2)
-        .find_map(|pair| {
-            let [
-                (
-                    _,
-                    Ins::Add {
-                        rn: base,
-                        imm,
-                        flags: false,
-                        ..
-                    },
-                ),
-                (
-                    _,
-                    Ins::Load {
-                        rn: lbase,
-                        offset,
-                        size: 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                        ..
-                    },
-                ),
-            ] = pair
-            else {
-                return None;
+            layout = match ops::code(image, layout, layout + 0x10).first().map(|thunk| thunk.op) {
+                Some(Op::Jump(Target::Direct(real))) => real,
+                Some(Op::Jump(Target::Slot(slot))) => image.slot(slot, Slots::InCode).unwrap_or(layout),
+                _ => layout,
             };
-            (*base < 29 && *imm > 0 && *lbase == *base && *offset == *imm + 0x10).then_some(*imm as usize)
-        })
-        .ok_or("mouse_down_listeners missing")?;
-
-    // Drawable<Div>::request_layout first checks the Div's element_id for None (`ldrb wN, [xB, #off]; cmp wN, #0xff`).
-    let code = image.code().ok_or("code section missing")?;
-    let into_body = body(into_any);
-    let element_id = into_body
-        .windows(2)
-        .filter_map(|pair| {
-            let [
-                (_, Ins::Adrp { rd, page }),
-                (
-                    _,
-                    Ins::Add {
-                        rn, imm, flags: false, ..
-                    },
-                ),
-            ] = pair
-            else {
-                return None;
-            };
-            (rn == rd && *imm >= 0).then(|| page.wrapping_add(*imm as usize))
-        })
-        .filter_map(|vtable| {
-            let word = |at: usize| {
-                image
-                    .read(at, 8)
-                    .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
-            };
-            let mut layout = word(vtable + 0x20).filter(|_| word(vtable + 0x10) == Some(8))?;
-            if !(code.base..code.base + code.size).contains(&layout) {
-                return None;
-            }
-            if let Ok(first) = decode_arm64(image, layout, 4)
-                && let [(_, Ins::B(target))] = first[..]
-            {
-                layout = target;
-            }
-            let insns = decode_arm64(image, layout, 0x100).ok()?;
-            insns.windows(2).find_map(|pair| {
-                let [
-                    (
-                        _,
-                        Ins::Load {
-                            rt,
-                            rn,
-                            offset,
-                            size: 1,
-                            mode: Addressing::Offset,
-                            simd: false,
-                        },
-                    ),
-                    (
-                        _,
-                        Ins::Add {
-                            rd: 31,
-                            rn: crn,
-                            imm: -0xff,
-                            flags: true,
-                        },
-                    ),
-                ] = pair
+            flow::walk(image, layout, layout + 0x100, |insn, state| {
+                let Flags::Compared(Compared {
+                    lhs,
+                    rhs: Operand::Imm(0xff),
+                    and: false,
+                    size,
+                }) = insn.flags
                 else {
-                    return None;
+                    return ControlFlow::Continue(());
                 };
-                (*rn < 29 && *offset > 0 && *crn == *rt).then_some((vtable, *offset as usize))
+                let lhs = match lhs {
+                    Operand::Mem(mem) => state.load(mem, 0, size),
+                    lhs => state.operand(lhs),
+                };
+                match lhs {
+                    Value::Loaded { offset, size: 1, .. } if offset > 0 => {
+                        ControlFlow::Break((vtable, offset as usize))
+                    }
+                    _ => ControlFlow::Continue(()),
+                }
             })
         })
         .next()
