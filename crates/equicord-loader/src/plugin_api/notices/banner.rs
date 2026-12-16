@@ -3,6 +3,7 @@
 //! Hooks the wrapper around Phoenix's frame notices. While a plugin has a notice queued it takes
 //! the place of Phoenix's own notices, which stay mounted but hidden.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
@@ -27,8 +28,21 @@ struct FrameNotices {
 }
 
 fn locate_frame_notices(image: &Image) -> Result<usize, String> {
-    let [(render, _)] = image.functions_at_column(b"frame_notices.rs", 15)[..] else {
-        return Err("frame notices renderer not unique".to_owned());
+    let [banner_status, notice_tick] = [
+        &b"alloc::rcs::rc::Rc<discord_desktop_shared::scope::Followed<libdiscord_ops_surfaces::global_banner_preview::GlobalBannerPreviewStatus>>"[..],
+        b"discord_desktop_workspace::regions::NoticeTick",
+    ]
+    .map(|needle| {
+        image
+            .find(needle)
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .filter_map(|site| image.function_start(site))
+            .collect::<BTreeSet<_>>()
+    });
+    let renders: Vec<usize> = banner_status.intersection(&notice_tick).copied().collect();
+    let [render] = renders[..] else {
+        return Err(format!("frame notices renderer not unique ({} matches)", renders.len()));
     };
     // On Win64 the renderer fills the notice tuple in its caller's stack frame.
     // The caller's own result is a workspace frame, with a different layout.
