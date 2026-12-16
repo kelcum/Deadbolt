@@ -1312,6 +1312,12 @@ pub fn start_watcher() {
     });
 }
 
+// Phoenix reads the theme again only when a view renders.
+fn plugin_styles_changed() {
+    bump_theme_revision();
+    crate::plugin_api::surface_classes::redraw();
+}
+
 pub fn register_style(owner: &str, id: &str, css: &str) -> Result<(), String> {
     let id = id.trim();
     if id.is_empty() {
@@ -1329,7 +1335,7 @@ pub fn register_style(owner: &str, id: &str, css: &str) -> Result<(), String> {
         enabled: true,
     });
     drop(list);
-    bump_theme_revision();
+    plugin_styles_changed();
     Ok(())
 }
 
@@ -1338,7 +1344,7 @@ pub fn set_style_enabled(owner: &str, id: &str, enabled: bool) -> bool {
     if let Some(style) = list.iter_mut().find(|s| s.owner == owner && s.id == id) {
         style.enabled = enabled;
         drop(list);
-        bump_theme_revision();
+        plugin_styles_changed();
         true
     } else {
         false
@@ -1352,7 +1358,7 @@ pub fn unregister_style(owner: &str, id: &str) -> bool {
     let changed = list.len() != before;
     drop(list);
     if changed {
-        bump_theme_revision();
+        plugin_styles_changed();
     }
     changed
 }
@@ -1364,7 +1370,7 @@ pub fn clear_owner(owner: &str) {
     let changed = list.len() != before;
     drop(list);
     if changed {
-        bump_theme_revision();
+        plugin_styles_changed();
     }
 }
 
