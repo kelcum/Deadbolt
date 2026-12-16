@@ -1032,9 +1032,9 @@ fn arm64_op(word: u32, ins: Ins) -> Op {
             let imm8 = u64::from(word >> 13 & 0xff);
             let (sign, high, low, fraction) = (imm8 >> 7, imm8 >> 6 & 1, imm8 >> 4 & 3, imm8 & 15);
             let value = if word >> 22 & 1 == 0 {
-                sign << 31 | (high ^ 1) << 30 | high * 0x1f << 25 | low << 23 | fraction << 19
+                sign << 31 | (high ^ 1) << 30 | (high * 0x1f) << 25 | low << 23 | fraction << 19
             } else {
-                sign << 63 | (high ^ 1) << 62 | high * 0xff << 54 | low << 52 | fraction << 48
+                sign << 63 | (high ^ 1) << 62 | (high * 0xff) << 54 | low << 52 | fraction << 48
             };
             Op::Immediate {
                 dst: vector((word & 31) as u8),

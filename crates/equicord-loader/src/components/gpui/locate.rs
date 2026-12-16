@@ -1188,16 +1188,13 @@ pub(super) fn callback_layout(image: &Image, setter: usize) -> Result<(usize, us
             },
             _ => None,
         };
-        match (size, vtable) {
-            (Some(size), Some((data, stored))) => {
-                let fits = (stored as u64).checked_add(8).is_some_and(|end| end <= size);
-                if fits {
-                    return ControlFlow::Break((data as usize, size as usize));
-                }
-                vtable = None;
-            }
-            _ => {}
+        let (Some(size), Some((data, stored))) = (size, vtable) else {
+            return ControlFlow::Continue(());
+        };
+        if (stored as u64).checked_add(8).is_some_and(|end| end <= size) {
+            return ControlFlow::Break((data as usize, size as usize));
         }
+        vtable = None;
         ControlFlow::Continue(())
     })
     .ok_or_else(|| "GPUI callback setter stores missing".to_owned())
