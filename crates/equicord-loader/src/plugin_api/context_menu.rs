@@ -2237,15 +2237,6 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
 }
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EntityCaptureTargets {
-    pub guild_menu: Option<usize>,
-    pub channel_menu: Option<usize>,
-    pub gdm_menu: Option<usize>,
-    pub user_menu: Option<usize>,
-}
-
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn funcs_ref(image: &Image, needle: &[u8]) -> std::collections::BTreeSet<usize> {
     image
         .find(needle)
@@ -2266,35 +2257,7 @@ fn unique_intersection(image: &Image, a: &[u8], b: &[u8]) -> Option<usize> {
     }
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-/// Locate Phoenix's right-click Guild, Channel, Group DM, and Universal User/Member
-/// context menu builders via zero-hex string intersections.
-pub fn locate_entity_capture_arm64(image: &Image) -> EntityCaptureTargets {
-    EntityCaptureTargets {
-        guild_menu: unique_intersection(image, b"context menu", b"Leave Server"),
-        channel_menu: unique_intersection(
-            image,
-            b"COLLAPSE_ALL_CATEGORIES",
-            b"VOICE_CHANNEL_MUTED_CUSTOM_JOIN_SOUND",
-        )
-        .or_else(|| {
-            match image.functions_at_column(b"discord-desktop-channel-list/src/channel_menu.rs", 84)[..] {
-                [(start, _)] => Some(start),
-                _ => None,
-            }
-        }),
-        gdm_menu: unique_intersection(image, b"LEAVE_GROUP_DM", b"EDIT_GDM").or_else(|| {
-            match image.functions_at_column(b"discord-desktop-friends/src/nav/menus/group_dm.rs", 15)[..] {
-                [(start, _)] => Some(start),
-                _ => None,
-            }
-        }),
-        user_menu: unique_intersection(image, b"GuildUserContextMenu", b"DMUserContextMenu"),
-    }
-}
-
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn at_column_x86(image: &Image, file: &[u8], col: u32) -> Result<usize, String> {
+fn at_column(image: &Image, file: &[u8], col: u32) -> Result<usize, String> {
     match image.functions_at_column(file, col)[..] {
         [(start, _)] => Ok(start),
         ref found => Err(format!(
@@ -2311,8 +2274,7 @@ const OUTSIDE_CODE_CALLS: Callees = Callees {
     ..Callees::CODE_CALLS
 };
 
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn locate_builders_x86(image: &Image) -> [(&'static str, Result<usize, String>); 5] {
+fn locate_builders(image: &Image) -> [(&'static str, Result<usize, String>); 5] {
     let anchored = |key: &[u8]| {
         let site = gpui::anchor(image, key)?;
         image
@@ -2324,11 +2286,11 @@ fn locate_builders_x86(image: &Image) -> [(&'static str, Result<usize, String>);
         ("user", anchored(b"guild channel user menu")),
         (
             "channel",
-            at_column_x86(image, b"discord-desktop-channel-list/src/channel_menu.rs", 84),
+            at_column(image, b"discord-desktop-channel-list/src/channel_menu.rs", 84),
         ),
         (
             "gdm",
-            at_column_x86(image, b"discord-desktop-friends/src/nav/menus/group_dm.rs", 15),
+            at_column(image, b"discord-desktop-friends/src/nav/menus/group_dm.rs", 15),
         ),
         ("guild", anchored(b"[STAFF] Test Guild Report")),
     ]
@@ -2740,7 +2702,7 @@ fn locate_leyline_x86(image: &Image, guild: usize, entry_size: usize) -> Result<
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn locate_guild_click_x86(image: &Image) -> Result<usize, String> {
-    let select = at_column_x86(image, b"discord-desktop-channel-list-view/src/guild_menu.rs", 47)?;
+    let select = at_column(image, b"discord-desktop-channel-list-view/src/guild_menu.rs", 47)?;
     match image.callers_within(select, 1) {
         Bounded::Within(sites) => match sites[..] {
             [site] => image
@@ -3184,33 +3146,23 @@ pub fn install(image: &Image) -> String {
     }
 
     // Install passive right-click entity capture hooks (Guild, Channel, Group DM, Universal User/Member).
-    let cap = locate_entity_capture_arm64(image);
+    let [_, user, channel, gdm, guild] = locate_builders(image).map(|(_, found)| found.ok());
     let mut captured = Vec::new();
     for (label, target, entry, tramp) in [
         (
             "guild",
-            cap.guild_menu,
+            guild,
             eq_guild_menu_entry as *const () as usize,
             &GUILD_MENU_TRAMP,
         ),
         (
             "channel",
-            cap.channel_menu,
+            channel,
             eq_channel_menu_entry as *const () as usize,
             &CHANNEL_MENU_TRAMP,
         ),
-        (
-            "gdm",
-            cap.gdm_menu,
-            eq_gdm_menu_entry as *const () as usize,
-            &GDM_MENU_TRAMP,
-        ),
-        (
-            "user",
-            cap.user_menu,
-            eq_user_menu_entry as *const () as usize,
-            &USER_MENU_TRAMP,
-        ),
+        ("gdm", gdm, eq_gdm_menu_entry as *const () as usize, &GDM_MENU_TRAMP),
+        ("user", user, eq_user_menu_entry as *const () as usize, &USER_MENU_TRAMP),
     ] {
         if let Some(addr) = target
             && let Ok(h) = unsafe { Hook::install(addr, entry, tramp) }
@@ -3837,7 +3789,7 @@ extern "C-unwind" fn eq_menu_from_entries_x86(out: Rows, entries: Rows) -> Rows 
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
-    let builders = locate_builders_x86(image);
+    let builders = locate_builders(image);
     let rows = builders[0]
         .1
         .clone()
@@ -4231,7 +4183,7 @@ mod tests {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            let builders = locate_builders_x86(&image);
+            let builders = locate_builders(&image);
             let mut pins = Pins::open(&image, "context_menu");
             for (label, found) in &builders {
                 let target = found.clone().unwrap_or_else(|err| panic!("{variable} {label}: {err}"));
@@ -4322,7 +4274,7 @@ mod tests {
             if image.arm64 {
                 continue;
             }
-            let message = locate_builders_x86(&image)[0].1.clone().unwrap();
+            let message = locate_builders(&image)[0].1.clone().unwrap();
             let (grow_one, _, _) = locate_rows_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let (site, menu) = locate_textarea_x86(&image, grow_one).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let mut pins = Pins::open(&image, "text_area_menu");
@@ -4349,11 +4301,8 @@ mod tests {
         assert_ne!(found.menu_from_entries, found.grow_one);
         assert_ne!(found.menu_from_entries, found.menu_item_new);
 
-        let cap = locate_entity_capture_arm64(&image);
-        assert!(cap.guild_menu.is_some(), "guild context menu capture");
-        assert!(cap.channel_menu.is_some(), "channel context menu capture");
-        assert!(cap.gdm_menu.is_some(), "gdm context menu capture");
-        assert!(cap.user_menu.is_some(), "user context menu capture");
+        let [_, user, channel, gdm, guild] = locate_builders(&image)
+            .map(|(label, found)| Some(found.unwrap_or_else(|err| panic!("{label} context menu capture: {err}"))));
 
         let mut pins = Pins::open(&image, "context_menu");
         pins.address("rows.from_entries", found.menu_from_entries);
@@ -4364,10 +4313,10 @@ mod tests {
         pins.pin("rows.entry_size", Size(found.entry_size));
         for (label, target) in [
             ("message", found.chat_message_menu),
-            ("guild", cap.guild_menu),
-            ("channel", cap.channel_menu),
-            ("gdm", cap.gdm_menu),
-            ("user", cap.user_menu),
+            ("guild", guild),
+            ("channel", channel),
+            ("gdm", gdm),
+            ("user", user),
         ] {
             pins.pin(&format!("builders.{label}"), target.map(|at| Address(at - image.base)));
         }
