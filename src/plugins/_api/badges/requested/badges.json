@@ -54,7 +54,7 @@
         "image": "67334176be871a31.gif",
         "imageType": "image/gif",
         "design": {
-            "shape": "circle",
+            "shape": "none",
             "background": "gradient",
             "effects": ["shine", "glint", "spin", "pulse"],
             "speed": 0.7,
