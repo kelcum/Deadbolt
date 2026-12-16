@@ -273,8 +273,44 @@ impl std::fmt::Display for Uninstalled {
 
 #[cfg(windows)]
 fn app_dir() -> Result<std::path::PathBuf, SetupError> {
-    let local = std::env::var_os("LOCALAPPDATA").ok_or(SetupError::NoLocalAppData)?;
-    Ok(std::path::PathBuf::from(local).join("DiscordPhoenix").join("app"))
+    let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(SetupError::NoLocalAppData)?);
+    let standalone = local.join("DiscordPhoenix").join("app");
+    if standalone.is_dir() {
+        return Ok(standalone);
+    }
+    let launcher = ["Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment"]
+        .iter()
+        .find_map(|name| {
+            let root = local.join(name);
+            let settings = std::fs::read_to_string(root.join("launcher_settings.toml")).ok()?;
+            if !settings.lines().any(|line| {
+                line.trim_start()
+                    .strip_prefix("distribution")
+                    .and_then(|rest| rest.trim_start().strip_prefix('='))
+                    .is_some_and(|value| value.trim_start().starts_with("\"phoenix\""))
+            }) {
+                return None;
+            }
+            std::fs::read_dir(&root)
+                .ok()?
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    let version = name
+                        .strip_prefix("phoenix-")?
+                        .split('.')
+                        .map(str::parse::<u32>)
+                        .collect::<Result<Vec<_>, _>>()
+                        .ok()?;
+                    let dir = entry.path();
+                    packaging::runtime_executable(&dir)
+                        .is_ok_and(|exe| exe.is_file())
+                        .then_some((version, dir))
+                })
+                .max_by(|a, b| a.0.cmp(&b.0))
+                .map(|(_, dir)| dir)
+        });
+    Ok(launcher.unwrap_or(standalone))
 }
 
 #[cfg(windows)]
