@@ -339,13 +339,15 @@ fn x64_control(image: &Image, code: &[Instruction]) -> Option<Control> {
         {
             return None;
         }
-        let dispatch = sole(code[at + 2..].windows(3).filter_map(|ops| {
-            let [payload, receiver, call] = ops else { return None };
-            if payload.mnemonic() != Mnemonic::Lea
-                || payload.memory_base() != Register::RSP
-                || payload.op0_register() != Register::RSI
-                || receiver.mnemonic() != Mnemonic::Mov
-                || receiver.op0_register() != Register::RDI
+        let dispatch = sole(code[at + 2..].windows(4).filter_map(|ops| {
+            let [setup @ .., call] = ops else { return None };
+            if !setup.iter().any(|payload| {
+                payload.mnemonic() == Mnemonic::Lea
+                    && payload.memory_base() == Register::RSP
+                    && payload.op0_register() == Register::RSI
+            }) || !setup
+                .iter()
+                .any(|receiver| receiver.mnemonic() == Mnemonic::Mov && receiver.op0_register() == Register::RDI)
             {
                 return None;
             }
