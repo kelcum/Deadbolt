@@ -158,6 +158,13 @@ pub enum Op {
         shift: u8,
         size: u8,
     },
+    /// x86 `rep movs`: copies `count` elements of `size` bytes from where `src` points to where `dst` points.
+    Copy {
+        dst: Reg,
+        src: Reg,
+        count: Reg,
+        size: u8,
+    },
     Other,
 }
 
@@ -432,6 +439,21 @@ fn x86_op(ins: &Instruction) -> Op {
         FlowControl::Return => return Op::Return,
         FlowControl::Interrupt | FlowControl::Exception => return Op::Trap,
         _ => {}
+    }
+    let element = match ins.code() {
+        Code::Movsb_m8_m8 => 1,
+        Code::Movsw_m16_m16 => 2,
+        Code::Movsd_m32_m32 => 4,
+        Code::Movsq_m64_m64 => 8,
+        _ => 0,
+    };
+    if element > 0 && ins.has_rep_prefix() {
+        return Op::Copy {
+            dst: Reg(7),
+            src: Reg(6),
+            count: Reg(1),
+            size: element,
+        };
     }
     if ins.condition_code() != ConditionCode::None {
         return match (op0, op1) {
@@ -1086,6 +1108,7 @@ fn arm64_writes(word: u32, op: Op) -> u64 {
         | Op::Index { dst, .. }
         | Op::Select { dst, .. }
         | Op::Insert { dst, .. } => dst.bit(),
+        Op::Copy { dst, src, count, .. } => dst.bit() | src.bit() | count.bit(),
         Op::Other if word & ARM64_HINT_MASK == ARM64_HINT || word == arm64::NOP => 0,
         Op::Other => {
             let fields = [word & 31, word >> 5 & 31, word >> 10 & 31, word >> 16 & 31];
@@ -1827,5 +1850,22 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn x86_rep_movs_decodes_to_a_copy_of_its_element_size() {
+        // ASM: rep movsb, rep movsq, movsb, rep stosb
+        let code = x86_code(&[0xf3, 0xa4, 0xf3, 0x48, 0xa5, 0xa4, 0xf3, 0xaa], AT);
+        let copy = |size| Op::Copy {
+            dst: Reg(7),
+            src: Reg(6),
+            count: Reg(1),
+            size,
+        };
+        let ops: Vec<Op> = code.iter().map(|insn| insn.op).collect();
+        assert_eq!(ops, [copy(1), copy(8), Op::Other, Op::Other]);
+        let pointers = Reg(1).bit() | Reg(6).bit() | Reg(7).bit();
+        assert_eq!(code[0].writes & pointers, pointers);
+        assert_eq!(code[0].reads & pointers, pointers);
     }
 }

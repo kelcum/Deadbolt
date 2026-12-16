@@ -431,6 +431,21 @@ impl State {
                 };
                 set.push((second, Value::SecondReturned(callee)));
             }
+            Op::Copy { dst, src, count, size } => {
+                if let (Value::Stack(to), Value::Constant(count)) = (self.value(dst), self.value(count)) {
+                    let length = count.saturating_mul(u64::from(size)).min(i64::MAX as u64) as i64;
+                    let copied: Vec<(i64, Value)> = match self.value(src) {
+                        Value::Stack(from) => self
+                            .slots
+                            .range(from..from.saturating_add(length))
+                            .map(|(&at, &value)| (at - from + to, value))
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    self.slots.retain(|&at, _| at < to || at >= to.saturating_add(length));
+                    self.slots.extend(copied);
+                }
+            }
             Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap | Op::Compare { .. } | Op::Other => {}
         }
         for (reg, value) in self.regs.iter_mut().enumerate() {
@@ -1117,5 +1132,37 @@ mod tests {
                 size: 8
             }
         );
+    }
+
+    #[test]
+    fn a_string_copy_is_sized_by_its_count_and_moves_stack_slots() {
+        // ASM: mov rbx, rcx, sub rsp, 0x40, mov qword [rsp+0x10], 7, lea rsi, [rsp+0x10], lea rdi, [rsp+0x20],
+        // mov ecx, 8, rep movsb, mov rdx, [rsp+0x20], mov rdi, rbx, mov ecx, 0x30, rep movsq, call +0
+        let code = [
+            0x48, 0x89, 0xcb, 0x48, 0x83, 0xec, 0x40, 0x48, 0xc7, 0x44, 0x24, 0x10, 0x07, 0x00, 0x00, 0x00, 0x48, 0x8d,
+            0x74, 0x24, 0x10, 0x48, 0x8d, 0x7c, 0x24, 0x20, 0xb9, 0x08, 0x00, 0x00, 0x00, 0xf3, 0xa4, 0x48, 0x8b, 0x54,
+            0x24, 0x20, 0x48, 0x89, 0xdf, 0xb9, 0x30, 0x00, 0x00, 0x00, 0xf3, 0x48, 0xa5, 0xe8, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let (_memory, x86) = image(&code, PE, false);
+        let mut copies = Vec::new();
+        let mut call = None;
+        walk_with_output::<()>(&x86, x86.base + CODE, x86.base + x86.size, |insn, state| {
+            match insn.op {
+                Op::Copy { dst, src, count, size } => {
+                    copies.push((state.value(dst), state.value(src), state.value(count), size));
+                }
+                Op::Call(_) => call = Some(state.argument(1)),
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        assert_eq!(
+            copies,
+            [
+                (Value::Stack(-0x20), Value::Stack(-0x30), Value::Constant(8), 1),
+                (Value::Output, Value::Unknown, Value::Constant(0x30), 8),
+            ]
+        );
+        assert_eq!(call, Some(Value::Constant(7)));
     }
 }
