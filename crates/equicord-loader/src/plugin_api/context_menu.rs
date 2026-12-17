@@ -3340,7 +3340,8 @@ type Rows = *mut RawVecMenuEntry;
 #[cfg(target_arch = "x86_64")]
 extern "C" fn record_menu_ids_x86(tramp: *const AtomicUsize, a1: usize, a2: usize, a3: usize, a4: usize) {
     if std::ptr::eq(tramp, &CHAT_MSG_MENU_TRAMP) {
-        record_chat_message_menu_ids(a1 as *const u8);
+        // The x86 context keeps the channel and message ids 0x10 further in than the arm64 one.
+        record_chat_message_menu_ids(a1.wrapping_add(0x10) as *const u8);
     } else if std::ptr::eq(tramp, &USER_MENU_TRAMP) {
         record_user_menu_ids(a1 as u64, a2, a3, a4 as *const u64);
     } else if std::ptr::eq(tramp, &CHANNEL_MENU_TRAMP) {
