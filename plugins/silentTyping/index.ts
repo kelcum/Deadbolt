@@ -1,6 +1,6 @@
 import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
 import { sendBotMessage } from "@api/Commands";
-import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
@@ -118,7 +118,6 @@ const settings = definePluginSettings({
 
 let lastChannelId: string | undefined;
 let removeButton: (() => void) | undefined;
-let removeMenus: (() => void)[] = [];
 let refreshTimer: number | undefined;
 const lastSentByChannel = new Map<string, number>();
 
@@ -226,11 +225,6 @@ function refresh() {
         && !temporaryEnableThresholdDirectMessages;
     setSilentTyping?.(hideAll, enabled && !hideAll);
     if (removeButton) updateChatBarButton("silent-typing", buttonState());
-    if (removeMenus.length) {
-        updateContextMenuItem("textarea-context", "silent-typing", {
-            subtext: isGloballyEnabled() ? "Enabled" : "Disabled",
-        });
-    }
 }
 
 function toggleGlobal() {
@@ -284,25 +278,6 @@ function syncSlots() {
         removeButton();
         removeButton = undefined;
     }
-
-    if (settings.store.chatContextMenu && !removeMenus.length) {
-        for (const target of ["channel-context", "guild-context", "textarea-context"]) {
-            removeMenus.push(addContextMenuItem(target, {
-                id: "silent-typing",
-                icon: "icons/Keyboard.svg",
-                label: "Toggle Silent Typing",
-                onClick({ channelId, guildId }) {
-                    lastChannelId = channelId ?? lastChannelId;
-                    if (target === "guild-context" && guildId) toggleLocation(guildId);
-                    else if (target === "channel-context" && channelId) toggleLocation(channelId);
-                    else toggleGlobal();
-                },
-            }));
-        }
-    } else if (!settings.store.chatContextMenu && removeMenus.length) {
-        removeMenus.forEach(remove => remove());
-        removeMenus = [];
-    }
 }
 
 function parseBoolArg(val: string | undefined): boolean | undefined {
@@ -321,6 +296,26 @@ definePlugin({
     isModified: true,
     tags: ["Chat", "Privacy"],
     settings,
+    contextMenus: {
+        "textarea-context"(children) {
+            if (!settings.store.chatContextMenu) return;
+            const group = findGroupChildrenByChildId("submit-button", children);
+            if (!group) return;
+            const idx = group.findIndex(c => c?.id === "submit-button");
+            group.splice(idx >= 0 ? idx : 0, 0, {
+                id: "vc-silent-typing",
+                label: "Silent Typing",
+                children: [
+                    { id: "vc-silent-typing-enabled", label: "Enabled", checked: settings.store.enabledGlobally, onClick: toggleGlobal },
+                    { id: "vc-silent-typing-chat-bar-indicators", label: "Chat Bar Indicators", checked: settings.store.hideChatBoxTypingIndicators, onClick: () => settings.store.hideChatBoxTypingIndicators = !settings.store.hideChatBoxTypingIndicators },
+                    { id: "vc-silent-typing-members-list-indicators", label: "Members List Indicators", checked: settings.store.hideMembersListTypingIndicators, onClick: () => settings.store.hideMembersListTypingIndicators = !settings.store.hideMembersListTypingIndicators },
+                    { id: "vc-silent-typing-dm-list-indicators", label: "DM List Indicators", checked: settings.store.hideDmListTypingIndicators, onClick: () => settings.store.hideDmListTypingIndicators = !settings.store.hideDmListTypingIndicators },
+                    { id: "vc-silent-typing-chat-icon", label: "Chat Icon", checked: settings.store.chatIcon, onClick: () => settings.store.chatIcon = !settings.store.chatIcon },
+                    { id: "vc-silent-typing-default", label: "Default Hidden", checked: settings.store.defaultHidden, onClick: () => settings.store.defaultHidden = !settings.store.defaultHidden },
+                ],
+            });
+        },
+    },
     start() {
         syncSlots();
         refresh();
@@ -330,8 +325,6 @@ definePlugin({
         refreshTimer = undefined;
         removeButton?.();
         removeButton = undefined;
-        removeMenus.forEach(remove => remove());
-        removeMenus = [];
         lastChannelId = undefined;
         lastSentByChannel.clear();
         setSilentTyping?.(false);
