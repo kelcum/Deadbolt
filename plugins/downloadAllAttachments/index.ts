@@ -1,4 +1,3 @@
-import { addMessagePopoverButton } from "@api/MessagePopover";
 import { definePluginSettings } from "@api/Settings";
 import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
@@ -72,7 +71,6 @@ function formatBytes(bytes: number): string {
     return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 }
 
-let removePopover: (() => void) | null = null;
 let active = false;
 
 definePlugin({
@@ -82,44 +80,48 @@ definePlugin({
     authors: [EquicordDevs.dhopcs, EquicordDevs.ShaunLWM],
     settings,
 
+    messagePopoverButton: {
+        icon: "icons/CloudDownload.svg",
+        render(message) {
+            if (Array.isArray(message.attachments) && !message.attachments.length) return null;
+            return {
+                label: "Download All Attachments",
+                icon: "icons/CloudDownload.svg",
+                async onClick(event) {
+                    const msg = await getContextMessage(event);
+                    if (!active) return;
+                    const entries = msg ? collectAttachments(msg) : [];
+                    if (!entries.length) {
+                        showToast?.("No eligible attachments on this message.", "info");
+                        return;
+                    }
+                    const totalBytes = entries.reduce((sum, a) => sum + a.size, 0);
+                    if (totalBytes > MAX_ZIP_BYTES) {
+                        showToast?.("These attachments are too large to zip. Save them one by one instead.", "critical");
+                        return;
+                    }
+                    const urls = entries.map(e => e.url);
+                    copyToClipboard?.(urls.join("\n"));
+                    const summary = entries.map(e => `• ${e.filename} (${formatBytes(e.size)})`).join("\n");
+                    confirmAction({
+                        title: `Download ${entries.length} Attachment${entries.length === 1 ? "" : "s"}`,
+                        body: `${summary}\n\nAll ${entries.length} link(s) copied to clipboard. Open them in your browser to download?`,
+                        confirmText: "Download All",
+                        onConfirm() {
+                            for (const url of urls) openExternal?.(url);
+                            showToast?.(`Opened ${entries.length} attachment${entries.length === 1 ? "" : "s"} for download.`, "success");
+                        },
+                    });
+                },
+            };
+        },
+    },
+
     start() {
         active = true;
-        removePopover = addMessagePopoverButton("download-all-attachments", {
-            icon: "icons/CloudDownload.svg",
-            tooltip: "Download All Attachments",
-            label: "Download All Attachments",
-            async onClick(event) {
-                const msg = await getContextMessage(event);
-                if (!active) return;
-                const entries = msg ? collectAttachments(msg) : [];
-                if (!entries.length) {
-                    showToast?.("No eligible attachments on this message.", "info");
-                    return;
-                }
-                const totalBytes = entries.reduce((sum, a) => sum + a.size, 0);
-                if (totalBytes > MAX_ZIP_BYTES) {
-                    showToast?.("These attachments are too large to zip. Save them one by one instead.", "critical");
-                    return;
-                }
-                const urls = entries.map(e => e.url);
-                copyToClipboard?.(urls.join("\n"));
-                const summary = entries.map(e => `• ${e.filename} (${formatBytes(e.size)})`).join("\n");
-                confirmAction({
-                    title: `Download ${entries.length} Attachment${entries.length === 1 ? "" : "s"}`,
-                    body: `${summary}\n\nAll ${entries.length} link(s) copied to clipboard. Open them in your browser to download?`,
-                    confirmText: "Download All",
-                    onConfirm() {
-                        for (const url of urls) openExternal?.(url);
-                        showToast?.(`Opened ${entries.length} attachment${entries.length === 1 ? "" : "s"} for download.`, "success");
-                    },
-                });
-            },
-        });
     },
 
     stop() {
         active = false;
-        removePopover?.();
-        removePopover = null;
     },
 });
