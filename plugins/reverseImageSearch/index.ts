@@ -1,7 +1,8 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { MessageStore } from "@api/Stores";
 import { readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
-import { openExternal, showToast } from "@utils/native";
+import { openExternal } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -17,7 +18,6 @@ const Engines: Record<string, string> = {
 
 const MAX_CHANNELS = 200;
 const lastImageByChannel = new Map<string, string>();
-const cleanups: (() => void)[] = [];
 
 function extractImageUrl(msg: Record<string, any> | undefined): string | null {
     if (!msg) return null;
@@ -65,7 +65,7 @@ function searchAllEngines(src: string) {
     }
 }
 
-async function resolveContextImage(event: Equicord.UiClickEvent): Promise<string | null> {
+async function resolveContextImage(event: Equicord.ContextMenuContext): Promise<string | null> {
     const msg = await getContextMessage(event);
     const fromMsg = extractImageUrl(msg);
     if (fromMsg) return fromMsg;
@@ -78,6 +78,41 @@ async function resolveContextImage(event: Equicord.UiClickEvent): Promise<string
     return null;
 }
 
+function makeSearchItem(resolve: () => Promise<string | null>) {
+    return {
+        id: "search-image",
+        label: "Search Image",
+        children: [
+            ...Object.entries(Engines).map(([engine, url]) => ({
+                id: `search-image-${engine}`,
+                label: engine,
+                async onClick() {
+                    const src = await resolve();
+                    if (src) searchImage(src, url);
+                },
+            })),
+            {
+                id: "search-image-all",
+                label: "All",
+                async onClick() {
+                    const src = await resolve();
+                    if (src) searchAllEngines(src);
+                },
+            },
+        ],
+    };
+}
+
+const messageContextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, messageId }) => {
+    const src = channelId && messageId ? extractImageUrl(MessageStore.getMessage(channelId, messageId)) : null;
+    if (!src) return;
+    findGroupChildrenByChildId("copy-link", children)?.push(makeSearchItem(async () => src));
+};
+
+const imageContextMenuPatch: NavContextMenuPatchCallback = (children, context) => {
+    (findGroupChildrenByChildId("copy-native-link", children) ?? children).push(makeSearchItem(() => resolveContextImage(context)));
+};
+
 definePlugin({
     name: "ReverseImageSearch",
     description: "Adds ImageSearch to image context menus",
@@ -85,70 +120,12 @@ definePlugin({
     isVencord: true,
     tags: ["Media", "Utility"],
 
-    start() {
-        for (const [name, baseUrl] of Object.entries(Engines)) {
-            cleanups.push(
-                addContextMenuItem("image-context", {
-                    id: `search-image-${name}`,
-                    label: `Search Image: ${name}`,
-                    icon: "icons/MagnifyingGlass.svg",
-                    async onClick(event) {
-                        const src = await resolveContextImage(event);
-                        if (!src) {
-                            showToast?.("ReverseImageSearch: No image URL found.", "warning");
-                            return;
-                        }
-                        searchImage(src, baseUrl);
-                    },
-                }),
-            );
-        }
-
-        cleanups.push(
-            addContextMenuItem("image-context", {
-                id: "search-image-all",
-                label: "Search Image: All",
-                icon: "icons/LinkExternalSmall.svg",
-                async onClick(event) {
-                    const src = await resolveContextImage(event);
-                    if (!src) {
-                        showToast?.("ReverseImageSearch: No image URL found.", "warning");
-                        return;
-                    }
-                    searchAllEngines(src);
-                },
-            }),
-            addContextMenuItem("message", {
-                id: "search-image-google",
-                label: "Search Image (Google)",
-                icon: "icons/MagnifyingGlass.svg",
-                async onClick(event) {
-                    const src = await resolveContextImage(event);
-                    if (!src) {
-                        showToast?.("ReverseImageSearch: No image found in this message.", "warning");
-                        return;
-                    }
-                    searchImage(src, Engines.Google);
-                },
-            }),
-            addContextMenuItem("message", {
-                id: "search-image-all",
-                label: "Search Image (All Engines)",
-                icon: "icons/LinkExternalSmall.svg",
-                async onClick(event) {
-                    const src = await resolveContextImage(event);
-                    if (!src) {
-                        showToast?.("ReverseImageSearch: No image found in this message.", "warning");
-                        return;
-                    }
-                    searchAllEngines(src);
-                },
-            }),
-        );
+    contextMenus: {
+        "message": messageContextMenuPatch,
+        "image-context": imageContextMenuPatch,
     },
 
     stop() {
-        while (cleanups.length) cleanups.pop()?.();
         lastImageByChannel.clear();
     },
 
