@@ -10,17 +10,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use iced_x86::{Code, Decoder, DecoderOptions, Register};
 use serde_json::json;
 
-use crate::components::gpui::locate::abi;
 use crate::components::gpui::{self, Gpui, SharedString};
 use crate::components::plugin_modal::{RED, parse_color};
 use crate::utils::arguments;
-use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::flow::{self, Value};
+#[cfg(target_arch = "aarch64")]
+use crate::utils::arm64;
+use crate::utils::arm64::Addressing;
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::image::{Image, Slots, Survivors};
-use crate::utils::ops::{self, Cond, Op, Reg, Target};
+use crate::utils::ops::{self, Cond, Flags, Op, Reg, Target};
 
 static ITEM_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ADD_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -241,7 +241,6 @@ fn list(image: &Image) -> Result<List, String> {
 fn rail(image: &Image) -> Result<Rail, String> {
     let renderer = only_loader(image, b"rail-home")?;
     let (start, end) = image.function_bounds(renderer).ok_or("item renderer bounds unknown")?;
-    let code = image.read(start, end - start).ok_or("item renderer outside image")?;
     let sites: HashSet<usize> = image
         .find(b"separator")
         .into_iter()
@@ -251,105 +250,70 @@ fn rail(image: &Image) -> Result<Rail, String> {
     if sites.is_empty() {
         return Err("separator literal not loaded".to_owned());
     }
-    // The renderer bounds the index by the items' len and reads the item from the ptr just before it.
-    let (loads, cases): (Vec<usize>, Vec<usize>) = if image.arm64 {
-        let decoded: Vec<(usize, Ins)> = code
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(i, word)| (start + i * 4, arm64::decode(u32::from_le_bytes(*word), start + i * 4)))
-            .collect();
-        let loads = decoded
-            .iter()
-            .take(40)
-            .filter_map(|&(_, ins)| match ins {
-                Ins::Load {
-                    rn: 0,
-                    offset,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                } => Some(offset as usize),
-                _ => None,
-            })
-            .collect();
-        let Some(at) = decoded.iter().position(|&(_, ins)| {
-            matches!(
-                ins,
-                Ins::LoadIndexed {
-                    size: 1 | 2,
-                    simd: false,
-                    ..
-                }
-            )
-        }) else {
-            return Err("kind switch not found".to_owned());
+    // The renderer bounds the index by the items' len and reads the item from the ptr just before it. The kind
+    // switch reads an entry from a table and adds it, scaled, to a base.
+    let (mut loads, mut read, mut count) = (Vec::new(), None, 0);
+    let switch = flow::walk_with_output(image, start, end, |insn, state| {
+        count += 1;
+        let size = match (insn.op, insn.flags) {
+            (Op::Load { size, .. }, _) => Some(size),
+            (Op::Compare { .. }, Flags::Compared(compared)) => Some(compared.size),
+            _ => None,
         };
-        let Ins::LoadIndexed { rn, size, .. } = decoded[at].1 else {
-            unreachable!()
-        };
-        let mut table = None;
-        let mut base = None;
-        for &(_, ins) in decoded[at.saturating_sub(8)..at].iter() {
-            match ins {
-                Ins::Adrp { rd, page } if rd == rn => table = Some(page),
-                Ins::Add {
-                    rd,
-                    rn: from,
-                    imm,
-                    flags: false,
-                } if rd == rn && from == rn => table = table.map(|page| page + imm as usize),
-                Ins::Adr { target, .. } => base = Some(target),
-                _ => {}
-            }
+        if count <= 40
+            && size == Some(8)
+            && let Some(mem) = insn.mem
+            && let Value::Loaded {
+                from: Holder::Argument(0),
+                offset,
+                ..
+            } = state.load(mem, 0, 8)
+        {
+            loads.push(offset as usize);
         }
-        let (Some(table), Some(base)) = (table, base) else {
-            return Err("kind switch table not read".to_owned());
-        };
-        let size = usize::from(size);
-        let cases = (0..256)
-            .map_while(|kind| image.read_uint(table + kind * size, size))
-            .map(|entry| base + entry * 4)
-            .take_while(|target| (start..end).contains(target))
-            .collect();
-        (loads, cases)
-    } else {
-        let (registers, _) = abi(image);
-        let decoded: Vec<_> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-            .into_iter()
-            .collect();
-        let loads = decoded
-            .iter()
-            .take(40)
-            .filter(|ins| {
-                ins.memory_base() == registers[1]
-                    && ins.memory_index() == Register::None
-                    && ins.memory_size().size() == 8
-            })
-            .map(|ins| ins.memory_displacement64() as usize)
-            .collect();
-        let Some(switch) = decoded.windows(2).find_map(|pair| {
-            let [table, read] = pair else {
-                return None;
-            };
-            (table.code() == Code::Lea_r64_m
-                && table.memory_base() == Register::RIP
-                && read.code() == Code::Movsxd_r64_rm32
-                && read.memory_base() == table.op0_register()
-                && read.memory_index_scale() == 4)
-                .then(|| table.memory_displacement64() as usize)
-        }) else {
-            return Err("kind switch not found".to_owned());
-        };
-        let cases = (0..256)
-            .map_while(|kind| image.try_read_i32(switch + kind * 4))
-            .map(|entry| switch.wrapping_add_signed(entry as isize))
-            .take_while(|target| (start..end).contains(target))
-            .collect();
-        (loads, cases)
+        match insn.op {
+            Op::LoadIndexed {
+                dst,
+                base: Some(table),
+                shift,
+                size,
+                signed,
+                ..
+            } if shift == size.trailing_zeros() as u8 => {
+                if let Value::Address(table) = state.value(table) {
+                    read = Some((dst, table, size, signed));
+                }
+            }
+            Op::Index {
+                base: Some(base),
+                index,
+                shift,
+                offset: 0,
+                ..
+            } if let Some((dst, table, size, signed)) = read
+                && let Some(other) = [(index, base, true), (base, index, shift == 0)]
+                    .into_iter()
+                    .find_map(|(read, other, scaled)| (read == dst && scaled).then_some(other))
+                && let Value::Address(base) = state.value(other) =>
+            {
+                return ControlFlow::Break((table, usize::from(size), signed, base, shift));
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+    let Some((table, size, signed, base, shift)) = switch else {
+        return Err("kind switch not found".to_owned());
     };
+    let cases: Vec<usize> = (0..256)
+        .map_while(|kind| image.read_uint(table + kind * size, size))
+        .map(|entry| match signed {
+            true => (entry << (64 - 8 * size)) as isize >> (64 - 8 * size),
+            false => entry as isize,
+        })
+        .map(|entry| base.wrapping_add_signed(entry << shift))
+        .take_while(|target| (start..end).contains(target))
+        .collect();
     let next: HashMap<usize, Vec<usize>> = ops::code(image, start, end)
         .into_iter()
         .map(|insn| {
