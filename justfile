@@ -1,7 +1,7 @@
 # Task runner: https://just.systems
 # `just` lists the recipes.
 
-set windows-shell := ["cmd.exe", "/c"]
+set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 # List the recipes
 default:
