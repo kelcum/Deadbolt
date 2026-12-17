@@ -35,7 +35,7 @@ Not ported: MessageEvents, ProfileCollections, Styles, UserSettingDefinitions, U
 
 ## Plugins
 
-361 plugins: 79 at parity, 165 partial, 114 stubs, 3 with no upstream.
+362 plugins: 79 at parity, 166 partial, 114 stubs, 3 with no upstream.
 
 ### At parity
 
@@ -185,6 +185,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | stickerPaste | sticker is not inserted into the chat box, it is staged invisibly and attached to the next sent message |
 | streaks | streak badge in messages has no day streak tooltip (row and icon nodes take none) |
 | superReactionTweaks | superReactByDefault does not set the picker default, it turns every reaction PUT into a super reaction; play limit strips burst from incoming reactions instead of skipping animations, so they show as normal reactions (unclear) |
+| supportHelper | debug info lacks the client version, release channel, build date, last crash reason and the activity sharing, link embeds, dev build and outdated checks; no contributor DM warning card, no unsupported install or outdated build guards on support messages, no update prompts; plugin list file upload not checked live |
 | talkInReverse | toggle starts enabled on every start, upstream starts disabled |
 | textReplace | rules for others messages only apply to live gateway messages, not to fetched message history |
 | tidalEmbeds | no in-message playable TIDAL player, a button opens the embed in the browser; only live gateway messages are handled, not fetched history |
