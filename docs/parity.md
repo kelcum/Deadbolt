@@ -19,7 +19,7 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | ChatButtons | README Not Parity: chat "any" (isAnyChat) does not show in every composer; Vencord Buttons submenu in the textarea context menu not showing. Needs Tested: action row on Linux and macOS |
 | Commands | ATTACHMENT options always fail, Phoenix's option parser has no attachment case; generateId has no leading -, not checked whether Phoenix keeps such ids; native option values not checked live |
 | ContextMenu | relabeling native rows and the native row id field not checked live |
-| MessageAccessories | native hook only on Windows and Linux x64 and macOS arm64 |
+| MessageAccessories | native hook not on Windows arm64 or Linux arm64; on Intel macOS message content is not passed and it is not checked live |
 | MessageDecorations | README Needs Tested: shown above the message instead of after the name; compact is always false |
 | MessagePopover | README Needs Tested: buttons are in a pill of their own, not inside Phoenix's hover bar; no overflow scroll arrows |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
