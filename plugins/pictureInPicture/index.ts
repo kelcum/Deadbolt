@@ -1,4 +1,3 @@
-import { addMessagePopoverButton, updateMessagePopoverButton } from "@api/MessagePopover";
 import { definePluginSettings } from "@api/Settings";
 import { registerStyle } from "@api/Styles";
 import { copyToClipboard } from "@utils/clipboard";
@@ -25,9 +24,6 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: true,
         restartNeeded: false,
-        onChange(value) {
-            updateMessagePopoverButton("picture-in-picture", { loop: value });
-        },
     },
 });
 
@@ -46,7 +42,10 @@ async function findVideoUrl(event: Equicord.UiClickEvent): Promise<string> {
         return event.value;
     }
     const msg = await getContextMessage(event);
-    if (!msg) return "";
+    return msg ? videoUrlOf(msg) : "";
+}
+
+function videoUrlOf(msg: Record<string, any>): string {
     if (Array.isArray(msg.attachments)) {
         const video = msg.attachments.find((a: any) =>
             String(a?.content_type ?? "").startsWith("video/")
@@ -97,17 +96,23 @@ definePlugin({
     isVencord: true,
     settings,
 
+    messagePopoverButton: {
+        icon: "icons/WindowTop.svg",
+        render(message) {
+            if (message.author && !videoUrlOf(message)) return null;
+            return {
+                label: "Picture in Picture",
+                icon: "icons/WindowTop.svg",
+                tooltipText: "Toggle Picture in Picture",
+                onClick: event => void openVideoPiP(event),
+            };
+        },
+    },
+
     start() {
         cleanups.splice(0).forEach(fn => fn());
         cleanups.push(
             registerStyle(STYLE_ID, STYLE_CSS),
-            addMessagePopoverButton("picture-in-picture", {
-                icon: "icons/WindowTop.svg",
-                tooltip: "Toggle Picture in Picture",
-                label: "Picture in Picture",
-                loop: settings.store.loop,
-                onClick: event => void openVideoPiP(event),
-            }),
         );
     },
 
