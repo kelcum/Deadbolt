@@ -1654,53 +1654,45 @@ fn host_key_thunk(image: &Image, reader: usize, site: usize) -> Result<usize, St
 }
 
 fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
-    if image.arm64 {
-        return prepare_avatars_arm64(image);
-    }
-    let (_, args32) = abi(image);
     // Avatar::new(&str) is called right before this lea, then the image calls.
     let site = anchor(image, b"a11y-preview-status")?;
     let (start, end) = image.function_bounds(site).ok_or("avatar preview function missing")?;
-    let (before, after): (Vec<_>, Vec<_>) = code(image, start, end - start)?
+    let (before, after): (Vec<_>, Vec<_>) = ops::code(image, start, end)
         .iter()
-        .filter(|ins| ins.mnemonic() == Mnemonic::Call)
-        .filter_map(|ins| {
-            Some((
-                ins.ip() as usize,
-                *direct_calls(image, ins.ip() as usize, ins.len(), false).ok()?.first()?,
-            ))
-        })
+        .filter(|insn| matches!(insn.op, Op::Call(_)))
+        .filter_map(|insn| Some((insn.at, *direct_calls(image, insn.at, insn.len, false).ok()?.first()?)))
         .filter(|&(_, target)| !(start..end).contains(&target))
         .partition(|&(at, _)| at < site);
     let (Some(&(_, new)), [_, setters @ ..]) = (before.last(), after.as_slice()) else {
         return Err("avatar preview calls missing".to_owned());
     };
-    // Avatar::new sets the ring (none) and the size index (3, 32px) with one word
-    // store, `mov word [reg+imm32], 0x3ff`; the size is its high byte.
-    let size = code(image, new, 0x100)?
-        .iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Memory
-                && ins.op1_kind() == OpKind::Immediate16
-                && ins.immediate16() == 0x3ff
-        })
-        .map(|ins| ins.memory_displacement64() as usize + 1)
-        .ok_or("Avatar size field missing")?;
+    // Avatar::new sets the ring (none) and the size index (3, 32px) with one 16-bit store of 0x3ff; the size is
+    // its high byte.
+    let size = flow::walk_with_output(image, new, new + 0x100, |insn, state| match insn.op {
+        Op::Store { src, mem, size: 2, .. } if state.operand(src) == Value::Constant(0x3ff) => {
+            match state.address(mem, 1) {
+                Value::Offset {
+                    from: Holder::Output,
+                    offset,
+                } if offset > 0 => ControlFlow::Break(offset as usize),
+                _ => ControlFlow::Continue(()),
+            }
+        }
+        _ => ControlFlow::Continue(()),
+    })
+    .ok_or("Avatar size field missing")?;
     let name = b"mana_gpui::components::avatar::Avatar";
-    let converts: Vec<_> = after
+    let mut converts: Vec<usize> = after
         .iter()
         .map(|&(_, target)| target)
         .filter(|&at| {
-            code(image, at, 0x80).is_ok_and(|body| {
-                body.iter().any(|ins| {
-                    ins.mnemonic() == Mnemonic::Lea
-                        && ins.memory_base() == Register::RIP
-                        && image.read(ins.memory_displacement64() as usize, name.len()) == Some(&name[..])
-                })
-            })
+            flow::addresses(image, at, at + 0xc0)
+                .iter()
+                .any(|&(_, to)| image.read(to, name.len()) == Some(&name[..]))
         })
         .collect();
+    converts.sort_unstable();
+    converts.dedup();
     let [into_any] = converts.as_slice() else {
         return Err(format!(
             "Avatar into AnyElement not unique ({} matches)",
@@ -1709,13 +1701,18 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
     };
     let into_any = *into_any;
     let copied_len = |setter: usize| {
-        code(image, setter, 0x100).ok()?.windows(4).find_map(|copy| {
-            (copy[0].mnemonic() == Mnemonic::Mov
-                && copy[0].op0_register() == args32[2]
-                && copy[0].op1_kind() == OpKind::Immediate32
-                && copy[1..].iter().any(|ins| ins.mnemonic() == Mnemonic::Call))
-            .then(|| copy[0].immediate32() as usize)
-        })
+        let body = setter..setter + 0x100;
+        flow::walk_outlined(
+            image,
+            flow::Returns::InRegister,
+            setter,
+            body.end,
+            |insn, state| match (insn.op, state.argument(2)) {
+                (Op::Jump(ops::Target::Direct(at)), _) if body.contains(&at) => ControlFlow::Continue(()),
+                (Op::Call(_) | Op::Jump(_), Value::Constant(len)) => ControlFlow::Break(len as usize),
+                _ => ControlFlow::Continue(()),
+            },
+        )
     };
     let (from_string, flag, source, avatar_len) = setters
         .windows(4)
@@ -1728,26 +1725,36 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         ));
     }
     let url = crate::api::users::avatar_url_builder(image)?;
+    let one = Value::Constant(u64::from(1.0f32.to_bits()));
     let options = callers(image, url).into_iter().any(|site| {
         let Some(start) = image.function_start(site) else {
             return false;
         };
-        code(image, start, site - start).is_ok_and(|before| {
-            let near = &before[before.len().saturating_sub(16)..];
-            near.iter().any(|scale| {
-                scale.mnemonic() == Mnemonic::Mov
-                    && scale.memory_size() == MemorySize::UInt32
-                    && scale.memory_displacement64() == 4
-                    && scale.op1_kind() == OpKind::Immediate32
-                    && scale.immediate32() == 1.0f32.to_bits()
-                    && near.iter().any(|flags| {
-                        flags.op0_kind() == OpKind::Memory
-                            && flags.memory_size() == MemorySize::UInt16
-                            && flags.memory_base() == scale.memory_base()
-                            && flags.memory_displacement64() == 8
-                    })
-            })
-        })
+        let code = ops::code(image, start, site);
+        let near = code.len().checked_sub(16).map_or(start, |first| code[first].at);
+        let (mut outer, mut scales, mut flags) = (start, Vec::new(), Vec::new());
+        flow::walk_outlined::<()>(image, flow::Returns::InRegister, start, site, |insn, state| {
+            if (start..site).contains(&insn.at) {
+                outer = insn.at;
+            }
+            if let Op::Store { src, pair, mem, size } = insn.op
+                && outer >= near
+            {
+                if size == 4 && state.operand(src) == one {
+                    scales.push(state.address(mem, 4));
+                }
+                if size == 4 && pair.is_some_and(|pair| state.value(pair) == one) {
+                    scales.push(state.address(mem, 8));
+                }
+                if size == 2 {
+                    flags.push(state.address(mem, 0));
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        scales
+            .iter()
+            .any(|scale| *scale != Value::Unknown && flags.contains(scale))
     });
     if !options {
         return Err("avatar url options changed".to_owned());
@@ -1766,229 +1773,6 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         session,
         url,
         image: from_string,
-        image_flag: flag,
-        new,
-        source,
-        into_any,
-        size,
-    })
-}
-
-fn prepare_avatars_arm64(image: &Image) -> Result<Avatars, String> {
-    let site = anchor(image, b"a11y-preview-status")?;
-    let (start, end) = image.function_bounds(site).ok_or("avatar preview function missing")?;
-    let (before, after): (Vec<_>, Vec<_>) = decode_arm64(image, start, end - start)?
-        .into_iter()
-        .filter_map(|(pc, ins)| match ins {
-            Ins::Bl(target) => unwrap_arm64_call(image, pc, target).map(|real| (pc, real)),
-            _ => None,
-        })
-        .filter(|&(_, target)| !(start..end).contains(&target))
-        .partition(|&(at, _)| at < site);
-    let (Some(&(_, new)), [_, (_, from_string), setters @ ..]) = (before.last(), after.as_slice()) else {
-        return Err("avatar preview calls missing".to_owned());
-    };
-    // Avatar::new sets the ring (none) and the size index (3, 32px) with `add xA, xBase, #off; mov wB, #0x3ff; strh wB, [xA]`
-    // or `mov wB, #0x3ff; strh wB, [xBase, #off]`.
-    let new_insns = decode_arm64(image, new, 0x100)?;
-    let mut add_bases: [Option<usize>; 32] = [None; 32];
-    let mut imm_0x3ff: [bool; 32] = [false; 32];
-    let mut size = None;
-    for &(_, ins) in &new_insns {
-        match ins {
-            Ins::Add {
-                rd,
-                rn,
-                imm,
-                flags: false,
-            } if rd < 31 && rn < 29 && imm > 0 => {
-                add_bases[usize::from(rd)] = Some(imm as usize);
-                imm_0x3ff[usize::from(rd)] = false;
-            }
-            Ins::Mov { rd, imm } if rd < 31 => {
-                imm_0x3ff[usize::from(rd)] = imm == 0x3ff;
-                add_bases[usize::from(rd)] = None;
-            }
-            Ins::Store {
-                rt,
-                rn,
-                offset,
-                size: 2,
-                mode: Addressing::Offset,
-                simd: false,
-            } if rt < 31 && imm_0x3ff[usize::from(rt)] => {
-                if offset > 0 && rn < 29 {
-                    size = Some(offset as usize + 1);
-                    break;
-                }
-                if offset == 0
-                    && let Some(base_off) = add_bases[usize::from(rn)]
-                {
-                    size = Some(base_off + 1);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let size = size.ok_or("Avatar size field missing")?;
-
-    let name = b"mana_gpui::components::avatar::Avatar";
-    let mut converts: Vec<usize> = after
-        .iter()
-        .map(|&(_, target)| target)
-        .filter(|&at| {
-            decode_arm64(image, at, 0xc0).is_ok_and(|body| {
-                body.windows(2).any(|pair| {
-                    let [
-                        (_, Ins::Adrp { rd, page }),
-                        (
-                            _,
-                            Ins::Add {
-                                rn, imm, flags: false, ..
-                            },
-                        ),
-                    ] = pair
-                    else {
-                        return false;
-                    };
-                    rn == rd && *imm >= 0 && image.read(page.wrapping_add(*imm as usize), name.len()) == Some(&name[..])
-                })
-            })
-        })
-        .collect();
-    converts.sort_unstable();
-    converts.dedup();
-    let [into_any] = converts.as_slice() else {
-        return Err(format!(
-            "Avatar into AnyElement not unique ({} matches)",
-            converts.len()
-        ));
-    };
-    let into_any = *into_any;
-
-    let copied_len = |setter: usize| -> Option<usize> {
-        let insns = decode_arm64(image, setter, 0x100).ok()?;
-        let find_w2 = |code: &[(usize, Ins)]| -> Option<usize> {
-            code.windows(6).find_map(|w| {
-                let (_, Ins::Mov { rd: 2, imm }) = w[0] else {
-                    return None;
-                };
-                w[1..]
-                    .iter()
-                    .any(|&(_, ins)| matches!(ins, Ins::Bl(_) | Ins::B(_)))
-                    .then_some(imm as usize)
-            })
-        };
-        if let Some(len) = find_w2(&insns) {
-            return Some(len);
-        }
-        insns.iter().find_map(|&(_, ins)| match ins {
-            Ins::Bl(helper) | Ins::B(helper) => decode_arm64(image, helper, 0x24).ok().and_then(|h| find_w2(&h)),
-            _ => None,
-        })
-    };
-    let (flag, source, avatar_len) = setters
-        .windows(2)
-        .find_map(|pair| Some((pair[0].1, pair[1].1, copied_len(pair[1].1)?)))
-        .ok_or("Avatar size missing from its source setter")?;
-    if size >= avatar_len || avatar_len > size_of::<AvatarBuffer>() {
-        return Err(format!(
-            "Avatar is 0x{avatar_len:x} bytes with its size index at 0x{size:x}, expected at most 0x{:x}",
-            size_of::<AvatarBuffer>()
-        ));
-    }
-
-    let url = crate::api::users::avatar_url_builder(image)?;
-    let one_bits = 1.0f32.to_bits() as u64;
-    let options = callers(image, url).into_iter().any(|site| {
-        let Some(start) = image.function_start(site) else {
-            return false;
-        };
-        let Ok(before) = decode_arm64(image, start, site - start) else {
-            return false;
-        };
-        let near = &before[before.len().saturating_sub(16)..];
-        // Collect instructions from `near` plus any tiny outlined helper it calls.
-        let mut flat = Vec::new();
-        for &(_, ins) in near {
-            if let Ins::Bl(helper) = ins {
-                if let Ok(h) = decode_arm64(image, helper, 0x24) {
-                    for &(_, hi) in &h {
-                        if matches!(hi, Ins::Ret | Ins::B(_)) {
-                            break;
-                        }
-                        flat.push(hi);
-                    }
-                }
-            } else {
-                flat.push(ins);
-            }
-        }
-        let mut scale_base_off = None;
-        let mut one_regs = Vec::new();
-        for &ins in &flat {
-            match ins {
-                Ins::Mov { rd, imm } if imm == one_bits => one_regs.push(rd),
-                Ins::Store {
-                    rt,
-                    rn,
-                    offset,
-                    size: 4,
-                    mode: Addressing::Offset,
-                    simd: false,
-                } if one_regs.contains(&rt) && offset >= 4 => {
-                    scale_base_off = Some((rn, offset - 4));
-                }
-                Ins::StorePair {
-                    rt2,
-                    rn,
-                    offset,
-                    size: 4,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                } if one_regs.contains(&rt2) && offset >= 0 => {
-                    scale_base_off = Some((rn, offset));
-                }
-                _ => {}
-            }
-        }
-        let Some((base, off)) = scale_base_off else {
-            return false;
-        };
-        flat.iter().any(|&ins| {
-            matches!(
-                ins,
-                Ins::Store {
-                    rn,
-                    offset,
-                    size: 2,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                } if rn == base && offset == off + 8
-            )
-        })
-    });
-    if !options {
-        return Err("avatar url options changed".to_owned());
-    }
-
-    let mut sessions: Vec<usize> = image
-        .find(b"call for an ended sign-in; using its connection")
-        .into_iter()
-        .flat_map(|string| image.lea_refs(string))
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    sessions.dedup();
-    let [session] = sessions[..] else {
-        return Err(format!("session_lookup not unique ({} matches)", sessions.len()));
-    };
-    Ok(Avatars {
-        session,
-        url,
-        image: *from_string,
         image_flag: flag,
         new,
         source,
