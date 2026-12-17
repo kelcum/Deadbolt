@@ -27,7 +27,7 @@ use crate::utils::arm64::{self, Ins};
 use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Bounded, Callees, Follow, Image, Own, Slots, Survivors, choose};
-use crate::utils::ops::{self, Mem, Op, Operand, Target};
+use crate::utils::ops::{self, Compared, Flags, Mem, Op, Operand, Target};
 
 const ENTRY_LIMIT: usize = 0x400;
 const ITEM_OFFSET: usize = 0x20;
@@ -1978,103 +1978,6 @@ fn grow_size(image: &Image, grow_one: usize) -> Option<u64> {
 }
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-fn locate_menu_from_entries_arm64(image: &Image, menu_from: usize) -> Result<usize, String> {
-    // `"search-result-menu-"` is stored as an inline GPUI SharedString (`0x13` + 19 ASCII bytes)
-    // inside the message menu opener right after it calls `build_message_context_menu`.
-    let opener_refs: Vec<usize> = image
-        .find(b"\x13search-result-menu-")
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .collect();
-    let mut opener_funcs = Vec::new();
-    for site in opener_refs {
-        let Some((from, to)) = image.function_bounds(site) else {
-            continue;
-        };
-        if image
-            .calls_in(from, to)
-            .into_iter()
-            .any(|(_, t)| unwrap_tail(image, t) == menu_from)
-        {
-            opener_funcs.push((from, to, site));
-        }
-    }
-    opener_funcs.sort_unstable();
-    opener_funcs.dedup_by_key(|f| f.0);
-    let [(_, opener_to, menu_id_site)] = opener_funcs[..] else {
-        return Err(format!(
-            "message menu opener not unique ({} matches)",
-            opener_funcs.len()
-        ));
-    };
-
-    // Walk calls after the menu id literal to find the PopupMenu opener (`0x103bc1724`) which
-    // passes `(x0 = &sp[...], x8 = &sp[...])` directly into `Menu::from_entries`.
-    let mut visited = HashSet::new();
-    let mut queue = VecDeque::new();
-    for (_, raw_target) in image.calls_in(menu_id_site, opener_to) {
-        queue.push_back((unwrap_tail(image, raw_target), 0usize));
-    }
-    let mut matches = Vec::new();
-    while let Some((func, depth)) = queue.pop_front() {
-        if depth > 3 || !visited.insert(func) {
-            continue;
-        }
-        let Some(((from, to), words)) = decode_func_arm64(image, func) else {
-            continue;
-        };
-        for win in words.windows(3) {
-            let sets_x8 = matches!(win[0].1, Ins::Add { rd: 8, rn: 31, .. });
-            let sets_x0 = matches!(win[1].1, Ins::Add { rd: 0, rn: 31, .. });
-            if sets_x8
-                && sets_x0
-                && let Ins::Bl(raw_callee) = win[2].1
-            {
-                let callee = unwrap_tail(image, raw_callee);
-                if let Some(((_, _), cwords)) = decode_func_arm64(image, callee) {
-                    let bl_count = cwords.iter().filter(|&&(_, ins)| matches!(ins, Ins::Bl(_))).count();
-                    if (8..=16).contains(&cwords.len()) && bl_count >= 2 {
-                        matches.push(callee);
-                    }
-                }
-            }
-        }
-        if to - from <= 0x140 {
-            for (_, raw_target) in image.calls_in(from, to) {
-                let next = unwrap_tail(image, raw_target);
-                if !(from..to).contains(&next) {
-                    queue.push_back((next, depth + 1));
-                }
-            }
-        }
-    }
-    matches.sort_unstable();
-    matches.dedup();
-    let [menu_from_entries] = matches[..] else {
-        return Err(format!("Menu::from_entries not unique ({} matches)", matches.len()));
-    };
-    // `Menu::from_entries` (24 callers) immediately delegates to the universal inner menu
-    // builder (56 callers, including direct message/channel/guild/user/image/role/folder/sound
-    // popup menus) with the exact same `(x0 = &mut Vec<MenuEntry>, x8 = sret)` ABI. Prefer the
-    // inner builder when uniquely identifiable as the first non-helper callee (`>= 0x40` bytes).
-    if let Some((from, to)) = image.function_bounds(menu_from_entries) {
-        let inner = image
-            .calls_in(from, to)
-            .into_iter()
-            .map(|(_, raw)| unwrap_tail(image, raw))
-            .find(|&callee| {
-                image
-                    .function_bounds(callee)
-                    .is_some_and(|(cf, ct)| cf == callee && ct.saturating_sub(cf) >= 0x40)
-            });
-        if let Some(inner_builder) = inner {
-            return Ok(inner_builder);
-        }
-    }
-    Ok(menu_from_entries)
-}
-
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 /// Locate Phoenix's `Vec<MenuEntry>::extend(dst, src)` (`0x1021cc1a4`) structurally from the
 /// callers of `chat_message_menu`: right after building chat message entries (and optionally
 /// prepending the 4-emoji quick-reaction header), both the right-click menu and the `...` More
@@ -2276,46 +2179,9 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
         return Err(format!("MenuItem::new not unique ({} matches)", item_news.len()));
     };
 
-    // 3. Locate `Menu::from_entries` (handles 54 popup menus: user, channel, guild, search,
-    //    image, role, folder, soundboard, etc.).
-    let menu_from_entries = locate_menu_from_entries_arm64(image, menu_from).or_else(|err| {
-        let [(gdm, gdm_end)] = image.functions_at_column(b"discord-desktop-friends/src/nav/menus/group_dm.rs", 15)[..]
-        else {
-            return Err(format!("{err}, and the group DM menu is not unique"));
-        };
-        let mut collapses: Vec<usize> = image
-            .calls_in(gdm, gdm_end)
-            .into_iter()
-            .map(|(_, raw)| unwrap_tail(image, raw))
-            .filter(|&callee| {
-                decode_func_arm64(image, callee).is_some_and(|(_, words)| {
-                    words
-                        .iter()
-                        .any(|&(_, ins)| matches!(ins, Ins::Mov { imm, .. } if imm as usize == entry_size))
-                        && words.iter().any(|&(_, ins)| {
-                            matches!(
-                                ins,
-                                Ins::Add {
-                                    rd: 31,
-                                    imm: -4,
-                                    flags: true,
-                                    ..
-                                }
-                            )
-                        })
-                })
-            })
-            .collect();
-        collapses.sort_unstable();
-        collapses.dedup();
-        match collapses[..] {
-            [collapse] => Ok(collapse),
-            _ => Err(format!(
-                "{err}, and {} separator collapses under the group DM menu",
-                collapses.len()
-            )),
-        }
-    })?;
+    // 3. Locate `Menu::from_entries` from the group DM menu.
+    let menu_from_entries = at_column(image, b"discord-desktop-friends/src/nav/menus/group_dm.rs", 15)
+        .and_then(|gdm| locate_from_entries(image, gdm, entry_size))?;
 
     // 4. Locate chat pane message context menu builder (`COPY_MESSAGE_LINK` ∩ `SPEAK_MESSAGE`)
     //    for passive message_id/channel_id capture, and its downstream `Vec<MenuEntry>::extend`
@@ -2685,33 +2551,39 @@ fn extend_takes_iter(image: &Image, extend: usize, entry_size: usize) -> bool {
     })
 }
 
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn locate_from_entries_x86(image: &Image, gdm: usize, entry_size: usize) -> Result<usize, String> {
+fn locate_from_entries(image: &Image, gdm: usize, entry_size: usize) -> Result<usize, String> {
     let mut found: Vec<usize> = image
         .branches_of(gdm, OUTSIDE_CODE_CALLS)
         .into_iter()
         .filter_map(|(_, call)| {
-            let first = Decoder::with_ip(64, image.read(call, 16)?, call as u64, DecoderOptions::NONE).decode();
-            let target = match (first.mnemonic(), first.op0_kind()) {
-                (Mnemonic::Jmp, OpKind::NearBranch64) => first.near_branch_target() as usize,
-                (Mnemonic::Jmp, OpKind::Memory) if first.is_ip_rel_memory_operand() => {
-                    usize::from_le_bytes(image.read(first.ip_rel_memory_address() as usize, 8)?.try_into().ok()?)
-                }
+            let target = match ops::code(image, call, call + 16).first()?.op {
+                Op::Jump(Target::Direct(target)) => target,
+                Op::Jump(Target::Slot(slot)) => image.slot(slot, Slots::Unchecked)?,
                 _ => call,
             };
             let (start, end) = image
                 .function_bounds(target)
                 .filter(|&(start, end)| start == target && end - start <= 0x1000)?;
-            let (mut stride, mut separator) = (false, false);
-            for ins in Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE) {
-                stride |=
-                    ins.mnemonic() == Mnemonic::Imul && ins.op_count() == 3 && ins.immediate(2) as usize == entry_size;
-                separator |= ins.mnemonic() == Mnemonic::Cmp
-                    && ins.op_count() == 2
-                    && !matches!(ins.op1_kind(), OpKind::Register | OpKind::Memory)
-                    && ins.immediate(1) == 4;
+            let separator = ops::code(image, start, end).iter().any(|insn| {
+                matches!(
+                    insn.op,
+                    Op::Compare {
+                        rhs: Operand::Imm(4),
+                        ..
+                    }
+                ) && matches!(insn.flags, Flags::Compared(Compared { and: false, .. }))
+            });
+            if !separator {
+                return None;
             }
-            (stride && separator).then_some(target)
+            flow::walk(image, start, end, |insn, state| match insn.op {
+                Op::Multiply { src, by, .. }
+                    if [state.value(src), state.operand(by)].contains(&Value::Constant(entry_size as u64)) =>
+                {
+                    ControlFlow::Break(target)
+                }
+                _ => ControlFlow::Continue(()),
+            })
         })
         .collect();
     found.sort_unstable();
@@ -3969,7 +3841,7 @@ pub fn install(image: &Image) -> String {
     let from_entries = builders[3]
         .1
         .clone()
-        .and_then(|gdm| locate_from_entries_x86(image, gdm, entry_size));
+        .and_then(|gdm| locate_from_entries(image, gdm, entry_size));
     let leyline = builders[4]
         .1
         .clone()
@@ -4389,7 +4261,7 @@ mod tests {
                     assert!(!returns.is_empty(), "{variable}: no extend call after the message menu");
                     extend
                 });
-            let from_entries = locate_from_entries_x86(&image, builders[3].1.clone().unwrap(), entry_size)
+            let from_entries = locate_from_entries(&image, builders[3].1.clone().unwrap(), entry_size)
                 .unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.pin("rows.extend", extend.map(|at| Address(at - image.base)));
             pins.address("rows.from_entries", from_entries);
