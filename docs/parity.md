@@ -8,31 +8,27 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-2 at parity, 20 partial, 6 not ported. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
+6 at parity, 16 partial, 6 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
 
-At parity: DataStore, MessageUpdater.
+At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager.
 
 | Partial | Missing |
 | --- | --- |
-| AudioPlayer | blob: and file: audio cannot be played (no Blob in the engine, file: refused on purpose); audioProcessorFunctions not exported |
-| Badges | component and props badges unsupported (React); name, detail, obtainedAt and rarity are accepted but never shown (no badge directory modal); onClick and onContextMenu get undefined for the mouse event |
+| AudioPlayer | audioProcessorFunctions not exported |
+| Badges | name, detail, obtainedAt and rarity are accepted but never shown (no badge directory modal); onClick and onContextMenu get undefined for the mouse event |
 | ChatButtons | README Not Parity: chat "any" (isAnyChat) does not show in every composer; Vencord Buttons submenu in the textarea context menu not showing. Needs Tested: action row on Linux and macOS |
-| Commands | commands are parsed from typed text, not native slash options; ATTACHMENT options always fail; BUILT_IN and the commands record not exported; generateId has no leading - |
+| Commands | commands are parsed from typed text, not native slash options; ATTACHMENT options always fail; generateId has no leading - |
 | ContextMenu | patches get plain row objects instead of React children, so a native row can be moved or removed but not changed; native row ids not checked live, findGroupChildrenByChildId may only match native rows by label |
-| HeaderBar | the render factory is called when added and then at most once a second, not on every render; HeaderBarButton and ChannelToolbarButton components not exported (React) |
-| MemberListDecorators | render returns icon, text or pill data instead of arbitrary JSX; rows are asked at most once a second |
-| MessageAccessories | render returns UiNode trees instead of arbitrary JSX; native hook only on Windows and Linux x64 and macOS arm64 |
-| MessageDecorations | README Needs Tested: shown above the message instead of after the name; render returns UiNode trees instead of arbitrary JSX; compact is always false |
-| MessagePopover | README Needs Tested: buttons are in a pill of their own, not inside Phoenix's hover bar; no overflow scroll arrows; icons are bundled icon paths instead of components |
+| MessageAccessories | native hook only on Windows and Linux x64 and macOS arm64 |
+| MessageDecorations | README Needs Tested: shown above the message instead of after the name; compact is always false |
+| MessagePopover | README Needs Tested: buttons are in a pill of their own, not inside Phoenix's hover bar; no overflow scroll arrows |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
-| Notices | message is plain text only, not a ReactNode; currentNotice and noticesQueue not exported as live variables (getCurrentNotice and listNotices instead) |
 | Notifications | README Not Parity: desktop notifications Windows x64 only, no image, onClose never called; card hover pause and close button do not work on Windows. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
-| PluginManager | startPlugin, stopPlugin and startDependenciesRecursive missing (plugins start and stop with their enabled setting); plugins entries carry metadata only, not settings objects |
 | ServerList | README Not Parity: nudgeOnClick; tile shape and colour on hover and when selected on arm64; Questify selected state and Queue All Quests in the right click menu |
-| Settings | useSettings and the settings.use() React hook missing; multiline string settings show one line; componentProps not supported; Electron window settings not present |
-| SettingsSync | logger export and the v2 sync types missing |
-| SurfaceClasses | style only takes properties that map to GPUI style fields, others such as filter and box-shadow are dropped silently; React surface helpers not ported |
-| Themes | CSS only reaches Phoenix's palette and the eight SurfaceClasses surfaces, Discord class selectors do not apply; initQuickCssThemeStore and popout window styling not ported |
+| Settings | multiline string settings show one line |
+| SettingsSync | logger export missing |
+| SurfaceClasses | style only takes properties that map to GPUI style fields, others such as filter and box-shadow are dropped silently |
+| Themes | popout window styling not ported |
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |
 
 Not ported: MessageEvents, ProfileCollections, ProfileSections, Styles, UserSettingDefinitions, UserSettings. MessageEvents, ProfileSections, Styles and UserSettings still have a reduced module in `plugins/shared/api` that plugins use, so a plugin built on one can be at parity.
