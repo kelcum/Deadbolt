@@ -553,7 +553,7 @@ fn outlined(image: &Image, insn: &Insn, depth: u8) -> Option<Vec<Insn>> {
 
 fn offset_by(value: Value, by: i64) -> Value {
     let from = match value {
-        Value::Stack(at) => return Value::Stack(at + by),
+        Value::Stack(at) => return Value::Stack(at.wrapping_add(by)),
         Value::Address(at) => return Value::Address(at.wrapping_add(by as usize)),
         Value::Constant(constant) => return Value::Constant(constant.wrapping_add(by as u64)),
         _ if by == 0 => return value,
