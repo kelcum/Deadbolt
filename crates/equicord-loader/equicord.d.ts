@@ -932,6 +932,8 @@ declare namespace Equicord {
         /** serverList: an https image drawn in place of the icon. */
         imageUrl?: string;
         node?: UiNode;
+        /** headerBar: a panel drawn under the button until it is set to null. Its controls click like the button with their action. */
+        popout?: UiNode | null;
         onClick?: (event: UiClickEvent) => void;
         onContextMenu?: (event: UiClickEvent) => void;
         /** serverList: the press, before the click. */
