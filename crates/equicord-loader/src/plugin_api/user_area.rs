@@ -79,6 +79,8 @@ static EXTERNAL_MUSIC_STATE: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
 static LYRICS_STATE: Mutex<Option<MusicLyricsState>> = Mutex::new(None);
 thread_local! {
     static BARE_BUTTON: Cell<bool> = const { Cell::new(false) };
+    #[cfg(target_arch = "x86_64")]
+    static IN_HOST_DETOUR: Cell<bool> = const { Cell::new(false) };
 }
 #[cfg(target_os = "macos")]
 const MOST_CACHED_ARTWORK: usize = 64;
@@ -1907,6 +1909,16 @@ extern "C-unwind" fn host_detour(out: *mut Div, host: *mut Div, child: usize) ->
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(*mut Div, *mut Div, usize) -> *mut Div =
         unsafe { core::mem::transmute(USER_AREA_TRAMP.load(Ordering::Acquire)) };
+    if IN_HOST_DETOUR.replace(true) {
+        return original(out, host, child);
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            IN_HOST_DETOUR.set(false);
+        }
+    }
+    let _guard = Guard;
     // SAFETY: the verified builder receives an initialized native host.
     let panel = std::panic::catch_unwind(|| unsafe { gpui::surface_layers::pending_user_panel(host) })
         .ok()

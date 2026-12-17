@@ -5,7 +5,7 @@ use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 use super::{BASICS, Div, OVERLAY, box_deferred, locate, prepare_overlay, surface_css};
 use crate::plugin_api::surface_classes;
 use crate::utils::arm64::{Addressing, Ins};
-use crate::utils::image::Image;
+use crate::utils::image::{Bounded, Image};
 
 type AnyElement = [u64; 4];
 const INLINE_COUNT: usize = 2;
@@ -54,6 +54,9 @@ pub(crate) fn user_panel_child(image: &Image, anchor: usize, end: usize) -> Resu
             appends_element(image, append, basics) && returns_div(image, start, end)
         })
         .ok_or("user-panels-host account row builder unavailable")?;
+    if target == basics.div_child || matches!(image.call_refs_within(target, 8), Bounded::Over) {
+        return Err("account row builder is shared outside user-panels-host".into());
+    }
     if calls.iter().filter(|&&call| call == target).count() != 1 {
         return Err("account row builder is reused within user-panels-host".into());
     }
