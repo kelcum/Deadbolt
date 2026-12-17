@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 
-use super::locate::{abi, branch_target, call_target, decode_arm64, unwrap_arm64_call};
+use super::locate::{abi, call_target, decode_arm64, unwrap_arm64_call};
 use super::{BASICS, Button, CONTROLS, Callback, CallbackVtable, Div, Gpui, SharedString, anchor, direct_calls};
 use crate::api::SharedStringRefusal;
 use crate::utils::arguments;
@@ -2415,420 +2415,52 @@ fn output_size(image: &Image, function: usize, len: usize) -> Option<usize> {
 }
 
 fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, String> {
-    if image.arm64 {
-        return prepare_views_arm64(image, api, into_any);
-    }
-    let (args, args32) = abi(image);
-    let copy_size = |function: usize| {
-        code(image, function, 0x200)
-            .ok()?
-            .iter()
-            .find(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && [Register::ECX, args32[2]].contains(&ins.op0_register())
-                    && ins.op1_kind() == OpKind::Immediate32
-                    && ins.immediate32() < 0x10000
-            })
-            .map(|ins| ins.immediate32() as usize)
-    };
-
-    // Modal into AnyElement first copies the Modal into the element, then names its type.
-    let mut converts: Vec<(usize, usize)> = hosted_type(image, "modal::Modal")?
-        .into_iter()
-        .flat_map(|string| image.lea_refs(string))
-        .filter_map(|site| {
-            let start = image.function_start(site)?;
-            let body = code(image, start, site - start).ok()?;
-            let copy = body.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
-            body[..copy]
-                .iter()
-                .find(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && ins.op0_register() == args32[2]
-                        && ins.op1_kind() == OpKind::Immediate32
-                })
-                .map(|ins| (start, ins.immediate32() as usize))
-        })
-        .collect();
-    converts.dedup();
-    let [(modal_any, modal_size)] = converts[..] else {
-        return Err(format!("Modal into AnyElement not unique ({} matches)", converts.len()));
-    };
-
-    let mut bounds: Vec<(usize, usize)> = callers(image, modal_any)
-        .into_iter()
-        .filter_map(|site| image.function_bounds(site))
-        .collect();
-    bounds.sort_unstable();
-    bounds.dedup();
-    let mut any_callees: Vec<usize> = bounds
-        .into_iter()
-        .filter_map(|(start, end)| direct_calls(image, start, end - start, false).ok())
-        .flatten()
-        .collect();
-    any_callees.sort_unstable();
-    any_callees.dedup();
-
-    let ids: Vec<usize> = image
-        .find(b"mana-modal")
-        .into_iter()
-        .filter(|&at| image.read(at + b"mana-modal".len(), 1) != Some(b"-"))
-        .collect();
-    let news: Vec<usize> = any_callees
-        .iter()
-        .copied()
-        .filter(|&callee| {
-            code(image, callee, 0x300).is_ok_and(|body| {
-                let Some(ret) = body.iter().position(|ins| ins.mnemonic() == Mnemonic::Ret) else {
-                    return false;
-                };
-                let body = &body[..ret];
-                body.iter().all(|ins| ins.mnemonic() != Mnemonic::Call)
-                    && body.iter().any(|ins| {
-                        ins.is_ip_rel_memory_operand() && ids.contains(&(ins.ip_rel_memory_address() as usize))
-                    })
-            })
-        })
-        .collect();
-    let [modal_new] = news[..] else {
-        return Err(format!("Modal::new not unique ({} matches)", news.len()));
-    };
-
-    let mut new_bounds: Vec<(usize, usize)> = callers(image, modal_new)
-        .into_iter()
-        .filter_map(|site| image.function_bounds(site))
-        .collect();
-    new_bounds.sort_unstable();
-    new_bounds.dedup();
-    let mut callees: Vec<usize> = new_bounds
-        .iter()
-        .copied()
-        .filter_map(|(start, end)| direct_calls(image, start, end - start, false).ok())
-        .flatten()
-        .chain(any_callees)
-        .collect();
-    callees.sort_unstable();
-    callees.dedup();
-
-    // The on_close setter stores the Rc and its vtable as a pair; the vtable's
-    // call jumps to code that reads the close slot from the app API table.
-    let on_close_pair = |setter: usize| {
-        let mut lea = (Register::None, 0);
-        let mut stores = Vec::new();
-        for ins in code(image, setter, 0x200).ok()? {
-            if ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == Register::RIP {
-                lea = (ins.op0_register(), ins.memory_displacement64() as usize);
-            } else if ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Memory
-                && ins.op1_kind() == OpKind::Register
-                && ins.memory_base() != Register::RSP
-                && ins.memory_base() != Register::RBP
+    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("view modals"))?;
+    let args = flow::argument_registers(abi);
+    // The calls the code in `[start, end)` makes, with the first three arguments each passes. A call into a
+    // machine-outlined run is the call the run makes, at the site of the run, and a `rep movs` is a copy of its byte
+    // count.
+    let calls = |start: usize, end: usize| {
+        let (mut found, mut pending, mut next, mut site) = (Vec::new(), None, start, start);
+        flow::walk_outlined::<()>(image, flow::Returns::InRegister, start, end, |insn, state| {
+            let outer = insn.at == next;
+            if let Some(call) = pending.take()
+                && outer
             {
-                let vtable = if ins.op1_register() == lea.0 { lea.1 } else { 0 };
-                stores.push((ins.memory_displacement64() as usize, vtable));
+                found.push(call);
             }
-        }
-        let (field, vtable) = stores.windows(2).find_map(|pair| {
-            let [(field, _), (next, vtable)] = *pair else {
-                return None;
-            };
-            (Some(next) == field.checked_add(8) && vtable != 0).then_some((field, vtable))
-        })?;
-        let call = usize::from_le_bytes(image.read(vtable + 0x20, 8)?.try_into().ok()?);
-        let shim = code(image, call, 3).ok()?;
-        let mov = shim.first()?;
-        (mov.mnemonic() == Mnemonic::Mov && mov.op0_register() == args[1] && mov.op1_register() == args[2])
-            .then_some((field, vtable))
-    };
-    let code_section = image.code().ok_or("code section missing")?;
-    let close_from_vtable = |vtable: usize| -> Option<usize> {
-        let call = usize::from_le_bytes(image.read(vtable + 0x20, 8)?.try_into().ok()?);
-        if !(code_section.base..code_section.base + code_section.size).contains(&call) {
-            return None;
-        }
-        let close_fn = match code(image, call, 9).ok()?.as_slice() {
-            [mov, jump, ..]
-                if mov.mnemonic() == Mnemonic::Mov
-                    && mov.op0_register() == args[1]
-                    && mov.op1_register() == args[2]
-                    && jump.mnemonic() == Mnemonic::Jmp =>
-            {
-                if jump.is_ip_rel_memory_operand() {
-                    image
-                        .read(jump.ip_rel_memory_address() as usize, 8)
-                        .and_then(|slot| slot.try_into().ok())
-                        .map(usize::from_le_bytes)?
-                } else {
-                    jump.near_branch_target() as usize
+            if outer {
+                (next, site) = (insn.next(), insn.at);
+            }
+            let passed = [state.argument(0), state.argument(1), state.argument(2)];
+            match insn.op {
+                Op::Call(_) if outer => {
+                    let callee = direct_calls(image, insn.at, insn.len, false)
+                        .ok()
+                        .and_then(|calls| calls.first().copied());
+                    pending = Some((insn.at, callee, passed));
                 }
-            }
-            _ => return None,
-        };
-        let body = code(image, close_fn, 0x200).ok()?;
-        let getter = body.iter().position(|ins| {
-            direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api])
-        })?;
-        body[getter..]
-            .iter()
-            .find(|ins| {
-                (matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
-                    || ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX)
-                    && ins.memory_base() == Register::RAX
-            })
-            .map(|ins| ins.memory_displacement64() as usize)
-    };
-    let mut fields = Vec::new();
-    let mut closes = Vec::new();
-    for &setter in &callees {
-        if copy_size(setter) != Some(modal_size) {
-            continue;
-        }
-        if let Some((field, vtable)) = on_close_pair(setter) {
-            fields.push(field);
-            if let Some(slot) = close_from_vtable(vtable) {
-                closes.push(slot);
-            }
-        }
-    }
-    if closes.is_empty() {
-        let mut api_callers: Vec<usize> = callers(image, api)
-            .into_iter()
-            .filter_map(|site| image.function_start(site))
-            .collect();
-        api_callers.sort_unstable();
-        api_callers.dedup();
-        // The close helper upgrades the Workspace lease, then calls the slot with only the lease and cx.
-        for &helper in &api_callers {
-            let Ok(body) = code(image, helper, 0x140) else {
-                continue;
-            };
-            let Some(getter) = body.iter().position(|ins| {
-                direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api])
-            }) else {
-                continue;
-            };
-            let after = &body[getter + 1..];
-            let Some(load) = after.iter().position(|ins| {
-                (matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
-                    || (ins.mnemonic() == Mnemonic::Mov
-                        && ins.op0_kind() == OpKind::Register
-                        && ins.op1_kind() == OpKind::Memory))
-                    && ins.memory_base() == Register::RAX
-                    && ins.memory_displacement64() >= 0x100
-            }) else {
-                continue;
-            };
-            let calls_before: Vec<usize> = body[..getter]
-                .iter()
-                .filter_map(|ins| call_target(image, ins))
-                .collect();
-            if !calls_before.iter().any(|&inner| api_callers.contains(&inner)) {
-                continue;
-            }
-            let tests_rax = after
-                .iter()
-                .take(24)
-                .any(|ins| ins.mnemonic() == Mnemonic::Test && ins.op0_register() == Register::RAX);
-            let tests_tag = after.iter().take(24).any(|ins| {
-                (ins.mnemonic() == Mnemonic::Test
-                    && ins.op0_kind() == OpKind::Register
-                    && ins.op0_register() != Register::RAX
-                    && ins.op0_register().size() == 4)
-                    || (ins.mnemonic() == Mnemonic::Cmp
-                        && ins.op0_register() != Register::RAX
-                        && ins.immediate32to64() == 0)
-            });
-            let Some(call) = after[load..]
-                .iter()
-                .position(|ins| matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp))
-                .map(|at| load + at)
-            else {
-                continue;
-            };
-            let checked = after[..load]
-                .iter()
-                .rposition(|ins| ins.is_jcc_short_or_near())
-                .map_or(0, |at| at + 1);
-            let writes = |register: Register| {
-                after[checked..call]
-                    .iter()
-                    .any(|ins| ins.op0_kind() == OpKind::Register && ins.op0_register().full_register() == register)
-            };
-            let two_arguments = after[call].op0_kind() != OpKind::NearBranch64
-                && writes(args[1])
-                && !writes(args[2])
-                && !writes(args[3]);
-            if tests_rax && tests_tag && two_arguments {
-                closes.push(after[load].memory_displacement64() as usize);
-            }
-        }
-    }
-    fields.sort_unstable();
-    fields.dedup();
-    let [on_close] = fields[..] else {
-        return Err(format!("Modal on_close field not unique ({} matches)", fields.len()));
-    };
-    closes.sort_unstable();
-    closes.dedup();
-    let [close] = closes[..] else {
-        return Err(format!("close slot not unique ({} matches)", closes.len()));
-    };
-
-    let is_modal_child = |callee: usize| -> Option<usize> {
-        if copy_size(callee) != Some(modal_size) {
-            return None;
-        }
-        let body = code(image, callee, 0x100).ok()?;
-        let ret = body
-            .iter()
-            .position(|ins| ins.mnemonic() == Mnemonic::Ret)
-            .unwrap_or(body.len());
-        let body = &body[..ret];
-        let mut call_positions = body
-            .iter()
-            .enumerate()
-            .filter(|(_, ins)| ins.mnemonic() == Mnemonic::Call);
-        let (first_at, first_ins) = call_positions.next()?;
-        let first = call_target(image, first_ins)?;
-        let calls_into_any = first == into_any
-            || code(image, first, 6).is_ok_and(|jump| {
-                jump.first()
-                    .is_some_and(|ins| ins.mnemonic() == Mnemonic::Jmp && branch_target(image, ins) == Some(into_any))
-            });
-        if !calls_into_any {
-            return None;
-        }
-        let (second_at, _) = call_positions.next()?;
-        let between = &body[first_at + 1..second_at];
-        let after_first = &body[first_at + 1..];
-        // Modal::child either calls Vec<AnyElement>::push(&mut self.children, &mut elem) out of line
-        // or inlines the push (growing self.children and scaling the index by 32 via `shl reg, 5`).
-        let passes_stack_elem = between.iter().any(|ins| {
-            ins.mnemonic() == Mnemonic::Lea
-                && ins.op0_register() == args[1]
-                && matches!(ins.memory_base(), Register::RSP | Register::RBP)
-        });
-        let inlined_push = after_first.iter().any(|ins| {
-            ins.mnemonic() == Mnemonic::Shl && ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 5
-        });
-        if !passes_stack_elem && !inlined_push {
-            return None;
-        }
-        between
-            .iter()
-            .find(|ins| {
-                ins.mnemonic() == Mnemonic::Lea
-                    && ins.op0_register() == args[0]
-                    && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
-            })
-            .map(|ins| ins.memory_displacement64() as usize)
-    };
-    let mut children: Vec<(usize, usize)> = callees
-        .iter()
-        .copied()
-        .filter_map(|callee| is_modal_child(callee).map(|off| (callee, off)))
-        .collect();
-    children.sort_unstable();
-    children.dedup();
-    let min_off = children
-        .iter()
-        .map(|&(_, off)| off)
-        .min()
-        .ok_or("Modal child missing")?;
-    let modal_child = children
-        .iter()
-        .copied()
-        .filter(|&(_, off)| off == min_off)
-        .map(|(f, _)| f)
-        .max()
-        .ok_or("Modal child missing")?;
-
-    // Every view modal wrapper loads the open slot right before the type name.
-    let mut opens: Vec<usize> = image
-        .find(b"discord_desktop_user_settings::nav::dm_settings_upsell::DmSettingsUpsellDialog")
-        .into_iter()
-        .flat_map(|string| image.lea_refs(string))
-        .filter_map(|site| {
-            let start = image.function_start(site)?;
-            code(image, start, site - start)
-                .ok()?
-                .windows(3)
-                .rfind(|w| {
-                    w[0].mnemonic() == Mnemonic::Test
-                        && w[0].op0_register() == Register::RAX
-                        && w[1].mnemonic() == Mnemonic::Je
-                        && w[2].mnemonic() == Mnemonic::Mov
-                        && w[2].op0_kind() == OpKind::Register
-                        && w[2].memory_base() == Register::RAX
-                })
-                .map(|w| w[2].memory_displacement64() as usize)
-        })
-        .collect();
-    opens.sort_unstable();
-    opens.dedup();
-    let [open] = opens[..] else {
-        return Err(format!("view slot not unique ({} matches)", opens.len()));
-    };
-    // Server Settings upgrades its weak Workspace handle before anything else.
-    let settings = image
-        .function_start(anchor(image, b"Server Settings opened from a live app workspace")?)
-        .ok_or("Server Settings opener missing")?;
-    let upgrade = *direct_calls(image, settings, 0x100, false)?
-        .first()
-        .ok_or("upgrade missing")?;
-
-    let size_offset = locate_modal_size_offset(image, modal_size);
-    let views = Views {
-        open,
-        close,
-        upgrade,
-        unlock_shared_slow: None,
-        modal_new,
-        modal_child,
-        modal_any,
-        modal_size,
-        on_close,
-        size_offset,
-    };
-    if views.modal_size > size_of::<ModalBuffer>()
-        || views.on_close + 0x10 > views.modal_size
-        || views.size_offset.is_some_and(|off| off >= views.modal_size)
-        || open > 0x4000
-        || close > 0x4000
-    {
-        return Err("view modal layout changed".to_owned());
-    }
-    Ok(views)
-}
-
-fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Views, String> {
-    let copy_size = |function: usize| -> Option<usize> {
-        let insns = decode_arm64(image, function, 0x200).ok()?;
-        let find_w2 = |code: &[(usize, Ins)]| -> Option<usize> {
-            code.iter().find_map(|&(_, ins)| match ins {
-                Ins::Mov { rd: 2, imm } if imm > 0 && imm < 0x10000 => Some(imm as usize),
-                _ => None,
-            })
-        };
-        for &(_, ins) in &insns {
-            match ins {
-                Ins::Mov { rd: 2, imm } if imm > 0 && imm < 0x10000 => return Some(imm as usize),
-                Ins::Bl(helper) | Ins::B(helper) => {
-                    if let Ok(h) = decode_arm64(image, helper, 0x24) {
-                        let body: Vec<_> = h
-                            .into_iter()
-                            .take_while(|&(_, hi)| !matches!(hi, Ins::Ret | Ins::B(_)))
-                            .collect();
-                        if let Some(sz) = find_w2(&body) {
-                            return Some(sz);
-                        }
+                Op::Call(ops::Target::Direct(callee)) => found.push((site, Some(callee), passed)),
+                Op::Copy { dst, src, count, size } => {
+                    if let Value::Constant(count) = state.value(count) {
+                        let bytes = Value::Constant(count.saturating_mul(u64::from(size)));
+                        found.push((site, None, [state.value(dst), state.value(src), bytes]));
                     }
                 }
-                Ins::Ret => break,
                 _ => {}
             }
-        }
-        None
+            ControlFlow::Continue(())
+        });
+        found.extend(pending);
+        found
+    };
+    let copy_size = |function: usize| {
+        calls(function, function + 0x200)
+            .into_iter()
+            .find_map(|(_, _, passed)| match passed[2] {
+                Value::Constant(size) if size > 0 && size < 0x10000 => Some(size as usize),
+                _ => None,
+            })
     };
 
     // Modal into AnyElement first copies the Modal into the element, then names its type.
@@ -2837,26 +2469,16 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
         .flat_map(|string| image.lea_refs(string))
         .filter_map(|site| {
             let start = image.function_start(site)?;
-            let body = decode_arm64(image, start, site - start).ok()?;
-            if body
+            if ops::code(image, start, site)
                 .iter()
-                .any(|&(_, ins)| matches!(ins, Ins::BCond { .. } | Ins::Cbz { .. } | Ins::Tbz { .. }))
+                .any(|insn| matches!(insn.op, Op::Branch(_)))
             {
                 return None;
             }
-            let size = body.iter().find_map(|&(_, ins)| match ins {
-                Ins::Mov { rd: 2, imm } if imm > 0 && imm < 0x10000 => Some(imm as usize),
-                Ins::Bl(helper) => decode_arm64(image, helper, 0x24).ok().and_then(|h| {
-                    h.into_iter()
-                        .take_while(|&(_, hi)| !matches!(hi, Ins::Ret | Ins::B(_)))
-                        .find_map(|(_, hi)| match hi {
-                            Ins::Mov { rd: 2, imm } if imm > 0 && imm < 0x10000 => Some(imm as usize),
-                            _ => None,
-                        })
-                }),
+            match calls(start, site).first()?.2[2] {
+                Value::Constant(size) if size > 0 && size < 0x10000 => Some((start, size as usize)),
                 _ => None,
-            })?;
-            Some((start, size))
+            }
         })
         .collect();
     converts.sort_unstable();
@@ -2889,29 +2511,14 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
         .iter()
         .copied()
         .filter(|&callee| {
-            decode_arm64(image, callee, 0x300).is_ok_and(|body| {
-                let Some(ret) = body.iter().position(|&(_, ins)| matches!(ins, Ins::Ret)) else {
-                    return false;
-                };
-                let body = &body[..ret];
-                if body.iter().any(|&(_, ins)| matches!(ins, Ins::Bl(_))) {
-                    return false;
-                }
-                body.windows(2).any(|w| {
-                    matches!(
-                        (w[0].1, w[1].1),
-                        (
-                            Ins::Adrp { rd, page },
-                            Ins::Add {
-                                rn,
-                                imm,
-                                flags: false,
-                                ..
-                            }
-                        ) if rn == rd && imm >= 0 && ids.contains(&page.wrapping_add(imm as usize))
-                    )
-                })
-            })
+            let body = ops::code(image, callee, callee + 0x300);
+            let Some(ret) = body.iter().position(|insn| matches!(insn.op, Op::Return)) else {
+                return false;
+            };
+            !body[..ret].iter().any(|insn| matches!(insn.op, Op::Call(_)))
+                && flow::references(image, callee, body[ret].at)
+                    .iter()
+                    .any(|(_, to)| ids.contains(to))
         })
         .collect();
     news.sort_unstable();
@@ -2936,110 +2543,77 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
     callees.sort_unstable();
     callees.dedup();
 
-    // The on_close setter stores the Rc and its vtable as a pair; the vtable's
-    // call jumps to code that reads the close slot from the app API table.
+    // The on_close setter stores the Rc and its vtable as a pair; the vtable's call moves cx into the second
+    // argument and jumps to code that reads the close slot from the app API table.
     let code_section = image.code().ok_or("code section missing")?;
-    let on_close_pair = |setter: usize| -> Option<(usize, usize)> {
-        let setter_insns = decode_arm64(image, setter, 0x180).ok()?;
-        let mut lea: Option<(u8, usize)> = None;
-        let mut stores: Vec<(usize, usize)> = Vec::new();
-        let mut i = 0;
-        while i < setter_insns.len() {
-            let (_, ins) = setter_insns[i];
-            match ins {
-                Ins::Adrp { rd, page } => {
-                    if let Some(&(
-                        _,
-                        Ins::Add {
-                            rd: rd2,
-                            rn,
-                            imm,
-                            flags: false,
-                        },
-                    )) = setter_insns.get(i + 1)
-                        && rn == rd
-                        && imm >= 0
-                    {
-                        lea = Some((rd2, page.wrapping_add(imm as usize)));
-                        i += 2;
-                        continue;
-                    }
-                }
-                Ins::Store {
-                    rt,
-                    rn,
-                    offset,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                } if rn < 29 && offset > 0 => {
-                    let vtable = lea.filter(|&(r, _)| r == rt).map_or(0, |(_, addr)| addr);
-                    stores.push((offset as usize, vtable));
-                }
-                Ins::Bl(helper) => {
-                    if let Ok(h) = decode_arm64(image, helper, 0x24) {
-                        for &(_, hi) in &h {
-                            match hi {
-                                Ins::Store {
-                                    rt,
-                                    rn,
-                                    offset,
-                                    size: 8,
-                                    mode: Addressing::Offset,
-                                    simd: false,
-                                } if rn < 29 && offset > 0 => {
-                                    let vtable = lea.filter(|&(r, _)| r == rt).map_or(0, |(_, addr)| addr);
-                                    stores.push((offset as usize, vtable));
-                                }
-                                Ins::Ret | Ins::B(_) => break,
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        let (field, vtable) = stores.iter().find_map(|&(at, _)| {
-            stores
-                .iter()
-                .find(|&&(next, vtable)| Some(next) == at.checked_add(8) && vtable != 0)
-                .map(|&(_, vtable)| (at, vtable))
-        })?;
+    let close_fn = |vtable: usize| {
         let call = usize::from_le_bytes(image.read(vtable + 0x20, 8)?.try_into().ok()?);
         if !(code_section.base..code_section.base + code_section.size).contains(&call) {
             return None;
         }
-        let shim = decode_arm64(image, call, 8).ok()?;
-        matches!(shim.as_slice(), [(_, Ins::MovReg { rd: 1, rm: 2 }), (_, Ins::B(_))]).then_some((field, vtable))
-    };
-    let close_from_vtable = |vtable: usize| -> Option<usize> {
-        let call = usize::from_le_bytes(image.read(vtable + 0x20, 8)?.try_into().ok()?);
-        if !(code_section.base..code_section.base + code_section.size).contains(&call) {
-            return None;
-        }
-        let close_fn = match decode_arm64(image, call, 8).ok()?.as_slice() {
-            [(_, Ins::MovReg { rd: 1, rm: 2 }), (_, Ins::B(target))] => *target,
-            _ => return None,
-        };
-        let close_code = decode_arm64(image, close_fn, 0x200).ok()?;
-        let getter = close_code.iter().position(
-            |&(pc, ins)| matches!(ins, Ins::Bl(target) if unwrap_arm64_call(image, pc, target) == Some(api)),
-        )?;
-        close_code[getter..].iter().find_map(|&(_, ins)| match ins {
-            Ins::Load {
-                rn: 0,
-                offset,
-                size: 8,
-                mode: Addressing::Offset,
-                simd: false,
-                ..
-            } if offset > 0 => Some(offset as usize),
+        match ops::code(image, call, call + 0x10).as_slice() {
+            [
+                ops::Insn {
+                    op: Op::Move { dst, src },
+                    ..
+                },
+                ops::Insn {
+                    op: Op::Jump(target), ..
+                },
+                ..,
+            ] if *dst == args[1] && *src == args[2] => match *target {
+                ops::Target::Direct(at) => Some(at),
+                ops::Target::Slot(slot) => image.slot(slot, Slots::Unchecked),
+                _ => None,
+            },
             _ => None,
+        }
+    };
+    let on_close_pair = |setter: usize| {
+        let mut stores = Vec::new();
+        flow::walk_outlined::<()>(
+            image,
+            flow::Returns::InRegister,
+            setter,
+            setter + 0x200,
+            |insn, state| {
+                if let Op::Store { src, mem, size: 8, .. } = insn.op
+                    && mem.accessed() > 0
+                    && !matches!(state.address(mem, 0), Value::Stack(_) | Value::Unknown)
+                {
+                    stores.push((
+                        mem.accessed() as usize,
+                        state.address(mem, 0),
+                        state.address(mem, -8),
+                        state.operand(src),
+                    ));
+                }
+                ControlFlow::Continue(())
+            },
+        );
+        stores.iter().find_map(|&(field, at, _, _)| {
+            stores.iter().find_map(|&(_, _, before, value)| match value {
+                Value::Address(vtable) if before == at && close_fn(vtable).is_some() => Some((field, vtable)),
+                _ => None,
+            })
         })
     };
-
+    let returned_slot = |start: usize, end: usize, from: usize| {
+        flow::walk_outlined(image, flow::Returns::InRegister, start, end, |insn, state| {
+            if let Some(mem) = insn.mem
+                && let Value::Loaded {
+                    from: Holder::Returned(Some(table)),
+                    offset,
+                    ..
+                } = state.load(mem, 0, 8)
+                && table == api
+                && offset as usize >= from
+            {
+                return ControlFlow::Break((insn.at, offset as usize));
+            }
+            ControlFlow::Continue(())
+        })
+    };
     let mut fields = Vec::new();
     let mut closes = Vec::new();
     for &setter in &callees {
@@ -3048,7 +2622,7 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
         }
         if let Some((field, vtable)) = on_close_pair(setter) {
             fields.push(field);
-            if let Some(slot) = close_from_vtable(vtable) {
+            if let Some((_, slot)) = close_fn(vtable).and_then(|close| returned_slot(close, close + 0x200, 1)) {
                 closes.push(slot);
             }
         }
@@ -3060,72 +2634,62 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
             .collect();
         api_callers.sort_unstable();
         api_callers.dedup();
-        // The close helper upgrades the Workspace lease, then calls the slot with only the lease and cx.
+        // The close helper upgrades the Workspace lease, checks it and the app API table, then calls the slot with
+        // only the lease and cx.
         for &helper in &api_callers {
-            let Ok(body) = decode_arm64(image, helper, 0x140) else {
+            let end = helper + 0x140;
+            let made = calls(helper, end);
+            let Some(getter) = made.iter().position(|&(_, callee, _)| callee == Some(api)) else {
                 continue;
             };
-            let Some(getter) = body.iter().position(
-                |&(pc, ins)| matches!(ins, Ins::Bl(target) if unwrap_arm64_call(image, pc, target) == Some(api)),
-            ) else {
-                continue;
-            };
-            let after = &body[getter + 1..];
-            let Some((load, slot, register)) =
-                after.iter().take(16).enumerate().find_map(|(at, &(_, ins))| match ins {
-                    Ins::Load {
-                        rt,
-                        rn: 0,
-                        offset,
-                        size: 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    } if offset >= 0x100 => Some((at, offset as usize, rt)),
-                    _ => None,
-                })
-            else {
-                continue;
-            };
-            let calls_before = body[..getter].iter().any(|&(pc, ins)| {
-                matches!(ins, Ins::Bl(target) if api_callers.contains(&unwrap_arm64_call(image, pc, target).unwrap_or(target)))
-            });
-            if !calls_before {
+            if !made[..getter]
+                .iter()
+                .any(|&(_, callee, _)| callee.is_some_and(|inner| api_callers.contains(&inner)))
+            {
                 continue;
             }
-            let tests_x0 = after
-                .iter()
-                .take(16)
-                .any(|&(_, ins)| matches!(ins, Ins::Cbz { rt: 0, .. }));
-            let tests_tag = after
-                .iter()
-                .take(16)
-                .any(|&(_, ins)| matches!(ins, Ins::Cbz { rt, .. } | Ins::Tbz { rt, .. } if rt != 0));
-            let Some(call) = after[load..]
-                .iter()
-                .position(|&(_, ins)| matches!(ins, Ins::Blr(target) if target == register))
-                .map(|at| load + at)
-            else {
+            let after = made[getter].0;
+            let Some((load, slot)) = returned_slot(after, end, 0x100) else {
                 continue;
             };
-            let checked = after[..load]
-                .iter()
-                .rposition(|&(_, ins)| matches!(ins, Ins::Cbz { .. } | Ins::Tbz { .. } | Ins::BCond { .. }))
-                .map_or(0, |at| at + 1);
-            let writes = |register: u8| {
-                after[checked..call].iter().any(|&(pc, _)| {
-                    image.read(pc, 4).is_some_and(|word| {
-                        crate::utils::arm64::writes_gpr(
-                            u32::from_le_bytes([word[0], word[1], word[2], word[3]]),
-                            register,
-                        )
-                    })
-                })
-            };
-            let passes_cx = after[checked..call].iter().any(|&(_, ins)| {
-                matches!(ins, Ins::MovReg { rd: 1, rm }
-                    if body[..getter].iter().any(|&(_, saved)| saved == Ins::MovReg { rd: rm, rm: 1 }))
+            let (mut tests, mut checked, mut found) = (0, after, None);
+            flow::walk(image, helper, end, |insn, state| {
+                if insn.at <= after {
+                    return ControlFlow::Continue(());
+                }
+                if let Some(test) = state.test(insn) {
+                    tests |= if test.lhs == Value::Returned(Some(api)) { 1 } else { 2 };
+                    if insn.at < load {
+                        checked = insn.at;
+                    }
+                }
+                if let Op::Call(target) | Op::Jump(target) = insn.op
+                    && insn.at >= load
+                {
+                    let through = match target {
+                        ops::Target::Register(reg) => state.value(reg),
+                        ops::Target::Memory(mem) => state.load(mem, 0, 8),
+                        _ => Value::Unknown,
+                    };
+                    found = Some((insn.at, [through, state.value(ops::Reg(0))], state.argument(1)));
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
             });
-            if tests_x0 && tests_tag && passes_cx && !writes(2) && !writes(3) {
+            let Some((call, through, cx)) = found else {
+                continue;
+            };
+            let writes = ops::code(image, checked, call)
+                .iter()
+                .skip(1)
+                .fold(0, |writes, insn| writes | insn.writes);
+            // A Windows guard dispatch takes the target in rax.
+            let slot_called = through.contains(&Value::Loaded {
+                from: Holder::Returned(Some(api)),
+                offset: slot as i64,
+                size: 8,
+            });
+            if tests == 3 && slot_called && cx == Value::Argument(1) && writes & (args[2].bit() | args[3].bit()) == 0 {
                 closes.push(slot);
             }
         }
@@ -3141,71 +2705,57 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
         return Err(format!("close slot not unique ({} matches)", closes.len()));
     };
 
+    // Modal::child converts the child into an AnyElement and pushes it onto the children: through a call that
+    // takes the children and the element on the stack, or inlined, scaling the index by the 32-byte element.
     let is_modal_child = |callee: usize| -> Option<usize> {
         if copy_size(callee) != Some(modal_size) {
             return None;
         }
-        let body = decode_arm64(image, callee, 0x140).ok()?;
-        let ret = body
+        let code = ops::code(image, callee, callee + 0x140);
+        let ret = code
             .iter()
-            .position(|&(_, ins)| matches!(ins, Ins::Ret))
-            .unwrap_or(body.len());
-        let body = &body[..ret];
-        let mut call_positions = body.iter().enumerate().filter_map(|(idx, &(pc, ins))| match ins {
-            Ins::Bl(target) => Some((idx, unwrap_arm64_call(image, pc, target).unwrap_or(target))),
-            _ => None,
-        });
-        let (first_at, first) = call_positions.next()?;
+            .position(|insn| matches!(insn.op, Op::Return))
+            .map_or(callee + 0x140, |at| code[at].at);
+        let made: Vec<_> = calls(callee, ret)
+            .into_iter()
+            .filter(|&(_, callee, _)| callee.is_some())
+            .collect();
+        let [(first_at, Some(first), _), (_, _, passed), ..] = made[..] else {
+            return None;
+        };
         let calls_into_any = first == into_any
-            || decode_arm64(image, first, 4)
-                .is_ok_and(|jump| matches!(jump.first(), Some(&(_, Ins::B(dest))) if dest == into_any));
+            || ops::code(image, first, first + 0x10)
+                .first()
+                .is_some_and(|insn| match insn.op {
+                    Op::Jump(ops::Target::Direct(to)) => to == into_any,
+                    Op::Jump(ops::Target::Slot(slot)) => image.slot(slot, Slots::InCode) == Some(into_any),
+                    _ => false,
+                });
         if !calls_into_any {
             return None;
         }
-        let (second_at, _) = call_positions.next()?;
-        let between = &body[first_at + 1..second_at];
-        let after_first = &body[first_at + 1..];
-        let passes_stack_elem = between.iter().any(|&(_, ins)| {
-            matches!(
-                ins,
-                Ins::Add {
-                    rd: 1,
-                    rn: 31,
-                    flags: false,
-                    ..
-                } | Ins::MovReg { rd: 1, rm: 31 }
-            )
-        });
-        let inlined_push = after_first.iter().any(|&(_, ins)| {
-            matches!(
-                ins,
-                Ins::StorePair {
-                    size: 16,
-                    simd: true,
-                    ..
-                }
-            )
+        let passes_stack_elem = matches!(passed[1], Value::Stack(_));
+        let inlined_push = code.iter().any(|insn| {
+            insn.at > first_at
+                && insn.at < ret
+                && matches!(
+                    insn.op,
+                    Op::ShiftLeft { by: 5, .. }
+                        | Op::Store {
+                            src: Operand::Reg(ops::Reg(32..)),
+                            pair: Some(_),
+                            size: 16,
+                            ..
+                        }
+                )
         });
         if !passes_stack_elem && !inlined_push {
             return None;
         }
-        between.iter().find_map(|&(_, ins)| match ins {
-            Ins::Add {
-                rd: 0,
-                rn,
-                imm,
-                flags: false,
-            } if rn < 29 && imm > 0 => Some(imm as usize),
-            Ins::Load {
-                rn: 0,
-                offset,
-                size: 8,
-                mode: Addressing::PreIndex,
-                simd: false,
-                ..
-            } if offset > 0 => Some(offset as usize),
+        match passed[0] {
+            Value::Offset { offset, .. } if offset > 0 => Some(offset as usize),
             _ => None,
-        })
+        }
     };
     let mut children: Vec<(usize, usize)> = callees
         .iter()
@@ -3227,7 +2777,8 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
         .max()
         .ok_or("Modal child missing")?;
 
-    // Every view modal wrapper loads the open slot right before the type name.
+    // Every view modal wrapper loads the open slot from the app API table right after checking it, before the
+    // type name.
     let find_open_slots = |type_name: &[u8]| -> Vec<usize> {
         let mut opens: Vec<usize> = image
             .find(type_name)
@@ -3235,35 +2786,25 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
             .flat_map(|string| image.lea_refs(string))
             .filter_map(|site| {
                 let start = image.function_start(site)?;
-                decode_arm64(image, start, site - start)
-                    .ok()?
-                    .windows(2)
-                    .rev()
-                    .find_map(|w| {
-                        let [
-                            (
-                                _,
-                                Ins::Cbz {
-                                    rt: 0, nonzero: false, ..
-                                },
-                            ),
-                            (
-                                _,
-                                Ins::Load {
-                                    rn: 0,
-                                    offset,
-                                    size: 8,
-                                    mode: Addressing::Offset,
-                                    simd: false,
-                                    ..
-                                },
-                            ),
-                        ] = w
-                        else {
-                            return None;
-                        };
-                        (*offset > 0).then_some(*offset as usize)
-                    })
+                let (mut checked, mut last) = (None, None);
+                flow::walk::<()>(image, start, site, |insn, state| {
+                    if let Some(table) = checked.take()
+                        && let Op::Load { mem, size: 8, .. } = insn.op
+                        && let Value::Loaded { from, offset, size: 8 } = state.load(mem, 0, 8)
+                        && from == table
+                        && offset > 0
+                    {
+                        last = Some(offset as usize);
+                    }
+                    if let Some(test) = state.test(insn)
+                        && let Value::Returned(callee) = test.lhs
+                        && test.rhs == Value::Constant(0)
+                    {
+                        checked = Some(Holder::Returned(callee));
+                    }
+                    ControlFlow::Continue(())
+                });
+                last
             })
             .collect();
         opens.sort_unstable();
@@ -3277,7 +2818,7 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
     let [open] = opens[..] else {
         return Err(format!("view slot not unique ({} matches)", opens.len()));
     };
-
+    // Server Settings upgrades its weak Workspace handle before anything else.
     let settings = image
         .function_start(anchor(image, b"Server Settings opened from a live app workspace")?)
         .ok_or("Server Settings opener missing")?;
@@ -3286,7 +2827,10 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
         .ok_or("upgrade missing")?;
 
     let size_offset = locate_modal_size_offset(image, modal_size);
-    let unlock_shared_slow = locate_unlock_shared_slow_arm64(image, upgrade);
+    let unlock_shared_slow = image
+        .arm64
+        .then(|| locate_unlock_shared_slow_arm64(image, upgrade))
+        .flatten();
     let views = Views {
         open,
         close,
