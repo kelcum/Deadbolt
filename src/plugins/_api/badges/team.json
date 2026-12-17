@@ -18,9 +18,9 @@
     {
         "key": "vitra_creator",
         "badgeId": "vitra_creator_badge",
-        "name": "Vitra Creator",
+        "name": "KØRA Creator",
         "users": ["195516525631897600"],
-        "colors": ["#ff9ccf", "#9be7ff"],
+        "colors": ["#f3c79d", "#f6efe4"],
         "icon": "roleIcons/vitraCreator.png"
     },
     {

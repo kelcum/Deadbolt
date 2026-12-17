@@ -38,10 +38,10 @@ import { findByPropsLazy } from "@webpack";
 import { ContextMenuApi, Menu, showToast, Tooltip, UserStore } from "@webpack/common";
 import avoraCreatorLogo from "file://avoraCreatorLogo.png?base64";
 import deadboltCreatorLogo from "file://deadboltCreatorLogo.png?base64";
+import koraCreatorSaturn from "file://koraCreatorSaturn.png?base64";
 import nullCreatorLogo from "file://nullCreatorLogo.png?base64";
 import ruinednzBadge from "file://ruinednzBadge.png?base64";
 import vesperCreatorLogo from "file://vesperCreatorLogo.png?base64";
-import vitraCreatorCube from "file://vitraCreatorCube.png?base64";
 
 import Plugins, { PluginMeta } from "~plugins";
 
@@ -94,7 +94,7 @@ const AVORA_CREATOR_IDS = teamUsers("avora_creator");
 const VESPER_CREATOR_BADGE_ICON = `data:image/png;base64,${vesperCreatorLogo}`;
 const VESPER_CREATOR_IDS = teamUsers("vesper_creator");
 
-const VITRA_CREATOR_BADGE_ICON = `data:image/png;base64,${vitraCreatorCube}`;
+const VITRA_CREATOR_BADGE_ICON = `data:image/png;base64,${koraCreatorSaturn}`;
 const VITRA_CREATOR_IDS = teamUsers("vitra_creator");
 
 const RUINEDNZ_BADGE_ICON = `data:image/png;base64,${ruinednzBadge}`;
@@ -268,7 +268,7 @@ function AnimatedVitraCreatorBadge() {
         <Tooltip
             text={
                 <div className="deadbolt-creator-tip">
-                    <div className="vitra-creator-tip-title">Vitra Creator</div>
+                    <div className="vitra-creator-tip-title">KØRA Creator</div>
                     <div className="deadbolt-creator-tip-sub">Crafted {VITRA_CREATED}</div>
                 </div>
             }
@@ -277,7 +277,7 @@ function AnimatedVitraCreatorBadge() {
                 <span
                     className="vitra-creator-badge"
                     role="img"
-                    aria-label="Vitra Creator"
+                    aria-label="KØRA Creator"
                     onMouseEnter={onMouseEnter}
                     onMouseLeave={onMouseLeave}
                     style={{ backgroundImage: `url("${VITRA_CREATOR_BADGE_ICON}")` }}
@@ -289,10 +289,10 @@ function AnimatedVitraCreatorBadge() {
 
 const VitraCreatorBadge: ProfileBadge = {
     id: "vitra_creator_badge",
-    description: "Vitra Creator",
-    key: "Vitra Creator",
-    name: "Vitra Creator",
-    detail: "Created Vitra.",
+    description: "KØRA Creator",
+    key: "KØRA Creator",
+    name: "KØRA Creator",
+    detail: "Created KØRA.",
     infoLabel: "Deadbolt",
     rarity: BadgeRarity.MYTHIC,
     iconSrc: VITRA_CREATOR_BADGE_ICON,
