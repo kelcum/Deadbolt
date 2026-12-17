@@ -1363,13 +1363,6 @@ mod native {
         }
     }
 
-    fn options_register(image: &Image) -> Register {
-        match arguments::abi(image) {
-            Ok(arguments::Abi::SysV) => Register::RDX,
-            _ => Register::R8,
-        }
-    }
-
     fn request_builder(image: &Image, body: usize) -> Option<usize> {
         let caller_functions = |target: usize| -> Vec<usize> {
             image
@@ -2549,61 +2542,25 @@ mod native {
             .iter()
             .filter_map(|&route| image.function_bounds(route))
             .flat_map(|(start, end)| {
-                if image.arm64 {
-                    let scan_memcpy = |from: usize, to: usize| -> Vec<usize> {
-                        let insns = decoded_arm64(image, from, to);
-                        insns
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, &(_, _, ins))| {
-                                let Ins::Mov { rd: 2, imm } = ins else {
-                                    return None;
-                                };
-                                let size = imm as usize;
-                                if !(0x180..=0x400).contains(&size) || !size.is_multiple_of(8) {
-                                    return None;
-                                }
-                                let calls = insns[i + 1..]
-                                    .iter()
-                                    .take(4)
-                                    .any(|&(_, _, next)| matches!(next, Ins::Bl(_) | Ins::B(_)));
-                                calls.then_some(size)
-                            })
-                            .collect()
+                let mut out = Vec::new();
+                flow::walk_outlined(image, flow::Returns::InRegister, start, end, |insn, state| {
+                    let size = match insn.op {
+                        Op::Copy { count, size, .. } => match state.value(count) {
+                            flow::Value::Constant(count) => count.saturating_mul(u64::from(size)),
+                            _ => 0,
+                        },
+                        Op::Call(_) => match state.argument(2) {
+                            flow::Value::Constant(size) => size,
+                            _ => 0,
+                        },
+                        _ => 0,
                     };
-                    let mut out = scan_memcpy(start, end);
-                    for target in image.callees(start, CALLEES) {
-                        if let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target)
-                            && to - from <= 32
-                        {
-                            out.extend(scan_memcpy(from, to));
-                        }
+                    if (0x180..=0x400).contains(&size) && size.is_multiple_of(8) {
+                        out.push(size as usize);
                     }
-                    return out;
-                }
-                let code: Vec<_> = Decoder::with_ip(
-                    64,
-                    image.read(start, end - start).unwrap_or_default(),
-                    start as u64,
-                    DecoderOptions::NONE,
-                )
-                .into_iter()
-                .collect();
-                code.windows(4)
-                    .filter(|window| {
-                        let size = window[0].immediate32() as usize;
-                        window[0].code() == Code::Mov_r32_imm32
-                            && (window[0].op0_register() == Register::ECX
-                                && window[1..]
-                                    .iter()
-                                    .any(|ins| ins.has_rep_prefix() && ins.mnemonic() == Mnemonic::Movsb)
-                                || window[0].op0_register() == options_register(image).full_register32()
-                                    && (0x180..=0x400).contains(&size)
-                                    && size.is_multiple_of(8)
-                                    && window[1..].iter().any(|ins| ins.mnemonic() == Mnemonic::Call))
-                    })
-                    .map(|window| window[0].immediate32() as usize)
-                    .collect::<Vec<_>>()
+                    ControlFlow::<()>::Continue(())
+                });
+                out
             })
             .collect();
         sizes.sort_unstable();
