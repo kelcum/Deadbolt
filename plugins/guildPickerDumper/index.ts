@@ -1,6 +1,6 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
-import { ChannelStore, GuildStore } from "@api/Stores";
+import { GuildStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { downloadToDownloads } from "@utils/native";
 import definePlugin from "@utils/types";
@@ -101,45 +101,27 @@ async function resolveGuildAssets(guildId: string, kind: "emojis" | "stickers" |
     return out;
 }
 
-let active = false;
-const cleanups: (() => void)[] = [];
+async function dumpGuildAssets(guildId: string, kind: "emojis" | "stickers"): Promise<void> {
+    const assets = await resolveGuildAssets(guildId, kind, true);
+    for (const asset of assets) downloadToDownloads?.(asset.url, asset.filename);
+}
+
+const Patch: NavContextMenuPatchCallback = (children, { guildId }) => {
+    if (!guildId) return;
+    const group = findGroupChildrenByChildId("privacy", children) ?? children;
+    group.push(
+        { id: "emoji.download", label: "Download Emojis", onClick: () => dumpGuildAssets(guildId, "emojis") },
+        { id: "sticker.download", label: "Download Stickers", onClick: () => dumpGuildAssets(guildId, "stickers") },
+    );
+};
 
 definePlugin({
     name: "GuildPickerDumper",
     description: "Context menu to dump and download a server's emojis and stickers.",
     tags: ["Emotes", "Servers", "Utility"],
     authors: [EquicordDevs.Cortex, Devs.Samwich, EquicordDevs.Synth, Devs.thororen],
-
-    start() {
-        active = true;
-        const dumpFromEvent = (kind: "emojis" | "stickers") => async (event: Equicord.UiClickEvent) => {
-            const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined) || "";
-            if (!guildId) return;
-            const assets = await resolveGuildAssets(guildId, kind, true);
-            if (!active) return;
-            for (const asset of assets) downloadToDownloads?.(asset.url, asset.filename);
-        };
-
-        for (const navId of ["guild-context", "guild-header-popout"] as const) {
-            cleanups.push(
-                addContextMenuItem(navId, {
-                    icon: "icons/Download.svg",
-                    id: "emoji.download",
-                    label: "Download Emojis",
-                    onClick: dumpFromEvent("emojis"),
-                }),
-                addContextMenuItem(navId, {
-                    icon: "icons/Download.svg",
-                    id: "sticker.download",
-                    label: "Download Stickers",
-                    onClick: dumpFromEvent("stickers"),
-                }),
-            );
-        }
-    },
-
-    stop() {
-        active = false;
-        while (cleanups.length) cleanups.pop()?.();
+    contextMenus: {
+        "guild-context": Patch,
+        "guild-header-popout": Patch,
     },
 });
