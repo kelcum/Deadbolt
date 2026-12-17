@@ -717,6 +717,20 @@ fn x86_op(ins: &Instruction) -> Op {
             },
             size: 8,
         },
+        (Mnemonic::And | Mnemonic::Or, Some(Operand::Mem(mem)), Some(Operand::Imm(imm))) if (1..=8).contains(&size) => {
+            let unused = 64 - 8 * u32::from(size);
+            let src = match (ins.mnemonic(), (imm as u64) << unused) {
+                (Mnemonic::And, 0) => 0,
+                (Mnemonic::Or, low) if low == u64::MAX << unused => -1,
+                _ => return Op::Other,
+            };
+            Op::Store {
+                src: Operand::Imm(src),
+                pair: None,
+                mem,
+                size,
+            }
+        }
         (Mnemonic::Cmp | Mnemonic::Test, Some(lhs), Some(rhs)) => Op::Compare { lhs, rhs },
         _ => Op::Other,
     }
@@ -1415,6 +1429,32 @@ mod tests {
                     value: 0x160
                 },
                 Op::Immediate { dst: Reg(2), value: 0 },
+            ]
+        );
+    }
+
+    #[test]
+    fn x86_and_with_0_and_or_with_minus_1_decode_as_stores() {
+        // ASM: and word [rsi+0x51], 0, or qword [rdx+0x10], -1, or byte [rax], 0xff, and dword [rcx], 1,
+        // or qword [rdx], 1
+        let ops = x86(&[
+            0x66, 0x83, 0x66, 0x51, 0x00, 0x48, 0x83, 0x4a, 0x10, 0xff, 0x80, 0x08, 0xff, 0x83, 0x21, 0x01, 0x48, 0x83,
+            0x0a, 0x01,
+        ]);
+        let store = |src: i64, mem: Mem, size: u8| Op::Store {
+            src: Operand::Imm(src),
+            pair: None,
+            mem,
+            size,
+        };
+        assert_eq!(
+            ops,
+            [
+                store(0, Mem::at(Reg(6), 0x51), 2),
+                store(-1, Mem::at(Reg(2), 0x10), 8),
+                store(-1, Mem::at(Reg(0), 0), 1),
+                Op::Other,
+                Op::Other,
             ]
         );
     }
