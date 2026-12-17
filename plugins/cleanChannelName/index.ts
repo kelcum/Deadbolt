@@ -1,7 +1,6 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const SMALL_CAPS: Record<string, string> = {
@@ -18,8 +17,6 @@ const settings = definePluginSettings({
     },
 });
 
-const cleanups: (() => void)[] = [];
-
 function getIgnored(): Set<string> {
     const out = new Set<string>();
     for (const id of String(settings.store.ignoredChannels ?? "").split(",")) {
@@ -29,22 +26,20 @@ function getIgnored(): Set<string> {
     return out;
 }
 
-function toggleIgnoredChannel(channelId: string | undefined): void {
-    if (!channelId) {
-        showToast?.("Select a channel or thread first.", "warning");
-        return;
-    }
+const patchChannelContextMenu: NavContextMenuPatchCallback = (children, { channelId }) => {
+    if (!channelId) return;
     const list = Array.from(getIgnored());
     const isIgnored = list.includes(channelId);
-    const next = isIgnored ? list.filter(id => id !== channelId) : [...list, channelId];
-    settings.store.ignoredChannels = next.join(",");
-    showToast?.(
-        isIgnored
-            ? "Channel will be cleaned by CleanChannelName."
-            : "Channel added to CleanChannelName ignore list (Keep Original Name).",
-        "success",
-    );
-}
+    const group = findGroupChildrenByChildId("mark-channel-read", children) ?? children;
+    group.push({
+        id: "vc-clean-channel-name-ignore",
+        label: "Keep Original Name",
+        checked: isIgnored,
+        onClick: () => {
+            settings.store.ignoredChannels = (isIgnored ? list.filter(id => id !== channelId) : [...list, channelId]).join(",");
+        },
+    });
+};
 
 function computeClean(name: string, type: number): string {
     const separator = type === 2 || type === 4 ? " " : "-";
@@ -86,31 +81,9 @@ definePlugin({
     tags: ["Appearance", "Customisation", "Chat", "Emotes", "Servers"],
     settings,
 
-    start() {
-        cleanups.push(
-            addContextMenuItem("channel-context", {
-                id: "vc-clean-channel-name-ignore",
-                label: "Keep Original Name",
-                icon: "icons/Pencil.svg",
-                render: ({ channelId }) => ({ checked: Boolean(channelId && getIgnored().has(channelId)) }),
-                onClick(event) {
-                    toggleIgnoredChannel(event.channelId);
-                },
-            }),
-            addContextMenuItem("thread-context", {
-                id: "vc-clean-channel-name-ignore",
-                label: "Keep Original Name",
-                icon: "icons/Pencil.svg",
-                render: ({ channelId }) => ({ checked: Boolean(channelId && getIgnored().has(channelId)) }),
-                onClick(event) {
-                    toggleIgnoredChannel(event.channelId);
-                },
-            }),
-        );
-    },
-
-    stop() {
-        while (cleanups.length) cleanups.pop()?.();
+    contextMenus: {
+        "channel-context": patchChannelContextMenu,
+        "thread-context": patchChannelContextMenu,
     },
 
     gatewayBefore: {
