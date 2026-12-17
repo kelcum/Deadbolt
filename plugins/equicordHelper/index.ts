@@ -1,18 +1,26 @@
-import { addMessageAccessoryButton } from "@api/MessageAccessories";
-import { ChannelStore } from "@api/Stores";
+import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
+import { updateMessage } from "@api/MessageUpdater";
+import { isPluginEnabled, isPluginRequired, pluginRequiresRestart, plugins } from "@api/PluginManager";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings, Settings } from "@api/Settings";
+import { ChannelStore, GuildStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { confirmAction, showAlert } from "@utils/modal";
-import { getDebugInfo, openExternal } from "@utils/native";
+import { confirmAction, openModal } from "@utils/modal";
+import { openChannel, relaunch, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const GUILD_ID = "1173279886065029291";
 const SUPPORT_CHANNEL_ID = "1297590739911573585";
 const EQUIBOT_USER_ID = "1243063117852835941";
 const VC_SUPPORT_CHANNEL_IDS = new Set(["1026515880080842772", "1345457031426871417"]);
-const MAX_ACCESSORIES = 40;
+const UNOFFICIAL_GUILD_ID = "1547592274576285768";
+
+const settings = definePluginSettings({}).withPrivateSettings<{
+    dismissedUnofficialGuildWarning?: boolean;
+}>();
 
 let dismissedVcWarning = false;
-const accessoryCleanups: (() => void)[] = [];
+let warnedUnofficial = false;
 
 function extractPluginLinks(msg: Record<string, any>): { name: string; url: string; description?: string; }[] {
     const found: { name: string; url: string; description?: string; }[] = [];
@@ -46,94 +54,139 @@ function extractPluginLinks(msg: Record<string, any>): { name: string; url: stri
     return found;
 }
 
-function registerMessageAccessory(messageId: string, id: string, meta: Equicord.UiSlotMeta): void {
-    const cleanup = addMessageAccessoryButton(id, meta, messageId);
-    accessoryCleanups.push(cleanup);
-    while (accessoryCleanups.length > MAX_ACCESSORIES) {
-        accessoryCleanups.shift()?.();
-    }
-}
-
 definePlugin({
     name: "EquicordHelper",
     description: "Used to provide support and fix discord caused crashes.",
     tags: ["Utility"],
     authors: [Devs.thororen, Devs.nyx, EquicordDevs.Naibuu],
     required: true,
+    settings,
 
-    stop() {
-        dismissedVcWarning = false;
-        while (accessoryCleanups.length) accessoryCleanups.pop()?.();
-    },
-
-    gateway: {
-        MESSAGE_CREATE(msg: Record<string, any>) {
-            if (!msg?.id || !msg?.channel_id) return;
+    start() {
+        addMessageAccessory("EquicordHelper", ({ message: msg }) => {
             const guildId = msg.guild_id || ChannelStore.getChannel(msg.channel_id)?.guild_id;
-            if (guildId !== GUILD_ID) return;
+            if (guildId !== GUILD_ID) return null;
 
-            const debug = getDebugInfo?.();
-            const enabledSet = new Set((debug?.enabledPlugins ?? []).map(p => p.toLowerCase()));
+            const nodes: Equicord.UiNode[] = [];
 
-            // Upstream PluginButtons: messages in Equicord guild starting with "enable"/"disable" mentioning `PluginName`
             const contentLower = typeof msg.content === "string" ? msg.content.toLowerCase() : "";
             const startsWithEnable = contentLower.startsWith("enable");
             const startsWithDisable = contentLower.startsWith("disable");
             if (startsWithEnable || startsWithDisable) {
-                const backtickWords = (msg.content.match(/`\w+`/g) ?? []).map((w: string) => w.slice(1, -1));
-                const knownPlugins = debug?.enabledPlugins ?? [];
-                const matchedName = backtickWords
-                    .slice()
-                    .sort((a: string, b: string) => b.length - a.length)[0];
-                if (matchedName && !matchedName.endsWith("API") && matchedName.toLowerCase() !== "equicordhelper") {
-                    const actualName = knownPlugins.find(p => p.toLowerCase() === matchedName.toLowerCase()) ?? matchedName;
-                    const isEnabled = enabledSet.has(actualName.toLowerCase());
+                const backtickWords = (contentLower.match(/`\w+`/g) ?? []).map((w: string) => w.slice(1, -1));
+                const matchedName = Object.keys(plugins)
+                    .filter(name => backtickWords.includes(name.toLowerCase()))
+                    .sort((a, b) => b.length - a.length)[0];
+                if (matchedName && !plugins[matchedName].required && !matchedName.endsWith("API")) {
+                    const isEnabled = isPluginEnabled(matchedName);
                     const actionable = (startsWithDisable && isEnabled) || (startsWithEnable && !isEnabled);
-                    const label = actionable
-                        ? `${isEnabled ? "Disable" : "Enable"} ${actualName}`
-                        : `${actualName} is already ${isEnabled ? "enabled" : "disabled"}`;
-                    registerMessageAccessory(msg.id, `vc-plugin-toggle-${msg.id}-${actualName.toLowerCase()}`, {
-                        icon: isEnabled ? "icons/PuzzlePieceMinus.svg" : "icons/PuzzlePiecePlus.svg",
-                        label,
+                    nodes.push({
+                        type: "button",
+                        id: "vc-plugin-toggle",
+                        label: actionable
+                            ? `${isEnabled ? "Disable" : "Enable"} ${matchedName}`
+                            : `${matchedName} is already ${isEnabled ? "enabled" : "disabled"}`,
+                        variant: !actionable ? "secondary" : (isEnabled ? "danger" : "positive"),
+                        size: "small",
                         disabled: !actionable,
-                        color: !actionable ? "muted" : (isEnabled ? "danger" : "positive"),
-                        onClick() {
-                            if (!actionable) return;
-                            showAlert(
-                                label,
-                                `Open Equicord Settings → Plugins and toggle "${actualName}" to ${isEnabled ? "disable" : "enable"} it.`,
-                            );
-                        },
+                        action: `toggle:${matchedName}`,
                     });
                 }
             }
 
-            const links = extractPluginLinks(msg);
-            if (!links.length) return;
-
-            for (const plugin of links) {
-                const isEnabled = enabledSet.has(plugin.name.toLowerCase());
-                registerMessageAccessory(msg.id, `equicord-plugin-card-${msg.id}-${plugin.name.toLowerCase()}`, {
-                    icon: "icons/PuzzlePiece.svg",
-                    label: `${plugin.name}${debug ? (isEnabled ? " (Enabled)" : " (Disabled)") : ""}`,
-                    tooltip: plugin.description || `Open ${plugin.name} on docs`,
-                    color: isEnabled ? "positive" : "brand",
-                    onClick() {
-                        confirmAction({
-                            title: `Plugin — ${plugin.name}`,
-                            body: [
-                                plugin.description || "Equicord plugin reference.",
-                                debug ? `Status: ${isEnabled ? "Enabled" : "Disabled"}` : "",
-                                plugin.url,
-                            ].filter(Boolean).join("\n\n"),
-                            confirmText: "Open Plugin Page",
-                            onConfirm() {
-                                openExternal?.(plugin.url);
+            for (const link of extractPluginLinks(msg)) {
+                const name = Object.keys(plugins).find(p => p.toLowerCase() === link.name.toLowerCase());
+                nodes.push({
+                    type: "card",
+                    children: [{
+                        type: "row",
+                        align: "center",
+                        children: [
+                            name
+                                ? { type: "button", id: `settings-${name}`, label: "", icon: "icons/Settings.svg", tooltip: "Settings", action: `settings:${name}` }
+                                : { type: "icon", icon: "icons/Warning.svg" },
+                            {
+                                type: "switch",
+                                id: `card-${link.name}`,
+                                label: name ?? link.name,
+                                description: name ? plugins[name].description : link.description || "This plugin is not on this version of Equicord. Try updating!",
+                                value: !!name && isPluginEnabled(name),
+                                disabled: !name || isPluginRequired(name),
+                                action: `card:${name}`,
                             },
-                        });
-                    },
+                        ],
+                    }],
                 });
             }
+
+            return nodes.length ? nodes : null;
+        }, undefined, event => {
+            const [kind, name] = (event.action ?? "").split(":");
+            if (!plugins[name]) return;
+            if (kind === "settings") {
+                openModal({ title: name, size: "lg", body: { type: "plugin_settings", name } });
+                return;
+            }
+            const wasEnabled = isPluginEnabled(name);
+            if (kind === "toggle" && pluginRequiresRestart(plugins[name])) {
+                confirmAction({
+                    title: "Restart Required",
+                    body: "Some plugins require a restart to fully disable.\n\nWould you like to restart now?",
+                    confirmText: "Restart Now",
+                    onConfirm() {
+                        Settings.plugins[name].enabled = !wasEnabled;
+                        relaunch?.();
+                    },
+                });
+                return;
+            }
+            Settings.plugins[name].enabled = !wasEnabled;
+            if (kind === "toggle") showToast?.(`${wasEnabled ? "Disable" : "Enable"} ${name}`, "success");
+            else if (pluginRequiresRestart(plugins[name])) showToast?.("A restart is required for the change to take effect!");
+            if (event.channelId && event.messageId) updateMessage(event.channelId, event.messageId);
+        });
+    },
+
+    stop() {
+        dismissedVcWarning = false;
+        removeMessageAccessory("EquicordHelper");
+    },
+
+    gateway: {
+        READY(data: { guilds?: { id?: string; }[]; }) {
+            if (warnedUnofficial || settings.store.dismissedUnofficialGuildWarning) return;
+            if (!GuildStore.getGuild(UNOFFICIAL_GUILD_ID) && !data?.guilds?.some(g => g?.id === UNOFFICIAL_GUILD_ID)) return;
+            warnedUnofficial = true;
+
+            const body = (): Equicord.UiNode => ({
+                type: "stack",
+                gap: 16,
+                children: [
+                    {
+                        type: "text",
+                        text: "The discord.gg/equicord invite and the server behind it do not belong to us. To avoid impersonators, please join our only official server at discord.gg/wKgT9j2xfN.",
+                    },
+                    { type: "checkbox", label: "Don't show this again", value: settings.store.dismissedUnofficialGuildWarning ?? false, action: "hide" },
+                ],
+            });
+            const modal = openModal({
+                title: "Unofficial Equicord Server",
+                size: "md",
+                body: body(),
+                footer: [
+                    { label: "Dismiss", variant: "secondary", action: "dismiss" },
+                    { label: "Leave Server", variant: "danger", action: "leave" },
+                ],
+                onAction(action) {
+                    if (action === "hide") {
+                        settings.store.dismissedUnofficialGuildWarning = !settings.store.dismissedUnofficialGuildWarning;
+                        modal.update({ body: body() });
+                        return;
+                    }
+                    if (action === "leave") void RestAPI.del({ url: `/users/@me/guilds/${UNOFFICIAL_GUILD_ID}` });
+                    modal.close();
+                },
+            });
         },
     },
 
@@ -145,7 +198,7 @@ definePlugin({
                 body: "Before asking for help. Check updates and if this issue is actually caused by Equicord!",
                 confirmText: "Equicord Support",
                 onConfirm() {
-                    openExternal?.(`https://discord.com/channels/${GUILD_ID}/${SUPPORT_CHANNEL_ID}`);
+                    openChannel?.(SUPPORT_CHANNEL_ID, GUILD_ID);
                 },
             });
         }
