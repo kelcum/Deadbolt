@@ -69,10 +69,11 @@ impl ManifestTemplate {
             .iter()
             .filter(|placeholder| text.contains(**placeholder))
             .count();
-        if placeholders != 0 && placeholders != PLACEHOLDERS.len() {
-            if let Some(placeholder) = PLACEHOLDERS.into_iter().find(|placeholder| !text.contains(placeholder)) {
-                return Err(TemplateError::MissingPlaceholder { source, placeholder });
-            }
+        if placeholders != 0
+            && placeholders != PLACEHOLDERS.len()
+            && let Some(placeholder) = PLACEHOLDERS.into_iter().find(|placeholder| !text.contains(placeholder))
+        {
+            return Err(TemplateError::MissingPlaceholder { source, placeholder });
         }
         Ok(ManifestTemplate(text.to_owned()))
     }
