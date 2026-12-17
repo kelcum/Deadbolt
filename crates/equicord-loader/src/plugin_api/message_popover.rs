@@ -23,23 +23,14 @@ static MESSAGE_FIELD: AtomicUsize = AtomicUsize::new(0);
 static IN_HOVER_BAR: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn buttons_in_hover_bar() -> bool {
-    #[cfg(any(
-        all(target_arch = "x86_64", any(windows, target_os = "linux")),
-        all(target_os = "macos", target_arch = "aarch64")
-    ))]
+    #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
     let hosted = crate::plugin_api::message_decorations::hosts_views();
-    #[cfg(not(any(
-        all(target_arch = "x86_64", any(windows, target_os = "linux")),
-        all(target_os = "macos", target_arch = "aarch64")
-    )))]
+    #[cfg(not(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64"))))]
     let hosted = false;
     hosted && IN_HOVER_BAR.load(Ordering::Acquire)
 }
 
-#[cfg(any(
-    all(target_arch = "x86_64", any(windows, target_os = "linux")),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
 extern "C-unwind" fn react_button(bar: usize, show: *const bool, context: *const *const u8) -> usize {
     type Build = extern "C-unwind" fn(usize, *const bool, *const *const u8) -> usize;
     // SAFETY: set before the entry is patched.
@@ -457,10 +448,7 @@ pub fn install(image: &Image) -> String {
             std::mem::forget(h);
             msg.push_str(&format!(" (+ MessageHoverBar at {:#x})", hb - image.base));
         }
-        #[cfg(any(
-            all(target_arch = "x86_64", any(windows, target_os = "linux")),
-            all(target_os = "macos", target_arch = "aarch64")
-        ))]
+        #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
         match locate_hover_bar_buttons(image, hb) {
             Ok(buttons) => {
                 MESSAGE_FIELD.store(buttons.message_field, Ordering::Relaxed);

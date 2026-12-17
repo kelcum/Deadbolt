@@ -1237,80 +1237,67 @@ fn locate_leyline_native_view(
 }
 
 fn leyline_render_callback_offset(image: &Image, method: usize) -> Option<usize> {
-    use crate::utils::arguments::Abi;
+    use crate::utils::flow::{self, Holder, Value};
+    use crate::utils::ops::{Cond, Op, Reg, Target};
 
     let (start, end) = image.function_bounds(method).filter(|&(start, _)| start == method)?;
     if image.arm64 {
         return arm64_render_callback_offset(image, start, end);
     }
-    let (result, view) = match arguments::abi(image).ok()? {
-        Abi::Win64 => (Register::RCX, Register::RDX),
-        Abi::SysV => (Register::RDI, Register::RSI),
-        Abi::Arm64 => return None,
+    // A null callback writes None to the result, else it is called directly or through the guard dispatch in rax.
+    let callback = |value| match value {
+        Value::Loaded {
+            from: Holder::Argument(1),
+            offset,
+            size: 8,
+        } => Some(offset),
+        _ => None,
     };
-    let code = instructions(image, start, end - start)?;
-    for (i, instruction) in code.iter().enumerate().take(28) {
-        if instruction.code() != Code::Mov_r64_rm64
-            || instruction.memory_base() != view
-            || instruction.memory_index() != Register::None
-            || !matches!(
-                instruction.op0_register(),
-                Register::RBP
-                    | Register::RBX
-                    | Register::RSI
-                    | Register::RDI
-                    | Register::R12
-                    | Register::R13
-                    | Register::R14
-                    | Register::R15
-            )
-        {
-            continue;
+    let (mut tested, mut empty, mut called) = (Vec::new(), Vec::new(), Vec::new());
+    let mut watching = None;
+    flow::walk(image, start, end, |insn, state| {
+        if let Some(&(_, offset)) = tested.iter().find(|&&(target, _)| target == insn.at) {
+            watching = Some(offset);
         }
-        let callback = instruction.op0_register();
-        let no_renderer = code[i + 1..].windows(2).take(32).find_map(|pair| {
-            let [test, branch] = pair else { return None };
-            (test.code() == Code::Test_rm64_r64
-                && test.op0_register() == callback
-                && test.op1_register() == callback
-                && matches!(branch.code(), Code::Je_rel8_64 | Code::Je_rel32_64))
-            .then(|| branch.near_branch_target())
-        })?;
-        let out = code[..i]
-            .iter()
-            .rev()
-            .find(|ins| {
-                matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
-                    && ins.op0_kind() == OpKind::Register
-                    && ins.op1_kind() == OpKind::Register
-                    && ins.op1_register() == result
-            })?
-            .op0_register();
-        let empty = code.iter().find(|ins| ins.ip() == no_renderer)?;
-        if empty.code() != Code::Mov_rm64_imm32
-            || empty.memory_base() != out
-            || empty.memory_index() != Register::None
-            || empty.memory_displacement64() != 0
-            || empty.immediate(1) != 0
-        {
-            continue;
+        match insn.op {
+            Op::Branch(target) => {
+                if let Some(test) = state.test(insn)
+                    && test.cond == Cond::Equal
+                    && test.rhs == Value::Constant(0)
+                    && let Some(offset) = callback(test.lhs)
+                {
+                    tested.push((target, offset));
+                }
+            }
+            Op::Store { src, mem, size, .. } => {
+                if let Some(offset) = watching.take()
+                    && size == 8
+                    && state.operand(src) == Value::Constant(0)
+                    && mem.accessed() == 0
+                    && mem.base.is_some_and(|base| state.value(base) == Value::Argument(0))
+                {
+                    empty.push(offset);
+                }
+            }
+            Op::Call(target) => {
+                watching = None;
+                let through = match target {
+                    Target::Register(reg) => state.value(reg),
+                    Target::Slot(_) => state.value(Reg(0)),
+                    _ => Value::Unknown,
+                };
+                called.extend(callback(through));
+            }
+            _ => {}
         }
-        let direct = code[i + 1..].iter().take(36).any(|ins| {
-            ins.code() == Code::Call_rm64 && ins.op0_kind() == OpKind::Register && ins.op0_register() == callback
-        });
-        let guarded = code[i + 1..].windows(2).take(36).any(|parts| {
-            let [method, dispatch] = parts else { return false };
-            matches!(method.code(), Code::Mov_rm64_r64 | Code::Mov_r64_rm64)
-                && method.op0_register() == Register::RAX
-                && method.op1_register() == callback
-                && dispatch.code() == Code::Call_rm64
-                && dispatch.is_ip_rel_memory_operand()
-        });
-        if direct || guarded {
-            return Some(instruction.memory_displacement64() as usize);
-        }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
+    empty.retain(|offset| called.contains(offset));
+    empty.dedup();
+    match empty[..] {
+        [offset] => usize::try_from(offset).ok(),
+        _ => None,
     }
-    None
 }
 
 fn arm64_render_callback_offset(image: &Image, start: usize, end: usize) -> Option<usize> {

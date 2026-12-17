@@ -45,10 +45,7 @@ mod header;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub(crate) use native_accessories::runtime::append_nickname_icons;
-#[cfg(any(
-    all(target_arch = "x86_64", any(windows, target_os = "linux")),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
 pub(crate) use native_accessories::runtime::hosts_views;
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -1774,10 +1771,7 @@ thread_local! {
     static POPOVER_GLIDE: Cell<Option<(f32, f32, Instant, f32)>> = const { Cell::new(None) };
 }
 
-#[cfg(any(
-    all(target_arch = "x86_64", any(windows, target_os = "linux")),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
 pub(crate) fn append_hover_bar_buttons(bar: usize, message: u64) -> usize {
     if bar == 0
         || !gpui::is_ready()
