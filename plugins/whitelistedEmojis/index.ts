@@ -1,4 +1,4 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { addContextMenuItem, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { pickJson, saveJson } from "@api/Files";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
@@ -198,12 +198,62 @@ const settings = definePluginSettings({
     },
 });
 
+const guildContextPatch: NavContextMenuPatchCallback = (children, { guildId }) => {
+    if (!guildId) return;
+    children.push([
+        {
+            id: "add-white-list-guild-emojis",
+            label: "Add All Guild Emojis",
+            onClick() {
+                const guild = GuildStore.getGuild(guildId);
+                const emojis: Array<{ id?: string; name?: string }> = Array.isArray(guild?.emojis) ? guild.emojis : [];
+                if (emojis.length === 0) {
+                    notifyToast("No custom emojis found for this server.", "info");
+                    return;
+                }
+                const current = new Set(loadWhitelist());
+                let added = 0;
+                for (const em of emojis) {
+                    const key = em.id || em.name;
+                    if (key && !current.has(key)) {
+                        current.add(key);
+                        added++;
+                    }
+                }
+                saveWhitelist(Array.from(current));
+                notifyToast(`Added ${added} emojis to the list, ${emojis.length - added} already in the list`, "success");
+            },
+        },
+        {
+            id: "remove-white-list-guild-emojis",
+            label: "Remove All Guild Emojis",
+            onClick() {
+                const guild = GuildStore.getGuild(guildId);
+                const emojis: Array<{ id?: string; name?: string }> = Array.isArray(guild?.emojis) ? guild.emojis : [];
+                const toRemove = new Set<string>();
+                for (const em of emojis) {
+                    if (em.id) toRemove.add(em.id);
+                    if (em.name) toRemove.add(em.name);
+                }
+                const current = loadWhitelist();
+                const next = current.filter(entry => !toRemove.has(entry));
+                saveWhitelist(next);
+                notifyToast(`Removed ${current.length - next.length} emojis from the list`, "success");
+            },
+        },
+    ]);
+};
+
 definePlugin({
     name: "WhitelistedEmojis",
     description: "Adds the ability to disable all message emojis except for a whitelisted set.",
     authors: [Devs.creations],
     tags: ["Chat", "Emotes"],
     settings,
+
+    contextMenus: {
+        "guild-context": guildContextPatch,
+    },
 
     start() {
         menuCleanups.push(
@@ -229,49 +279,6 @@ definePlugin({
                         saveWhitelist([...current, key]);
                         notifyToast(`Added "${key}" to the list`, "success");
                     }
-                },
-            }),
-            addContextMenuItem("guild-context", {
-                id: "add-white-list-guild-emojis",
-                label: "Add All Guild Emojis",
-                icon: "icons/ExperimentalCreateEmoji.svg",
-                onClick(event) {
-                    const guild = event.guildId ? GuildStore.getGuild(event.guildId) : undefined;
-                    const emojis: Array<{ id?: string; name?: string }> = Array.isArray(guild?.emojis) ? guild.emojis : [];
-                    if (emojis.length === 0) {
-                        notifyToast("No custom emojis found for this server.", "info");
-                        return;
-                    }
-                    const current = new Set(loadWhitelist());
-                    let added = 0;
-                    for (const em of emojis) {
-                        const key = em.id || em.name;
-                        if (key && !current.has(key)) {
-                            current.add(key);
-                            added++;
-                        }
-                    }
-                    saveWhitelist(Array.from(current));
-                    notifyToast(`Added ${added} emojis to the list, ${emojis.length - added} already in the list`, "success");
-                },
-            }),
-            addContextMenuItem("guild-context", {
-                id: "remove-white-list-guild-emojis",
-                label: "Remove All Guild Emojis",
-                icon: "icons/Trash.svg",
-                danger: true,
-                onClick(event) {
-                    const guild = event.guildId ? GuildStore.getGuild(event.guildId) : undefined;
-                    const emojis: Array<{ id?: string; name?: string }> = Array.isArray(guild?.emojis) ? guild.emojis : [];
-                    const toRemove = new Set<string>();
-                    for (const em of emojis) {
-                        if (em.id) toRemove.add(em.id);
-                        if (em.name) toRemove.add(em.name);
-                    }
-                    const current = loadWhitelist();
-                    const next = current.filter(entry => !toRemove.has(entry));
-                    saveWhitelist(next);
-                    notifyToast(`Removed ${current.length - next.length} emojis from the list`, "success");
                 },
             }),
         );
