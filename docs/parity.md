@@ -17,7 +17,7 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | AudioPlayer | audioProcessorFunctions not exported |
 | Badges | name, detail, obtainedAt and rarity are never shown, upstream adds plugin badges to the Badge Directory and that needs live checks here |
 | ChatButtons | README Not Parity: chat "any" (isAnyChat) does not show in every composer; Vencord Buttons submenu in the textarea context menu not showing. Needs Tested: action row on Linux and macOS |
-| Commands | ATTACHMENT options always fail, Phoenix's option parser has no attachment case; generateId has no leading -, not checked whether Phoenix keeps such ids; native option values not checked live |
+| Commands | ATTACHMENT options always fail, plugin commands run as built-ins and Phoenix only splits attachments out for application commands; native option values not checked live |
 | ContextMenu | relabeling native rows and the native row id field not checked live |
 | MessageAccessories | native hook not on Windows arm64 or Linux arm64; on Intel macOS message content is not passed and it is not checked live |
 | MessageDecorations | README Needs Tested: shown above the message instead of after the name; compact is always false |

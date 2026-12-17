@@ -32,7 +32,7 @@ pub const SUB_COMMAND: u8 = 1;
 
 const DISCORD_EPOCH: u64 = 1_420_070_400_000;
 
-/// A snowflake for the current time, never the same twice.
+/// A snowflake for the current time, never the same twice. No leading "-" as upstream, Phoenix rejects negative ids.
 pub fn generate_id() -> String {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let millis = SystemTime::now()
