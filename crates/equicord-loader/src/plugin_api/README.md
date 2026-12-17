@@ -13,12 +13,11 @@
   - desktop notifications are Windows x64 only, show no image and never call onClose
   - hover pause and the close button of a card do not work on Windows
 
-### In Progress
-
-- thororen
-  - ProfileSections
-
 ### Needs Tested
+
+- ProfileSections
+  - Sections under Member Since in the DM sidebar and the card full profile on Windows, Linux and macOS
+  - Not shown in the separate full profile frame (`fp-member-since`)
 
 - NicknameIcons
   - Native profile rendering in live Linux x64 and Apple Silicon macOS clients

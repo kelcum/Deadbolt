@@ -90,7 +90,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Add buttons to the title bar, or to the channel header's toolbar with `location: "channeltoolbar"` | `addHeaderBarButton` from `@api/HeaderBar` | `plugins/equiTweaks` |
 | Add buttons to the user area at the bottom of the channel list | `addUserAreaButton` from `@api/UserArea` | `plugins/micLoopbackTester` |
 | Add items to the server list | `addServerListElement` from `@api/ServerList` | `plugins/hideServers` |
-| Add icons after nicknames, sections to profiles or items to the member list | `addNicknameIcon` from `@api/NicknameIcons`, `addProfileSection` from `@api/ProfileSections`, `addMemberListItem` from `@api/MemberList` | `plugins/ghosted`, `plugins/githubRepos`, `plugins/memberCount` |
+| Add icons after nicknames, sections to profiles or items to the member list | `addNicknameIcon` from `@api/NicknameIcons`, `renderProfileSection` in the manifest or `addProfileSection` from `@api/ProfileSections`, `addMemberListItem` from `@api/MemberList` | `plugins/ghosted`, `plugins/voiceStats`, `plugins/memberCount` |
 | Add icons and text after names in the member list and the DM list | `renderMemberListDecorator` in the manifest, or `addMemberListDecorator` from `@api/MemberListDecorators` | `plugins/platformIndicators` |
 | Add badges to the badge row of user profiles | `userProfileBadges` in the manifest, or `addProfileBadge` from `@api/Badges` | `plugins/friendshipRanks` |
 | Watch keys going down and up while Phoenix is focused, and keep a key from Phoenix | `addKeyListener` and `removeKeyListener` from `@api/Keyboard` | `plugins/recentDMSwitcher` |
@@ -153,6 +153,10 @@ Phoenix has no React, so a `COMPONENT` returns a tree of parts from `render()` i
 The API is Equicord's: `userProfileBadges: [badge]` in the manifest, or `addProfileBadge(badge)` and `removeProfileBadge(badge)` from `@api/Badges` with the same object. A badge has an `id`, `iconSrc` and `description` (the tooltip), and may have a `link` to open on click, `onClick(badge, { userId, guildId })`, `onContextMenu` for a right click, and `position` (`BadgePosition.START` or `END`).
 
 `shouldShow({ userId, guildId })` and `getBadges({ userId, guildId })` are asked on the JS thread when a profile shows, at most once a second for each profile, and their answer shows from the next frame on. Answer at once, a promise is ignored. The row shows donor badges first, then GlobalBadges, the `START` badges with the last added first and the contributor badges, then Phoenix's own and the `END` badges after them. On Phoenix 2.0.101558 and newer they are all in Phoenix's badge grid, with Phoenix's badge tooltip showing `largeIconSrc` (or `iconSrc`), `description` and `infoLabel`. Older builds show ours in a row above Phoenix's. `component` and `props` have no meaning here. `name`, `detail`, `obtainedAt` and `rarity` are kept but not shown.
+
+## Profile sections
+
+The API is Equicord's: `renderProfileSection: { render, priority }` in the manifest, or `addProfileSection(id, render, priority)` and `removeProfileSection(id)` from `@api/ProfileSections`. `render({ userId, isSideBar })` returns a UiNode, text or an array of them, or a promise of one, and its answer shows from the next frame on. Sections go under Member Since, higher priorities first. `isSideBar` is true in the DM sidebar and the popout and false in the full profile. A render that throws is logged and skipped. `addProfileSection(id, meta, target)` with an object instead of a function adds a button to the profile like the other UI slots.
 
 ## Member list decorators
 

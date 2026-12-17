@@ -8,7 +8,7 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-7 at parity, 15 partial, 6 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
+7 at parity, 16 partial, 5 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
 
 At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings.
 
@@ -24,13 +24,14 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | MessagePopover | README Needs Tested: buttons are in a pill of their own, not inside Phoenix's hover bar; no overflow scroll arrows |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
 | Notifications | README Not Parity: desktop notifications Windows x64 only, no image, onClose never called; card hover pause and close button do not work on Windows. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
+| ProfileSections | not in the separate full profile frame (`fp-member-since`); README Needs Tested: placement under Member Since and the isSideBar value on every platform |
 | ServerList | README Not Parity: nudgeOnClick; tile shape and colour on hover and when selected on arm64; Questify selected state and Queue All Quests in the right click menu |
 | SettingsSync | logger export missing |
 | SurfaceClasses | box-shadow in style is dropped, Phoenix's BoxShadow layout not mapped yet |
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |
 
-Not ported: MessageEvents, ProfileCollections, ProfileSections, Styles, UserSettingDefinitions, UserSettings. MessageEvents, ProfileSections, Styles and UserSettings still have a reduced module in `plugins/shared/api` that plugins use, so a plugin built on one can be at parity.
+Not ported: MessageEvents, ProfileCollections, Styles, UserSettingDefinitions, UserSettings. MessageEvents, Styles and UserSettings still have a reduced module in `plugins/shared/api` that plugins use, so a plugin built on one can be at parity.
 
 ## Plugins
 
@@ -323,7 +324,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | vcPanelSettings | settings only, no volume sliders or device and camera selectors in the voice panel |
 | voiceMessages | no recording and no sending of voice messages, no upload of an existing audio file as a voice message; menu item only says native recorder support is needed and toggles noise suppression |
 | voiceMessageTranscriber | no transcription, the button only reports that Whisper inference needs a native runtime; no language selection; model, GPU and quantized settings only shown in text; embed only shows cached results |
-| voiceStats | Voice Time section shows at the bottom of the profile popout instead of next to Member Since in the DM sidebar and full profile |
+| voiceStats | Voice Time section shows under Member Since in the DM sidebar and the card full profile, but not in the separate fp full profile frame |
 | whitelistedEmojis | emoji autocomplete is not filtered; instead non whitelisted emojis are stripped from incoming live message text, which upstream does not do; whitelist management, context menus and import or export are present |
 | whoReacted | settings only, no reactor avatars on reactions, clickableAvatars unused |
 | whosWatching | settings only, no spectator list on the screenshare icon or under the stream panel |
