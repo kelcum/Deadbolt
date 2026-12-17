@@ -16,8 +16,8 @@
 ### Needs Tested
 
 - ProfileSections
-  - Sections under Member Since in the DM sidebar and the card full profile on Windows, Linux and macOS
-  - Not shown in the separate full profile frame (`fp-member-since`)
+  - Sections under Member Since in the popout and the DM sidebar on Windows, Linux and macOS
+  - isSideBar is always false, the DM sidebar is not told apart from the popout
 
 - NicknameIcons
   - Native profile rendering in live Linux x64 and Apple Silicon macOS clients

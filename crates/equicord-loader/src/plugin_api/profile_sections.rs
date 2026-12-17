@@ -22,10 +22,8 @@ use crate::utils::ops::{Mem, Op, Reg};
 static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MODAL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CARD_USER: AtomicUsize = AtomicUsize::new(0);
-static MODAL_BODY_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SCOPE_USER: AtomicU64 = AtomicU64::new(0);
-static SCOPE_SIDE_BAR: AtomicBool = AtomicBool::new(false);
 static MEMBER_SINCE_SHOWN: AtomicBool = AtomicBool::new(false);
 
 const MAX_PROFILE_SECTIONS: usize = 8;
@@ -561,7 +559,7 @@ extern "C" fn eq_profile_div_post(out: *mut u8, user_id: u64) {
         return;
     }
     let g = Gpui;
-    let Some(section) = profile_sections_div(&g, user_id, false) else {
+    let Some(section) = build_profile_sections_div(&g, &visible_profile_sections()) else {
         return;
     };
     let mut orig_slot = core::mem::MaybeUninit::<Div>::zeroed();
@@ -583,7 +581,7 @@ extern "C" fn eq_profile_popout_post(out: *mut [u64; 4], user_id: u64) {
         return;
     }
     let factories = MEMBER_SINCE_TRAMP.load(Ordering::Relaxed) == 0;
-    eq_profile_any_post(out, user_id, true, factories);
+    eq_profile_any_post(out, user_id, false, factories);
 }
 
 extern "C" fn eq_member_since_post(out: *mut [u64; 4]) {
@@ -591,9 +589,8 @@ extern "C" fn eq_member_since_post(out: *mut [u64; 4]) {
     if user_id == 0 {
         return;
     }
-    let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
-    MEMBER_SINCE_SHOWN.store(side_bar, Ordering::Relaxed);
-    eq_profile_any_post(out, user_id, side_bar, true);
+    MEMBER_SINCE_SHOWN.store(true, Ordering::Relaxed);
+    eq_profile_any_post(out, user_id, false, true);
 }
 
 extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool, factories: bool) {
@@ -631,7 +628,6 @@ extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bo
 unsafe extern "C" {
     fn eq_profile_popout_entry();
     fn eq_profile_modal_entry();
-    fn eq_profile_modal_body_entry();
     fn eq_member_since_entry();
 }
 
@@ -654,9 +650,6 @@ core::arch::global_asm!(
     "1:",
     "    adrp x9, {shown}@PAGE",
     "    strb wzr, [x9, {shown}@PAGEOFF]",
-    "    adrp x9, {side_bar}@PAGE",
-    "    mov w10, #1",
-    "    strb w10, [x9, {side_bar}@PAGEOFF]",
     "    adrp x9, {scope}@PAGE",
     "    str x20, [x9, {scope}@PAGEOFF]",
     "    adrp x16, {pop_tramp}@PAGE",
@@ -691,34 +684,10 @@ core::arch::global_asm!(
     "    mov x0, x19",
     "    mov x1, x20",
     "    mov w2, #0",
-    "    mov w3, #1",
+    "    mov w3, #0",
     "    bl {mod_post}",
     "    ldp x19, x20, [sp, #16]",
     "    ldp x29, x30, [sp], #32",
-    "    ret",
-    ".globl _eq_profile_modal_body_entry",
-    ".p2align 2",
-    "_eq_profile_modal_body_entry:",
-    "    stp x29, x30, [sp, #-16]!",
-    "    mov x29, sp",
-    "    mov x9, #0",
-    "    cbz x0, 3f",
-    "    cmp x0, #0x10000",
-    "    b.lo 3f",
-    "    adrp x10, {card_user}@PAGE",
-    "    ldr x10, [x10, {card_user}@PAGEOFF]",
-    "    ldr x9, [x0, x10]",
-    "3:",
-    "    adrp x10, {side_bar}@PAGE",
-    "    strb wzr, [x10, {side_bar}@PAGEOFF]",
-    "    adrp x10, {scope}@PAGE",
-    "    str x9, [x10, {scope}@PAGEOFF]",
-    "    adrp x16, {body_tramp}@PAGE",
-    "    ldr x16, [x16, {body_tramp}@PAGEOFF]",
-    "    blr x16",
-    "    adrp x9, {scope}@PAGE",
-    "    str xzr, [x9, {scope}@PAGEOFF]",
-    "    ldp x29, x30, [sp], #16",
     "    ret",
     ".globl _eq_member_since_entry",
     ".p2align 2",
@@ -739,12 +708,10 @@ core::arch::global_asm!(
     pop_post = sym eq_profile_popout_post,
     mod_tramp = sym MODAL_TRAMP,
     mod_post = sym eq_profile_any_post,
-    body_tramp = sym MODAL_BODY_TRAMP,
     dates_tramp = sym MEMBER_SINCE_TRAMP,
     dates_post = sym eq_member_since_post,
     card_user = sym CARD_USER,
     scope = sym SCOPE_USER,
-    side_bar = sym SCOPE_SIDE_BAR,
     shown = sym MEMBER_SINCE_SHOWN,
 );
 
@@ -780,27 +747,19 @@ pub fn install(image: &Image) -> String {
     };
     std::mem::forget(pop_hook);
     let member_since = match locate_member_since(image, hooks.popout_any) {
-        // SAFETY: the card modal and the dates builder read no stack argument, and their entries keep x0 to x8.
+        // SAFETY: the dates builder reads no stack argument, and its entry keeps x0 to x8.
         Ok(found) => match unsafe {
-            Hook::install_all(&[
-                (
-                    found.modal,
-                    eq_profile_modal_body_entry as *const () as usize,
-                    &MODAL_BODY_TRAMP,
-                ),
-                (
-                    found.dates,
-                    eq_member_since_entry as *const () as usize,
-                    &MEMBER_SINCE_TRAMP,
-                ),
-            ])
+            Hook::install(
+                found.dates,
+                eq_member_since_entry as *const () as usize,
+                &MEMBER_SINCE_TRAMP,
+            )
         } {
-            Ok(()) => format!(
-                "member since at {:#x} in the card modal at {:#x}",
-                found.dates - image.base,
-                found.modal - image.base
-            ),
-            Err((_, err)) => {
+            Ok(hook) => {
+                std::mem::forget(hook);
+                format!("member since at {:#x}", found.dates - image.base)
+            }
+            Err(err) => {
                 MEMBER_SINCE_TRAMP.store(0, Ordering::Relaxed);
                 format!("no member since: {err}")
             }
@@ -832,35 +791,10 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
     let original: Body = unsafe { core::mem::transmute(POPOUT_TRAMP.load(Ordering::Acquire)) };
     let user = card_user(card);
     MEMBER_SINCE_SHOWN.store(false, Ordering::Relaxed);
-    SCOPE_SIDE_BAR.store(true, Ordering::Relaxed);
     SCOPE_USER.store(user, Ordering::Relaxed);
     let result = original(out, card, a, b, cx);
     SCOPE_USER.store(0, Ordering::Relaxed);
     eq_profile_popout_post(out.cast(), user);
-    result
-}
-
-#[cfg(target_arch = "x86_64")]
-type ModalBody = extern "C-unwind" fn(*mut u8, usize, usize, usize, usize, usize, usize, usize) -> *mut u8;
-
-#[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
-extern "C-unwind" fn modal_body_detour(
-    out: *mut u8,
-    card: usize,
-    a: usize,
-    b: usize,
-    c: usize,
-    d: usize,
-    e: usize,
-    f: usize,
-) -> *mut u8 {
-    // SAFETY: set before the entry is patched.
-    let original: ModalBody = unsafe { core::mem::transmute(MODAL_BODY_TRAMP.load(Ordering::Acquire)) };
-    SCOPE_SIDE_BAR.store(false, Ordering::Relaxed);
-    SCOPE_USER.store(card_user(card), Ordering::Relaxed);
-    let result = original(out, card, a, b, c, d, e, f);
-    SCOPE_USER.store(0, Ordering::Relaxed);
     result
 }
 
@@ -928,7 +862,6 @@ pub fn install(image: &Image) -> String {
     );
     let member_since = locate_member_since(image, bodies.popout_any);
     if let Ok(found) = member_since {
-        targets.push((found.modal, modal_body_detour as *const () as usize, &MODAL_BODY_TRAMP));
         targets.push((
             found.dates,
             member_since_detour as *const () as usize,
@@ -944,11 +877,7 @@ pub fn install(image: &Image) -> String {
                 .map_or("none".to_owned(), |about_div| format!("{:#x}", about_div - image.base)),
             member_since.map_or_else(
                 |err| format!("no member since: {err}"),
-                |found| format!(
-                    "member since at {:#x} in the card modal at {:#x}",
-                    found.dates - image.base,
-                    found.modal - image.base
-                )
+                |found| format!("member since at {:#x}", found.dates - image.base)
             ),
             bodies.card_user
         ),
