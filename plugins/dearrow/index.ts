@@ -1,4 +1,3 @@
-import { addMessagePopoverButton } from "@api/MessagePopover";
 import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
@@ -24,7 +23,6 @@ const inFlight = new Map<string, Promise<Branding | null>>();
 const pendingMessages = new Map<string, Array<{ channelId: string; messageId: string }>>();
 const toggledState = new Map<string, SavedEmbedState>();
 let active = false;
-let removePopover: (() => void) | null = null;
 
 function rememberToggleState(msgKey: string, state: SavedEmbedState): void {
     if (!toggledState.has(msgKey) && toggledState.size >= 500) {
@@ -34,29 +32,12 @@ function rememberToggleState(msgKey: string, state: SavedEmbedState): void {
     toggledState.set(msgKey, state);
 }
 
-function syncPopoverButton(): void {
-    removePopover?.();
-    removePopover = null;
-    if (!active || settings.store.hideButton) return;
-    removePopover = addMessagePopoverButton("dearrow-toggle", {
-        icon: "icons/YoutubeNeutral.svg",
-        tooltip: "Toggle Dearrow on YouTube embed",
-        onClick(event) {
-            if (!event.channelId || !event.messageId) return;
-            void toggleMessageDearrow(event.channelId, event.messageId);
-        },
-    });
-}
-
 const settings = definePluginSettings({
     hideButton: {
         description: "Hides the Dearrow button from YouTube embeds",
         type: OptionType.BOOLEAN,
         default: false,
         restartNeeded: true,
-        onChange() {
-            syncPopoverButton();
-        },
     },
     replaceElements: {
         description: "Choose which elements of the embed will be replaced",
@@ -306,15 +287,29 @@ definePlugin({
     isVencord: true,
     settings,
 
+    messagePopoverButton: {
+        icon: "icons/YoutubeNeutral.svg",
+        render(message) {
+            if (settings.store.hideButton) return null;
+            if (message.author && !message.embeds?.some((e: any) => extractVideoId(e))) return null;
+            return {
+                label: "Toggle Dearrow",
+                icon: "icons/YoutubeNeutral.svg",
+                tooltipText: toggledState.get(`${message.channel_id}:${message.id}`)?.enabled ? "This embed has been dearrowed, click to restore" : "Click to dearrow",
+                onClick(event) {
+                    if (!event.channelId || !event.messageId) return;
+                    void toggleMessageDearrow(event.channelId, event.messageId);
+                },
+            };
+        },
+    },
+
     start() {
         active = true;
-        syncPopoverButton();
     },
 
     stop() {
         active = false;
-        removePopover?.();
-        removePopover = null;
         cache.clear();
         inFlight.clear();
         pendingMessages.clear();
