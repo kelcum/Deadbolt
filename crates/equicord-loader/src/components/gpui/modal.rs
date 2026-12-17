@@ -17,7 +17,7 @@ use crate::utils::arm64;
 use crate::utils::arm64::{Addressing, Ins};
 use crate::utils::flow::{self, Holder, Value};
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
-use crate::utils::image::{Image, Survivors, choose};
+use crate::utils::image::{Image, Slots, Survivors, choose};
 use crate::utils::ops::{self, Op, Operand};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1498,12 +1498,9 @@ unsafe extern "C-unwind" fn on_close_view(
     crate::components::plugin_modal::on_closed();
 }
 
-// ASM: the host key thunk is `call reader; mov rcx, rax; add rsp; jmp leaf`, the leaf loads two Workspace fields and jumps to the rax:rdx key helper.
+// The host key thunk passes what the Workspace reader returns to a leaf that returns two words of it, a field and
+// what a call makes of a pointer into it.
 fn prepare_scope(image: &Image) -> Result<usize, String> {
-    if image.arm64 {
-        return prepare_scope_arm64(image);
-    }
-    let (args, _) = abi(image);
     let mut readers: Vec<usize> = image
         .find(WORKSPACE_TYPE.as_bytes())
         .into_iter()
@@ -1512,301 +1509,143 @@ fn prepare_scope(image: &Image) -> Result<usize, String> {
         .collect();
     readers.sort_unstable();
     readers.dedup();
+    let reads_app_and_id = |function: usize| {
+        let mut loads = Vec::new();
+        flow::walk(image, function, function + SCOPE_HEAD, |insn, state| {
+            match insn.op {
+                Op::Call(_) | Op::Jump(_) | Op::Return => return ControlFlow::Break(()),
+                Op::Load { pair, mem, size, .. } => {
+                    if let Value::Loaded {
+                        from: Holder::Argument(0),
+                        offset,
+                        size,
+                    } = state.load(mem, 0, size)
+                    {
+                        loads.push((offset, size));
+                        loads.extend(pair.map(|_| (offset + i64::from(size), size)));
+                    }
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        loads.contains(&(0, 8)) && (loads.contains(&(8, 8)) || loads.contains(&(8, 4)) && loads.contains(&(12, 4)))
+    };
     choose(readers, Survivors::One, |reader| {
-        let lookup = *direct_calls(image, reader, 0x24, false)?
+        let lookup = *direct_calls(image, reader, SCOPE_HEAD, false)?
             .first()
             .ok_or("no entity lookup")?;
-        let loads = |at: u64, size: MemorySize| {
-            move |ins: &Instruction| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && ins.memory_base() == args[0]
-                    && ins.memory_index() == Register::None
-                    && ins.memory_displacement64() == at
-                    && ins.memory_size() == size
-            }
-        };
-        let reads_app_and_id = |head: &[Instruction]| {
-            let id = head.iter().any(loads(8, MemorySize::UInt64))
-                || (head.iter().any(loads(8, MemorySize::UInt32)) && head.iter().any(loads(12, MemorySize::UInt32)));
-            head.iter().any(loads(0, MemorySize::UInt64)) && id
-        };
-        let reader_head: Vec<_> = code(image, reader, 0x24)?
-            .into_iter()
-            .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp | Mnemonic::Ret))
-            .collect();
-        let lookup_head: Vec<_> = code(image, lookup, 0x20)?
-            .into_iter()
-            .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp | Mnemonic::Ret))
-            .collect();
-        if !reads_app_and_id(&reader_head) && !reads_app_and_id(&lookup_head) {
+        if !reads_app_and_id(reader) && !reads_app_and_id(lookup) {
             return Err(format!("{lookup:#x} does not read an app and an entity id"));
         }
         choose(callers(image, reader), Survivors::One, |site| {
-            host_key_thunk(image, site, args)
+            host_key_thunk(image, reader, site)
         })
         .named("host key thunk")
     })
     .named("workspace host key fn")
 }
 
-const MAX_INSTRUCTION: usize = 15;
+const SCOPE_HEAD: usize = 0x40;
 
-fn host_key_thunk(image: &Image, site: usize, args: [Register; 4]) -> Result<usize, String> {
-    let start = image.function_start(site).ok_or("thunk outside a function")?;
-    if site - start > MAX_INSTRUCTION {
-        return Err(format!("{site:#x} is not a read then jump thunk"));
-    }
-    let thunk = code(image, start, site + 0x20 - start)?;
-    let call = thunk
-        .iter()
-        .position(|ins| ins.ip() as usize == site)
-        .ok_or("thunk call not decoded")?;
-    let leaf = match &thunk[call..] {
-        [_, mov, _, jmp, ..]
-            if call <= 1
-                && mov.mnemonic() == Mnemonic::Mov
-                && mov.op0_register() == args[0]
-                && mov.op1_register() == Register::RAX
-                && jmp.mnemonic() == Mnemonic::Jmp =>
-        {
-            branch_target(image, jmp)
-        }
+fn host_key_thunk(image: &Image, reader: usize, site: usize) -> Result<usize, String> {
+    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("host key thunk"))?;
+    let high = match abi {
+        arguments::Abi::Win64 | arguments::Abi::SysV => ops::Reg(2),
+        arguments::Abi::Arm64 => ops::Reg(1),
+    };
+    let (start, end) = image.function_bounds(site).ok_or("thunk outside a function")?;
+    let frame = ops::Reg::SP.bit() | flow::frame_register(abi).bit();
+    let jumped = |target: ops::Target| match target {
+        ops::Target::Direct(at) => Some(at),
+        ops::Target::Slot(slot) => image.slot(slot, Slots::InCode),
         _ => None,
-    }
+    };
+    let leaf = flow::walk(image, start, end, |insn, state| match insn.op {
+        _ if insn.at < site && insn.writes & !frame == 0 && !matches!(insn.op, Op::Call(_)) => {
+            ControlFlow::Continue(())
+        }
+        Op::Call(_) if insn.at == site => ControlFlow::Continue(()),
+        Op::Jump(target) if insn.at > site && state.argument(0) == Value::Returned(Some(reader)) => {
+            ControlFlow::Break(jumped(target))
+        }
+        Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap => ControlFlow::Break(None),
+        _ if insn.at < site => ControlFlow::Break(None),
+        _ => ControlFlow::Continue(()),
+    })
+    .flatten()
     .ok_or_else(|| format!("{site:#x} is not a read then jump thunk"))?;
-    let helper = match code(image, leaf, 0x20)?.as_slice() {
-        [load, field, mov, jmp, ..]
-            if load.mnemonic() == Mnemonic::Mov
-                && load.op0_register() == Register::RAX
-                && load.memory_base() == args[0]
-                && field.mnemonic() == Mnemonic::Lea
-                && field.op0_register() == args[1]
-                && field.memory_base() == args[0]
-                && mov.op0_register() == args[0]
-                && mov.op1_register() == Register::RAX
-                && jmp.mnemonic() == Mnemonic::Jmp =>
-        {
-            branch_target(image, jmp)
-        }
-        // Canary inlines the helper into the leaf.
-        [_, load, field, call, ..] | [_, _, load, field, call, ..]
-            if load.mnemonic() == Mnemonic::Mov
-                && load.memory_base() == args[0]
-                && field.mnemonic() == Mnemonic::Add
-                && field.op0_register() == args[0]
-                && call.mnemonic() == Mnemonic::Call =>
-        {
-            Some(leaf)
-        }
-        _ => None,
-    }
-    .ok_or_else(|| format!("{leaf:#x} is not a Workspace field leaf"))?;
-    let pair = code(image, helper, 0x20)?
-        .into_iter()
-        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-        .any(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_register() == Register::RDX
-                && ins.op1_register() == Register::RAX
-        });
-    if !pair {
-        return Err(format!("{helper:#x} does not return a pair"));
-    }
-    let used = callers(image, start).into_iter().any(|caller| {
-        code(image, caller, 0x20).is_ok_and(|after| {
-            after.iter().skip(1).take(4).any(|ins| {
-                ins.op_count() > 1 && ins.op1_kind() == OpKind::Register && ins.op1_register() == Register::RDX
-            })
-        })
-    });
-    if !used {
-        return Err(format!("no caller of {start:#x} reads the second word of the key"));
-    }
-    Ok(start)
-}
-
-fn prepare_scope_arm64(image: &Image) -> Result<usize, String> {
-    let mut readers: Vec<usize> = image
-        .find(WORKSPACE_TYPE.as_bytes())
-        .into_iter()
-        .flat_map(|name| image.lea_refs(name))
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    readers.sort_unstable();
-    readers.dedup();
-    let reads_pair = |func: usize| -> bool {
-        let check_body = |addr: usize, len: usize| -> bool {
-            let Ok(insns) = decode_arm64(image, addr, len) else {
-                return false;
-            };
-            let mut has0 = false;
-            let mut has8 = false;
-            for &(_, ins) in &insns {
-                match ins {
-                    Ins::Load {
-                        rn: 0,
-                        offset: 0,
-                        size: 8,
-                        simd: false,
-                        ..
-                    } => has0 = true,
-                    Ins::Load {
-                        rn: 0,
-                        offset: 8,
-                        size: 8 | 4,
-                        simd: false,
-                        ..
-                    }
-                    | Ins::LoadPair {
-                        rn: 0,
-                        offset: 8,
-                        simd: false,
-                        ..
-                    } => has8 = true,
-                    Ins::LoadPair {
-                        rn: 0,
-                        offset: 0,
-                        size: 8,
-                        simd: false,
-                        ..
-                    } => {
-                        has0 = true;
-                        has8 = true;
-                    }
-                    Ins::Bl(_) | Ins::B(_) | Ins::Ret => break,
-                    _ => {}
+    let ends = |function: usize| {
+        let (mut passed, mut fresh, mut called) = (Vec::new(), false, false);
+        flow::walk(image, function, function + 0x40, |insn, state| {
+            match insn.op {
+                Op::Call(_) => {
+                    passed.push(state.argument(0));
+                    (fresh, called) = (true, false);
+                }
+                Op::Return => return ControlFlow::Break((None, state.value(ops::Reg(0)), called, passed.clone())),
+                Op::Jump(target) => {
+                    let tail = Some((target, state.argument(1)));
+                    return ControlFlow::Break((tail, state.argument(0), false, passed.clone()));
+                }
+                Op::Move { dst, src: ops::Reg(0) } if dst == high => called = fresh,
+                _ => {
+                    called &= insn.writes & high.bit() == 0;
+                    fresh &= insn.writes & ops::Reg(0).bit() == 0;
                 }
             }
-            has0 && has8
-        };
-        if check_body(func, 0x30) {
-            return true;
-        }
-        decode_arm64(image, func, 0x24).ok().is_some_and(|insns| {
-            insns.iter().any(|&(_, ins)| match ins {
-                Ins::Bl(helper) => check_body(helper, 0x20),
-                _ => false,
-            })
+            ControlFlow::Continue(())
         })
     };
-    choose(readers, Survivors::One, |reader| {
-        let lookup = *direct_calls(image, reader, 0x34, false)?
-            .first()
-            .ok_or("no entity lookup")?;
-        if !reads_pair(reader) && !reads_pair(lookup) {
-            return Err(format!("{lookup:#x} does not read an app and an entity id"));
-        }
-        choose(callers(image, reader), Survivors::One, |site| {
-            host_key_thunk_arm64(image, site)
-        })
-        .named("host key thunk")
-    })
-    .named("workspace host key fn")
-}
-
-fn host_key_thunk_arm64(image: &Image, site: usize) -> Result<usize, String> {
-    let start = image.function_start(site).ok_or("thunk outside a function")?;
-    if site - start > 16 {
-        return Err(format!("{site:#x} is not a read then jump thunk"));
-    }
-    let thunk = decode_arm64(image, start, (site + 16) - start)?;
-    let call = thunk
-        .iter()
-        .position(|&(pc, _)| pc == site)
-        .ok_or("thunk call not decoded")?;
-    let leaf = match &thunk[call..] {
-        [_, (_, Ins::LoadPair { rt: 29, rt2: 30, .. }), (_, Ins::B(leaf)), ..] if call <= 2 => *leaf,
-        _ => return Err(format!("{site:#x} is not a read then jump thunk")),
+    let field = |value: Value| {
+        matches!(
+            value,
+            Value::Loaded {
+                from: Holder::Argument(0),
+                size: 8,
+                ..
+            }
+        )
     };
-    let leaf_code = decode_arm64(image, leaf, 0x34)?;
-    let pair = match leaf_code.as_slice() {
-        [
-            (
-                _,
-                Ins::Load {
-                    rt,
-                    rn: 0,
-                    size: 8,
-                    simd: false,
-                    ..
-                },
-            ),
-            (
-                _,
-                Ins::Add {
-                    rd: 1,
-                    rn: 0,
-                    flags: false,
-                    ..
-                },
-            ),
-            (_, Ins::MovReg { rd: 0, rm }),
-            (_, Ins::B(helper)),
-            ..,
-        ] if rm == rt => decode_arm64(image, *helper, 0x30)?
-            .into_iter()
-            .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
-            .any(|(_, ins)| matches!(ins, Ins::MovReg { rd: 1, rm: 0 })),
-        _ => {
-            // Inlined pair return: `ldr xS, [x0, #..]; add x0, x0, #..; bl _; mov x1, x0; mov x0, xS`, newer builds
-            // call twice.
-            let calls = leaf_code
-                .iter()
-                .take_while(|(_, ins)| !matches!(ins, Ins::Ret))
-                .filter(|(_, ins)| matches!(ins, Ins::Bl(_)))
-                .count();
-            leaf_code.windows(calls + 4).any(|w| {
-                matches!(
-                    (w[0].1, w[1].1, w[2].1, w[calls + 1].1, w[calls + 2].1, w[calls + 3].1),
-                    (
-                        Ins::Load {
-                            rt,
-                            rn: 0,
-                            size: 8,
-                            simd: false,
-                            ..
-                        },
-                        Ins::Add {
-                            rd: 0,
-                            rn: 0,
-                            flags: false,
-                            ..
-                        },
-                        Ins::Bl(_),
-                        Ins::Bl(_),
-                        Ins::MovReg { rd: 1, rm: 0 },
-                        Ins::MovReg { rd: 0, rm },
-                    ) if rm == rt
-                )
-            })
-        }
+    let inside = |value: &Value| {
+        matches!(
+            value,
+            Value::Offset {
+                from: Holder::Argument(0),
+                ..
+            }
+        )
+    };
+    let pair = match ends(leaf) {
+        Some((None, first, true, passed)) => field(first) && passed.iter().any(inside),
+        Some((Some((target, second)), first, _, _)) if field(first) && inside(&second) => jumped(target)
+            .and_then(ends)
+            .is_some_and(|(tail, first, called, passed)| {
+                tail.is_none() && called && first == Value::Argument(0) && passed.contains(&Value::Argument(1))
+            }),
+        _ => false,
     };
     if !pair {
         return Err(format!("{leaf:#x} is not a Workspace field leaf returning a pair"));
     }
     let used = callers(image, start).into_iter().any(|caller| {
-        decode_arm64(image, caller, 0x1c).is_ok_and(|after| {
-            after.iter().skip(1).take(5).any(|&(_, ins)| match ins {
-                Ins::MovReg { rm: 1, .. }
-                | Ins::Store { rt: 1, .. }
-                | Ins::StorePair { rt: 1, .. }
-                | Ins::StorePair { rt2: 1, .. } => true,
-                Ins::Bl(helper) => decode_arm64(image, helper, 0x18).is_ok_and(|h| {
-                    h.iter()
-                        .take_while(|&&(_, hi)| !matches!(hi, Ins::Ret))
-                        .any(|&(_, hi)| {
-                            matches!(
-                                hi,
-                                Ins::MovReg { rm: 1, .. }
-                                    | Ins::Store { rt: 1, .. }
-                                    | Ins::StorePair { rt: 1, .. }
-                                    | Ins::StorePair { rt2: 1, .. }
-                            )
-                        })
-                }),
-                _ => false,
-            })
-        })
+        flow::walk_outlined(
+            image,
+            flow::Returns::InRegister,
+            caller,
+            caller + 0x20,
+            |insn, state| {
+                let read = (0..64u8)
+                    .map(ops::Reg)
+                    .any(|reg| insn.reads & reg.bit() != 0 && state.value(reg) == Value::SecondReturned(Some(start)));
+                if read {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        )
+        .is_some()
     });
     if !used {
         return Err(format!("no caller of {start:#x} reads the second word of the key"));
