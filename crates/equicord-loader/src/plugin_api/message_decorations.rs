@@ -15,7 +15,8 @@ use std::num::NonZeroU64;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
@@ -1764,9 +1765,14 @@ const POPOVER_ARROW_WIDTH: f32 = 24.0;
 const POPOVER_MOST_VISIBLE: f32 = 10.0 * POPOVER_BUTTON_SIZE;
 const POPOVER_SCROLL: &str = "message_popover_bar";
 static POPOVER_SCROLLED_FOR: AtomicU64 = AtomicU64::new(0);
-static POPOVER_SPAN: AtomicU64 = AtomicU64::new(0);
+static POPOVER_VISIBLE: AtomicU32 = AtomicU32::new(0);
 static POPOVER_HOVERED: AtomicU64 = AtomicU64::new(0);
 static POPOVER_TOOLTIPS: Mutex<(u64, BTreeMap<u64, String>)> = Mutex::new((0, BTreeMap::new()));
+const POPOVER_GLIDE_SECONDS: f32 = 0.3;
+
+thread_local! {
+    static POPOVER_GLIDE: Cell<Option<(f32, f32, Instant, f32)>> = const { Cell::new(None) };
+}
 
 #[cfg(any(
     all(target_arch = "x86_64", any(windows, target_os = "linux")),
@@ -1913,16 +1919,26 @@ fn popover_bar(g: &Gpui, entries: &[ExtensionEntry], row: RowIds) -> Div {
     if overflow <= 0.0 {
         return scroller;
     }
-    POPOVER_SPAN.store(
-        u64::from(overflow.to_bits()) << 32 | u64::from(visible.to_bits()),
-        Ordering::Relaxed,
-    );
+    POPOVER_VISIBLE.store(visible.to_bits(), Ordering::Relaxed);
     let scale = gpui::zoom();
+    let low = -overflow * scale;
     let offset = g.scroll_x(POPOVER_SCROLL, |x| {
         if POPOVER_SCROLLED_FOR.swap(row.message, Ordering::Relaxed) != row.message {
-            *x = -overflow * scale;
+            *x = low;
+            POPOVER_GLIDE.take();
         }
-        *x = x.clamp(-overflow * scale, 0.0);
+        // A wheel scroll moves the offset away from the last glided value and ends the glide.
+        if let Some((from, step, started, last)) = POPOVER_GLIDE.take()
+            && (*x - last).abs() < 0.5
+        {
+            let running;
+            (*x, running) = popover_glide(from, step, low, started.elapsed().as_secs_f32());
+            if running {
+                POPOVER_GLIDE.set(Some((from, step, started, *x)));
+                request_redraw();
+            }
+        }
+        *x = x.clamp(low, 0.0);
         *x / scale
     });
     let mut bar = g.style(g.flex(g.div()), |style| style.put(style.layout.align_items, 4u8));
@@ -1958,12 +1974,18 @@ fn popover_bar(g: &Gpui, entries: &[ExtensionEntry], row: RowIds) -> Div {
 fn ignore_popover_click(_: &str) {}
 
 fn on_popover_scroll(direction: &'static str, app: *mut c_void) {
-    let span = POPOVER_SPAN.load(Ordering::Relaxed);
-    let (overflow, visible) = (f32::from_bits((span >> 32) as u32), f32::from_bits(span as u32));
-    let scale = gpui::zoom();
-    let step = if direction == "left" { 0.75 } else { -0.75 } * visible * scale;
-    Gpui.scroll_x(POPOVER_SCROLL, |x| *x = (*x + step).clamp(-overflow * scale, 0.0));
+    let visible = f32::from_bits(POPOVER_VISIBLE.load(Ordering::Relaxed));
+    let step = if direction == "left" { 0.75 } else { -0.75 } * visible * gpui::zoom();
+    if let Some(x) = Gpui.scroll_x(POPOVER_SCROLL, |x| *x) {
+        POPOVER_GLIDE.set(Some((x, step, Instant::now(), x)));
+    }
     redraw_accessories(app);
+}
+
+fn popover_glide(from: f32, step: f32, low: f32, elapsed: f32) -> (f32, bool) {
+    let to = (from + step).clamp(low, 0.0);
+    let progress = (elapsed / POPOVER_GLIDE_SECONDS).clamp(0.0, 1.0);
+    (from + (to - from) * (1.0 - (1.0 - progress).powi(3)), progress < 1.0)
 }
 
 fn on_popover_tooltip(key: u64, entered: bool, _app: *mut c_void) {
@@ -2219,6 +2241,19 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::utils::pins::{Address, Offset, Pins, Size};
+
+    #[test]
+    fn popover_glide_eases_out_and_stops_at_both_ends() {
+        assert_eq!(popover_glide(-100.0, 60.0, -300.0, 0.0), (-100.0, true));
+        let (half, running) = popover_glide(-100.0, 60.0, -300.0, POPOVER_GLIDE_SECONDS / 2.0);
+        assert!(running && half > -70.0 && half < -40.0);
+        assert_eq!(
+            popover_glide(-100.0, 60.0, -300.0, POPOVER_GLIDE_SECONDS),
+            (-40.0, false)
+        );
+        assert_eq!(popover_glide(-20.0, 60.0, -300.0, 1.0), (0.0, false));
+        assert_eq!(popover_glide(-280.0, -60.0, -300.0, 1.0), (-300.0, false));
+    }
 
     #[test]
     fn a_slot_click_names_its_own_message_when_two_rows_share_a_slot() {

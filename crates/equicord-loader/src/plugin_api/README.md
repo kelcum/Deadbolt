@@ -18,7 +18,6 @@
 
 - MessagePopover
   - shown in a pill of their own instead of the hover bar on Windows arm64, Linux arm64 and Intel macOS
-  - the scroll arrows jump instead of scrolling smoothly
 
 ### Needs Tested
 
