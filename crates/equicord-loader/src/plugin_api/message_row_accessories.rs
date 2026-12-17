@@ -404,20 +404,17 @@ fn locate_native_accessory_collection(image: &Image) -> Result<NativeAccessoryCo
 }
 
 fn sysv_accessory_collection(image: &Image, start: usize, code: &[Instruction]) -> Option<NativeAccessoryCollection> {
-    let spill = code
-        .iter()
-        .take(16)
-        .find(|ins| {
-            ins.code() == Code::Mov_rm64_r64
-                && ins.memory_base() == Register::RSP
-                && ins.op1_register() == Register::RSI
-        })?
-        .memory_displacement64();
+    let spill = code.iter().take(16).find(|ins| {
+        ins.code() == Code::Mov_rm64_r64
+            && matches!(ins.memory_base(), Register::RSP | Register::RBP)
+            && ins.op1_register() == Register::RSI
+    })?;
+    let (base, spill) = (spill.memory_base(), spill.memory_displacement64());
     let captured = |offset| {
         code.windows(2).enumerate().filter_map(move |(index, pair)| {
             let [load, field] = pair else { return None };
             (load.code() == Code::Mov_r64_rm64
-                && load.memory_base() == Register::RSP
+                && load.memory_base() == base
                 && load.memory_displacement64() == spill
                 && field.code() == Code::Mov_r64_rm64
                 && field.memory_base() == load.op0_register()

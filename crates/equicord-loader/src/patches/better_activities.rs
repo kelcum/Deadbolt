@@ -116,7 +116,7 @@ enum Icon {
 }
 
 // The places where a frame slot that was filled from the props is compared with -1, with the slot's props offset.
-// The slot is filled with a vector copy, so it holds a 16-byte load through a pointer.
+// The slot is filled with a vector copy, or two word copies on macOS x64, so it holds a load through a pointer.
 fn options(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     flow::walk::<()>(image, start, end, |insn, state| {
@@ -126,7 +126,7 @@ fn options(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
         } = insn.op
             && let flow::Value::Loaded {
                 offset: offset @ 0..,
-                size: 16,
+                size: 8 | 16,
                 ..
             } = state.operand(lhs)
         {

@@ -2021,7 +2021,7 @@ pub(crate) mod testing {
             };
             let (rela, rela_size) = (tag(bytes, 7).unwrap(), tag(bytes, 8).unwrap());
             for entry in (rela..rela + rela_size).step_by(24) {
-                if int(bytes, entry + 8, 4) == 8 {
+                if matches!(int(bytes, entry + 8, 4), 8 | 1027) {
                     let (offset, value) = (int(bytes, entry, 8), base.wrapping_add(int(bytes, entry + 16, 8)));
                     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
                 }

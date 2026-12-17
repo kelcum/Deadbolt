@@ -528,7 +528,7 @@ fn unix_observer_accepts_empty_weak(image: &Image, observer: usize, abi: Abi) ->
     if abi == Abi::Arm64 {
         return arm64_observer_accepts_empty_weak(image, observer);
     }
-    let Some(thunk) = instructions(image, observer, 24) else {
+    let Some(thunk) = instructions(image, observer, 32) else {
         return false;
     };
     let Some(jump) = thunk.iter().find(|ins| ins.mnemonic() == Mnemonic::Jmp) else {
@@ -571,7 +571,19 @@ fn unix_observer_accepts_empty_weak(image: &Image, observer: usize, abi: Abi) ->
     else {
         return false;
     };
-    let Some([identity, load, compare, empty, increment, _, copy]) = clone.first_chunk::<7>() else {
+    let frame = match clone.as_slice() {
+        [push, set, ..]
+            if push.mnemonic() == Mnemonic::Push
+                && push.op0_register() == Register::RBP
+                && set.mnemonic() == Mnemonic::Mov
+                && set.op0_register() == Register::RBP
+                && set.op1_register() == Register::RSP =>
+        {
+            2
+        }
+        _ => 0,
+    };
+    let Some([identity, load, compare, empty, increment, _, copy]) = clone[frame..].first_chunk::<7>() else {
         return false;
     };
     let weak = load.op0_register();
