@@ -1,6 +1,4 @@
-import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
 import { pickJson, saveJson } from "@api/Files";
-import { addHeaderBarButton } from "@api/HeaderBar";
 import { updateMessage } from "@api/MessageUpdater";
 import { showNotification } from "@api/Notifications";
 import { RestAPI } from "@api/RestAPI";
@@ -65,8 +63,6 @@ interface CachedMsg {
 
 const recentCache = new Map<string, CachedMsg>();
 const loggedDeletedIds = new Set<string>();
-const cleanups: (() => void)[] = [];
-let running = false;
 let didClearOnStartup = false;
 let currentChannelId: string | null = null;
 
@@ -792,12 +788,6 @@ const settings = definePluginSettings({
         default: false,
         type: OptionType.BOOLEAN,
         description: "When enabled, a context menu button will be added to messages to allow you to delete messages without them being logged by other loggers. Might not be safe, use at your own risk.",
-        onChange() {
-            if (!running) return;
-            updateContextMenuItem("message", "message-logger", {
-                children: buildSubmenu(["user", "channel"], true),
-            });
-        },
     },
     ShowLogsButton: {
         default: true,
@@ -1180,70 +1170,50 @@ definePlugin({
     authors: [Devs.Aria, EquicordDevs.keircn],
     settings,
 
+    toolboxActions: {
+        "Message Logger"() {
+            openLogsModal();
+        },
+    },
+
+    headerBarButton: {
+        icon: "icons/PaperClock.svg",
+        render: () => settings.store.ShowLogsButton ? {
+            icon: "icons/PaperClock.svg",
+            label: "Message Logs",
+            tooltip: "Open Logs",
+            onClick() {
+                openLogsModal();
+            },
+        } : null,
+    },
+
+    contextMenus: {
+        "channel-context": (children, context) => {
+            children.push([{ id: "message-logger", label: "Message Logger", children: buildSubmenu(["server", "channel"], false, context) }]);
+        },
+        "guild-context": (children, context) => {
+            children.push([{ id: "message-logger", label: "Message Logger", children: buildSubmenu(["server"], false, context) }]);
+        },
+        "user-context": (children, context) => {
+            children.push([{ id: "message-logger", label: "Message Logger", children: buildSubmenu(["user"], false, context) }]);
+        },
+        "gdm-context": (children, context) => {
+            children.push([{ id: "message-logger", label: "Message Logger", children: buildSubmenu(["channel"], false, context) }]);
+        },
+        message: (children, context) => {
+            children.push([{ id: "message-logger", label: "Message Logger", children: buildSubmenu(["user", "channel"], true, context) }]);
+        },
+    },
+
     start() {
-        running = true;
         if (settings.store.clearLogsOnRestart && !didClearOnStartup) {
             Storage.set(LOGS_KEY, []);
             didClearOnStartup = true;
         }
-
-        if (settings.store.ShowLogsButton) {
-            cleanups.push(
-                addHeaderBarButton("mle-logs", {
-                    icon: "icons/PaperClock.svg",
-                    label: "Message Logs",
-                    tooltip: "Open Message Logs",
-                    onClick(event) {
-                        const logs = getLogs();
-                        const hasChannelLogs = Boolean(event.channelId && logs.some(e => e.channelId === event.channelId));
-                        openLogsModal(hasChannelLogs && event.channelId ? { channelId: event.channelId } : undefined);
-                    },
-                }),
-            );
-        }
-
-        cleanups.push(
-            addContextMenuItem("channel-context", {
-                id: "message-logger",
-                label: "Message Logger",
-                separatorBefore: true,
-                children: buildSubmenu(["server", "channel"]),
-                render: context => ({ children: buildSubmenu(["server", "channel"], false, context) }),
-            }),
-            addContextMenuItem("guild-context", {
-                id: "message-logger",
-                label: "Message Logger",
-                separatorBefore: true,
-                children: buildSubmenu(["server"]),
-                render: context => ({ children: buildSubmenu(["server"], false, context) }),
-            }),
-            addContextMenuItem("user-context", {
-                id: "message-logger",
-                label: "Message Logger",
-                separatorBefore: true,
-                children: buildSubmenu(["user"]),
-                render: context => ({ children: buildSubmenu(["user"], false, context) }),
-            }),
-            addContextMenuItem("gdm-context", {
-                id: "message-logger",
-                label: "Message Logger",
-                separatorBefore: true,
-                children: buildSubmenu(["channel"]),
-                render: context => ({ children: buildSubmenu(["channel"], false, context) }),
-            }),
-            addContextMenuItem("message", {
-                id: "message-logger",
-                label: "Message Logger",
-                separatorBefore: true,
-                children: buildSubmenu(["user", "channel"], true),
-                render: context => ({ children: buildSubmenu(["user", "channel"], true, context) }),
-            }),
-        );
     },
 
     stop() {
-        running = false;
-        while (cleanups.length) cleanups.pop()?.();
         recentCache.clear();
         loggedDeletedIds.clear();
         currentChannelId = null;
