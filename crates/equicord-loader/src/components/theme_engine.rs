@@ -14,8 +14,6 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic};
-
 use crate::api::{settings_model, styles};
 use crate::components::gpui::{self, Gpui};
 use crate::plugin_api::notifications::card;
@@ -247,31 +245,6 @@ const OUTSIDE_BRANCHES: Callees = Callees {
     ..Callees::CODE_CALLS
 };
 
-fn decode_x86(image: &Image, (start, end): (usize, usize)) -> Vec<Instruction> {
-    image
-        .read(start, end - start)
-        .map(|code| {
-            Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-                .into_iter()
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn decode_arm64_insns(image: &Image, (start, end): (usize, usize)) -> Vec<crate::utils::arm64::Ins> {
-    image
-        .read(start, end - start)
-        .map(|code| {
-            code.as_chunks::<4>()
-                .0
-                .iter()
-                .enumerate()
-                .map(|(i, word)| crate::utils::arm64::decode(u32::from_le_bytes(*word), start + i * 4))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn hookable(image: &Image, targets: &ThemeEngineTargets) -> Result<(), String> {
     if image.arm64 {
         return Ok(());
@@ -380,22 +353,20 @@ fn extract_palette_offset(image: &Image, (bs, be): (usize, usize)) -> Option<usi
 }
 
 fn extract_static_theme_size(image: &Image, (bs, be): (usize, usize)) -> Option<usize> {
-    let find_in = |(s, e): (usize, usize)| -> Option<usize> {
-        if image.arm64 {
-            return decode_arm64_insns(image, (s, e)).into_iter().find_map(|ins| {
-                let crate::utils::arm64::Ins::Mov { imm, .. } = ins else {
-                    return None;
-                };
-                let sz = imm as usize;
-                ((0x800..=0x2000).contains(&sz) && sz.is_multiple_of(8)).then_some(sz)
-            });
-        }
-        decode_x86(image, (s, e)).into_iter().find_map(|ins| {
-            if ins.mnemonic() != Mnemonic::Imul {
-                return None;
-            }
-            let imm = ins.try_immediate(2).or_else(|_| ins.try_immediate(1)).ok()? as usize;
-            ((0x800..=0x2000).contains(&imm) && imm.is_multiple_of(8)).then_some(imm)
+    let find_in = |(s, e): (usize, usize)| {
+        flow::walk(image, s, e, |insn, state| {
+            let Op::Multiply { src, by, .. } = insn.op else {
+                return ControlFlow::Continue(());
+            };
+            [state.value(src), state.operand(by)]
+                .into_iter()
+                .find_map(|value| match value {
+                    Value::Constant(size) if (0x800..=0x2000).contains(&size) && size.is_multiple_of(8) => {
+                        Some(size as usize)
+                    }
+                    _ => None,
+                })
+                .map_or(ControlFlow::Continue(()), ControlFlow::Break)
         })
     };
     if let Some(size) = find_in((bs, be)) {
