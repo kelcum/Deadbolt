@@ -1304,75 +1304,33 @@ fn prepare_button_disabled_arm64(image: &Image, button_size: usize) -> Result<us
 
 // Switch::new clears the two flags after the checked byte with one word store; disabled is the first.
 fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize) -> Result<usize, String> {
-    if image.arm64 {
-        let mut funcs = vec![switch_new];
-        if let Ok(insns) = decode_arm64(image, switch_new, 0x80) {
-            for (_, ins) in insns {
-                if let Ins::Bl(target) = ins {
-                    funcs.push(target);
-                }
-            }
-        }
-        let disabled = funcs
-            .into_iter()
-            .find_map(|func| {
-                let insns = decode_arm64(image, func, 0x180).ok()?;
-                let mut add_bases: [Option<(u8, usize)>; 32] = [None; 32];
-                for &(_, ins) in &insns {
-                    match ins {
-                        Ins::Ret => break,
-                        Ins::Add {
-                            rd,
-                            rn,
-                            imm,
-                            flags: false,
-                        } if rd < 31 && rn < 29 && imm > 0 => {
-                            add_bases[usize::from(rd)] = Some((rn, imm as usize));
-                        }
-                        Ins::Store {
-                            rt: 31,
-                            rn,
-                            offset,
-                            size: 2,
-                            mode: Addressing::Offset,
-                            simd: false,
-                        } => {
-                            if offset > 0 && rn < 29 && (offset as usize) + 2 <= switch_size {
-                                return Some(offset as usize);
-                            }
-                            if offset == 0
-                                && let Some((_, base_off)) = add_bases[usize::from(rn)]
-                                && base_off + 2 <= switch_size
-                            {
-                                return Some(base_off);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                None
-            })
-            .ok_or("switch disabled field missing")?;
-        return Ok(disabled);
-    }
-    let code = image.read(switch_new, 0x180).ok_or("switch builder outside image")?;
-    let disabled = Decoder::with_ip(64, code, switch_new as u64, DecoderOptions::NONE)
+    let callees = ops::code(image, switch_new, switch_new + 0x80)
         .into_iter()
-        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-        .find(|ins| {
-            matches!(ins.mnemonic(), Mnemonic::And | Mnemonic::Mov)
-                && ins.op0_kind() == OpKind::Memory
-                && ins.memory_size() == MemorySize::UInt16
-                && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
-                && matches!(ins.op1_kind(), OpKind::Immediate8to16 | OpKind::Immediate16)
-                && ins.immediate(1) == 0
+        .filter_map(|insn| match insn.op {
+            Op::Call(Target::Direct(target)) => Some(target),
+            _ => None,
+        });
+    std::iter::once(switch_new)
+        .chain(callees)
+        .find_map(|function| {
+            flow::walk_with_output(image, function, function + 0x180, |insn, state| match insn.op {
+                Op::Return => ControlFlow::Break(None),
+                Op::Store {
+                    src: Operand::Imm(0) | Operand::Reg(ops::Reg::ZERO),
+                    pair: None,
+                    mem,
+                    size: 2,
+                } => match state.address(mem, 0) {
+                    Value::Offset { offset, .. } if offset > 0 && offset as usize + 2 <= switch_size => {
+                        ControlFlow::Break(Some(offset as usize))
+                    }
+                    _ => ControlFlow::Continue(()),
+                },
+                _ => ControlFlow::Continue(()),
+            })
+            .flatten()
         })
-        .ok_or("switch disabled field missing")?
-        .memory_displacement64() as usize;
-    if disabled + 2 > switch_size {
-        return Err("switch disabled field outside the switch".to_owned());
-    }
-    Ok(disabled)
+        .ok_or_else(|| "switch disabled field missing".to_owned())
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
