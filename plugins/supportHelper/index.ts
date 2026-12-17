@@ -31,7 +31,7 @@ function generateDebugInfoMessage() {
 
     const potentiallyProblematicPlugins = [
         "NoRPC", "NoProfileThemes", "NoMosaic", "NoRoleHeaders", "NoSystemBadge",
-        "AlwaysAnimate", "ClientTheme", "SoundTroll", "Ingtoninator", "NeverPausePreviews",
+        "AlwaysAnimate", "ClientTheme", "Ingtoninator", "NeverPausePreviews",
         "IdleAutoRestart",
     ].filter(isPluginEnabled).sort();
 
