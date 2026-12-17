@@ -35,11 +35,11 @@ Not ported: MessageEvents, ProfileCollections, Styles, UserSettingDefinitions, U
 
 ## Plugins
 
-362 plugins: 79 at parity, 166 partial, 114 stubs, 3 with no upstream.
+362 plugins: 81 at parity, 165 partial, 113 stubs, 3 with no upstream.
 
 ### At parity
 
-advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, autoDndWhilePlaying, autoJumpToMessage, autoZipper, baseDecoder, betterGifPicker, biggerStreamPreview, blockKrisp, bypassPinPrompt, bypassStatus, cleanerChannelGroups, clearURLs, clickableRoles, clientTheme, collapsibleUi, colorSighted, copyProfileColors, copyUserMention, copyUserURLs, duplicateCategory, equissant, fixFileExtensions, fontLoader, forceOwnerCrown, friendInvites, friendshipRanks, gifPaste, gifProviderSwitcher, googleThat, husk, ingtoninator, keyboardSounds, lastActive, messageLatency, messageNotifier, moyai, musicRichPresence, neverPausePreviews, noNitroUpsell, noPushToTalk, noRPC, notificationVolume, noTypingAnimation, overrideForumDefaults, pauseInvitesForever, pendingFriendRequest, pingNotifications, plainFolderIcon, polishWording, readAllNotificationsButton, repeatMessages, replyPingControl, secretRingTone, serverListIndicators, showMessageEmbeds, showResourceChannels, signature, silenceUsers, silentMessageToggle, spotifyShareCommands, statusWhileActive, steamStatusSync, stopAutoUnread, streamingCodecDisabler, translatePlus, unitConverter, unlimitedAccounts, unlockedAvatarZoom, unsuppressEmbeds, viewRaw, voiceDownload, voiceJoinMessages, voiceStats, volumeBooster, writeUpperCase, xsOverlay.
+advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, anonymiseFileNames, autoDndWhilePlaying, autoJumpToMessage, autoZipper, baseDecoder, betterGifPicker, biggerStreamPreview, blockKrisp, bypassPinPrompt, bypassStatus, cleanerChannelGroups, clearURLs, clickableRoles, clientTheme, collapsibleUi, colorSighted, copyProfileColors, copyUserMention, copyUserURLs, duplicateCategory, equissant, fixFileExtensions, fontLoader, forceOwnerCrown, friendInvites, friendshipRanks, gifPaste, gifProviderSwitcher, googleThat, husk, ingtoninator, jumpTo, keyboardSounds, lastActive, messageLatency, messageNotifier, moyai, musicRichPresence, neverPausePreviews, noNitroUpsell, noPushToTalk, noRPC, notificationVolume, noTypingAnimation, overrideForumDefaults, pauseInvitesForever, pendingFriendRequest, pingNotifications, plainFolderIcon, polishWording, readAllNotificationsButton, repeatMessages, replyPingControl, secretRingTone, serverListIndicators, showMessageEmbeds, showResourceChannels, signature, silenceUsers, silentMessageToggle, spotifyShareCommands, statusWhileActive, steamStatusSync, stopAutoUnread, streamingCodecDisabler, translatePlus, unitConverter, unlimitedAccounts, unlockedAvatarZoom, unsuppressEmbeds, viewRaw, voiceDownload, voiceJoinMessages, voiceStats, volumeBooster, writeUpperCase, xsOverlay.
 
 ### Partial
 
@@ -48,7 +48,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | accountPanelServerProfile | shows a text alert instead of the real server profile popout, left click on the account panel ignores prioritizeServerProfile, view item not disabled outside a guild |
 | alwaysTrust | confirmModal setting not read (no own delete confirm modal, noDeleteSafety only skips the name check) |
 | animalese | pitch setting does not shift the sound pitch (only changes letter timing), no per letter pitch variation |
-| anonymiseFileNames | FixFileExtensions reverse extension mapping not applied when both are enabled |
 | atSomeone | @someone autocomplete suggestion, @someone parsed as a mention in markdown |
 | betterActivities | userPopout all activities in profile popout (carousel or list), allActivitiesStyle and hideTooltip not read, no activity tooltips on member list icons |
 | betterBlockedUsers | skip blocked profile prompt, merging of consecutive blocked or ignored message groups, Show Profile opens a text alert instead of the real profile; search lives in plugin settings, not the blocked list |
@@ -86,10 +85,10 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | exitSounds | Set as global exit sound gets no sound id from the menu context, so it opens a manual entry modal instead of taking the right-clicked sound; server picked by typed ID rather than a searchable server list (unclear) |
 | experiments | only sets the staff flag on your user in READY/USER_UPDATE, unclear whether Phoenix then exposes experiments or dev menus; toolbarDevMenu never read; no experiment search, treatment override, server assignment or dev:// experiment link fixes |
 | exportMessages | openFileAfterExport setting never read (no show in folder API, file not shown after export) |
-| fakeNitro | disableEmbedPermissionCheck never read (no embed permission check either); APNG stickers not converted to GIF; nitro client gradient themes and custom app icons not unlocked; picker unlocking of locked emojis/stickers unclear; fake emoji/sticker transform only on live MESSAGE_CREATE/UPDATE, not loaded history; fake notices on transformed items missing |
+| fakeNitro | disableEmbedPermissionCheck never read, the embed permission notice needs an async confirm before send which the sync send hook cannot wait for; APNG stickers not converted to GIF (no canvas or GIF encode); nitro client gradient themes and custom app icons not unlocked; picker unlocking of locked emojis/stickers unclear; fake emoji/sticker transform only on live MESSAGE_CREATE/UPDATE, not loaded history; fake notices on transformed items missing; GIF sticker upload goes through a link instead of an attachment |
 | fastDeleteChannels | no trash icon on channel rows shown while the keybind is held; keyBind, reqCtrl, reqShift, reqAlt never read; delete goes through a context menu item and a confirm dialog instead of one click |
 | favEmojiFirst | favorite emojis are not put first in emoji autocomplete (the plugin namesake); aliases are not offered in autocomplete, only expanded on send/edit; Set alias menu gets no clicked emoji from the menu context so it cannot label or place the row per emoji like upstream |
-| favoriteAnything | favorites kept in local DataStore instead of the synced Discord favorite GIFs protobuf; no per-attachment or per-embed star button, the message menu toggles every attachment at once; localThumbnails never read; GIF tab split and filtering favorites out of the GIF tab missing |
+| favoriteAnything | favorites kept in local DataStore instead of the synced Discord favorite GIFs protobuf; no per-attachment or per-embed star button, the message menu toggles every attachment at once; localThumbnails never read; Files tab in the expression picker and filtering favorites out of the GIF tab missing |
 | findReply | no bottom bar navigator to step between replies, several replies are listed in a dialog instead; hideButtonIfNoReply only knows the cached last 50 messages of a channel, so older messages always show the button |
 | fixImagesQuality | only rewrites proxy URLs in live MESSAGE_CREATE/UPDATE, not history loaded over REST; image modal original resolution not handled; freeze (animated=false) when unfocused not kept; unclear whether Phoenix keeps the rewritten URL or re-adds its own size params |
 | followVoiceUser | moves by sending raw gateway op 4 instead of Phoenix voice channel selection, unclear whether Phoenix actually connects audio in the new channel (docs/plugin-api-needs.md marks it untested) |
@@ -101,18 +100,17 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | hideAttachments | hidden messages fetched from history after start are not re-hidden (only cached messages and MESSAGE_CREATE or UPDATE are stripped); messages outside the cached last 50 of a channel show the button even without media |
 | hideChatButtons | only hides plugin chat bar buttons, native Discord buttons (gift, GIF, sticker, emoji, apps) stay visible |
 | hideMessages | Hide DM does not remove the DM from the DM list, it drops new messages and typing in it instead; no show or hide hidden DMs toggle by the Direct Messages header; hidden messages remain as a [Hidden Message] placeholder instead of disappearing; Hide DM still shows on pinned DMs when PinDMs is on |
-| hideServers | hiding strips the guild from READY so it only applies after a reconnect and unloads the whole server instead of hiding its icon, unhiding also needs a reconnect; server list indicator opens a text dialog without per server unhide buttons |
+| hideServers | hiding strips the guild from READY so it only applies after a reconnect and unloads the whole server instead of hiding its icon, unhiding also needs a reconnect; folder row shows on servers inside a folder since the menu context has no folder; server list indicator opens a text dialog without per server unhide buttons |
 | hopOn | your own matching messages never trigger the URL, upstream triggers on them |
 | idleAutoRestart | no toolbox enable or disable item; scroll wheel does not count as activity |
-| ignoreActivities | no toggle button on embedded activities in the app launcher; registered game menu item is unclear about which game was clicked and falls back to a picker of current activities; Import CustomRPC reads the live presence or clipboard instead of the CustomRPC app ID; does not re-enable game detection when un-ignoring |
+| ignoreActivities | no toggle button on embedded activities in the app launcher; registered game menu context has no clicked game so the row cannot be the upstream Enable Activity checkbox and falls back to a picker of current activities; Import CustomRPC reads the live presence or clipboard instead of the CustomRPC app ID; does not re-enable game detection when un-ignoring |
 | ignoreCalls | no Ignore button on the incoming call popup to dismiss a single ring |
 | iLoveSpam | only clears the spammer flag on gateway events, messages and users fetched over REST (channel history, search, profiles) keep it; unclear whether that is enough for Phoenix to show them |
 | imageLink | only rewrites live MESSAGE_CREATE and UPDATE events, messages loaded from channel history or search still hide the link; also edits message content with a zero width space instead of changing rendering |
-| inRole | /inrole is a text command that shows a toast with up to 12 names instead of the members modal and has no role picker option; modal rows copy the ID instead of being mentions that open profiles; does not turn on developer mode for the role menu |
+| inRole | /inrole is a text command that shows a toast with up to 12 names instead of the members modal and has no role picker option; modal rows copy the ID instead of being mentions that open profiles; role menu row cannot see the clicked role so it opens a role picker; does not turn on developer mode for the role menu |
 | invisibleChat | uses its own zero width XOR encoding instead of StegCloak, so messages are not compatible with upstream InvisibleChat users; no hidden message indicator in the message content; messages outside the cached last 50 of a channel show the Decrypt button even without a hidden message |
 | inviteDefaults | forces the values on every invite create request instead of setting the invite dialog defaults, so changes made in the dialog are overwritten and the dialog does not show the defaults |
 | iRememberYou | users are kept in a flat list with only their last server instead of grouped per server; no avatars, click to open profile or View Profile item; capped at 1500 users so older entries are dropped; list lives in plugin settings instead of its own settings tab |
-| jumpTo | jumps by opening a discord:// link through the OS handler, which on Windows and Linux may open normal Discord instead of navigating Phoenix (unclear); forum channel menu does not target the open forum post |
 | jumpToTop | jumps by opening a discord:// link through the OS handler, which on Windows and Linux may open normal Discord instead of navigating Phoenix (unclear); button still shows on forum posts and only errors when clicked |
 | keepCurrentChannel | does not navigate back automatically, only shows a notice whose Jump button opens a discord:// link through the OS handler (unclear if it reaches Phoenix); current channel is guessed from REST requests instead of channel selection; account switch still goes home |
 | keywordNotify | no Keywords tab in the inbox popout, the match log is a text list in plugin settings instead of rendered messages; jump from the log goes through a link (unclear) |
@@ -123,14 +121,15 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | messageLinkEmbeds | preview is an injected rich embed, not the linked message drawn in chat style; automod embed mode only changes the footer instead of the compact automod style; messageBackgroundColor only sets a fixed embed color |
 | messageLogger | edit history modal only from a View Edit History context menu item instead of clicking the edited marker; message menu rows still use context menu items, not patches; edit, reply and other buttons are not removed from the menu of deleted messages |
 | messageLoggerEnhanced | logged deleted and edited messages not re-added to chat after a refetch; images not downloaded or cached (only URLs kept), image cache and logs folder not selectable or openable; ignoreMutedGuilds, ignoreMutedCategories, ignoreMutedChannels and permanentlyRemoveLogByDefault declared but not read; no folder entries in the Message Logger submenu |
+| messagePeek | no last message preview (author, text, attachment icon) under DM names, no activity fallback; timestamp is a member list decorator after the name, does not tick up between messages; mutes only read from READY and later updates |
 | messageTranslate | only messages arriving over the gateway are translated, not history already loaded; no-orig mode cannot replace the message content, translation is shown in an accessory instead |
 | micLoopbackTester | does not self deafen while in a voice channel and undeafen after |
 | middleClickTweaks | middle click paste blocking not implemented, pasteScope not read, pasteThreshold only used as the link open window |
-| moreCommands | imgtogif only replies that it is unavailable, friendcloud sends a text list instead of an avatar cloud image, uwuEverything setting not read |
+| moreCommands | imgtogif only replies that it is unavailable (needs GIF encoding, so no attachment option either), friendcloud sends a text list instead of an avatar cloud image, uwuEverything setting not read |
 | moreUserTags | tags are plain pills, not Discord's own tag component; dontShowBotTag and noAppsAllowed not read (no patch of the BOT tag text); tag settings stored apart from settings.store.tagSettings; permissions only known for members the loader has seen |
 | musicControls | Spotify playback controls and polling only on macOS through AppleScript, Windows and Linux fall back to presence data; no song, artist and album context menus (copy name or link, view cover), no volume slider, no lyrics context menu (copy lyric, provider switch) or lyrics modal |
 | mutualGroupDMs | no mutual groups tab with count in the profile, list is plain text in a dialog, only the most recent group can be opened, no group icons |
-| newGuildSettings | voiceChannels (hide names in voice channels) not read, no Apply NewGuildSettings to Folder menu item |
+| newGuildSettings | voiceChannels (hide names in voice channels) not read, no Apply NewGuildSettings to Folder menu item (menu context has no folder) |
 | newPluginsManager | only detects plugins that are enabled or registered commands, UI or badges, so new disabled plugins are likely missed (unclear); no new settings detection, no plugin cards with descriptions, no required or dependency locking, no restart prompt |
 | noBlockedMessages | only gateway MESSAGE_CREATE and MESSAGE_UPDATE are filtered, messages loaded from history are not hidden; thread starter regrouping not done; BlockKeywords ignoreBlockedMessages integration missing |
 | noF1 | F1 is only suppressed on macOS through the AppKit sendEvent hook, not on Windows or Linux |
@@ -143,7 +142,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | noSystemBadge | only the macOS Dock badge is suppressed; Windows taskbar overlay and tray icon badge and Linux badge not handled |
 | notificationTitle | does not change Phoenix's own notification; sends a second notification with its own rules that ignore mutes, channel notification settings and window focus, so duplicates are likely; reply title not localized |
 | onePingPerDM | repeat messages get the silent flag, which also drops their desktop notification instead of only the sound; alwaysPlaySound plays its own sound on top of Phoenix's instead of only when sounds are disabled; unread state not seeded from read state |
-| openInMpv | openOnClick not read, no Open in mpv hover button on video attachments; message menu item shows on every message and opens the first media of the message, not the clicked one |
+| openInMpv | openOnClick not read, no Open in mpv hover button on video attachments; menu rows open the first media of the message, not the clicked video, since the menu context has no clicked link or image |
 | orbolayBridge | no speaking updates; streamer mode always sent as off; mute, deafen and disconnect are sent as raw gateway voice state ops, unclear that Phoenix's own mic and UI follow, and no sound effect |
 | permissionsViewer | no right-click menu on roles and users in the modal (copy role ID, view as role, copy user ID); profile button opens the roles modal instead of the per-permission popout showing which role grants each permission, with its sort toggle and role details |
 | pictureInPicture | no picture in picture; the button opens the video in the external browser and copies its URL, loop not applied, button sits in the message popover instead of next to the video download button |
@@ -154,16 +153,16 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | recentDMSwitcher | no Alt+Tab style overlay (default visualStyle), overlayMode, overlayRowLength, overlayShowAvatars and toastDurationMs not read, recent list is ordered by DM messages not by opening a DM |
 | relationshipNotifier | roles setting and lost-role notifications missing, clicking a friend notification does not open the user profile |
 | replaceGoogleSearch | searches the whole message content instead of the selected text, does not replace the built-in Search with Google item, no engine favicons |
-| reverseImageSearch | searches the message first image (or last channel image or clipboard) instead of the clicked image, so other images in a multi-image message cannot be searched |
-| reviewDB | no authorize flow (authorize setting renders nothing, token never set), cannot write reviews, no delete, report, vote or block buttons on reviews, no pagination past first page, no User Reviews card in profiles, blocked users list is read-only (no unblock), ban notification has no Appeal button |
+| reverseImageSearch | searches the message first image (or last channel image or clipboard) instead of the clicked image, so other images in a multi-image message cannot be searched; no engine favicons |
+| reviewDB | no authorize flow (authorize setting renders nothing, token never set), cannot write reviews, no delete, report, vote or block buttons on reviews, no pagination past first page, no User Reviews card in profiles (needs ProfileCollections), blocked users list is read-only (no unblock), ban notification has no Appeal button |
 | richMagnetLinks | adds an extra non-clickable embed instead of an inline clickable magnet chip, only applied to live gateway messages so history loaded from the API is not decorated, dn name not plus-decoded |
 | richPresence | shows only the first enabled service with a track instead of one activity per service, sends a raw presence update with only that activity so it replaces other activities (games, custom status) instead of adding a local activity, no migration of old per-plugin settings |
 | rpcEditor | edits only the outbound presence update, not the local activity store, so your own client keeps showing the unedited activity (unclear) |
 | saveFavoriteGIFs | GIF list is a URL scrape of the settings proto accumulated in storage, so unfavorited GIFs are never dropped and media src URLs are exported next to the favorite URLs (unclear) |
-| scheduledMessages | attachments are not scheduled, no phantom messages in chat (only a status button on the latest message for the next item), no reactions on phantom messages |
+| scheduledMessages | attachments are not scheduled (send hook has no uploads), no phantom messages in chat (only a status button on the latest message for the next item), no reactions on phantom messages |
 | sedEnhanced | does not edit the replied-to own message when replying, always targets the last own message |
 | sendTimestamps | no Insert button to put the timestamp into the chat box (copy only), plain text date input instead of a date picker, format buttons show labels instead of rendered previews |
-| serverInfo | no server icon or banner (and no click to view them full size), user rows do not open profiles, mutual users tab shows no mutual server icons, owner avatar not clickable |
+| serverInfo | no server icon or banner (and no click to view them full size), user rows do not open profiles, mutual users tab shows no mutual server icons, owner avatar not clickable; no info icon on the server header menu row |
 | showAllMessageButtons | only forces the delete button and hides quick reacts, the rest of the shift-expanded hover bar is not forced (unclear), pin is a plugin popover button rather than the native pin button and shows without checking pin permission |
 | showBadgesInChat | badge icons have no hover tooltip (image nodes take none); Nitro badge only shows when the loader knows the author's premium_type |
 | showConnections | no connection icon row in profiles, a profile button opens a text list instead; iconSize, iconSpacing and showOnModal have no effect; individual connections cannot be clicked to open their URL or copy their name; GitHub orgs only as text |
@@ -173,7 +172,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | showRolesInChat | no right click menu on the role indicator (hide this role, unhide hidden roles), role and role settings menu rows cannot see the clicked role so they do nothing and always say Hide |
 | showSongName | overwrites the Spotify activity state with the song name in every presence, so full activity cards lose the artist line instead of only the short status text changing |
 | showTimeoutDuration | Tooltip display style shows nothing, inline label is a static snapshot not a live countdown, only added to messages that arrive live (not history), not attached to the timeout icon tooltip |
-| silentTyping | the three hide-indicator options are not per location, any of them drops the whole TYPING_START event so indicators vanish everywhere (chat bar, member list and DM list together); chat context menu is a single item, not the submenu of setting checkboxes (unclear) |
+| silentTyping | the three hide-indicator options are not per location, any of them drops the whole TYPING_START event so indicators vanish everywhere (chat bar, member list and DM list together); textarea menu is hooked on x86-64 only |
 | songLink | provider logos replaced by named buttons with generic icons (accessory nodes cannot draw images) |
 | songSpotlight | no authorization with the Song Spotlight API, your songs are saved locally only and never uploaded so others cannot see them; profiles show a button that opens a text list instead of song cards with art and inline previews; no Song Spotlight tab in the full profile modal |
 | sortFriendRequests | showDates does nothing (only registers CSS, no dates on requests); sorting works by reordering the READY relationships payload, whether Phoenix keeps that order is unclear |
@@ -181,15 +180,15 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | spotifyCrack | no free listen along (Spotify premium spoof missing); auto-pause block relies on the Discord REST hook seeing Spotify player pause calls, which is unclear |
 | startupTimings | the native Startup Timings settings tab shows regardless of whether the plugin is enabled, no Server Trace section (READY _trace) |
 | statusPresets | presets can only be created and applied from the plugin settings page; no presets submenu on Set/Edit Custom Status in the status menu, no Keep button in the custom status modal |
-| stickerBlocker | only scrubs stickers from live gateway messages, stickers in fetched message history still show; menu label not Block or Unblock by state; expression picker item depends on a sticker id value (unclear) |
+| stickerBlocker | only scrubs stickers from live gateway messages, stickers in fetched message history still show; expression picker item cannot see the hovered sticker so it depends on a sticker id value (unclear) |
 | stickerPaste | sticker is not inserted into the chat box, it is staged invisibly and attached to the next sent message |
 | streaks | streak badge in messages has no day streak tooltip (row and icon nodes take none) |
 | superReactionTweaks | superReactByDefault does not set the picker default, it turns every reaction PUT into a super reaction; play limit strips burst from incoming reactions instead of skipping animations, so they show as normal reactions (unclear) |
 | supportHelper | debug info lacks the client version, release channel, build date, last crash reason and the activity sharing, link embeds, dev build and outdated checks; no contributor DM warning card, no unsupported install or outdated build guards on support messages, no update prompts; plugin list file upload not checked live |
 | talkInReverse | toggle starts enabled on every start, upstream starts disabled |
 | textReplace | rules for others messages only apply to live gateway messages, not to fetched message history |
-| tidalEmbeds | no in-message playable TIDAL player, a button opens the embed in the browser; only live gateway messages are handled, not fetched history |
-| timezones | message header time only added to live gateway messages, not fetched history; Set Local Timezone has no timezone picker, it only takes a timezone from the clipboard or the system timezone |
+| tidalEmbeds | no in-message playable TIDAL player, a button opens the embed in the browser; native TIDAL embed only replaced on live gateway messages |
+| timezones | Set Local Timezone has no timezone picker, it only takes a timezone from the clipboard or the system timezone; message header time has no hover tooltip with the full date; profile time is a profile section button with a dialog instead of the time drawn on the banner |
 | title | window title prefix only applied on macOS (NSWindow setTitle hook), nothing on Windows or Linux |
 | toastNotifications | uses the plain Phoenix toast: no avatar or rich message card, no click to jump to the channel; position and opacity not read; timeout only used for counting, not the toast display time |
 | toneIndicators | no inline tooltip on the indicator text, meanings shown as a message accessory instead; only live gateway messages are handled, not fetched history |
@@ -204,10 +203,10 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | validUser | only mentions in live gateway messages are hydrated, not fetched history; no fetch on hover; fetched users get no profile fill-in (badges, banner, accent color, premium) |
 | vcDoubleClick | first click is blocked by dropping the outbound voice state, Phoenix still runs its join path (client state unclear); voice invites still auto-join; Active Now voice entries not changed to navigate only |
 | vcNarrator | voice is a free text field instead of a picker of installed voices; no warning when no or no English voices are installed |
-| viewIcons | no click to open on profile avatars, banners and DM or group DM header icons; no avatar edit context menu entries in the profile editor |
+| viewIcons | no click to open on profile avatars, banners and DM or group DM header icons; images show a link dialog instead of the image modal |
 | voiceButtons | no local mute or local deafen for other users, only server mute with permission; muteSoundboard and disableVideo not read; buttons are a member list header row, not per user buttons in the voice list; Chat opens a discord.com URL externally; showButtonsSelf hide vs disable not distinguished |
 | voiceChannelLog | no play or download buttons on soundboard log entries, soundboardFileType and soundboardVolume not read |
-| voiceChatUtils | no Mention all Users item |
+| voiceChatUtils | no Mention all Users item (needs composer insert) |
 | voiceMessagesInBackground | native voice message player is not kept playing across chats, playback starts from a separate popover button; mini player has only play and pause, no seek bar, speed cycle or stop button; playback rate not synced from Discord |
 | voiceRejoin | rejoin only queues a raw op 4 voice state on the gateway, whether Phoenix then connects voice audio is unclear |
 | waitForSlot | join when a slot opens only queues a raw op 4 voice state on the gateway, whether Phoenix connects voice is unclear |
@@ -231,7 +230,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | channelBadges | no badges rendered on channels, only settings and CSS |
 | channelTabs | no tab bar or bookmark bar in the client UI (tabs only listed in plugin settings), tab and bookmark context menus, drag and drop, compact tabs, status indicators, tab sizing, bar position, animations; keybinds, Open in New Tab menu item and persistence exist |
 | characterCounter | no counter rendered in the chat input, colorEffects not read, premium length upsell not hidden |
-| clipUpload | cannot upload a local video as a clip; only sends a clipboard video URL as a plain message; no clip metadata modal (title, participants, game, thumbnail, date) |
+| clipUpload | cannot upload a local video as a clip, no file picker outside command options and no binary upload; only sends a clipboard video URL as a plain message; no clip metadata modal (title, participants, game, thumbnail, date); no upload clip button on attachment previews |
 | commandPalette | no palette: hotkey never registered, no command list, search, navigation, status, theme, plugin management, custom commands or DM sending |
 | consoleJanitor | only wraps the plugin runtime QuickJS console, Discord native loggers, Spotify logger and the listed noisy Discord messages are not filtered |
 | copyEmojiMarkdown | expression-picker menu has no emoji in its context, so it guesses from message content or first reaction or shows an error; the right-clicked emoji is not copied; unicode shortcode conversion is a 25-entry table |
@@ -253,7 +252,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | expressionManager | Clone only copies CDN URLs, nothing is uploaded to a server and there is no clone modal with server picker; Upload as Emoji opens the image in a browser; Remove From Recents only shows a toast; menus get no clicked emoji, sticker, media item or forum tag so rows guess the target from message content and cannot sit in upstream's favorite or save-image groups per target |
 | f8break | metadata only, F8 does not pause the client |
 | fakeProfileThemes | settings only: no decoding of 3y3 colors from bios into profile themes, no profile editor color pickers or copy-3y3 button, nitroFirst never read |
-| fileUpload | only re-hosts remote URLs via Catbox, Litterbox or ShareX; Zipline, Nest, EzHost, encrypting host, S3, 0x0, Gofile, PixelVault, PixelDrain, WebDAV not implemented; no local file upload (Choose File), no upload interception of attachments, paste auto-upload, Discord size limit bypass (setting only toggled), progress bar, autoSend/autoFormat, APNG to GIF |
+| fileUpload | only re-hosts remote URLs via Catbox, Litterbox or ShareX; Zipline, Nest, EzHost, encrypting host, S3, 0x0, Gofile, PixelVault, PixelDrain, WebDAV not implemented; no local file upload (Choose File) and no Upload to Host submenu of draft attachments since composer uploads and a file picker are not exposed; no upload interception of attachments, paste auto-upload, Discord size limit bypass (setting only toggled), progress bar, autoSend/autoFormat, APNG to GIF |
 | fixCodeblockGap | only registers web CSS for pre/br elements, unclear whether the Phoenix CSS engine has such elements; markdown parse rule that swallows the newline after a codeblock not changed |
 | fixSpotifyEmbeds | volume is applied through the audio processor, which per equicord.d.ts covers plugin audio and Discord sounds, not Spotify embed playback; unclear whether Phoenix embed audio passes through it |
 | frequentQuickSwitcher | metadata only, quick switcher results are not replaced with your most frequent channels |
@@ -261,13 +260,13 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | friendTags | tags can be managed but the quick switcher & filter (the plugin purpose) is not implemented, so tags are never used |
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
-| gifCollections | collections never appear in the GIF picker so saved GIFs cannot be browsed or sent; no create collection modal, rename, move, collection or gif info, remove gif or delete collection items; onlyShowCollections and stopWarnings not read; add menu limited to first 12 collections |
-| gifMaker | settings only, no Make GIF or Edit GIF menu items, no editor modal, no captions, encoder, send or export |
+| gifCollections | collections never appear in the GIF picker so saved GIFs cannot be browsed or sent; no rename, move, collection or gif info, remove gif or delete collection items; onlyShowCollections and stopWarnings not read; Add To Collection shows on any message with attachments or embeds since the menu context has no clicked image |
+| gifMaker | settings only, no Make GIF or Edit GIF menu items, no editor modal, no captions, encoder, send or export; needs canvas and GIF encode which the API lacks |
 | greetStickerPicker | no list of welcome stickers to pick from, the message menu item only sends the default Wumpus sticker or IDs from hidden settings; not attached to the Wave to say hi button; no greet mode radio or Unholy Multi-Greet checkbox submenu |
 | homeTyping | name only, home button never shows a typing indicator |
 | iconViewer | name only, no icons settings tab, icon search, preview modal or toolbox action |
 | imageFilename | settings only, no filename or URL tooltip on images |
-| imageZoom | no magnifier lens on images, scroll zoom or shift scroll lens size; only image menu items that cycle settings and CSS for a lens class nothing renders; invertScroll unused |
+| imageZoom | no magnifier lens on images, scroll zoom or shift scroll lens size; CSS for a lens class nothing renders; Zoom, Lens Size and Zoom Speed are rows that cycle values instead of sliders; invertScroll unused |
 | implicitRelationships | settings only, no Implicit section in the Friends tab, no affinity fetch or sort |
 | instantScreenshare | only sends a raw gateway stream create op, the client never captures or sends the chosen source so the stream likely does not work (unclear); streamMedia source, includeVideoDevices and focusDiscord are not read; no Instant Screenshare keybind; auto mute and deafen send a raw voice state op instead of toggling the client mute or deafen; sound and preview settings not applied |
 | ircColors | settings only, usernames in chat and member list are never recolored |
@@ -280,7 +279,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | messageColors | only registers web CSS, color codes in messages are never parsed or rendered as text color, block or background |
 | messageFetchTimer | settings only, fetch time is never measured or shown in the chat bar |
 | messageLinkTooltip | only registers web CSS, no message preview tooltip on links, replies or forwards |
-| messagePeek | no implementation, no message preview or timestamp in the DM list, hideMuted not read |
 | moreQuickReactions | no implementation, settings only; reaction count, frequent emojis, rows, columns, compact mode and scroll not read |
 | moreStickers | only pack import, export and removal in settings; no sticker picker tab or chat bar button, stickers cannot be sent, promptToUpload not read, no GIF conversion, no dynamic pack sets |
 | mutedServersActivityBadge | no implementation, activity badge still hidden for muted servers |
@@ -325,11 +323,11 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, au
 | vcPanelSettings | settings only, no volume sliders or device and camera selectors in the voice panel |
 | voiceMessages | no recording and no sending of voice messages, no upload of an existing audio file as a voice message; menu item only says native recorder support is needed and toggles noise suppression |
 | voiceMessageTranscriber | no transcription, the button only reports that Whisper inference needs a native runtime; no language selection; model, GPU and quantized settings only shown in text; embed only shows cached results |
-| whitelistedEmojis | emoji autocomplete is not filtered; instead non whitelisted emojis are stripped from incoming live message text, which upstream does not do; whitelist management, context menus and import or export are present |
+| whitelistedEmojis | emoji autocomplete is not filtered; instead non whitelisted emojis are stripped from incoming live message text, which upstream does not do; emoji menu item cannot see the right-clicked emoji (menu context has no emoji) |
 | whoReacted | settings only, no reactor avatars on reactions, clickableAvatars unused |
 | whosWatching | settings only, no spectator list on the screenshare icon or under the stream panel |
 | wigglyText | only registers web CSS keyframes, no markdown rule, <~ ~>, ^~ ~^ and )~ ~( text never wiggles; no example in settings |
-| zipPreview | ZIP contents are never read or listed, no folder browsing, no file previews or downloads; only shows filename and size and opens the link externally; only live gateway messages |
+| zipPreview | ZIP contents are never read or listed, no folder browsing, no file previews or downloads; only shows filename and size and opens the link externally |
 
 ### No upstream
 
