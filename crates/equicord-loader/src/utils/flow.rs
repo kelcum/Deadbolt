@@ -106,6 +106,14 @@ pub fn output_register(abi: Abi) -> Reg {
     }
 }
 
+/// The frame pointer: rbp on x86-64, x29 on arm64.
+pub fn frame_register(abi: Abi) -> Reg {
+    match abi {
+        Abi::Win64 | Abi::SysV => Reg(5),
+        Abi::Arm64 => Reg(29),
+    }
+}
+
 fn preserved(abi: Abi) -> u64 {
     let range = |from: u8, to: u8| (from..=to).fold(0u64, |mask, reg| mask | Reg(reg).bit());
     Reg::SP.bit()

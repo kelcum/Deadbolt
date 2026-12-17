@@ -12,7 +12,7 @@ use crate::utils::arguments;
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::flow::{self, Holder, Returns, Value};
 use crate::utils::image::{Image, Slots, Survivors, choose};
-use crate::utils::ops::{self, Insn, Mem, Op, Operand, Reg, Target};
+use crate::utils::ops::{self, Compared, Flags, Insn, Mem, Op, Operand, Reg, Target};
 
 pub static BASICS: OnceLock<Basics> = OnceLock::new();
 pub static PREPARED: OnceLock<bool> = OnceLock::new();
@@ -1256,28 +1256,46 @@ pub struct Sidebar {
     pub icons: Vec<u16>,
 }
 
-fn page_read(image: &Image, function: usize, arg: Register) -> Option<usize> {
-    let mut copies = vec![arg];
-    decode(image, function, 0x200).ok()?.into_iter().find_map(|ins| {
-        if ins.op0_kind() == OpKind::Register {
-            copies.retain(|&copy| copy != ins.op0_register());
-            if ins.mnemonic() == Mnemonic::Mov
-                && ins.op1_kind() == OpKind::Register
-                && copies.contains(&ins.op1_register())
+fn page_read(image: &Image, function: usize, arg: Reg) -> Option<usize> {
+    let mut copies = arg.bit();
+    flow::walk_outlined(image, Returns::InRegister, function, function + 0x200, |insn, _| {
+        let mem = match insn.op {
+            Op::Load {
+                dst,
+                pair: None,
+                mem,
+                size: 1,
+            } if dst.0 < 32 => Some(mem),
+            Op::Compare {
+                lhs: Operand::Mem(mem), ..
+            } if matches!(
+                insn.flags,
+                Flags::Compared(Compared {
+                    and: false,
+                    size: 1,
+                    ..
+                })
+            ) =>
             {
-                copies.push(ins.op0_register());
+                Some(mem)
             }
-        }
-        let reads = match ins.mnemonic() {
-            Mnemonic::Mov => ins.op1_kind() == OpKind::Memory,
-            Mnemonic::Cmp => ins.op0_kind() == OpKind::Memory,
-            _ => false,
+            _ => None,
         };
-        (reads
-            && ins.memory_size() == MemorySize::UInt8
-            && ins.memory_index() == Register::None
-            && copies.contains(&ins.memory_base()))
-        .then(|| ins.memory_displacement64() as usize)
+        if let Some(Mem {
+            base: Some(base),
+            offset: offset @ 0..,
+            mode: Addressing::Offset,
+        }) = mem
+            && copies & base.bit() != 0
+        {
+            return ControlFlow::Break(offset as usize);
+        }
+        let copied = match insn.op {
+            Op::Move { dst, src } if copies & src.bit() != 0 => dst.bit(),
+            _ => 0,
+        };
+        copies = copies & !insn.writes | copied;
+        ControlFlow::Continue(())
     })
 }
 
@@ -1460,9 +1478,7 @@ pub(super) fn section_renderer(image: &Image) -> Result<usize, String> {
 
 pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
     let render = section_renderer(image)?;
-    if image.arm64 {
-        return sidebar_arm64(image, render, icons);
-    }
+    let cpu = arguments::abi(image).map_err(|_| "settings section ABI unknown")?;
     let (args, _) = abi(image);
     let bytes = if args[0] == Register::RDI {
         [Register::DIL, Register::SIL]
@@ -1470,8 +1486,9 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
         [Register::CL, Register::DL]
     };
 
-    let (page_at, view) = match page_read(image, render, args[1]) {
+    let (page_at, view) = match page_read(image, render, argument_after_output(image, 0)?) {
         Some(page_at) => (page_at, SectionView::Argument),
+        None if image.arm64 => return Err("settings active page field missing".to_owned()),
         None => {
             let mut captures = vec![args[2]];
             let mut loads = HashMap::new();
@@ -1525,7 +1542,7 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
             let (window, cx) = call.ok_or("settings section window and context missing")?;
             let (page_at, view) = views
                 .into_iter()
-                .find_map(|(reg, after, at)| Some((page_read(image, after, reg)?, at)))
+                .find_map(|(reg, after, at)| Some((page_read(image, after, ops::x86_reg(reg)?)?, at)))
                 .ok_or("settings active page field missing")?;
             if (view, window, cx) != (0, 0x18, 0x20) {
                 return Err(format!(
@@ -1537,34 +1554,79 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
     };
 
     // The settings view stores a new page byte, then calls the nav bridge.
-    let stores = image
-        .find_code(&(page_at as u32).to_le_bytes())
-        .unwrap_or_default()
-        .into_iter()
-        .flat_map(|hit| [(hit, hit.wrapping_sub(2)), (hit, hit.wrapping_sub(3))]);
-    let nav = choose(stores, Survivors::Agree, |(hit, store)| {
-        let mut code = decode(image, store, 0x30)?;
-        let ins = code.decode();
-        if ins.mnemonic() != Mnemonic::Mov
-            || ins.op0_kind() != OpKind::Memory
-            || ins.memory_size() != MemorySize::UInt8
-            || matches!(ins.memory_base(), Register::RBP | Register::RSP)
-            || ins.memory_displacement64() as usize != page_at
-            || ins.next_ip() as usize != hit + 4
-        {
+    let stores: Vec<(usize, usize)> = if image.arm64 {
+        let code = image.code().ok_or("executable code range missing")?;
+        let words = code.read(code.base, code.size).ok_or("code outside image")?;
+        words
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, word)| (code.base + i * 4, u32::from_le_bytes(*word)))
+            .filter(|&(pc, word)| {
+                matches!(
+                    arm64::decode(word, pc),
+                    Ins::Store {
+                        offset,
+                        size: 1,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    } if offset as usize == page_at
+                )
+            })
+            .map(|(pc, _)| (pc, pc + 4))
+            .collect()
+    } else {
+        image
+            .find_code(&(page_at as u32).to_le_bytes())
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|hit| [(hit.wrapping_sub(2), hit + 4), (hit.wrapping_sub(3), hit + 4)])
+            .collect()
+    };
+    let nav = choose(stores, Survivors::Agree, |(store, next)| {
+        let code = ops::code(image, store, store + 0x30);
+        let stored = code.first().is_some_and(|insn| {
+            insn.next() == next
+                && matches!(
+                    insn.op,
+                    Op::Store {
+                        pair: None,
+                        mem: Mem {
+                            base: Some(base),
+                            offset,
+                            mode: Addressing::Offset,
+                        },
+                        size: 1,
+                        ..
+                    } if base != Reg::SP && base != flow::frame_register(cpu) && offset as usize == page_at
+                )
+        });
+        if !stored {
             return Err(format!("no page store at {store:#x}"));
         }
-        let nav = code
-            .into_iter()
-            .find(|ins| ins.flow_control() != FlowControl::Next)
-            .and_then(|ins| call_target(image, &ins))
-            .ok_or_else(|| format!("no call after the page store at {store:#x}"))?;
-        if page_read(image, nav, args[0]) != Some(page_at) {
+        let mut nav = None;
+        for insn in &code[1..] {
+            match insn.op {
+                Op::Call(_) => nav = callee(image, insn),
+                Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap => break,
+                _ => {}
+            }
+            if nav.is_some() {
+                break;
+            }
+        }
+        let nav = nav.ok_or_else(|| format!("no call after the page store at {store:#x}"))?;
+        if page_read(image, nav, flow::argument_registers(cpu)[0]) != Some(page_at) {
             return Err(format!("{nav:#x} reads another page field"));
         }
         Ok(nav)
     })
     .named("settings nav bridge")?;
+    if image.arm64 {
+        return sidebar_arm64(image, render, page_at, nav, icons);
+    }
 
     let mut loops = Vec::new();
     for id in image.find(b"USER_SETTINGS_USER_SECTION") {
@@ -1892,111 +1954,9 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
     })
 }
 
-fn page_read_arm64(image: &Image, function: usize, arg: u8) -> Option<usize> {
-    let mut copies = vec![arg];
-    let step = |copies: &mut Vec<u8>, ins: Ins| -> Option<usize> {
-        match ins {
-            Ins::MovReg { rd, rm } if rd < 31 => {
-                copies.retain(|&r| r != rd);
-                if copies.contains(&rm) {
-                    copies.push(rd);
-                }
-            }
-            Ins::Load {
-                rt,
-                rn,
-                offset,
-                size: 1,
-                mode: Addressing::Offset,
-                simd: false,
-            } if offset >= 0 && copies.contains(&rn) => {
-                let _ = rt;
-                return Some(offset as usize);
-            }
-            Ins::Load { rt, simd: false, .. } if rt < 31 => {
-                copies.retain(|&r| r != rt);
-            }
-            Ins::Add { rd, .. } | Ins::Mov { rd, .. } | Ins::Adrp { rd, .. } if rd < 31 => {
-                copies.retain(|&r| r != rd);
-            }
-            _ => {}
-        }
-        None
-    };
-    for (_, ins) in decode_arm64(image, function, 0x200).ok()? {
-        if let Ins::Bl(helper) = ins {
-            // LLVM may outline argument-to-callee-saved register moves (`mov x21, x1; mov x19, x0; ret`).
-            if let Ok(body) = decode_arm64(image, helper, 32)
-                && let Some(ret_idx) = body.iter().position(|&(_, h)| matches!(h, Ins::Ret))
-            {
-                let pure = body[..ret_idx].iter().all(|&(_, h)| {
-                    !matches!(
-                        h,
-                        Ins::Bl(_)
-                            | Ins::Blr(_)
-                            | Ins::B(_)
-                            | Ins::Br(_)
-                            | Ins::BCond { .. }
-                            | Ins::Cbz { .. }
-                            | Ins::Tbz { .. }
-                    )
-                });
-                if pure {
-                    for &(_, h) in &body[..ret_idx] {
-                        if let Some(off) = step(&mut copies, h) {
-                            return Some(off);
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        if let Some(off) = step(&mut copies, ins) {
-            return Some(off);
-        }
-    }
-    None
-}
-
-fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar, String> {
-    let page_at = page_read_arm64(image, render, 0).ok_or("settings active page field missing")?;
-
-    // The settings view stores a new page byte (`strb Wt, [Xn, #page_at]`), then calls the nav bridge.
+fn sidebar_arm64(image: &Image, render: usize, page_at: usize, nav: usize, icons: &[&str]) -> Result<Sidebar, String> {
     let code = image.code().ok_or("executable code range missing")?;
     let code_bytes = code.read(code.base, code.size).ok_or("code outside image")?;
-    let mut nav_candidates = Vec::new();
-    for (i, chunk) in code_bytes.as_chunks::<4>().0.iter().enumerate() {
-        let word = u32::from_le_bytes(*chunk);
-        let pc = code.base + i * 4;
-        if let Ins::Store {
-            rn,
-            offset,
-            size: 1,
-            mode: Addressing::Offset,
-            simd: false,
-            ..
-        } = arm64::decode(word, pc)
-            && rn < 29
-            && offset as usize == page_at
-        {
-            nav_candidates.push(pc);
-        }
-    }
-    let nav = choose(nav_candidates, Survivors::Agree, |store| {
-        let nav = decode_arm64(image, store + 4, 24)?
-            .into_iter()
-            .find_map(|(pc, ins)| match ins {
-                Ins::Bl(target) => unwrap_arm64_call(image, pc, target),
-                _ => None,
-            })
-            .ok_or_else(|| format!("no call after the page store at {store:#x}"))?;
-        if page_read_arm64(image, nav, 0) != Some(page_at) {
-            return Err(format!("{nav:#x} reads another page field"));
-        }
-        Ok(nav)
-    })
-    .named("settings nav bridge")?;
-
     let is_section = |entry: usize| {
         let word = |i: usize| {
             image
