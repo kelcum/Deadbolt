@@ -68,25 +68,22 @@ function getGuildId(event: Equicord.UiClickEvent): string | undefined {
     return event.guildId || (event.channelId && ChannelStore.getChannel(event.channelId)?.guild_id);
 }
 
-async function fetchUserAsset(event: Equicord.UiClickEvent, kind: "avatar" | "banner" | "decoration" | "member") {
+async function fetchUserAsset(event: Equicord.UiClickEvent, kind: "avatar" | "decoration" | "member") {
     const id = event.userId;
     if (!id) {
         showToast?.("No user selected.", "info");
         return;
     }
-    const guildId = kind === "member" || kind === "banner" ? getGuildId(event) : undefined;
+    const guildId = kind === "member" ? getGuildId(event) : undefined;
     if (kind === "member" && !guildId) {
         showToast?.("No server selected.", "info");
         return;
     }
     let user = UserStore.getUser(id);
     let member = guildId && GuildStore.getGuild(guildId)?.members?.find((item: any) => item?.user?.id === id || item?.user_id === id);
-    let profileBanner: string | undefined;
-    let memberBanner: string | undefined;
     try {
         if (
             !user
-            || (kind === "banner" && (!user.banner || Boolean(guildId)))
             || (kind === "decoration" && !user.avatar_decoration_data && !user.avatar_decoration)
             || (kind === "member" && !member?.avatar)
         ) {
@@ -96,8 +93,6 @@ async function fetchUserAsset(event: Equicord.UiClickEvent, kind: "avatar" | "ba
             });
             user = body?.user ?? user;
             member = body?.guild_member ?? member;
-            profileBanner = body?.user_profile?.banner ?? body?.user?.banner;
-            memberBanner = body?.guild_member_profile?.banner ?? body?.guild_member?.banner;
         }
     } catch {
         // Cache entries can still supply the user's standard avatar.
@@ -107,15 +102,6 @@ async function fetchUserAsset(event: Equicord.UiClickEvent, kind: "avatar" | "ba
         case "avatar":
             showAsset("Avatar", user && userAvatar(id, user));
             break;
-        case "banner": {
-            if (guildId && memberBanner) {
-                showAsset("Server Banner", assetUrl(`guilds/${guildId}/users/${id}/banners`, memberBanner));
-                break;
-            }
-            const bannerHash = profileBanner ?? user?.banner;
-            showAsset("Banner", bannerHash ? assetUrl(`banners/${id}`, bannerHash) : undefined);
-            break;
-        }
         case "member":
             showAsset("Server Avatar", member?.avatar ? assetUrl(`guilds/${guildId}/users/${id}/avatars`, member.avatar) : undefined);
             break;
@@ -156,7 +142,6 @@ const UserContext: NavContextMenuPatchCallback = (children, context) => {
     const user = UserStore.getUser(userId);
     const group: Equicord.ContextMenuRow[] = [
         { id: "view-avatar", label: "View Avatar", onClick: event => fetchUserAsset({ ...event, ...context }, "avatar") },
-        { id: "vc-view-banner", label: "View Banner", onClick: event => fetchUserAsset({ ...event, ...context }, "banner") },
     ];
     if (guildId && (!member || member.avatar)) {
         group.push({ id: "view-server-avatar", label: "View Server Avatar", onClick: event => fetchUserAsset({ ...event, ...context }, "member") });
