@@ -521,6 +521,7 @@ mod macos_http {
 }
 
 #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg_attr(all(test, target_os = "linux"), allow(dead_code))]
 mod native {
     use std::collections::BTreeMap;
     use std::ffi::c_void;

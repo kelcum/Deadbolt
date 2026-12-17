@@ -50,6 +50,7 @@ struct ElementTransform {
     affine: Option<Affine>,
     bounds: [f32; 4],
     fixed: bool,
+    #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
     fill: Option<[f32; 4]>,
     clip: Option<[f32; 4]>,
 }

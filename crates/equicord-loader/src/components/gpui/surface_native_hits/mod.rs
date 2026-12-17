@@ -78,7 +78,7 @@ impl Records {
         }
     }
 
-    #[cfg(any(test, windows))]
+    #[cfg(windows)]
     pub(super) unsafe fn bounds(&self, window: usize) -> Option<impl Iterator<Item = (usize, [f32; 4])> + use<>> {
         // SAFETY: a live hitbox starts with the identifier and bounds copied by GPUI.
         Some(unsafe { self.entries(window)? }.map(|record| unsafe {

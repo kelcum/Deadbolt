@@ -394,7 +394,7 @@ fn js_patch_menu(target: &str, entries: &mut Vec<MenuEntry>, ctx: &extensions::L
                         let at = entry.0.as_mut_ptr().add(item + ITEM_LABEL_OFFSET);
                         let [tag, arc, _] = at.cast::<[usize; 3]>().read_unaligned();
                         if tag as u8 == crate::api::ARC_TAG {
-                            let _ = AtomicUsize::from_ptr(arc as *mut usize).fetch_update(
+                            let _ = AtomicUsize::from_ptr(arc as *mut usize).try_update(
                                 Ordering::Release,
                                 Ordering::Relaxed,
                                 |count| (count > 1).then(|| count - 1),

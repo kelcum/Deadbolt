@@ -124,6 +124,7 @@ impl PopupOwner {
         }
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
     fn popup(self, window: &Window) -> Option<PinnedOverlay> {
         window.panel_popups[self as usize]
     }
@@ -721,23 +722,28 @@ fn previous_mount(previous: &Window, surface: &str, key: Option<u64>, ordinal: u
         .map(|element| element.id)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 /// Whether the native server menu should hold open its originating guild rail.
 pub(super) fn guild_menu_pinned() -> bool {
     overlay_pinned(|window| window.guild_menu)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn member_popup_pinned() -> bool {
     overlay_pinned(|window| PopupOwner::Members.popup(window))
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn header_popup_pinned() -> bool {
     overlay_pinned(|window| PopupOwner::Header.popup(window))
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn account_popup_pinned() -> bool {
     overlay_pinned(|window| PopupOwner::Account.popup(window))
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn channel_popup_pinned() -> bool {
     overlay_pinned(|window| PopupOwner::Channels.popup(window))
 }
@@ -770,6 +776,7 @@ pub(super) fn composer_controls_pinned() -> bool {
     })
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn overlay_pinned(select: impl FnOnce(&Window) -> Option<PinnedOverlay>) -> bool {
     CURRENT.with_borrow(|frame| {
         frame
@@ -806,6 +813,7 @@ pub(super) fn request_panel_popup(window: usize, keyboard: bool) {
     }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn request_guild_menu(window: usize) {
     let props = surface_classes::data("guildBar");
     if window != 0
@@ -816,6 +824,7 @@ pub(super) fn request_guild_menu(window: usize) {
     }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn observe_overlay(kind: OverlayKind, key: Option<u64>, view: u64) {
     CURRENT.with_borrow_mut(|frame| {
         if let Some(frame) = frame.as_mut() {

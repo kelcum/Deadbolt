@@ -293,10 +293,12 @@ impl<T: Copy + PartialEq> Animated<T> {
         }
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
     pub(super) fn target(&self) -> T {
         self.target
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
     pub(super) fn start_at(&mut self, now: Instant) {
         if let Some(fade) = &mut self.fade {
             fade.started = now;

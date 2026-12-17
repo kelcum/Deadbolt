@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 use iced_x86::{InstructionInfoFactory, OpAccess};
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
@@ -9,14 +9,14 @@ use crate::utils::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(test)]
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 pub(super) struct NativeAccessoryBuilder {
     pub target: usize,
     pub arguments: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(test)]
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 pub(super) struct NativeStickerLabel {
     pub call_site: usize,
     pub target: usize,
@@ -83,14 +83,14 @@ fn functions_for_literal(image: &Image, literal: &[u8]) -> Vec<usize> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(test)]
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 struct CallbackLayout {
     table_slot: usize,
     descriptor_offset: usize,
     arguments: usize,
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 fn render_callback_layout(image: &Image, row: usize) -> Result<CallbackLayout, String> {
     let (start, end) = image
         .function_bounds(row)
@@ -180,7 +180,7 @@ fn render_callback_layout(image: &Image, row: usize) -> Result<CallbackLayout, S
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 pub(super) fn locate(image: &Image, row: usize) -> Result<NativeAccessoryBuilder, String> {
     let layout = render_callback_layout(image, row)?;
     let target = choose(
@@ -218,7 +218,7 @@ pub(super) fn locate(image: &Image, row: usize) -> Result<NativeAccessoryBuilder
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 pub(super) fn locate_sticker_label(
     image: &Image,
     builder: NativeAccessoryBuilder,

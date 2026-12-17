@@ -815,6 +815,7 @@ impl Gpui {
         self.hover_background(row, SELECTED)
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
     pub(crate) fn on_menu_hover(&self, mut row: Div, id: &'static str, hover: MenuAction) -> Div {
         self.menu_hover(&mut row, [hover as usize, id.as_ptr() as usize, id.len()]);
         row
