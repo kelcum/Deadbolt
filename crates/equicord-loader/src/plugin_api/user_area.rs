@@ -36,8 +36,8 @@ static SETTINGS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TOOLTIP_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MUTE: AtomicUsize = AtomicUsize::new(0);
 static INLINE: OnceLock<Inline> = OnceLock::new();
-static DANGER_OFFSET: AtomicUsize = AtomicUsize::new(0);
-static DANGER: AtomicU32 = AtomicU32::new(0);
+static COLOR_OFFSETS: OnceLock<[usize; 3]> = OnceLock::new();
+static COLORS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 #[cfg(target_arch = "x86_64")]
 static RENDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
@@ -469,9 +469,9 @@ fn locate_inline(image: &Image) -> Result<Inline, String> {
 }
 
 // The account control's icon color comes from a small pick that returns the theme's danger, hover or normal field.
-fn locate_danger(image: &Image, control: usize) -> Result<usize, String> {
+fn locate_colors(image: &Image, control: usize) -> Result<[usize; 3], String> {
     let calls = image.callees(control, Callees::CODE_CALLS);
-    let found: Vec<usize> = calls
+    let found: Vec<[usize; 3]> = calls
         .iter()
         .copied()
         .collect::<BTreeSet<usize>>()
@@ -488,18 +488,20 @@ fn locate_danger(image: &Image, control: usize) -> Result<usize, String> {
                 })
                 .collect();
             match offsets[..] {
-                [danger, hover, normal] if danger != hover && hover != normal && danger != normal => Some(danger),
+                [danger, hover, normal] if danger != hover && hover != normal && danger != normal => {
+                    Some([danger, hover, normal])
+                }
                 _ => None,
             }
         })
         .collect();
-    let [danger] = found[..] else {
+    let [colors] = found[..] else {
         return Err(format!(
             "the account control's color pick not unique ({} matches)",
             found.len()
         ));
     };
-    Ok(danger)
+    Ok(colors)
 }
 
 // The settings button and the account control each set one tooltip, with a setter that allocates it and then
@@ -1538,21 +1540,26 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
             short_label(entry, 32)
         };
         let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
-        let danger = DANGER.load(Ordering::Relaxed);
-        let (color, hover) = if entry.meta["redGlow"].as_bool() == Some(true) && danger != 0 {
-            let (h, s, l, a) = crate::components::theme_engine::rgba_u32_to_hsl(danger);
-            let red = [h / 360.0, s, l, f32::from(a) / 255.0];
+        let [danger, theme_hover, normal] = COLORS.each_ref().map(|color| {
+            let (h, s, l, a) = crate::components::theme_engine::rgba_u32_to_hsl(color.load(Ordering::Relaxed));
+            (a != 0).then_some([h / 360.0, s, l, f32::from(a) / 255.0])
+        });
+        let (color, hover) = if let Some(red) = danger.filter(|_| entry.meta["redGlow"].as_bool() == Some(true)) {
             (red, red)
         } else if entry.meta["orangeGlow"].as_bool() == Some(true) {
             // Discord's warning color, the account row's theme pick has no orange.
             let orange = [40.0 / 360.0, 0.86, 0.57, 1.0];
             (orange, orange)
+        } else if let (Some(normal), Some(theme_hover)) = (normal, theme_hover)
+            && entry.meta["color"].is_null()
+            && entry.meta["active"] != true
+        {
+            (normal, theme_hover)
         } else {
             (color, hover)
         };
-        // Phoenix draws the native mute, deafen and settings icons 2px above the middle of their buttons.
         g.slot_icon_button_slashed(
-            arg, &tooltip, icon_path, slashed, 32.0, 20.0, 6.0, 2.0, color, hover, bg, click,
+            arg, &tooltip, icon_path, slashed, 32.0, 20.0, 6.0, 0.0, color, hover, bg, click,
         )
     } else {
         let label = &short_label(entry, 16);
@@ -1738,14 +1745,17 @@ extern "C-unwind" fn control_detour(index: usize, a: usize, b: usize, c: usize) 
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(usize, usize, usize, usize) -> usize =
         unsafe { core::mem::transmute(CONTROL_TRAMP.load(Ordering::Acquire)) };
-    let offset = DANGER_OFFSET.load(Ordering::Relaxed);
-    if offset != 0 && b != 0 {
-        // SAFETY: the account control takes the theme it colors its icons from as its third argument, and
-        // `offset` is the danger color field it reads from that theme.
-        DANGER.store(
-            unsafe { ((b + offset) as *const u32).read_unaligned() },
-            Ordering::Relaxed,
-        );
+    if let Some(offsets) = COLOR_OFFSETS.get()
+        && b != 0
+    {
+        for (color, offset) in COLORS.iter().zip(offsets) {
+            // SAFETY: the account control takes the theme it colors its icons from as its third argument, and
+            // `offset` is a color field it reads from that theme.
+            color.store(
+                unsafe { ((b + offset) as *const u32).read_unaligned() },
+                Ordering::Relaxed,
+            );
+        }
     }
     BARE_BUTTON.set(tooltips_removed());
     let control = original(index, a, b, c);
@@ -1979,10 +1989,10 @@ pub fn install(image: &Image) -> String {
         Site::Controls(_) => String::new(),
         Site::LastChild(..) => match install_inline(image) {
             Ok(inline) => {
-                let danger = match locate_danger(image, inline.control) {
-                    Ok(offset) => {
-                        DANGER_OFFSET.store(offset, Ordering::Relaxed);
-                        format!(", danger color at theme {offset:#x}")
+                let danger = match locate_colors(image, inline.control) {
+                    Ok(offsets) => {
+                        let _ = COLOR_OFFSETS.set(offsets);
+                        format!(", colors at theme {offsets:#x?}")
                     }
                     Err(err) => format!(", {err}"),
                 };
@@ -2118,9 +2128,11 @@ mod tests {
                     pins.address("account_child", inline.child);
                     pins.address("account_make_mut", inline.make_mut);
                     pins.address("account_push", inline.push);
-                    let danger =
-                        locate_danger(&image, inline.control).unwrap_or_else(|err| panic!("{variable}: {err}"));
+                    let [danger, hover, normal] =
+                        locate_colors(&image, inline.control).unwrap_or_else(|err| panic!("{variable}: {err}"));
                     pins.pin("danger_color_offset", Offset(danger));
+                    pins.pin("hover_color_offset", Offset(hover));
+                    pins.pin("normal_color_offset", Offset(normal));
                     let (settings, tooltip) =
                         locate_tooltips(&image, inline).unwrap_or_else(|err| panic!("{variable}: {err}"));
                     pins.address("settings_button", settings);

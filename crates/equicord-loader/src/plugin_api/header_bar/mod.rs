@@ -4,29 +4,55 @@
 //! that references `"tb-pins"` or calls a function that does, no hex byte
 //! patterns). When `header_bar` extensions with
 //! `location: "channeltoolbar"` are registered, wraps the returned 32-byte `AnyElement` in
-//! a horizontal `flex` row and prepends compact native Mana buttons whose
+//! a horizontal `flex` row and prepends Phoenix's own toolbar buttons whose
 //! clicks dispatch `equicord:extension-click`.
 
 pub mod registry;
 pub mod title_bar;
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use crate::api::SharedString;
 use crate::components::gpui::{self, Div, Gpui};
 use crate::plugin_api::collapsible_menu;
 use crate::plugin_api::extensions::ExtensionEntry;
 use crate::plugin_api::header_bar::registry::{HeaderBarButton, Placement};
 use crate::utils::arguments;
-use crate::utils::image::Image;
+use crate::utils::flow;
+use crate::utils::image::{Callees, Image};
+use crate::utils::ops::{self, Op, Operand, Reg};
 
 static HEADER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static FACTORIES_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
 const FACTORY_GAP: Duration = Duration::from_secs(1);
+static TOOLBAR: OnceLock<Toolbar> = OnceLock::new();
+static APP: AtomicUsize = AtomicUsize::new(0);
+
+#[repr(C, align(16))]
+struct Clickable([u8; 0x800]);
+
+#[repr(C)]
+struct Location {
+    file: *const u8,
+    len: usize,
+    line: u32,
+    col: u32,
+}
+
+// SAFETY: points at a static string.
+unsafe impl Sync for Location {}
+
+static LOCATION: Location = Location {
+    file: "equicord".as_ptr(),
+    len: 8,
+    line: 1,
+    col: 1,
+};
 
 const ARGUMENTS: usize = 7;
 
@@ -65,6 +91,123 @@ pub fn locate_header_bar_render(image: &Image) -> Result<usize, String> {
             toolbar.len()
         )),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Toolbar {
+    button: usize,
+    click: usize,
+    other_click: usize,
+    size: usize,
+    into_any: usize,
+}
+
+// The notification bell is drawn by discord-desktop-kit's toolbar button, which every header bar button shares.
+// Its builder is the first call after the "tb-bell" id, the Clickable's `into_any` a later call that names the
+// Clickable type, and the call between them that stores a vtable sets the click handler, empties the other one and
+// copies the Clickable.
+fn locate_toolbar(image: &Image) -> Result<Toolbar, String> {
+    let into_any = functions_referencing(image, b"leyline::hosted::clickable::Clickable");
+    let mut found: Vec<Toolbar> = image
+        .find(b"tb-bell")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| {
+            let (_, end) = image.function_bounds(site)?;
+            let calls: Vec<usize> = image
+                .branches(site, end, Callees::CODE_CALLS)
+                .into_iter()
+                .map(|(_, target)| target)
+                .collect();
+            let (&button, rest) = calls.split_first()?;
+            let at = rest.iter().position(|target| into_any.contains(target))?;
+            let (click, other_click, size) = rest[..at].iter().rev().find_map(|&target| {
+                let (start, end) = image.function_bounds(target).filter(|&(start, _)| start == target)?;
+                let code = ops::code(image, start, end);
+                let mut fields: Vec<usize> = flow::addresses(image, start, end)
+                    .into_iter()
+                    .filter(|&(_, vtable)| {
+                        image
+                            .read_uint(vtable + 8, 8)
+                            .is_some_and(|size| size > 0 && size < 0x100)
+                    })
+                    .filter_map(|(at, _)| {
+                        let index = code.iter().position(|insn| insn.at == at)?;
+                        let (Op::Address { dst, .. } | Op::Add { dst, .. }) = code[index].op else {
+                            return None;
+                        };
+                        code[index + 1..].iter().find_map(|insn| match insn.op {
+                            Op::Store {
+                                src: Operand::Reg(src),
+                                mem,
+                                size: 8,
+                                ..
+                            } if src == dst && mem.base.is_some_and(|base| base != Reg::SP) && mem.offset >= 8 => {
+                                Some(mem.offset as usize - 8)
+                            }
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                fields.sort_unstable();
+                fields.dedup();
+                let [click] = fields[..] else {
+                    return None;
+                };
+                let mut cleared: Vec<usize> = code
+                    .iter()
+                    .filter_map(|insn| match insn.op {
+                        Op::Store { src, mem, size: 8, .. }
+                            if matches!(src, Operand::Imm(0) | Operand::Reg(Reg::ZERO))
+                                && mem.base.is_some_and(|base| base != Reg::SP)
+                                && (click.saturating_sub(0x40)..click).contains(&(mem.offset as usize)) =>
+                        {
+                            Some(mem.offset as usize)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                cleared.sort_unstable();
+                cleared.dedup();
+                let [other_click] = cleared[..] else {
+                    return None;
+                };
+                let third = flow::argument_registers(arguments::abi(image).ok()?)[2];
+                let size = code
+                    .iter()
+                    .filter_map(|insn| match insn.op {
+                        Op::Immediate { dst, value } if dst == third && value as usize > click => Some(value as usize),
+                        _ => None,
+                    })
+                    .max()?;
+                Some((click, other_click, size))
+            })?;
+            Some(Toolbar {
+                button,
+                click,
+                other_click,
+                size,
+                into_any: rest[at],
+            })
+        })
+        .collect();
+    found.dedup();
+    let [toolbar] = found[..] else {
+        return Err(format!(
+            "header bar toolbar button not unique ({} matches)",
+            found.len()
+        ));
+    };
+    if image.callers(toolbar.button).len() < 3 {
+        return Err(format!("toolbar button {:#x} has too few callers", toolbar.button));
+    }
+    if toolbar.size > size_of::<Clickable>() || toolbar.click + 16 > toolbar.size {
+        return Err(format!(
+            "toolbar button Clickable of {:#x} bytes does not fit",
+            toolbar.size
+        ));
+    }
+    Ok(toolbar)
 }
 
 fn entry(image: &Image) -> Result<usize, String> {
@@ -207,22 +350,84 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
                 } else {
                     short_label(&entry, 32)
                 };
-                let button = g.slot_icon_button(
-                    if picker { collapsible_menu::TOOLBAR } else { arg },
-                    &tooltip,
-                    icon_path,
-                    box_size,
-                    icon_size,
-                    radius,
-                    color,
-                    hover,
-                    bg,
-                    if picker {
-                        collapsible_menu::click
-                    } else {
-                        on_header_button_click
-                    },
-                );
+                let app = APP.load(Ordering::Relaxed);
+                let native = TOOLBAR
+                    .get()
+                    .zip(Gpui::icon_id(icon_path))
+                    .filter(|_| channel_toolbar && !picker && !tooltip.is_empty() && app != 0);
+                let button = if let Some((toolbar, icon)) = native {
+                    let selected = entry.meta["selected"]
+                        .as_bool()
+                        .or_else(|| entry.meta["active"].as_bool())
+                        .map_or(2u8, u8::from);
+                    let mut label = SharedString::owned(&tooltip);
+                    let mut clickable = Clickable([0; 0x800]);
+                    let mut any = [0u64; 4];
+                    let out = clickable.0.as_mut_ptr();
+                    // SAFETY: the toolbar button builder takes the id, the IconName, a moved label, whether it is
+                    // selected (2 for a plain button), a flag Phoenix's own buttons leave 0 and the App, and writes
+                    // a Clickable of `toolbar.size` bytes, which `locate_toolbar` checked fits the buffer. The
+                    // click handler fields are Option<Rc<dyn Fn>>, ours has the same call shape as Phoenix's, and
+                    // `into_any` moves the Clickable into the AnyElement.
+                    unsafe {
+                        #[cfg(not(target_arch = "aarch64"))]
+                        {
+                            let build: extern "C" fn(*mut u8, *const u8, usize, u16, *mut SharedString, u8, u8, usize) =
+                                std::mem::transmute(toolbar.button);
+                            build(out, arg.as_ptr(), arg.len(), icon, &mut label, selected, 0, app);
+                        }
+                        #[cfg(target_arch = "aarch64")]
+                        crate::utils::arm64::call_sret(
+                            toolbar.button,
+                            out,
+                            [
+                                arg.as_ptr() as usize,
+                                arg.len(),
+                                usize::from(icon),
+                                &mut label as *mut SharedString as usize,
+                                usize::from(selected),
+                                0,
+                                app,
+                                0,
+                            ],
+                        );
+                        if out.add(toolbar.click).cast::<usize>().read() == 0
+                            && out.add(toolbar.other_click).cast::<usize>().read() == 0
+                        {
+                            g.click_handler(out.add(toolbar.click), arg, on_header_button_click);
+                        }
+                        #[cfg(not(target_arch = "aarch64"))]
+                        {
+                            let into_any: extern "C" fn(*mut u64, *mut u8, *const Location) =
+                                std::mem::transmute(toolbar.into_any);
+                            into_any(any.as_mut_ptr(), out, &LOCATION);
+                        }
+                        #[cfg(target_arch = "aarch64")]
+                        crate::utils::arm64::call_sret(
+                            toolbar.into_any,
+                            any.as_mut_ptr().cast(),
+                            [out as usize, &LOCATION as *const Location as usize, 0, 0, 0, 0, 0, 0],
+                        );
+                    }
+                    g.push_any(g.flex(g.div()), any)
+                } else {
+                    g.slot_icon_button(
+                        if picker { collapsible_menu::TOOLBAR } else { arg },
+                        &tooltip,
+                        icon_path,
+                        box_size,
+                        icon_size,
+                        radius,
+                        color,
+                        hover,
+                        bg,
+                        if picker {
+                            collapsible_menu::click
+                        } else {
+                            on_header_button_click
+                        },
+                    )
+                };
                 if picker {
                     collapsible_menu::attach(g, button, collapsible_menu::TOOLBAR, box_size)
                 } else {
@@ -255,7 +460,7 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
     Some(row)
 }
 
-extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
+extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64, cx: *const usize) {
     // Capture the live active channel snowflake (`Option<ChannelId>::Some(ch_id)` -> tag == 1).
     if ch_tag == 1 {
         crate::plugin_api::extensions::record_active_channel(ch_id);
@@ -264,6 +469,8 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
     if out.is_null() || !gpui::is_ready() {
         return;
     }
+    // SAFETY: the renderer's last argument is its `&mut Context`, which starts with the `&mut App`.
+    APP.store(unsafe { cx.read() }, Ordering::Relaxed);
     // SAFETY: `out` holds the initialized 32-byte `AnyElement` written by the original renderer.
     let orig = unsafe { *out };
     if orig[0] == 0 {
@@ -281,6 +488,7 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
     let row = g.push_any(row, orig);
     // SAFETY: `orig` was moved into `row`; `into_any` writes the wrapped `AnyElement` into `out`.
     g.into_any(row, out.cast());
+    APP.store(0, Ordering::Relaxed);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -296,18 +504,20 @@ core::arch::global_asm!(
     "    stp x29, x30, [sp, #-48]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
-    "    str x21, [sp, #32]",
+    "    stp x21, x22, [sp, #32]",
     "    mov x19, x8",
     "    mov x20, x1",
     "    mov x21, x2",
+    "    mov x22, x5",
     "    adrp x16, {tramp}@PAGE",
     "    ldr x16, [x16, {tramp}@PAGEOFF]",
     "    blr x16",
     "    mov x0, x19",
     "    mov x1, x20",
     "    mov x2, x21",
+    "    mov x3, x22",
     "    bl {post}",
-    "    ldr x21, [sp, #32]",
+    "    ldp x21, x22, [sp, #32]",
     "    ldp x19, x20, [sp, #16]",
     "    ldp x29, x30, [sp], #48",
     "    ret",
@@ -331,7 +541,7 @@ extern "C-unwind" fn detour(
     // SAFETY: set before the entry is patched.
     let original: Renderer = unsafe { std::mem::transmute(HEADER_TRAMP.load(Ordering::Acquire)) };
     original(out, a, ch_tag, ch_id, b, c, d);
-    eq_header_bar_post(out, ch_tag, ch_id);
+    eq_header_bar_post(out, ch_tag, ch_id, d as *const usize);
     out
 }
 
@@ -352,8 +562,15 @@ pub fn install(image: &Image) -> String {
         Err(err) => return format!("header_bar: hook install failed at {target:#x}: {err}"),
     };
     std::mem::forget(hook);
+    let toolbar = match locate_toolbar(image) {
+        Ok(toolbar) => {
+            let _ = TOOLBAR.set(toolbar);
+            format!(", native buttons from {:#x}", toolbar.button - image.base)
+        }
+        Err(err) => format!(", {err}"),
+    };
     format!(
-        "header_bar: hooked channel header toolbar at {:#x}",
+        "header_bar: hooked channel header toolbar at {:#x}{toolbar}",
         target - image.base
     )
 }
@@ -361,7 +578,7 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use crate::utils::image::testing::load;
-    use crate::utils::pins::{Address, Pins};
+    use crate::utils::pins::{Address, Offset, Pins, Size};
 
     #[test]
     fn locates_header_bar_hook() {
@@ -370,7 +587,14 @@ mod tests {
                 continue;
             };
             let found = super::entry(&image).ok().map(|at| Address(at - image.base));
-            Pins::open(&image, "header_bar").pin("renderer", found);
+            let mut pins = Pins::open(&image, "header_bar");
+            pins.pin("renderer", found);
+            let toolbar = super::locate_toolbar(&image).expect("toolbar button");
+            pins.address("toolbar_button", toolbar.button);
+            pins.address("clickable_into_any", toolbar.into_any);
+            pins.pin("on_click_offset", Offset(toolbar.click));
+            pins.pin("other_click_offset", Offset(toolbar.other_click));
+            pins.pin("clickable_size", Size(toolbar.size));
         }
     }
 }

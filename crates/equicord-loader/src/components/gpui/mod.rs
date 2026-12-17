@@ -2375,6 +2375,11 @@ impl Gpui {
         self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
     }
 
+    pub(crate) fn click_handler(&self, field: *mut u8, arg: &'static str, click: fn(&'static str)) {
+        let action = [click as usize, arg.as_ptr() as usize, arg.len()];
+        self.callback(field, action, &BUTTON_FOR_CALLBACK);
+    }
+
     pub(crate) fn header_bar_button(
         &self,
         parent: Div,

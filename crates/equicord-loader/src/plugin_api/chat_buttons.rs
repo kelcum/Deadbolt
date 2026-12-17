@@ -118,9 +118,9 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
                 .map_or_else(|| display_label(entry), |text| text.chars().take(160).collect());
             let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
             if disabled {
-                let glyph = g.hover_icon(icon_path, 16.0, color, color);
+                let glyph = g.hover_icon(icon_path, 20.0, color, color);
                 let area = g.style(g.flex(g.div()), |style| {
-                    style.px::<2>(style.layout.size, 24.0);
+                    style.px::<2>(style.layout.size, 32.0);
                     style.flex_shrink(0.0);
                     style.put(style.layout.align_items, 4u8);
                     style.put(style.layout.justify_content, 4u8);
@@ -130,13 +130,13 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
                 strip = g.child(strip, g.child(area, glyph));
                 continue;
             }
-            let size = 24.0;
+            let size = 32.0;
             let button = g.slot_icon_button(
                 if picker { collapsible_menu::COMPOSER } else { arg },
                 &tooltip,
                 icon_path,
                 size,
-                16.0,
+                20.0,
                 4.0,
                 color,
                 hover,
