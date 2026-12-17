@@ -30,6 +30,7 @@ static FONT_ADD_FONTS: AtomicUsize = AtomicUsize::new(0);
 static FONT_ALLOC: AtomicUsize = AtomicUsize::new(0);
 static FONT_PENDING: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 static FONT_PENDING_READY: AtomicBool = AtomicBool::new(false);
+static TEXT_SYSTEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn hookable(image: &Image, target: usize) -> Result<(), String> {
@@ -322,6 +323,8 @@ fn sync_font_loader_state() {
         .filter(|family| !family.is_empty());
     let on_code = settings_model::get_or("plugins.FontLoader.applyOnCodeBlocks", false);
     let code = plugin.clone().filter(|_| on_code).or(theme.font_code);
+    let slots = [&FONT_LOADER_FAMILY, &FONT_LOADER_CODE_FAMILY];
+    let before = slots.map(|slot| slot.load(Ordering::Acquire));
     for (slot, family) in [
         (&FONT_LOADER_FAMILY, plugin.or(theme.font_ui)),
         (&FONT_LOADER_CODE_FAMILY, code),
@@ -330,6 +333,21 @@ fn sync_font_loader_state() {
             Some(family) if publish_font_family(slot, &family).is_ok() => ensure_google_font_registered(family),
             _ => slot.store(std::ptr::null_mut(), Ordering::Release),
         }
+    }
+    let (text_system, add_fonts) = (
+        TEXT_SYSTEM.load(Ordering::Acquire),
+        FONT_ADD_FONTS.load(Ordering::Acquire),
+    );
+    if before == slots.map(|slot| slot.load(Ordering::Acquire)) || text_system.is_null() || add_fonts == 0 {
+        return;
+    }
+    // Windows keep the font ids they resolved until add_fonts bumps the text system's generation.
+    // SAFETY: `add_fonts` is `TextSystem::add_fonts(&self, Vec<Cow<'static, [u8]>>)`, which takes its locks
+    // itself, and an empty Vec owns no buffer. `text_system` is the `&TextSystem` resolve_font was called with,
+    // which lives as long as the app.
+    unsafe {
+        let add_fonts: extern "C" fn(*const c_void, *mut [usize; 3]) -> *mut c_void = std::mem::transmute(add_fonts);
+        add_fonts(text_system, &mut [0, 8, 0]);
     }
 }
 
@@ -369,6 +387,7 @@ fn read_gpui_shared_str(raw: &[u8; 24]) -> Option<&str> {
 extern "C" fn resolve_font_detour(text_system: *const c_void, font: *const [u8; 48]) -> usize {
     let orig = RESOLVE_FONT_TRAMP.load(Ordering::Acquire);
     let f: extern "C" fn(*const c_void, *const [u8; 48]) -> usize = unsafe { std::mem::transmute(orig) };
+    TEXT_SYSTEM.store(text_system.cast_mut(), Ordering::Release);
     let (add_fonts, alloc) = (
         FONT_ADD_FONTS.load(Ordering::Acquire),
         FONT_ALLOC.load(Ordering::Acquire),
