@@ -25,7 +25,7 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
 | Notifications | README Not Parity: desktop notifications Windows x64 only, onClose never called, image shown only when there is no icon. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
 | ProfileSections | README Needs Tested: placement under Member Since in the popout and the DM sidebar on Linux and macOS |
-| ServerList | README Not Parity: nudgeOnClick; tile shape and colour on hover and when selected on arm64; Questify selected state and Queue All Quests in the right click menu |
+| ServerList | README Not Parity: Questify selected state. Needs Tested: rail face icon tiles on macOS arm64; Windows arm64 and Linux arm64 not checked. nudgeOnClick does nothing since Phoenix's own icons do not move when pressed |
 | SettingsSync | logger export missing |
 | SurfaceClasses | box-shadow in style not checked live |
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |

@@ -927,6 +927,8 @@ declare namespace Equicord {
         unread?: boolean;
         /** serverList: defaults to true. */
         showPill?: boolean;
+        /** serverList: does nothing, Phoenix's own icons do not move when pressed. */
+        nudgeOnClick?: boolean;
         /** serverList: an https image drawn in place of the icon. */
         imageUrl?: string;
         node?: UiNode;

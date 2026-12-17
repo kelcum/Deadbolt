@@ -1,9 +1,7 @@
 ### Not Parity
 
 - ServerList
-  - nudgeOnClick
-  - tile shape and colour on hover and when selected on arm64
-  - Questify: selected state, Queue All Quests in the right click menu
+  - Questify: selected state, there is no Quests page signal to select it on
 
 - ChatButtons
   - chat: "any" (isAnyChat) shows in every composer
@@ -26,6 +24,10 @@
 - NicknameIcons
   - Native profile rendering in live Linux x64 and Apple Silicon macOS clients
   - Account popout and DM sidebar coverage in Phoenix
+
+- ServerList
+  - icon tiles drawn with the rail face on macOS arm64
+  - Windows arm64, the loader reads its image as x86-64, and Linux arm64, which has no current image to check
 
 - UserArea
   - orangeGlow
