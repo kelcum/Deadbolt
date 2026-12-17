@@ -138,7 +138,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::components::artwork;
 use crate::utils::arguments;
-use crate::utils::arm64::{self, Addressing, Ins};
+#[cfg(target_arch = "aarch64")]
+use crate::utils::arm64;
+use crate::utils::arm64::{Addressing, Ins};
 use crate::utils::flow::{self, Holder, Returns, Value};
 use crate::utils::image::{Image, Slots, Survivors, choose};
 pub use crate::utils::intern::PoolFull;
@@ -570,10 +572,7 @@ fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize;
 type HoverOffsets = (usize, usize, usize, Option<usize>, usize, Option<(usize, usize)>, usize);
 
 fn prepare_hover(image: &Image, text_block: usize, div_new: usize) -> Result<HoverOffsets, String> {
-    if image.arm64 {
-        return prepare_hover_arm64(image, text_block, div_new);
-    }
-    let (registers, args) = locate::abi(image);
+    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("hover style"))?;
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
             direct_calls(image, start, end - start, false)
@@ -591,27 +590,21 @@ fn prepare_hover(image: &Image, text_block: usize, div_new: usize) -> Result<Hov
         .filter_map(|element| {
             let default = *calls(element).first()?;
             let (start, end) = image.function_bounds(element)?;
-            let code: Vec<Instruction> =
-                Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .collect();
-            let at = code.iter().position(|ins| {
-                ins.mnemonic() == Mnemonic::Call
-                    && direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [default])
-            })?;
-            let buffer = code[..at]
-                .iter()
-                .rfind(|ins| ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == registers[0])?;
-            code[at..].windows(2).find_map(|pair| {
-                let [source, size] = pair else { return None };
-                (source.mnemonic() == Mnemonic::Lea
-                    && source.op0_register() == registers[1]
-                    && source.memory_base() == buffer.memory_base()
-                    && source.memory_displacement64() == buffer.memory_displacement64()
-                    && size.mnemonic() == Mnemonic::Mov
-                    && size.op0_register() == args[2]
-                    && size.op1_kind() == OpKind::Immediate32)
-                    .then(|| (default, size.immediate32() as usize))
+            let (mut buffer, mut sourced) = (None, false);
+            flow::walk(image, start, end, |insn, state| {
+                let source = flow::argument_registers(abi)[1];
+                let copied = sourced && Some(state.value(source)) == buffer;
+                sourced = insn.writes & source.bit() != 0;
+                match insn.op {
+                    Op::Call(_) if buffer.is_none() && real_target(image, insn) == Some(default) => {
+                        buffer = Some(state.value(flow::output_register(abi)));
+                    }
+                    Op::Immediate { dst, value } if copied && dst == flow::argument_registers(abi)[2] => {
+                        return ControlFlow::Break((default, value as usize));
+                    }
+                    _ => {}
+                }
+                ControlFlow::Continue(())
             })
         })
         .collect();
@@ -638,236 +631,58 @@ fn prepare_hover(image: &Image, text_block: usize, div_new: usize) -> Result<Hov
     let offsets: Vec<_> = reached
         .into_iter()
         .filter_map(|function| {
-            let code: Vec<Instruction> =
-                Decoder::with_ip(64, image.read(function, 0x100)?, function as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-                    .collect();
-            // It first checks hitbox_behavior != Normal.
-            let behaviour = code.first().filter(|ins| {
-                ins.mnemonic() == Mnemonic::Cmp
-                    && ins.memory_size() == MemorySize::UInt8
-                    && ins.op1_kind() == OpKind::Immediate8
-                    && ins.immediate8() == 0
-            })?;
-            // scroll_offset.is_some() comes right before tracked_focus_handle.is_some().
-            let scroll = code.windows(3).find_map(|window| {
-                let [scroll, jne, focus] = window else { return None };
-                (scroll.mnemonic() == Mnemonic::Cmp
-                    && scroll.memory_size() == MemorySize::UInt64
-                    && scroll.op1_kind() == OpKind::Immediate8to64
-                    && scroll.immediate8to64() == 0
-                    && jne.mnemonic() == Mnemonic::Jne
-                    && focus.mnemonic() == Mnemonic::Cmp
-                    && focus.memory_size() == MemorySize::UInt8
-                    && focus.op1_kind() == OpKind::Immediate8
-                    && focus.immediate8() == 2)
-                    .then(|| scroll.memory_displacement64() as usize)
-            });
-            // group.is_some() comes right before scroll_offset.is_some().
-            let group = code.windows(3).find_map(|window| {
-                let [group, jne, next] = window else { return None };
-                (group.mnemonic() == Mnemonic::Cmp
-                    && group.memory_size() == MemorySize::UInt8
-                    && group.op1_kind() == OpKind::Immediate8
-                    && group.immediate8() == 0xff
-                    && jne.mnemonic() == Mnemonic::Jne
-                    && group.memory_base() == next.memory_base()
-                    && Some(next.memory_displacement64() as usize) == scroll)
-                    .then(|| group.memory_displacement64() as usize)
-            });
-            code.windows(3).find_map(|window| {
-                let [hover, jne, group_hover] = window else { return None };
-                (hover.mnemonic() == Mnemonic::Cmp
-                    && hover.memory_size() == MemorySize::UInt64
-                    && hover.op1_kind() == OpKind::Immediate8to64
-                    && hover.immediate8to64() == 0
-                    && jne.mnemonic() == Mnemonic::Jne
-                    && group_hover.mnemonic() == Mnemonic::Cmp
-                    && group_hover.memory_size() == MemorySize::UInt8
-                    && group_hover.op1_kind() == OpKind::Immediate8
-                    && group_hover.immediate8() == 0xff)
-                    .then(|| {
-                        (
-                            hover.memory_displacement64() as usize,
-                            behaviour.memory_displacement64() as usize,
-                            scroll,
-                            group.map(|group| (group, group_hover.memory_displacement64() as usize)),
-                            function,
-                        )
-                    })
-            })
-        })
-        .collect();
-    let [(offset, behaviour, scroll, group, insertion)] = offsets[..] else {
-        return Err(format!("should_insert_hitbox not unique ({} matches)", offsets.len()));
-    };
-    if offset + 8 > size_of::<Svg>() {
-        return Err("hover style outside the svg".to_owned());
-    }
-    Ok((default, offset, behaviour, scroll, size, group, insertion))
-}
-
-fn prepare_hover_arm64(image: &Image, text_block: usize, div_new: usize) -> Result<HoverOffsets, String> {
-    let calls = |function: usize| -> Vec<usize> {
-        image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
-            direct_calls(image, start, end - start, false)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|target| !(start..end).contains(target))
-                .collect()
-        })
-    };
-    // The text element starts from StyleRefinement::default and copies that buffer into itself. The Div it
-    // opens does the same with its Interactivity.
-    let mut defaults: Vec<(usize, usize)> = calls(text_block)
-        .into_iter()
-        .filter(|&element| element != div_new)
-        .filter_map(|element| {
-            let default = *calls(element).first()?;
-            let (start, end) = image.function_bounds(element)?;
-            let insns = decode_arm64(image, start, end - start).ok()?;
-            let at = insns.iter().position(
-                |&(pc, ins)| matches!(ins, Ins::Bl(target) if unwrap_arm64_call(image, pc, target) == Some(default)),
-            )?;
-            let buffer = insns[..at].iter().rev().find_map(|&(_, ins)| match ins {
-                Ins::Add {
-                    rd: 8,
-                    rn,
-                    imm,
-                    flags: false,
-                } => Some((rn, imm)),
-                _ => None,
-            })?;
-            insns[at..].windows(2).find_map(|pair| match pair {
-                [
-                    (
-                        _,
-                        Ins::Add {
-                            rd: 1,
-                            rn,
-                            imm,
-                            flags: false,
-                        },
-                    ),
-                    (_, Ins::Mov { rd: 2, imm: size }),
-                ] if (*rn, *imm) == buffer => Some((default, *size as usize)),
-                _ => None,
-            })
-        })
-        .collect();
-    defaults.sort_unstable();
-    defaults.dedup();
-    let [(default, size)] = defaults[..] else {
-        return Err(format!(
-            "StyleRefinement::default not unique ({} matches)",
-            defaults.len()
-        ));
-    };
-
-    // should_insert_hitbox is up to four calls under Interactivity::prepaint (div.rs:59).
-    let mut reached: Vec<usize> = image
-        .functions_at_column(b"div.rs", 59)
-        .into_iter()
-        .map(|(start, _)| start)
-        .collect();
-    for _ in 0..4 {
-        let callees: Vec<usize> = reached.iter().flat_map(|&function| calls(function)).collect();
-        reached.extend(callees);
-        reached.sort_unstable();
-        reached.dedup();
-    }
-    let ccmp_imm = |word: u32| -> Option<(u8, u8)> {
-        // CCMP (immediate): sf[31] 1 1 1 1010010 imm5[20:16] cond[15:12] 1 0 Rn[9:5] 0 nzcv[3:0]
-        ((word & 0x7FE0_0C10) == 0x7A40_0800).then_some((((word >> 5) & 31) as u8, ((word >> 16) & 31) as u8))
-    };
-    let offsets: Vec<_> = reached
-        .into_iter()
-        .filter_map(|function| {
-            let bytes = image.read(function, 0x100)?;
-            let mut raw = Vec::new();
-            for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-                let pc = function + i * 4;
-                let word = u32::from_le_bytes(*chunk);
-                let ins = arm64::decode(word, pc);
-                if matches!(ins, Ins::Ret) {
-                    break;
+            // Each field of the element it checks, its size and the constant it is compared with, in order.
+            let mut events: Vec<(usize, usize, u8, u64)> = Vec::new();
+            let mut count = 0;
+            flow::walk::<()>(image, function, function + 0x100, |insn, state| {
+                count += 1;
+                if insn.op == Op::Return {
+                    return ControlFlow::Break(());
                 }
-                raw.push((word, ins));
-            }
-            // First check: `ldrb wN, [x0, #behaviour]` followed shortly by `cbnz wN`.
-            let behaviour = raw.iter().take(4).find_map(|&(_, ins)| match ins {
-                Ins::Load {
-                    rn: 0,
-                    offset,
-                    size: 1,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                } if offset > 0 => Some(offset as usize),
-                _ => None,
-            })?;
-            // Track base register copy (`mov x8, x0`) and loaded fields per register: reg -> (offset, size).
-            let mut bases = vec![0u8];
-            let mut loaded: [Option<(usize, u8)>; 32] = [None; 32];
-            let mut events: Vec<(usize, u8, u64)> = Vec::new();
-            for &(word, ins) in &raw {
-                match ins {
-                    Ins::MovReg { rd, rm } if bases.contains(&rm) && rd < 31 => bases.push(rd),
-                    Ins::Load {
-                        rt,
-                        rn,
+                let compared = match (insn.flags, insn.condition) {
+                    (_, Some(Condition::Compared(compared, _))) => Some(compared),
+                    (Flags::Compared(compared) | Flags::Conditional(compared, _), _) => Some(compared),
+                    _ => None,
+                };
+                if let Some(Compared {
+                    lhs,
+                    rhs: Operand::Imm(constant),
+                    and: false,
+                    size,
+                }) = compared
+                    && let Value::Loaded {
+                        from: Holder::Argument(0),
                         offset,
                         size,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    } if bases.contains(&rn) && offset >= 0 => {
-                        loaded[usize::from(rt)] = Some((offset as usize, size));
+                    } = match lhs {
+                        Operand::Mem(mem) => state.load(mem, 0, size),
+                        lhs => state.operand(lhs),
                     }
-                    Ins::Add {
-                        rd: 31,
-                        rn,
-                        imm,
-                        flags: true,
-                    } if imm <= 0 => {
-                        if let Some((off, sz)) = loaded[usize::from(rn)] {
-                            events.push((off, sz, (-imm) as u64));
-                        }
-                    }
-                    Ins::Cbz { rt, .. } => {
-                        if let Some((off, sz)) = loaded[usize::from(rt)] {
-                            events.push((off, sz, 0));
-                        }
-                    }
-                    _ => {
-                        if let Some((rn, imm5)) = ccmp_imm(word)
-                            && let Some((off, sz)) = loaded[usize::from(rn)]
-                        {
-                            events.push((off, sz, u64::from(imm5)));
-                        }
-                    }
+                    && offset > 0
+                {
+                    events.push((count, offset as usize, size, constant as u64));
                 }
-            }
-            // scroll_offset (u64 == 0) right before tracked_focus_handle (u8 == 2).
-            let scroll = events.windows(2).find_map(|pair| {
-                let [(scroll_off, 8, 0), (_, 1, 2)] = pair else {
-                    return None;
-                };
-                Some(*scroll_off)
+                ControlFlow::Continue(())
             });
-            // group (u8 == 0xff) right before scroll_offset.
-            let group = events.windows(2).find_map(|pair| {
-                let [(group_off, 1, 0xff), (next, 8, 0)] = pair else {
-                    return None;
-                };
-                (Some(*next) == scroll).then_some(*group_off)
+            // It first checks hitbox_behavior != Normal.
+            let behaviour = match events.first() {
+                Some(&(at, behaviour, 1, 0)) if at <= 4 => behaviour,
+                _ => return None,
+            };
+            // scroll_offset.is_some() comes right before tracked_focus_handle.is_some().
+            let scroll = events.windows(2).find_map(|pair| match pair {
+                [(_, scroll, 8, 0), (_, _, 1, 2)] => Some(*scroll),
+                _ => None,
             });
-            // hover_style (u64 == 0) right before group_hover (u8 == 0xff).
-            let (hover, group_hover) = events.windows(2).find_map(|pair| {
-                let [(hover_off, 8, 0), (group_hover_off, 1, 0xff)] = pair else {
-                    return None;
-                };
-                Some((*hover_off, *group_hover_off))
+            // group.is_some() comes right before scroll_offset.is_some().
+            let group = events.windows(2).find_map(|pair| match pair {
+                [(_, group, 1, 0xff), (_, next, 8, 0)] if Some(*next) == scroll => Some(*group),
+                _ => None,
+            });
+            // hover_style.is_some() comes right before group_hover.is_some().
+            let (hover, group_hover) = events.windows(2).find_map(|pair| match pair {
+                [(_, hover, 8, 0), (_, group_hover, 1, 0xff)] => Some((*hover, *group_hover)),
+                _ => None,
             })?;
             Some((
                 hover,
