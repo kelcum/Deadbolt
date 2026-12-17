@@ -23,7 +23,7 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | MessageDecorations | README Not Parity: shown above the message instead of in the header on Windows arm64, Linux arm64 and Intel macOS. Needs Tested: Linux x64 and macOS arm64 |
 | MessagePopover | README Not Parity: shown in a pill of their own instead of the hover bar on Windows arm64, Linux arm64 and Intel macOS. Needs Tested: Linux x64 and macOS arm64 |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
-| Notifications | README Not Parity: desktop notifications Windows x64 only, no image, onClose never called; card hover pause and close button do not work on Windows. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
+| Notifications | README Not Parity: desktop notifications Windows x64 only, onClose never called, image shown only when there is no icon. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
 | ProfileSections | README Needs Tested: placement under Member Since in the popout and the DM sidebar on Linux and macOS |
 | ServerList | README Not Parity: nudgeOnClick; tile shape and colour on hover and when selected on arm64; Questify selected state and Queue All Quests in the right click menu |
 | SettingsSync | logger export missing |

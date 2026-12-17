@@ -10,8 +10,7 @@
   - Vencord Buttons submenu in the textarea context menu (not showing yet)
 
 - Notifications
-  - desktop notifications are Windows x64 only, show no image and never call onClose
-  - hover pause and the close button of a card do not work on Windows
+  - desktop notifications are Windows x64 only and never call onClose, and show the image only when there is no icon
 
 - MessageDecorations
   - shown above the message instead of in the header on Windows arm64, Linux arm64 and Intel macOS
