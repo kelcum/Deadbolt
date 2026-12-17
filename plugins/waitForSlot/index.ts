@@ -1,8 +1,7 @@
 import { playAudio } from "@api/AudioPlayer";
-import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
+import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { sendGatewayPayload } from "@api/Gateway";
 import { dismissNotice, showNotice } from "@api/Notices";
-import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, PermissionStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
@@ -14,7 +13,6 @@ const NOTIFICATION_AUDIO_URL = "https://raw.githubusercontent.com/Equicord/Equib
 let waitingChannelId: string | null = null;
 let waitingChannelMeta: Record<string, any> | null = null;
 let activeNoticeId: string | null = null;
-let removeMenu: (() => void) | null = null;
 let notifPlayer: Equicord.AudioPlayer | null = null;
 let running = false;
 
@@ -23,24 +21,6 @@ function disposeNotifPlayer(): void {
     try { notifPlayer.stop(); } catch {}
     try { notifPlayer.delete(); } catch {}
     notifPlayer = null;
-}
-
-function isGuildVoiceChannel(ch: Record<string, any> | null | undefined): boolean {
-    if (!ch || !ch.guild_id) return false;
-    const t = Number(ch.type);
-    return t === 2 || t === 13;
-}
-
-async function resolveChannel(channelId: string): Promise<Record<string, any> | undefined> {
-    const cached = ChannelStore.getChannel(channelId);
-    if (cached) return cached;
-    try {
-        const res = await RestAPI.get<Record<string, any>>({ url: `/channels/${channelId}` });
-        if (res.ok && res.body?.id) return res.body;
-    } catch {
-        // ignore
-    }
-    return undefined;
 }
 
 function joinVoice(channel: Record<string, any>) {
@@ -57,10 +37,6 @@ function joinVoice(channel: Record<string, any>) {
 function setWaitingChannel(channelId: string | null, meta?: Record<string, any> | null) {
     waitingChannelId = channelId;
     waitingChannelMeta = channelId ? (meta ?? ChannelStore.getChannel(channelId) ?? waitingChannelMeta) : null;
-    updateContextMenuItem("channel-context", "vc-wait-for-slot", {
-        label: channelId ? "Leave Queue" : "Join Queue",
-        icon: "icons/Hourglass.svg",
-    });
 }
 
 function checkWaitingChannel(): void {
@@ -150,6 +126,19 @@ const settings = definePluginSettings({
     },
 });
 
+const ChannelContext: NavContextMenuPatchCallback = (children, { channelId }) => {
+    const ch = channelId ? ChannelStore.getChannel(channelId) : undefined;
+    if (!channelId || !ch || Number(ch.type) !== 2 || !Number(ch.user_limit ?? 0)) return;
+    if (PermissionStore.can(PermissionsBits.MOVE_MEMBERS, ch)) return;
+    if (VoiceStateStore.getVoiceStatesForChannel(channelId).length < Number(ch.user_limit)) return;
+    const isWaiting = waitingChannelId === channelId;
+    children.splice(-1, 0, {
+        id: "vc-wait-for-slot",
+        label: isWaiting ? "Leave Queue" : "Join Queue",
+        onClick: () => setWaitingChannel(isWaiting ? null : channelId, ch),
+    });
+};
+
 definePlugin({
     name: "WaitForSlot",
     description: "Automatically join a full voice channel when a slot opens.",
@@ -157,59 +146,12 @@ definePlugin({
     authors: [EquicordDevs.omaw, Devs.prism],
     settings,
 
+    contextMenus: {
+        "channel-context": ChannelContext,
+    },
+
     start() {
         running = true;
-        removeMenu = addContextMenuItem("channel-context", {
-            icon: "icons/Hourglass.svg",
-            id: "vc-wait-for-slot",
-            label: "Join Queue",
-            render({ channelId }) {
-                const ch = channelId ? ChannelStore.getChannel(channelId) : undefined;
-                if (!channelId || !ch) return {};
-                const limit = Number(ch.user_limit ?? 0);
-                if (Number(ch.type) !== 2 || !limit || PermissionStore.can(PermissionsBits.MOVE_MEMBERS, ch)) return null;
-                if (VoiceStateStore.getVoiceStatesForChannel(channelId).length < limit) return null;
-                return { label: waitingChannelId === channelId ? "Leave Queue" : "Join Queue" };
-            },
-            onClick(event) {
-                const channelId = event.channelId;
-                if (!channelId) {
-                    showToast?.("Right-click a server voice channel to join its queue.", "warning");
-                    return;
-                }
-                const handleChannel = (ch: Record<string, any> | undefined) => {
-                    if (!running) return;
-                    if (!isGuildVoiceChannel(ch) || !ch) {
-                        showToast?.("Right-click a server voice channel to join its queue.", "warning");
-                        return;
-                    }
-                    const chName = ch.name || channelId;
-                    if (waitingChannelId === channelId) {
-                        setWaitingChannel(null);
-                        showToast?.(`WaitForSlot: left queue for #${chName}.`, "info");
-                        return;
-                    }
-                    const limit = Number(ch.user_limit ?? 0);
-                    const occupants = VoiceStateStore.getVoiceStatesForChannel(channelId);
-                    if (PermissionStore.can(PermissionsBits.MOVE_MEMBERS, ch)) return;
-                    if (!limit || occupants.length < limit) {
-                        showToast?.(`There is already room in #${chName}.`, "info");
-                        return;
-                    }
-                    setWaitingChannel(channelId, ch);
-                    showToast?.(
-                        `WaitForSlot: queued for #${chName} (${occupants.length}/${limit} users). Click again to cancel.`,
-                        "success",
-                    );
-                };
-                const cached = ChannelStore.getChannel(channelId);
-                if (cached) {
-                    handleChannel(cached);
-                } else {
-                    void resolveChannel(channelId).then(handleChannel);
-                }
-            },
-        });
     },
 
     stop() {
@@ -219,8 +161,6 @@ definePlugin({
             dismissNotice(activeNoticeId);
             activeNoticeId = null;
         }
-        removeMenu?.();
-        removeMenu = null;
         waitingChannelId = null;
         waitingChannelMeta = null;
     },
