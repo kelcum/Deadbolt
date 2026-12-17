@@ -232,13 +232,14 @@ pub fn register(owner: &str, slot: &str, target: &str, id: &str, meta: Value) ->
         meta,
         hidden,
     });
+    let row_factory = slot != "message_accessory" && reg.last().is_some_and(super::message_accessories::is_factory);
     recompute_active_slots(&reg);
     drop(reg);
     if slot == "chat_button" {
         crate::plugin_api::chat_buttons::sync_menu();
     }
-    if slot == "message_accessory" {
-        redraw_accessories(accessory_factory);
+    if slot == "message_accessory" || row_factory {
+        redraw_accessories(accessory_factory || row_factory);
     }
     if slot == "header_bar" {
         crate::components::gpui::redraw_workspace();
@@ -421,8 +422,7 @@ pub fn set_hidden(slot: &str, owner: &str, id: &str, hidden: bool) {
     let mut factory_changed = false;
     for e in reg.iter_mut() {
         if e.slot == slot && e.owner == owner && e.id == id {
-            factory_changed |=
-                slot == "message_accessory" && e.hidden != hidden && super::message_accessories::is_factory(e);
+            factory_changed |= e.hidden != hidden && super::message_accessories::is_factory(e);
             e.hidden = hidden;
         }
     }
@@ -431,7 +431,7 @@ pub fn set_hidden(slot: &str, owner: &str, id: &str, hidden: bool) {
     if slot == "chat_button" {
         crate::plugin_api::chat_buttons::sync_menu();
     }
-    if slot == "message_accessory" {
+    if slot == "message_accessory" || factory_changed {
         redraw_accessories(factory_changed);
     }
 }

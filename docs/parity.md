@@ -8,7 +8,7 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-2 at parity, 18 partial, 8 not ported. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
+2 at parity, 20 partial, 6 not ported. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
 
 At parity: DataStore, MessageUpdater.
 
@@ -22,6 +22,8 @@ At parity: DataStore, MessageUpdater.
 | HeaderBar | the render factory is called when added and then at most once a second, not on every render; HeaderBarButton and ChannelToolbarButton components not exported (React) |
 | MemberListDecorators | render returns icon, text or pill data instead of arbitrary JSX; rows are asked at most once a second |
 | MessageAccessories | render returns UiNode trees instead of arbitrary JSX; native hook only on Windows and Linux x64 and macOS arm64 |
+| MessageDecorations | README Needs Tested: shown above the message instead of after the name; render returns UiNode trees instead of arbitrary JSX; compact is always false |
+| MessagePopover | README Needs Tested: buttons are in a pill of their own, not inside Phoenix's hover bar; no overflow scroll arrows; icons are bundled icon paths instead of components |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
 | Notices | message is plain text only, not a ReactNode; currentNotice and noticesQueue not exported as live variables (getCurrentNotice and listNotices instead) |
 | Notifications | README Not Parity: desktop notifications Windows x64 only, no image, onClose never called; card hover pause and close button do not work on Windows. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
@@ -33,7 +35,7 @@ At parity: DataStore, MessageUpdater.
 | Themes | CSS only reaches Phoenix's palette and the eight SurfaceClasses surfaces, Discord class selectors do not apply; initQuickCssThemeStore and popout window styling not ported |
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |
 
-Not ported: MessageDecorations, MessageEvents, MessagePopover, ProfileCollections, ProfileSections, Styles, UserSettingDefinitions, UserSettings. MessageDecorations, MessageEvents, MessagePopover, ProfileSections, Styles and UserSettings still have a reduced module in `plugins/shared/api` that plugins use, so a plugin built on one can be at parity.
+Not ported: MessageEvents, ProfileCollections, ProfileSections, Styles, UserSettingDefinitions, UserSettings. MessageEvents, ProfileSections, Styles and UserSettings still have a reduced module in `plugins/shared/api` that plugins use, so a plugin built on one can be at parity.
 
 ## Plugins
 

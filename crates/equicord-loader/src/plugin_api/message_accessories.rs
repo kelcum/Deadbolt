@@ -8,11 +8,13 @@ use serde_json::{Value, json};
 use crate::plugin_api::extensions::ExtensionEntry;
 
 pub(crate) const FACTORY: &str = "messageAccessoryFactory";
-const RENDER_EVENT: &str = "equicord:render-message-accessories";
+pub(crate) const ACCESSORY: &str = "message_accessory";
+pub(crate) const DECORATION: &str = "message_decoration";
+pub(crate) const POPOVER: &str = "message_popover";
 const MAX_ROWS: usize = 512;
 const RETRY_AFTER: Duration = Duration::from_millis(500);
 
-type RowId = (u64, u64);
+type RowId = (&'static str, u64, u64);
 type FactoryId = (String, String);
 
 #[derive(Default)]
@@ -38,14 +40,23 @@ pub(crate) fn registry_changed() {
 }
 
 pub(crate) fn invalidate(channel: &str, message: &str) -> bool {
-    if !crate::plugin_api::extensions::has_visible_slot("message_accessory") {
-        return false;
-    }
     let (Ok(channel), Ok(message)) = (channel.parse(), message.parse()) else {
         return false;
     };
+    [ACCESSORY, DECORATION, POPOVER]
+        .map(|slot| invalidate_slot(slot, channel, message))
+        .contains(&true)
+}
+
+pub(crate) fn invalidate_slot(slot: &'static str, channel: u64, message: u64) -> bool {
+    if !crate::plugin_api::extensions::has_visible_slot(slot) {
+        return false;
+    }
     let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(row) = cache.as_mut().and_then(|cache| cache.rows.get_mut(&(channel, message))) else {
+    let Some(row) = cache
+        .as_mut()
+        .and_then(|cache| cache.rows.get_mut(&(slot, channel, message)))
+    else {
         return false;
     };
     row.sent = None;
@@ -64,10 +75,10 @@ pub(crate) fn resolve(
     entries: Vec<ExtensionEntry>,
     rendered_content: impl FnOnce() -> Option<String>,
 ) -> Vec<AccessoryChild> {
-    let resolve_child = |mut entry: ExtensionEntry, row: Option<&RenderedRow>| {
+    let (resolved, request) = render(ACCESSORY, channel, message, entries, |mut entry, node| {
         let position = entry.meta["position"].as_f64();
         let entry = if is_factory(&entry) {
-            row.and_then(|row| row.nodes.get(&factory_id(&entry))).map(|node| {
+            node.map(|node| {
                 entry.meta["node"] = node.clone();
                 entry
             })
@@ -75,14 +86,69 @@ pub(crate) fn resolve(
             Some(entry)
         };
         AccessoryChild { position, entry }
-    };
+    });
+    if let Some(mut request) = request {
+        if let Some(content) = rendered_content() {
+            request["renderedContent"] = Value::String(content);
+        }
+        crate::bridge::dispatch_event("equicord:render-message-accessories", request);
+        #[cfg(all(
+            not(test),
+            any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))
+        ))]
+        crate::api::state::hydrate_accessory_history(channel, message);
+    }
+    resolved
+}
+
+pub(crate) fn resolve_nodes(
+    slot: &'static str,
+    channel: u64,
+    message: u64,
+    entries: Vec<ExtensionEntry>,
+) -> Vec<ExtensionEntry> {
+    let (resolved, request) = render(slot, channel, message, entries, |mut entry, node| {
+        if !is_factory(&entry) {
+            return Some(entry);
+        }
+        let node = node?;
+        if slot == POPOVER {
+            if let (Some(meta), Some(item)) = (entry.meta.as_object_mut(), node.as_object()) {
+                meta.extend(item.clone());
+            }
+        } else {
+            entry.meta["node"] = node.clone();
+        }
+        Some(entry)
+    });
+    if let Some(request) = request {
+        let event = if slot == POPOVER {
+            "equicord:render-message-popover"
+        } else {
+            "equicord:render-message-decorations"
+        };
+        crate::bridge::dispatch_event(event, request);
+    }
+    resolved.into_iter().flatten().collect()
+}
+
+fn render<T>(
+    slot: &'static str,
+    channel: u64,
+    message: u64,
+    entries: Vec<ExtensionEntry>,
+    mut resolve_child: impl FnMut(ExtensionEntry, Option<&Value>) -> T,
+) -> (Vec<T>, Option<Value>) {
     // The upstream error boundary occupies a splice position even when its
     // renderer is empty. Keep that position until all insertions are applied.
     if channel == 0 || message == 0 || !entries.iter().any(is_factory) {
-        return entries.into_iter().map(|entry| resolve_child(entry, None)).collect();
+        return (
+            entries.into_iter().map(|entry| resolve_child(entry, None)).collect(),
+            None,
+        );
     }
 
-    let row_id = (channel, message);
+    let row_id = (slot, channel, message);
     let mut guard = CACHE.lock().unwrap_or_else(|error| error.into_inner());
     let cache = guard.get_or_insert_default();
     if !cache.rows.contains_key(&row_id) {
@@ -116,24 +182,15 @@ pub(crate) fn resolve(
     });
     let resolved = entries
         .into_iter()
-        .map(|entry| resolve_child(entry, Some(row)))
+        .map(|entry| {
+            let node = is_factory(&entry).then(|| row.nodes.get(&factory_id(&entry))).flatten();
+            resolve_child(entry, node)
+        })
         .collect();
-    drop(guard);
-    if let Some(mut request) = request {
-        if let Some(content) = rendered_content() {
-            request["renderedContent"] = Value::String(content);
-        }
-        crate::bridge::dispatch_event(RENDER_EVENT, request);
-        #[cfg(all(
-            not(test),
-            any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))
-        ))]
-        crate::api::state::hydrate_accessory_history(channel, message);
-    }
-    resolved
+    (resolved, request)
 }
 
-pub(crate) fn accept(owner: &str, payload: &Value) -> bool {
+pub(crate) fn accept(slot: &'static str, owner: &str, payload: &Value) -> bool {
     let number = |field: &str| payload[field].as_str()?.parse::<u64>().ok();
     let (Some(channel), Some(message), Some(request), Some(id)) = (
         number("channelId"),
@@ -145,7 +202,10 @@ pub(crate) fn accept(owner: &str, payload: &Value) -> bool {
     };
     let id = (owner.to_owned(), id.to_owned());
     let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(row) = cache.as_mut().and_then(|cache| cache.rows.get_mut(&(channel, message))) else {
+    let Some(row) = cache
+        .as_mut()
+        .and_then(|cache| cache.rows.get_mut(&(slot, channel, message)))
+    else {
         return false;
     };
     if row.request != request || !row.pending.remove(&id) {
@@ -170,7 +230,12 @@ pub(crate) fn accept(owner: &str, payload: &Value) -> bool {
 }
 
 pub(crate) fn is_factory(entry: &ExtensionEntry) -> bool {
-    entry.meta[FACTORY].as_bool() == Some(true)
+    let flag = match entry.slot.as_str() {
+        DECORATION => "messageDecorationFactory",
+        POPOVER => "messagePopoverFactory",
+        _ => FACTORY,
+    };
+    entry.meta[flag].as_bool() == Some(true)
 }
 
 fn factory_id(entry: &ExtensionEntry) -> FactoryId {

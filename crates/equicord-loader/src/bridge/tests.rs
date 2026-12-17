@@ -5617,6 +5617,171 @@ fn message_accessory_factories_render_per_message_and_refresh_on_updater_calls()
 }
 
 #[test]
+fn message_decoration_factories_get_author_props_and_stop_after_removal() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
+
+    const CHANNEL: u64 = 234567890123456789;
+    const MESSAGE: u64 = 123456789012345678;
+    const OTHER: u64 = 345678901234567890;
+    let render = |message| {
+        resolve_nodes(DECORATION, CHANNEL, message, visible_for_slot(DECORATION))
+            .into_iter()
+            .map(|entry| (entry.id, entry.meta["node"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        &json!({
+            "id": MESSAGE.to_string(), "channel_id": CHANNEL.to_string(), "content": "one",
+            "author": { "id": "848339671629299742", "username": "thororen" }, "member": { "nick": "thor" },
+        })
+        .to_string(),
+    );
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        &json!({
+            "id": OTHER.to_string(), "channel_id": CHANNEL.to_string(), "content": "two",
+            "author": { "id": "1", "username": "nobody" },
+        })
+        .to_string(),
+    );
+    rig.load(
+        "TestMessageDecorationFactory",
+        r#"equicord.definePlugin({
+            renderMessageDecoration({ author, message, compact }) {
+                return message.content === "one" ? [author.nick, String(compact)] : null;
+            },
+            start() {
+                equicord.ui.messageDecorations.addMessageDecoration("extra", ({ author }) => {
+                    equicord.storage.set("extraCalls", (equicord.storage.get("extraCalls") ?? 0) + 1);
+                    return author.nick;
+                });
+            },
+            gateway: {
+                QA_REMOVE() {
+                    equicord.storage.set("removed", equicord.ui.messageDecorations.removeMessageDecoration("extra"));
+                },
+            },
+        })"#,
+    );
+    assert!(render(MESSAGE).is_empty());
+    render(OTHER);
+    rig.pump();
+    let first = render(MESSAGE);
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].0, "TestMessageDecorationFactory");
+    assert_eq!(first[0].1["type"], "row");
+    assert_eq!(
+        first[0].1["children"],
+        json!([{ "type": "text", "text": "thor" }, { "type": "text", "text": "false" }])
+    );
+    assert_eq!(first[1].1, json!({ "type": "text", "text": "thor" }));
+    assert_eq!(
+        render(OTHER),
+        vec![("extra".to_owned(), json!({ "type": "text", "text": "nobody" }))]
+    );
+    assert_eq!(rig.storage("TestMessageDecorationFactory")["extraCalls"], 2);
+
+    rig.after("QA_REMOVE", "{}");
+    assert_eq!(rig.storage("TestMessageDecorationFactory")["removed"], true);
+    crate::plugin_api::message_accessories::invalidate(&CHANNEL.to_string(), &MESSAGE.to_string());
+    render(MESSAGE);
+    rig.pump();
+    assert_eq!(
+        render(MESSAGE).iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["TestMessageDecorationFactory"]
+    );
+    assert_eq!(rig.storage("TestMessageDecorationFactory")["extraCalls"], 2);
+    rig.disable("TestMessageDecorationFactory");
+    assert!(render(MESSAGE).is_empty());
+}
+
+#[test]
+fn message_popover_factories_click_the_latest_item_of_their_message_and_follow_the_ui_switch() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{POPOVER, invalidate_slot, resolve_nodes};
+
+    const CHANNEL: u64 = 234567890123456789;
+    const MESSAGE: u64 = 123456789012345678;
+    const OTHER: u64 = 345678901234567890;
+    const OWNER: &str = "TestMessagePopoverFactory";
+    let render = |message| resolve_nodes(POPOVER, CHANNEL, message, visible_for_slot(POPOVER));
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    for (id, content) in [(MESSAGE, "one"), (OTHER, "two")] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({ "id": id.to_string(), "channel_id": CHANNEL.to_string(), "content": content }).to_string(),
+        );
+    }
+    rig.load(
+        OWNER,
+        r#"equicord.definePlugin({
+            messagePopoverButton: {
+                icon: "icons/Settings.svg",
+                render(message) {
+                    if (message.content !== "one") return null;
+                    const round = this.round = (this.round ?? 0) + 1;
+                    return {
+                        label: "Copy",
+                        icon: "icons/Copy.svg",
+                        dangerous: true,
+                        onClick: event => equicord.storage.set("clicked", [message.id, event.messageId, round]),
+                        onContextMenu: () => equicord.storage.set("context", message.id),
+                    };
+                },
+            },
+        })"#,
+    );
+    let listed = visible_for_slot(POPOVER);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].meta["icon"], "icons/Settings.svg");
+    assert!(render(MESSAGE).is_empty());
+    render(OTHER);
+    rig.pump();
+    let shown = render(MESSAGE);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].meta["label"], "Copy");
+    assert_eq!(shown[0].meta["icon"], "icons/Copy.svg");
+    assert_eq!(shown[0].meta["color"], "danger");
+    assert!(render(OTHER).is_empty());
+
+    assert!(invalidate_slot(POPOVER, CHANNEL, MESSAGE));
+    render(MESSAGE);
+    rig.pump();
+    let click = json!({ "channelId": CHANNEL.to_string(), "messageId": MESSAGE.to_string() });
+    rig.click("message_popover", OWNER, OWNER, click.clone());
+    assert_eq!(
+        rig.storage(OWNER)["clicked"],
+        json!([MESSAGE.to_string(), MESSAGE.to_string(), 2])
+    );
+    rig.after(
+        "equicord:extension-context",
+        &json!({ "slot": "message_popover", "owner": OWNER, "id": OWNER, "messageId": MESSAGE.to_string() })
+            .to_string(),
+    );
+    assert_eq!(rig.storage(OWNER)["context"], MESSAGE.to_string());
+    rig.click(
+        "message_popover",
+        OWNER,
+        OWNER,
+        json!({ "channelId": CHANNEL.to_string(), "messageId": OTHER.to_string(), }),
+    );
+    assert_eq!(rig.storage(OWNER)["clicked"][2], 2);
+
+    let key = format!("uiElements.messagePopoverButtons.{OWNER}.enabled");
+    settings_model::set(&key, false);
+    crate::plugin_api::extensions::on_setting_changed(&key);
+    assert!(visible_for_slot(POPOVER).is_empty());
+    settings_model::set(&key, true);
+    crate::plugin_api::extensions::on_setting_changed(&key);
+    assert_eq!(render(MESSAGE).len(), 1);
+}
+
+#[test]
 fn gateway_send_ui_extensions_notices_styles_and_message_updater_work_end_to_end() {
     let mut rig = Rig::new();
     crate::api::state::reset();

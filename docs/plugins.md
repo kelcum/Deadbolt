@@ -85,8 +85,8 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Add slash commands, with replies only you see | `commands` in the manifest, or `registerCommand` from `@api/Commands` | `plugins/betterCommands` |
 | Add buttons to the chat input bar | `addChatBarButton` from `@api/ChatButtons` | `plugins/silentMessageToggle` |
 | Add buttons to the expression picker or the GIF picker | `addExpressionPickerButton` from `@api/ExpressionPicker`, `addGifPickerButton` from `@api/GifPicker` | `plugins/favoriteAnything`, `plugins/gifProviderSwitcher` |
-| Add buttons to the bar over a hovered message | `addMessagePopoverButton` from `@api/MessagePopover` | `plugins/baseDecoder` |
-| Add decorations or accessories to messages | `addMessageDecoration` from `@api/MessageDecorations`, `renderMessageAccessory` in the manifest or `addMessageAccessoryButton` from `@api/MessageAccessories` | `plugins/pinIcon`, `plugins/betterYoutubeEmbeds` |
+| Add buttons to the bar over a hovered message | `messagePopoverButton` in the manifest, or `addMessagePopoverButton` from `@api/MessagePopover` | `plugins/baseDecoder` |
+| Add decorations or accessories to messages | `renderMessageDecoration` in the manifest or `addMessageDecoration` from `@api/MessageDecorations`, `renderMessageAccessory` in the manifest or `addMessageAccessoryButton` from `@api/MessageAccessories` | `plugins/pinIcon`, `plugins/betterYoutubeEmbeds` |
 | Add buttons to the title bar, or to the channel header's toolbar with `location: "channeltoolbar"` | `addHeaderBarButton` from `@api/HeaderBar` | `plugins/equiTweaks` |
 | Add buttons to the user area at the bottom of the channel list | `addUserAreaButton` from `@api/UserArea` | `plugins/micLoopbackTester` |
 | Add items to the server list | `addServerListElement` from `@api/ServerList` | `plugins/hideServers` |

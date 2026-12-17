@@ -295,6 +295,10 @@ declare namespace Equicord {
         onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel;
         /** Renders an accessory for each message. Return null to skip that message. */
         renderMessageAccessory?: Equicord.MessageAccessoryFactory;
+        /** Renders a decoration above each message. Return null to skip that message. */
+        renderMessageDecoration?: Equicord.MessageDecorationFactory;
+        /** Adds a button to the hover bar of each message. render returns null to skip that message. */
+        messagePopoverButton?: { render: Equicord.MessagePopoverButtonFactory; icon?: string };
         /** Labelled quick actions shown in Equicord Toolbox. */
         toolboxActions?: Record<string, () => void>;
         /** Runs before any Discord REST request is sent. Mutate request.body to rewrite JSON, return { cancel: true } to cancel. */
@@ -939,6 +943,42 @@ declare namespace Equicord {
         removeMessageAccessory(id: string): void;
     }
 
+    interface MessageDecorationProps {
+        readonly author: Readonly<{ nick: string; iconRoleId: string; guildMemberAvatar: string; colorRoleName: string; colorString: string }>;
+        readonly channel?: Readonly<Record<string, any>>;
+        /** Always false. */
+        readonly compact: boolean;
+        readonly decorations: readonly [null, readonly UiNode[]];
+        readonly message: Readonly<{ id: string; channel_id: string; [key: string]: any }>;
+    }
+
+    type MessageDecorationFactory = (props: MessageDecorationProps) => UiNode | readonly UiNode[] | string | number | boolean | null | undefined;
+
+    interface MessageDecorationRegistry extends UiSlotRegistry {
+        addMessageDecoration(id: string, render: MessageDecorationFactory): void;
+        removeMessageDecoration(id: string): boolean;
+    }
+
+    interface MessagePopoverButtonItem {
+        label: string;
+        /** A bundled icon path, such as "icons/Language.svg". */
+        icon?: string;
+        ariaLabel?: string;
+        dangerous?: boolean;
+        disabled?: boolean;
+        onClick?: (event: UiClickEvent) => void;
+        onContextMenu?: (event: UiClickEvent) => void;
+        [key: string]: any;
+    }
+
+    type MessagePopoverButtonFactory = (message: Readonly<{ id: string; channel_id: string; [key: string]: any }>) => MessagePopoverButtonItem | null | undefined;
+
+    interface MessagePopoverRegistry extends UiSlotRegistry {
+        /** icon is shown in the plugin UI elements list. */
+        addMessagePopoverButton(id: string, render: MessagePopoverButtonFactory, icon?: string): void;
+        removeMessagePopoverButton(id: string): boolean;
+    }
+
     interface NicknameIconProps {
         readonly userId: string;
     }
@@ -1171,9 +1211,9 @@ declare const equicord: {
                 matchSubstring?: boolean,
             ): Equicord.ContextMenuRow[] | null;
         };
-        readonly messageDecorations: Equicord.UiSlotRegistry;
+        readonly messageDecorations: Equicord.MessageDecorationRegistry;
         readonly messageAccessories: Equicord.MessageAccessoryRegistry;
-        readonly messagePopover: Equicord.UiSlotRegistry;
+        readonly messagePopover: Equicord.MessagePopoverRegistry;
         /** Buttons in the native composer action row. */
         readonly chatBox: Equicord.UiSlotRegistry;
         readonly expressionPicker: Equicord.UiSlotRegistry;

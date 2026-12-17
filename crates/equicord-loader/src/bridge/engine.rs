@@ -16,6 +16,7 @@ use crate::api::settings_model::{Choice, Choices, Literal, Setting};
 use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugin_api::audio_player;
+use crate::plugin_api::message_accessories;
 use crate::plugin_api::settings as settings_api;
 use crate::plugins::{self, Plugin};
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
@@ -914,7 +915,13 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     "ok": crate::plugin_api::extensions::unregister_accessory_factory(payload["id"].as_str().unwrap_or_default())
                 }),
                 "messageAccessoryResult" => json!({
-                    "ok": crate::plugin_api::message_accessories::accept(&owner, &payload)
+                    "ok": message_accessories::accept(message_accessories::ACCESSORY, &owner, &payload)
+                }),
+                "messageDecorationResult" => json!({
+                    "ok": message_accessories::accept(message_accessories::DECORATION, &owner, &payload)
+                }),
+                "messagePopoverResult" => json!({
+                    "ok": message_accessories::accept(message_accessories::POPOVER, &owner, &payload)
                 }),
                 "setHidden" => {
                     let slot = payload["slot"].as_str().unwrap_or_default();

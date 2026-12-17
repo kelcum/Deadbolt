@@ -19,6 +19,11 @@
     const extensionHandlers = new Map();
     const accessoryFactories = new Map();
     let stopRenderingAccessories;
+    const decorationFactories = new Map();
+    let stopRenderingDecorations;
+    const popoverFactories = new Map();
+    const popoverItems = new Map();
+    let stopRenderingPopover;
     const buttonMenus = new Map();
     const modalConfirmHandlers = new Map();
     const noticeCallbacks = new Map();
@@ -2028,6 +2033,124 @@
                     forgetAccessoryFactory(key);
                 },
             });
+            const decorationSlot = makeSlot("message_decoration");
+            function renderDecorations({ channelId, messageId, request, factories }) {
+                let props;
+                for (const [owner, id] of factories) {
+                    if (owner !== manifest.name) continue;
+                    const render = decorationFactories.get(id);
+                    if (!render) continue;
+                    if (!props) {
+                        const message = { id: messageId, channel_id: channelId, ...stores.message(channelId, messageId) };
+                        const channel = stores.channel(channelId);
+                        const memberRoles = message.member?.roles ?? [];
+                        const roles = (stores.guild(channel?.guild_id ?? message.guild_id ?? "")?.roles ?? [])
+                            .filter(role => memberRoles.includes(role.id))
+                            .sort((a, b) => b.position - a.position);
+                        const colorRole = roles.find(role => role.color);
+                        props = {
+                            author: {
+                                nick: message.member?.nick ?? message.author?.global_name ?? message.author?.username ?? "",
+                                iconRoleId: roles.find(role => role.icon || role.unicode_emoji)?.id ?? "",
+                                guildMemberAvatar: message.member?.avatar ?? "",
+                                colorRoleName: colorRole?.name ?? "",
+                                colorString: colorRole ? `#${colorRole.color.toString(16).padStart(6, "0")}` : "",
+                            },
+                            channel,
+                            compact: false,
+                            decorations: [null, []],
+                            message,
+                        };
+                    }
+                    const serialized = guard(`messageDecoration:${id}`, () => JSON.stringify(toUiNode(render(props), true)));
+                    host.extensionOp("messageDecorationResult", JSON.stringify({
+                        channelId, messageId, request, id,
+                        node: serialized ? JSON.parse(serialized) : null,
+                    }));
+                }
+            }
+            const messageDecorations = Object.freeze({
+                ...decorationSlot,
+                addMessageDecoration(id, render) {
+                    if (typeof render !== "function") throw new TypeError("expected a message decoration renderer");
+                    const key = String(id);
+                    decorationSlot.add(key, { messageDecorationFactory: true });
+                    decorationFactories.set(key, render);
+                    stopRenderingDecorations ??= listen("after")("equicord:render-message-decorations", renderDecorations);
+                },
+                removeMessageDecoration(id) {
+                    const key = String(id);
+                    if (decorationFactories.delete(key) && !decorationFactories.size) {
+                        stopRenderingDecorations?.();
+                        stopRenderingDecorations = undefined;
+                    }
+                    return decorationSlot.remove(key);
+                },
+            });
+            const popoverSlot = makeSlot("message_popover");
+            function renderPopover({ channelId, messageId, request, factories }) {
+                let message;
+                for (const [owner, id] of factories) {
+                    if (owner !== manifest.name) continue;
+                    const render = popoverFactories.get(id);
+                    if (!render) continue;
+                    message ??= { id: messageId, channel_id: channelId, ...stores.message(channelId, messageId) };
+                    const item = guard(`messagePopoverButton:${id}`, () => render(message));
+                    const key = `${id}\0${messageId}`;
+                    popoverItems.delete(key);
+                    const shown = item !== null && typeof item === "object";
+                    if (shown) {
+                        popoverItems.set(key, item);
+                        if (popoverItems.size > 64) popoverItems.delete(popoverItems.keys().next().value);
+                    }
+                    host.extensionOp("messagePopoverResult", JSON.stringify({
+                        channelId, messageId, request, id,
+                        node: shown ? {
+                            label: String(item.label ?? id),
+                            ...(typeof item.icon === "string" ? { icon: item.icon } : {}),
+                            ...(item.dangerous ? { color: "danger" } : item.disabled ? { color: "muted" } : {}),
+                            ...(item.disabled ? { disabled: true } : {}),
+                            ...(item.ariaLabel ? { tooltip: String(item.ariaLabel) } : {}),
+                        } : null,
+                    }));
+                }
+            }
+            const clickPopoverButton = field => payload => {
+                if (payload?.slot !== "message_popover" || payload.owner !== manifest.name || !popoverFactories.has(payload.id)) return;
+                const item = popoverItems.get(`${payload.id}\0${payload.messageId}`);
+                if (!item || item.disabled || typeof item[field] !== "function") return;
+                guard(`messagePopoverButton:${payload.id}`, () => item[field](enrichClick(payload)));
+            };
+            const messagePopover = Object.freeze({
+                ...popoverSlot,
+                addMessagePopoverButton(id, render, icon) {
+                    if (typeof render !== "function") throw new TypeError("expected a message popover button renderer");
+                    const key = String(id);
+                    popoverSlot.add(key, { messagePopoverFactory: true, ...(typeof icon === "string" ? { icon } : {}) });
+                    popoverFactories.set(key, render);
+                    if (!stopRenderingPopover) {
+                        const stops = [
+                            listen("after")("equicord:render-message-popover", renderPopover),
+                            listen("after")("equicord:extension-click", clickPopoverButton("onClick")),
+                            listen("after")("equicord:extension-context", clickPopoverButton("onContextMenu")),
+                        ];
+                        stopRenderingPopover = () => {
+                            for (const stop of stops) stop();
+                        };
+                    }
+                },
+                removeMessagePopoverButton(id) {
+                    const key = String(id);
+                    for (const itemKey of popoverItems.keys()) {
+                        if (itemKey.startsWith(`${key}\0`)) popoverItems.delete(itemKey);
+                    }
+                    if (popoverFactories.delete(key) && !popoverFactories.size) {
+                        stopRenderingPopover?.();
+                        stopRenderingPopover = undefined;
+                    }
+                    return popoverSlot.remove(key);
+                },
+            });
             const nicknameFactories = new Map();
             let stopRenderingNicknameIcons;
             function answerNicknameIcons({ userId, request, factories }) {
@@ -2294,9 +2417,9 @@
                         })));
                     },
                 }),
-                messageDecorations: makeSlot("message_decoration"),
+                messageDecorations,
                 messageAccessories,
-                messagePopover: makeSlot("message_popover"),
+                messagePopover,
                 chatBox: makeSlot("chat_button"),
                 expressionPicker: makeSlot("expression_picker"),
                 gifPicker: makeSlot("gif_picker"),
@@ -2986,6 +3109,13 @@
             if (plugin.renderMessageAccessory) {
                 equicord.ui.messageAccessories.addMessageAccessory(manifest.name, plugin.renderMessageAccessory.bind(plugin));
             }
+            if (plugin.renderMessageDecoration) {
+                equicord.ui.messageDecorations.addMessageDecoration(manifest.name, plugin.renderMessageDecoration.bind(plugin));
+            }
+            if (plugin.messagePopoverButton) {
+                const { render, icon } = plugin.messagePopoverButton;
+                equicord.ui.messagePopover.addMessagePopoverButton(manifest.name, render.bind(plugin), icon);
+            }
             if (plugin.renderNicknameIcon) {
                 equicord.ui.nicknameIcons.addNicknameIcon(manifest.name, plugin.renderNicknameIcon.bind(plugin));
             }
@@ -3044,6 +3174,11 @@
             extensionHandlers.clear();
             accessoryFactories.clear();
             stopRenderingAccessories = undefined;
+            decorationFactories.clear();
+            stopRenderingDecorations = undefined;
+            popoverFactories.clear();
+            popoverItems.clear();
+            stopRenderingPopover = undefined;
             buttonMenus.clear();
             menusListening = false;
             modalConfirmHandlers.clear();

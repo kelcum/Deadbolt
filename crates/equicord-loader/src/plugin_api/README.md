@@ -35,11 +35,15 @@
   - timeout and log limit sliders
   - bottom right and a card appearing while Phoenix is idle on Linux and macOS
 
+- MessageDecorations
+  - shown above the message instead of after the name
+
+- MessagePopover
+  - buttons sit in our own pill, not inside Phoenix's hover bar, with no overflow scroll arrows
+
 ### Not Ported
 
 - UserSettings
-- MessageDecorations
-- MessagePopover
 - ProfileSections
 - MessageEvents
 - UserSettingDefinitions

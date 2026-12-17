@@ -192,6 +192,7 @@ fn on_row_hover_change(msg_id: u64, entered: bool, app: *mut c_void) {
         }
         let guild_id = crate::plugin_api::extensions::live_context().guild_id;
         crate::plugin_api::extensions::record_hovered_message(msg_id, ch_id, guild_id);
+        super::message_accessories::invalidate_slot(super::message_accessories::POPOVER, ch_id, msg_id);
     }
     Gpui::notify_current_view(app);
 }
@@ -1389,9 +1390,11 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
 
     let [decorations, mut nickname_icons, registered_accessories, popovers] =
         crate::plugin_api::extensions::visible_matching(ROW_SLOTS, |e| {
-            (e.slot == RowKind::Accessory.slot() && super::message_accessories::is_factory(e))
+            super::message_accessories::is_factory(e)
                 || entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str)
         });
+    let decorations =
+        super::message_accessories::resolve_nodes(RowKind::Decoration.slot(), row_ch_id, row_msg_id, decorations);
     let mut registered_accessories = registered_accessories;
     if native_accessory_controls.is_some() {
         registered_accessories.retain(|entry| !super::message_accessories::is_factory(entry));
@@ -1598,7 +1601,12 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
     // Render `equicord.ui.messagePopover` buttons ONLY on the single hovered message row as a
     // floating top-right dark pill beside Phoenix's native hover bar (zero unhovered clutter and
     // zero vertical layout shift).
-    if !popovers.is_empty() && row_msg_id != 0 && HOVERED_ROW_MSG_ID.load(Ordering::Acquire) == row_msg_id {
+    let popovers = if row_msg_id != 0 && HOVERED_ROW_MSG_ID.load(Ordering::Acquire) == row_msg_id {
+        super::message_accessories::resolve_nodes(RowKind::Popover.slot(), row_ch_id, row_msg_id, popovers)
+    } else {
+        Vec::new()
+    };
+    if !popovers.is_empty() {
         let no_quick_reacts = crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.enabled", false)
             && crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.noQuickReacts", true);
         let right_offset = if no_quick_reacts { 172.0 } else { 244.0 };
