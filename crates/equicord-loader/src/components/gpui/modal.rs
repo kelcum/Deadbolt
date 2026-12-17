@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
 use super::locate::{abi, call_target, decode_arm64, unwrap_arm64_call};
 use super::{BASICS, Button, CONTROLS, Callback, CallbackVtable, Div, Gpui, SharedString, anchor, direct_calls};
@@ -1818,48 +1818,64 @@ fn profile_at(image: &Image, api: usize, site: usize) -> Result<Profile, String>
 }
 
 fn profile_from_card(image: &Image, api: usize, card: usize) -> Result<Profile, String> {
-    if image.arm64 {
-        return profile_from_card_arm64(image, api, card);
-    }
-    let [context] = direct_calls(image, card, 0x80, true)?[..] else {
+    let [context, ..] = direct_calls(image, card, 0x80, true)?[..] else {
         return Err("profile context missing".to_owned());
     };
-    let (args, _) = abi(image);
-    let body = code(image, context, 0x300)?;
-    let store = |ins: &Instruction| {
-        ins.op0_kind() == OpKind::Memory && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
-    };
-    let clears = |ins: &Instruction| {
-        store(ins)
-            && match ins.mnemonic() {
-                Mnemonic::Mov => matches!(ins.op1_kind(), OpKind::Immediate8 | OpKind::Immediate16),
-                Mnemonic::And => ins.op1_kind() == OpKind::Immediate8to16 && ins.immediate8to16() == 0,
-                _ => false,
+    // The context stores a byte from a register and then clears the flag after it through the same pointer.
+    let mut previous = None;
+    let flag = flow::walk(image, context, context + 0x300, |insn, state| {
+        let before = previous.take();
+        let Op::Store {
+            src,
+            pair: None,
+            mem:
+                ops::Mem {
+                    base: Some(base),
+                    offset,
+                    mode: Addressing::Offset,
+                },
+            size,
+        } = insn.op
+        else {
+            return ControlFlow::Continue(());
+        };
+        if matches!(state.value(base), Value::Stack(_)) {
+            return ControlFlow::Continue(());
+        }
+        match src {
+            Operand::Imm(0) | Operand::Reg(ops::Reg::ZERO)
+                if size <= 2 && before.is_some_and(|(stored, at)| stored == base && offset > at) =>
+            {
+                return ControlFlow::Break(offset as usize);
             }
-    };
-    let flag = body
-        .windows(2)
-        .find(|pair| {
-            pair[0].mnemonic() == Mnemonic::Mov
-                && store(&pair[0])
-                && pair[0].op1_kind() == OpKind::Register
-                && pair[0].memory_size() == MemorySize::UInt8
-                && clears(&pair[1])
-                && pair[1].memory_base() == pair[0].memory_base()
-        })
-        .ok_or("profile context flag missing")?[1]
-        .memory_displacement64() as usize;
+            Operand::Reg(_) if size == 1 && offset >= 0 => previous = Some((base, offset)),
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    })
+    .ok_or("profile context flag missing")?;
+    // A wrapper that checks the context's flag first.
     let tests_context = |wrapper: usize| {
-        code(image, wrapper, 0x40).is_ok_and(|head| {
-            head.iter()
-                .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-                .any(|ins| {
-                    ins.mnemonic() == Mnemonic::Cmp
-                        && ins.memory_base() == args[1]
-                        && ins.memory_size() == MemorySize::UInt8
-                        && ins.memory_displacement64() as usize == flag + 1
-                })
+        flow::walk_with_output(image, wrapper, wrapper + 0x40, |insn, state| match state.test(insn) {
+            Some(flow::Test {
+                lhs:
+                    Value::Loaded {
+                        from: Holder::Argument(0),
+                        offset,
+                        size: 1,
+                    },
+                rhs: Value::Constant(constant),
+                and: false,
+                cond,
+                ..
+            }) if offset as usize == flag + 1
+                && matches!((constant, cond), (0, ops::Cond::NotEqual) | (1, ops::Cond::Equal)) =>
+            {
+                ControlFlow::Break(true)
+            }
+            _ => ControlFlow::Continue(()),
         })
+        .unwrap_or(false)
     };
     let mut wrappers: Vec<usize> = callers(image, context)
         .into_iter()
@@ -1874,7 +1890,11 @@ fn profile_from_card(image: &Image, api: usize, card: usize) -> Result<Profile, 
     wrappers.sort_unstable();
     wrappers.dedup();
     let (wrapper, slot) = choose(wrappers, Survivors::One, |wrapper| {
-        profile_slot(image, api, wrapper, args)
+        if image.arm64 {
+            profile_slot_arm64(image, api, wrapper)
+        } else {
+            profile_slot(image, api, wrapper, abi(image).0)
+        }
     })
     .named("profile card wrapper")?;
     if slot > 0x4000 || flag >= 0x58 {
@@ -1942,93 +1962,6 @@ fn profile_slot(image: &Image, api: usize, wrapper: usize, args: [Register; 4]) 
         ));
     }
     Ok((wrapper, slot))
-}
-
-fn profile_from_card_arm64(image: &Image, api: usize, card: usize) -> Result<Profile, String> {
-    let [context, ..] = direct_calls(image, card, 0x80, true)?[..] else {
-        return Err("profile context missing".to_owned());
-    };
-    let body = decode_arm64(image, context, 0x300)?;
-    let flag = body
-        .windows(2)
-        .find_map(|pair| {
-            let [
-                (
-                    _,
-                    Ins::Store {
-                        rt: r0,
-                        rn: b0,
-                        offset: o0,
-                        size: 1,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    },
-                ),
-                (
-                    _,
-                    Ins::Store {
-                        rt: 31,
-                        rn: b1,
-                        offset: o1,
-                        size: 1 | 2,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    },
-                ),
-            ] = pair
-            else {
-                return None;
-            };
-            (*r0 < 31 && *b0 < 29 && *b1 == *b0 && *o0 >= 0 && *o1 > *o0).then_some(*o1 as usize)
-        })
-        .ok_or("profile context flag missing")?;
-    let tests_context = |wrapper: usize| {
-        decode_arm64(image, wrapper, 0x30).is_ok_and(|head| {
-            head.windows(2).any(|w| {
-                matches!(
-                    w,
-                    [(_, Ins::Load {
-                        rt,
-                        rn: 0,
-                        offset,
-                        size: 1,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    }), (_, Ins::Cbz {
-                        rt: crt,
-                        nonzero: true,
-                        ..
-                    })] if *rt == *crt && *offset as usize == flag + 1
-                )
-            })
-        })
-    };
-    let mut wrappers: Vec<usize> = callers(image, context)
-        .into_iter()
-        .filter_map(|at| direct_calls(image, at, 0x40, true).ok()?.get(1).copied())
-        .chain(
-            callers(image, api)
-                .into_iter()
-                .filter_map(|at| image.function_start(at))
-                .filter(|&wrapper| tests_context(wrapper)),
-        )
-        .collect();
-    wrappers.sort_unstable();
-    wrappers.dedup();
-    let (wrapper, slot) = choose(wrappers, Survivors::One, |wrapper| {
-        profile_slot_arm64(image, api, wrapper)
-    })
-    .named("profile card wrapper")?;
-    if slot > 0x4000 || flag >= 0x58 {
-        return Err("profile layout changed".to_owned());
-    }
-    Ok(Profile {
-        slot,
-        context,
-        flag,
-        wrapper,
-        image: (image.base, image.size),
-    })
 }
 
 fn profile_slot_arm64(image: &Image, api: usize, wrapper: usize) -> Result<(usize, usize), String> {
