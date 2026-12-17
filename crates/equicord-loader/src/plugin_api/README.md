@@ -4,8 +4,7 @@
   - Questify: selected state, there is no Quests page signal to select it on
 
 - ChatButtons
-  - chat: "any" (isAnyChat) shows in every composer
-  - Vencord Buttons submenu in the textarea context menu (not showing yet)
+  - Vencord Buttons submenu in the textarea context menu is x86-64 only, the text area menu is not hooked on arm64
 
 - Notifications
   - desktop notifications are Windows x64 only and never call onClose, and show the image only when there is no icon
@@ -35,6 +34,8 @@
 
 - ChatButtons
   - action row on Linux and macOS
+  - chat: "any" in a thread side pane, and whether a forum channel's post composer counts as the main chat
+  - Vencord Buttons submenu on Linux and macOS
 
 - Notifications
   - timeout and log limit sliders
