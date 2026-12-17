@@ -13,6 +13,13 @@
   - desktop notifications are Windows x64 only, show no image and never call onClose
   - hover pause and the close button of a card do not work on Windows
 
+- MessageDecorations
+  - shown above the message instead of in the header on Windows arm64, Linux arm64 and Intel macOS
+
+- MessagePopover
+  - shown in a pill of their own instead of the hover bar on Windows arm64, Linux arm64 and Intel macOS
+  - the scroll arrows jump instead of scrolling smoothly
+
 ### Needs Tested
 
 - ProfileSections
@@ -35,11 +42,10 @@
   - bottom right and a card appearing while Phoenix is idle on Linux and macOS
 
 - MessageDecorations
-  - inline in the message header on Windows x64, Linux x64 and macOS arm64, above the message elsewhere
+  - inline in the message header on Linux x64 and macOS arm64
 
 - MessagePopover
-  - only the plugin buttons scroll, the native ones stay put, and they scroll once wider than ten buttons instead of when the bar overflows the message
-  - tooltipText is text only, and onTooltipShow and onTooltipHide follow the pointer instead of the tooltip
+  - buttons in the hover bar on Linux x64 and macOS arm64
 
 ### Not Ported
 
