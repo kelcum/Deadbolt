@@ -1,4 +1,3 @@
-import { addContextMenuItem } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, UserStore } from "@api/Stores";
@@ -13,7 +12,6 @@ const LEGACY_STORE_KEY = "CustomUserColors_colors";
 
 let colors: Record<string, string> = {};
 let active = false;
-const cleanups: (() => void)[] = [];
 
 function normalizeHex(raw: string): string | null {
     const cleaned = raw.trim().replace(/^#/, "").toLowerCase();
@@ -87,6 +85,27 @@ definePlugin({
     description: "Lets you add a custom color to any user, anywhere! Highly recommend to use with typingTweaks and roleColorEverywhere",
     tags: ["Appearance", "Customisation", "Chat"],
     authors: [EquicordDevs.mochienya],
+    contextMenus: {
+        "user-context": (children, { userId }) => {
+            if (!userId) return;
+            children.push([{
+                id: "set-color",
+                label: "Set Color",
+                onClick: () => {
+                    const user = UserStore.getUser(userId);
+                    editColor(userId, user?.global_name || user?.username || userId);
+                },
+            }]);
+        },
+        "gdm-context": (children, { channelId }) => {
+            if (!channelId) return;
+            children.push([{
+                id: "set-color",
+                label: "Set Color",
+                onClick: () => editColor(channelId, ChannelStore.getChannel(channelId)?.name || "Group DM"),
+            }]);
+        },
+    },
     settings,
 
     async start() {
@@ -116,42 +135,9 @@ definePlugin({
                 if (Object.keys(colors).length > 0) persistColors();
             }
         }
-
-        while (cleanups.length) cleanups.pop()?.();
-        cleanups.push(
-            addContextMenuItem("user-context", {
-                icon: "icons/EyeDropper.svg",
-                id: "set-color",
-                label: "Set Color",
-                requires: "user",
-                onClick(event) {
-                    const id = event.userId;
-                    if (!id) return;
-                    const user = UserStore.getUser(id);
-                    editColor(id, user?.global_name || user?.username || id);
-                },
-            }),
-            addContextMenuItem("channel-context", {
-                icon: "icons/EyeDropper.svg",
-                id: "vc-custom-group-dm-color",
-                label: "Set Group DM Color",
-                render: ({ channelId }) => channelId && Number(ChannelStore.getChannel(channelId)?.type) === 3 ? {} : null,
-                onClick(event) {
-                    const id = event.channelId;
-                    if (!id) return;
-                    const channel = ChannelStore.getChannel(id);
-                    if (Number(channel?.type) === 3) {
-                        editColor(id, channel?.name || "Group DM");
-                    } else {
-                        showToast?.("CustomUserColors: right-click a Group DM or user to set a custom color.", "info");
-                    }
-                },
-            }),
-        );
     },
 
     stop() {
         active = false;
-        while (cleanups.length) cleanups.pop()?.();
     },
 });
