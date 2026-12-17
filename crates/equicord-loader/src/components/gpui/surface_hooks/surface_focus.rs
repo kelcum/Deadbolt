@@ -62,6 +62,7 @@ unsafe extern "C-unwind" fn draw_window(window: usize, app: usize) -> usize {
             super::super::surface_native_hits::transform::with_draw(window, || original(window, app))
         })
     };
+    crate::components::theme_engine::window_drawn();
     // Anchor a new header transition to the frame that shows its starting layout.
     super::header_cache::frame_drawn(window);
     drop(sidebar_frame);

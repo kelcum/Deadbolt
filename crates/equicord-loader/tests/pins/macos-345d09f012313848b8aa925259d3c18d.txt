@@ -418,6 +418,7 @@ surface.box_shadow.release = 0x541bc90
 surface.box_shadow.style_offset = 0xd0
 theme_engine.base_palette_for_theme = 0xa54d6f8
 theme_engine.mana_theme_current = 0x9d232f4
+theme_engine.overlay_render = 0x18d3fb8
 theme_engine.palette_mix = 0x9bd0d74
 theme_engine.palette_offset = 0x60
 theme_engine.palette_size = 0xbc4

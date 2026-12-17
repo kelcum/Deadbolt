@@ -18,6 +18,7 @@ const MAX_SYNCED_URLS: usize = 64;
 pub const ENABLED_THEMES_KEY: &str = "enabledThemes";
 pub const ENABLED_THEME_LINKS_KEY: &str = "enabledThemeLinks";
 pub const THEME_LINKS_KEY: &str = "themeLinks";
+pub const OVERLAY_KEY: &str = "themeOverlay";
 const ACTIVATION_MODES_KEY: &str = "themeActivationModes";
 
 #[derive(Clone, Debug)]
@@ -104,7 +105,12 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn on_style_setting_change(key: &str) {
     if matches!(
         key,
-        "useQuickCss" | ENABLED_THEMES_KEY | ENABLED_THEME_LINKS_KEY | THEME_LINKS_KEY | ACTIVATION_MODES_KEY
+        "useQuickCss"
+            | ENABLED_THEMES_KEY
+            | ENABLED_THEME_LINKS_KEY
+            | THEME_LINKS_KEY
+            | ACTIVATION_MODES_KEY
+            | OVERLAY_KEY
     ) {
         themes_changed();
     }

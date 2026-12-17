@@ -264,6 +264,7 @@ mod runtime {
                 super::super::surface_native_hits::transform::with_draw(window, || original(window, app))
             })
         });
+        crate::components::theme_engine::window_drawn();
     }
 
     fn install_pointer(sites: &'static Sites) -> Result<(), String> {
@@ -310,6 +311,7 @@ mod runtime {
                         super::super::surface_native_hits::transform::with_draw(window, || original(window, app))
                     })
                 };
+                crate::components::theme_engine::window_drawn();
                 if let Some(hits) = hits.filter(|_| tracks_targets) {
                     // SAFETY: the current draw owns the rendered GPUI frame.
                     if let Some(ids) = unsafe { hits.live_ids(window) } {

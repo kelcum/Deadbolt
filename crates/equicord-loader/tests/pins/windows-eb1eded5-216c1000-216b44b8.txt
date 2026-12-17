@@ -471,6 +471,7 @@ text_area_menu.site = 0x51f8846
 text_gamma.display_key = 0x1a03fd94
 theme_engine.base_palette_for_theme = 0xb491bf4
 theme_engine.mana_theme_current = 0xaa31b10
+theme_engine.overlay_render = 0x2206200
 theme_engine.palette_mix = 0xa76d080
 theme_engine.palette_offset = 0x60
 theme_engine.palette_size = 0xbc4

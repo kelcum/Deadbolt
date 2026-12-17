@@ -423,9 +423,10 @@ extern "C" fn resolve_font_detour(text_system: *const c_void, font: *const [u8; 
             }
         }
     }
-    let overridden = [&FONT_LOADER_FAMILY, &FONT_LOADER_CODE_FAMILY]
-        .iter()
-        .any(|slot| !slot.load(Ordering::Acquire).is_null());
+    let overridden = !crate::components::theme_engine::stock_overlay()
+        && [&FONT_LOADER_FAMILY, &FONT_LOADER_CODE_FAMILY]
+            .iter()
+            .any(|slot| !slot.load(Ordering::Acquire).is_null());
     if overridden && !font.is_null() {
         // SAFETY: `font` is the `&Font` resolve_font was called with.
         let bytes = unsafe { *font };

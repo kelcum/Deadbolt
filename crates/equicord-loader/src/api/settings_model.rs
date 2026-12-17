@@ -134,11 +134,16 @@ pub const CTRL_Q: Toggle = Toggle {
     default: false,
 };
 
-pub static TOGGLES: [Toggle; 6] = [
+pub static TOGGLES: [Toggle; 7] = [
     Toggle {
         key: "useQuickCss",
         label: "Enable Custom CSS",
         default: true,
+    },
+    Toggle {
+        key: "themeOverlay",
+        label: "Theme Game Overlay",
+        default: false,
     },
     ANALYTICS,
     Toggle {

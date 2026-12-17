@@ -366,7 +366,14 @@ pub fn render(g: &Gpui) -> Div {
         settings_model::get("useQuickCss"),
         toggle_quick_css,
     );
-    page = g.child(g.child(page, settings), g.divider());
+    let overlay = g.switch_row(
+        styles::OVERLAY_KEY,
+        "Theme Game Overlay",
+        "",
+        settings_model::get(styles::OVERLAY_KEY),
+        settings_model::set,
+    );
+    page = g.child(g.child(g.child(page, settings), overlay), g.divider());
 
     page = g.child(page, g.text("Installed Themes", 16.0, 600.0, CARD_TEXT));
     for pair in themes.chunks(2) {

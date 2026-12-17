@@ -431,6 +431,7 @@ surface.box_shadow.style_offset = 0xd0
 surface.hitbox.insertion = 0xa872f08
 theme_engine.base_palette_for_theme = 0xa599a1c
 theme_engine.mana_theme_current = 0x9d7b110
+theme_engine.overlay_render = 0x18f5860
 theme_engine.palette_mix = 0x9c27d20
 theme_engine.palette_offset = 0x60
 theme_engine.palette_size = 0xbc4

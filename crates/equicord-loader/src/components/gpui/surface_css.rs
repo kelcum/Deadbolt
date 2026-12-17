@@ -1094,6 +1094,9 @@ pub(super) fn account_reopens_sidebar(attributes: &std::collections::BTreeMap<St
 }
 
 pub(super) fn apply(identity: usize, id: &str, state: State, mut apply: impl FnMut(&str, style::Value)) {
+    if crate::components::theme_engine::stock_overlay() {
+        return;
+    }
     crate::plugin_api::surface_classes::visit_style(id, |attributes, styles| {
         let inline = inline_variables(styles);
         let attributes = if account_reopens_sidebar(&attributes) {
