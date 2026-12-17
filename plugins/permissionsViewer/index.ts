@@ -1,4 +1,4 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { addProfileSection } from "@api/ProfileSections";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
@@ -405,6 +405,25 @@ async function showPermissions(event: Equicord.UiClickEvent, scope: "guild" | "c
     openRolesAndUsersPermissionsModal(entries, guild?.name || guildId);
 }
 
+function makeContextMenuPatch(childId: string | string[], scope: "guild" | "channel" | "user"): NavContextMenuPatchCallback {
+    return (children, context) => {
+        const { channelId, guildId, userId } = context;
+        if (scope === "guild" && !guildId) return;
+        if (scope === "user" && (!userId || !guildId)) return;
+        if (scope === "channel" && (!channelId || !guildId && ChannelStore.getChannel(channelId))) return;
+        const item = {
+            id: "perm-viewer-permissions",
+            label: "View Permissions",
+            onClick: (event: Equicord.UiClickEvent) => void showPermissions({ ...event, ...context }, scope),
+        };
+        const group = findGroupChildrenByChildId(childId, children);
+        if (group) group.push(item);
+        else children.splice(-1, 0, [item]);
+    };
+}
+
+const guildContextMenuPatch = makeContextMenuPatch("privacy", "guild");
+
 definePlugin({
     name: "PermissionsViewer",
     description: "View the permissions a user or channel has, and the roles of a server",
@@ -413,36 +432,15 @@ definePlugin({
     isVencord: true,
     settings,
 
+    contextMenus: {
+        "user-context": makeContextMenuPatch("roles", "user"),
+        "channel-context": makeContextMenuPatch(["mute-channel", "unmute-channel"], "channel"),
+        "guild-context": guildContextMenuPatch,
+        "guild-header-popout": guildContextMenuPatch,
+    },
+
     start() {
         cleanups.push(
-            addContextMenuItem("guild-context", {
-                id: "vc-view-guild-perms",
-                label: "View Permissions",
-                after: ["Privacy Settings", "Edit Server Profile", "Notification Settings"],
-                requires: "guild",
-                onClick: event => void showPermissions(event, "guild"),
-            }),
-            addContextMenuItem("guild-header-popout", {
-                id: "vc-view-guild-header-perms",
-                label: "View Permissions",
-                after: ["Privacy Settings", "Edit Server Profile", "Notification Settings"],
-                requires: "guild",
-                onClick: event => void showPermissions(event, "guild"),
-            }),
-            addContextMenuItem("channel-context", {
-                id: "vc-view-channel-perms",
-                label: "View Permissions",
-                after: ["Notification Settings", "Mute Channel", "Unmute Channel"],
-                render: ({ channelId, guildId }) => channelId && (guildId || !ChannelStore.getChannel(channelId)) ? {} : null,
-                onClick: event => void showPermissions(event, "channel"),
-            }),
-            addContextMenuItem("user-context", {
-                id: "vc-view-user-perms",
-                label: "View Permissions",
-                after: ["Roles", "Change Nickname", "Message"],
-                render: ({ userId, guildId }) => userId && guildId ? {} : null,
-                onClick: event => void showPermissions(event, "user"),
-            }),
             addProfileSection("vc-profile-view-perms", {
                 icon: "icons/Shield.svg",
                 label: "View Permissions",
