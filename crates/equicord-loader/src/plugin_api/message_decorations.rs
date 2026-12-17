@@ -35,6 +35,10 @@ use crate::utils::sys::is_plausible_ptr;
 #[path = "message_row_accessories.rs"]
 mod native_accessories;
 
+#[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
+#[path = "message_header.rs"]
+mod header;
+
 #[cfg(any(
     all(target_arch = "x86_64", any(windows, target_os = "linux")),
     all(target_os = "macos", target_arch = "aarch64")
@@ -66,6 +70,11 @@ pub(crate) fn was_rendered(channel_id: u64, message_id: u64) -> bool {
         && RENDERED_ROWS
             .lock()
             .is_ok_and(|rows| rows[message_id as usize % ROW_ID_SLOTS] == (channel_id, message_id))
+}
+
+fn rendered_channel(message_id: u64) -> Option<u64> {
+    let (channel_id, rendered) = RENDERED_ROWS.lock().ok()?[message_id as usize % ROW_ID_SLOTS];
+    (message_id != 0 && rendered == message_id && channel_id != 0).then_some(channel_id)
 }
 
 pub(crate) fn remember_rendered(channel_id: u64, message_id: u64) {
@@ -1244,6 +1253,83 @@ fn short_label(entry: &ExtensionEntry, max_chars: usize) -> String {
     }
 }
 
+fn decorations_in(
+    g: &Gpui,
+    mut parent: Div,
+    decorations: &[ExtensionEntry],
+    row: (usize, RowIds),
+    next_control: &dyn Fn() -> Option<&'static str>,
+) -> Div {
+    for (index, entry) in decorations.iter().take(RowKind::Decoration.most()).enumerate() {
+        if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
+            let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
+            let rendered = crate::components::settings::tabs::plugins::render_placed_extension_node(
+                g,
+                RowKind::Decoration.slot(),
+                owner,
+                id,
+                &entry.meta["node"],
+                next_control,
+            );
+            parent = g.child(parent, rendered);
+            continue;
+        }
+        parent = slot_button(g, parent, RowKind::Decoration, index, row, entry, DECORATION_SIZE);
+    }
+    parent
+}
+
+static HEADER_DECORATIONS: AtomicBool = AtomicBool::new(false);
+
+struct HeaderDecorations {
+    entries: Vec<ExtensionEntry>,
+    row: RowIds,
+}
+
+fn header_decorations(channel: u64, message: u64, compact: bool) -> Option<HeaderDecorations> {
+    if crate::api::state::message_override(message).is_some_and(|row| row.hidden) {
+        return None;
+    }
+    let (message_str, channel_str) = (message.to_string(), channel.to_string());
+    let author = crate::api::state::message_author(&channel_str, &message_str).unwrap_or_default();
+    let [entries] = crate::plugin_api::extensions::visible_matching([RowKind::Decoration.slot()], |e| {
+        super::message_accessories::is_factory(e) || entry_matches_row(e, &message_str, &channel_str, &author)
+    });
+    let entries = super::message_accessories::resolve_nodes_with(
+        RowKind::Decoration.slot(),
+        channel,
+        message,
+        entries,
+        &json!({ "compact": compact }),
+    );
+    (!entries.is_empty()).then(|| HeaderDecorations {
+        entries,
+        row: RowIds {
+            message,
+            channel,
+            author: author.parse().unwrap_or(0),
+        },
+    })
+}
+
+fn render_header_decorations(g: &Gpui, decorations: &HeaderDecorations) -> Div {
+    let row_slot = decorations.row.message as usize % ROW_ID_SLOTS;
+    let control = Cell::new(0);
+    // Accessory controls count up from 0 in the same row, these count down from the top.
+    let next = || {
+        node_control_id(
+            row_slot,
+            (MOST_NODE_CONTROLS - 1).checked_sub(control.replace(control.get() + 1))?,
+        )
+    };
+    let wrapper = g.style(g.flex(g.div()), |style| {
+        style.px::<2>(style.layout.gap, 4.0);
+        style.px::<1>(style.layout.padding + 24, 4.0);
+        style.put(style.layout.align_items, 4u8);
+    });
+    decorations_in(g, wrapper, &decorations.entries, (row_slot, decorations.row), &next)
+}
+
 fn row_message_arc(row_self: *const u8) -> Option<*const u8> {
     if !is_plausible_ptr(row_self as usize) {
         return None;
@@ -1293,7 +1379,8 @@ fn extract_row_ids(row_self: *const u8) -> (u64, u64) {
 }
 
 fn eq_message_row_pre(row_self: *const u8) -> bool {
-    let (row_msg_id, _) = extract_row_ids(row_self);
+    let (row_msg_id, row_ch_id) = extract_row_ids(row_self);
+    remember_rendered(row_ch_id, row_msg_id);
     if row_msg_id == 0 {
         return false;
     }
@@ -1398,8 +1485,12 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
             super::message_accessories::is_factory(e)
                 || entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str)
         });
-    let decorations =
-        super::message_accessories::resolve_nodes(RowKind::Decoration.slot(), row_ch_id, row_msg_id, decorations);
+    nickname_icons.retain(|e| !decorations.iter().any(|d| d.owner == e.owner && d.id == e.id));
+    let decorations = if HEADER_DECORATIONS.load(Ordering::Acquire) {
+        Vec::new()
+    } else {
+        super::message_accessories::resolve_nodes(RowKind::Decoration.slot(), row_ch_id, row_msg_id, decorations)
+    };
     let mut registered_accessories = registered_accessories;
     if native_accessory_controls.is_some() {
         registered_accessories.retain(|entry| !super::message_accessories::is_factory(entry));
@@ -1415,7 +1506,6 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
         accessory_children.insert(index, child.entry);
     }
     let accessories: Vec<_> = accessory_children.into_iter().flatten().collect();
-    nickname_icons.retain(|e| !decorations.iter().any(|d| d.owner == e.owner && d.id == e.id));
     if decorations.is_empty()
         && nickname_icons.is_empty()
         && accessories.is_empty()
@@ -1503,30 +1593,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
                 NICKNAME_ICON_SIZE,
             );
         }
-        for (index, entry) in decorations.iter().take(RowKind::Decoration.most()).enumerate() {
-            if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-                let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
-                let rendered = crate::components::settings::tabs::plugins::render_placed_extension_node(
-                    &g,
-                    RowKind::Decoration.slot(),
-                    owner,
-                    id,
-                    &entry.meta["node"],
-                    &next_control,
-                );
-                strip = g.child(strip, rendered);
-                continue;
-            }
-            strip = slot_button(
-                &g,
-                strip,
-                RowKind::Decoration,
-                index,
-                (row_slot, row),
-                entry,
-                DECORATION_SIZE,
-            );
-        }
+        strip = decorations_in(&g, strip, &decorations, (row_slot, row), &next_control);
         outer = g.child(outer, strip);
     }
 
@@ -2111,7 +2178,13 @@ pub fn install(image: &Image) -> String {
     let mut msg = format!("message_row: hooked MessageRow::render at {:#x}", target - image.base);
     #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
     match native_accessories::install(image) {
-        Ok(()) => msg.push_str(" (+ native accessories)"),
+        Ok(()) => {
+            msg.push_str(" (+ native accessories)");
+            match header::install(image) {
+                Ok(()) => msg.push_str(" (+ header decorations)"),
+                Err(err) => msg.push_str(&format!(" (+ header decorations unavailable: {err})")),
+            }
+        }
         Err(err) => msg.push_str(&format!(" (+ native accessories unavailable: {err})")),
     }
     let theme = locate_message_row_theme_resolve(image, target).ok().filter(|theme_t| {

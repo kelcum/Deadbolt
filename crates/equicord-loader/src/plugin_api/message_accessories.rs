@@ -23,6 +23,7 @@ struct RenderedRow {
     sent: Option<Instant>,
     pending: HashSet<FactoryId>,
     nodes: HashMap<FactoryId, Value>,
+    props: Value,
 }
 
 #[derive(Default)]
@@ -75,7 +76,7 @@ pub(crate) fn resolve(
     entries: Vec<ExtensionEntry>,
     rendered_content: impl FnOnce() -> Option<String>,
 ) -> Vec<AccessoryChild> {
-    let (resolved, request) = render(ACCESSORY, channel, message, entries, |mut entry, node| {
+    let (resolved, request) = render(ACCESSORY, channel, message, entries, &Value::Null, |mut entry, node| {
         let position = entry.meta["position"].as_f64();
         let entry = if is_factory(&entry) {
             node.map(|node| {
@@ -107,7 +108,17 @@ pub(crate) fn resolve_nodes(
     message: u64,
     entries: Vec<ExtensionEntry>,
 ) -> Vec<ExtensionEntry> {
-    let (resolved, request) = render(slot, channel, message, entries, |mut entry, node| {
+    resolve_nodes_with(slot, channel, message, entries, &Value::Null)
+}
+
+pub(crate) fn resolve_nodes_with(
+    slot: &'static str,
+    channel: u64,
+    message: u64,
+    entries: Vec<ExtensionEntry>,
+    props: &Value,
+) -> Vec<ExtensionEntry> {
+    let (resolved, request) = render(slot, channel, message, entries, props, |mut entry, node| {
         if !is_factory(&entry) {
             return Some(entry);
         }
@@ -137,6 +148,7 @@ fn render<T>(
     channel: u64,
     message: u64,
     entries: Vec<ExtensionEntry>,
+    props: &Value,
     mut resolve_child: impl FnMut(ExtensionEntry, Option<&Value>) -> T,
 ) -> (Vec<T>, Option<Value>) {
     // The upstream error boundary occupies a splice position even when its
@@ -160,6 +172,10 @@ fn render<T>(
         cache.order.push_back(row_id);
     }
     let row = cache.rows.entry(row_id).or_default();
+    if row.props != *props {
+        row.props = props.clone();
+        row.sent = None;
+    }
     // GPUI never waits on QuickJS. The previous result stays visible while a new one is pending.
     let needs_request = row
         .sent
@@ -173,12 +189,16 @@ fn render<T>(
             .map(factory_id)
             .collect();
         row.pending = factories.iter().cloned().collect();
-        json!({
+        let mut request = json!({
             "channelId": channel.to_string(),
             "messageId": message.to_string(),
             "request": row.request.to_string(),
             "factories": factories,
-        })
+        });
+        if let (Some(request), Some(props)) = (request.as_object_mut(), props.as_object()) {
+            request.extend(props.clone());
+        }
+        request
     });
     let resolved = entries
         .into_iter()

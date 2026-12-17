@@ -2041,7 +2041,7 @@
                 },
             });
             const decorationSlot = makeSlot("message_decoration");
-            function renderDecorations({ channelId, messageId, request, factories }) {
+            function renderDecorations({ channelId, messageId, request, factories, compact }) {
                 let props;
                 for (const [owner, id] of factories) {
                     if (owner !== manifest.name) continue;
@@ -2064,7 +2064,7 @@
                                 colorString: colorRole ? `#${colorRole.color.toString(16).padStart(6, "0")}` : "",
                             },
                             channel,
-                            compact: false,
+                            compact: compact === true,
                             decorations: [null, []],
                             message,
                         };

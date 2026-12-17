@@ -35,7 +35,7 @@
   - bottom right and a card appearing while Phoenix is idle on Linux and macOS
 
 - MessageDecorations
-  - shown above the message instead of after the name
+  - inline in the message header on Windows x64, Linux x64 and macOS arm64, above the message elsewhere
 
 - MessagePopover
   - only the plugin buttons scroll, the native ones stay put, and they scroll once wider than ten buttons instead of when the bar overflows the message

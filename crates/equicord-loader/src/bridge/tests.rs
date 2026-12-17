@@ -5681,7 +5681,7 @@ fn message_accessory_factories_render_per_message_and_refresh_on_updater_calls()
 #[test]
 fn message_decoration_factories_get_author_props_and_stop_after_removal() {
     use crate::plugin_api::extensions::visible_for_slot;
-    use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
+    use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes, resolve_nodes_with};
 
     const CHANNEL: u64 = 234567890123456789;
     const MESSAGE: u64 = 123456789012345678;
@@ -5757,6 +5757,16 @@ fn message_decoration_factories_get_author_props_and_stop_after_removal() {
         ["TestMessageDecorationFactory"]
     );
     assert_eq!(rig.storage("TestMessageDecorationFactory")["extraCalls"], 2);
+    let compact = || {
+        let props = json!({ "compact": true });
+        resolve_nodes_with(DECORATION, CHANNEL, MESSAGE, visible_for_slot(DECORATION), &props)
+            .into_iter()
+            .map(|entry| entry.meta["node"]["children"][1].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(compact(), [json!({ "type": "text", "text": "false" })]);
+    rig.pump();
+    assert_eq!(compact(), [json!({ "type": "text", "text": "true" })]);
     rig.disable("TestMessageDecorationFactory");
     assert!(render(MESSAGE).is_empty());
 }

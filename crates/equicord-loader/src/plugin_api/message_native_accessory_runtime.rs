@@ -23,8 +23,8 @@ use crate::utils::image::{Image, Slots};
 ))]
 use super::super::popover_bar;
 use super::super::{
-    ROW_ID_SLOTS, RowIds, RowKind, accessory_index, extract_row_ids, node_control_id, render_accessory_in,
-    rendered_message_content, row_message_arc,
+    HeaderDecorations, ROW_ID_SLOTS, RowIds, RowKind, accessory_index, extract_row_ids, node_control_id,
+    render_accessory_in, render_header_decorations, rendered_message_content, row_message_arc,
 };
 use super::{
     instructions, locate_leyline_children, locate_leyline_native_view, locate_native_accessory_collection,
@@ -119,6 +119,7 @@ struct AccessoryView {
 
 enum HostedContent {
     Accessory(AccessoryView),
+    Decorations(HeaderDecorations),
     #[cfg(any(
         all(target_arch = "x86_64", any(windows, target_os = "linux")),
         all(target_os = "macos", target_arch = "aarch64")
@@ -230,6 +231,10 @@ unsafe extern "C-unwind" fn eq_accessory_render(
         ))]
         HostedContent::Popover(entries, row) => {
             g.into_any(popover_bar(&g, entries, *row), out.cast());
+            return out;
+        }
+        HostedContent::Decorations(decorations) => {
+            g.into_any(render_header_decorations(&g, decorations), out.cast());
             return out;
         }
     };
@@ -359,6 +364,20 @@ pub(crate) fn hosts_views() -> bool {
 ))]
 pub(crate) fn append_popover_buttons(node: usize, entries: Vec<ExtensionEntry>, row: RowIds) -> usize {
     append_view(node, HostedContent::Popover(entries, row))
+}
+
+pub(crate) fn decorations_box(decorations: HeaderDecorations, fill: impl FnOnce(usize) -> usize) -> Option<usize> {
+    let targets = TARGETS.get()?;
+    let workspace = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
+        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))?;
+    let view = PreparedView::new(
+        HostedContent::Decorations(decorations),
+        workspace.get() as usize,
+        targets,
+    )?;
+    // SAFETY: the native constructor creates an owned Leyline box.
+    let node = fill(unsafe { (targets.empty_box)() });
+    Some(view.append_to(node, targets))
 }
 
 extern "C-unwind" fn collect(registry: *mut c_void, capture: *const u8) {
