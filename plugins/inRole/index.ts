@@ -1,12 +1,11 @@
-import { addContextMenuItem } from "@api/ContextMenu";
-import { ChannelStore, GuildStore } from "@api/Stores";
+import { addContextMenuItem, NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
 import { registerStyle } from "@api/Styles";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
-import { getContextMessage } from "../viewRaw/messageContext";
 
 const INROLE_CSS = `.vc-inrole-member-list {
     max-height: 400px;
@@ -223,11 +222,30 @@ function openRolePickerModal(guildId: string): void {
     });
 }
 
+const messageContextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, guildId, messageId }) => {
+    const resolvedGuildId = resolveGuildId(channelId, guildId);
+    if (!resolvedGuildId || !channelId || !messageId) return;
+    const content = MessageStore.getMessage(channelId, messageId)?.content;
+    const roleMatches = typeof content === "string" ? Array.from(content.matchAll(/<@&(\d+)>/g)) : [];
+    if (!roleMatches.length) return;
+    const roles = getRolesMap(resolvedGuildId);
+    const matchedRoleId = roleMatches.map(m => m[1]).find(id => roles.has(id)) ?? roleMatches[0][1];
+    children.push({
+        id: "vc-view-inrole",
+        label: "View Members in Role",
+        onClick: () => showRoleMembers(resolvedGuildId, matchedRoleId, true),
+    });
+};
+
 definePlugin({
     name: "InRole",
     description: "Know who is in a role with the role context menu or /inrole command (read plugin info!)",
     authors: [Devs.nin0dev],
     tags: ["Commands", "Roles"],
+
+    contextMenus: {
+        "message": messageContextMenuPatch,
+    },
 
     start() {
         hydrateFromStores();
@@ -249,28 +267,6 @@ definePlugin({
                         return;
                     }
                     openRolePickerModal(guildId);
-                },
-            }),
-            addContextMenuItem("message", {
-                id: "vc-view-inrole",
-                label: "View Members in Role",
-                icon: "icons/CircleInformation.svg",
-                async onClick(event) {
-                    const guildId = resolveGuildId(event.channelId, event.guildId);
-                    if (!guildId) {
-                        showToast?.("InRole: only works inside a server channel.", "warning");
-                        return;
-                    }
-                    const msg = await getContextMessage(event);
-                    const content = typeof msg?.content === "string" ? msg.content : "";
-                    const roleMatches = Array.from(content.matchAll(/<@&(\d+)>/g));
-                    if (!roleMatches.length) {
-                        showToast?.("InRole: this message does not mention a role.", "info");
-                        return;
-                    }
-                    const roles = getRolesMap(guildId);
-                    const matchedRoleId = roleMatches.map(m => m[1]).find(id => roles.has(id)) ?? roleMatches[0][1];
-                    showRoleMembers(guildId, matchedRoleId, true);
                 },
             }),
         );
