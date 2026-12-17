@@ -1,5 +1,4 @@
 import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
-import { addHeaderBarButton, updateHeaderBarButton } from "@api/HeaderBar";
 import { addMessageAccessoryButton, updateMessageAccessoryButton } from "@api/MessageAccessories";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
@@ -110,15 +109,7 @@ function syncPhantomAccessory(): void {
     }
     const queue = loadQueue();
     const next = queue[0];
-    const nextLabel = next
-        ? `Scheduled (${queue.length}) · Next: ${safeFormatTime(next.sendAt)}${formatRemaining(next.sendAt)}`
-        : "";
-    updateHeaderBarButton("scheduled-messages-view", {
-        label: queue.length ? `Scheduled (${queue.length})` : "View Scheduled Messages",
-        tooltip: nextLabel || "View Scheduled Messages",
-        active: queue.length > 0,
-        color: queue.length > 0 ? "brand" : "default",
-    });
+    const nextLabel = next ? `Scheduled for ${safeFormatDateTime(next.sendAt)}${formatRemaining(next.sendAt)}` : "";
     if (!settings.store.showPhantomMessages || !next) {
         clearPhantomAccessory();
         return;
@@ -431,6 +422,10 @@ definePlugin({
     tags: ["Chat", "Utility"],
     settings,
 
+    toolboxActions: {
+        "View Scheduled Messages": openViewScheduledModal,
+    },
+
     start() {
         running = true;
         cleanups.push(
@@ -454,13 +449,6 @@ definePlugin({
                     );
                 },
                 onContextMenu: openViewScheduledModal,
-            }),
-            addHeaderBarButton("scheduled-messages-view", {
-                location: "channeltoolbar",
-                icon: "icons/PaperClock.svg",
-                label: "View Scheduled Messages",
-                tooltip: "View Scheduled Messages",
-                onClick: openViewScheduledModal,
             }),
         );
         syncPhantomAccessory();
