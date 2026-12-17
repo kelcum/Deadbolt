@@ -68,6 +68,7 @@ const knownQuestIds = new Set<string>();
 const notifiedCompletedQuests = new Set<string>();
 const questCache = new Map<string, any>();
 const activeAutoCompletes = new Map<string, ActiveAutoComplete>();
+const questQueue: string[] = [];
 let initialFetchDone = false;
 
 function getIgnoredSet(): Set<string> {
@@ -205,6 +206,16 @@ function getQuestStatusGroup(quest: any, ignored: Set<string>): QuestStatusGroup
     if (expired) return "EXPIRED";
     if (ignored.has(String(quest?.id ?? ""))) return "IGNORED";
     return "UNCLAIMED";
+}
+
+function canAutoComplete(quest: any, ignored: Set<string>): boolean {
+    const id = String(quest?.id ?? "");
+    if (!id || activeAutoCompletes.has(id)) return false;
+    if (ignored.has(id) || isHiddenByRelevancy(quest)) return false;
+    if (getQuestStatusGroup(quest, ignored) !== "UNCLAIMED") return false;
+    const st = quest?.user_status ?? quest?.userStatus;
+    if (st?.completed_at || st?.completedAt) return false;
+    return getQuestTasks(quest).some(t => VIDEO_TASKS.has(t.type) || PLAY_TASKS.has(t.type));
 }
 
 function sortBySubsort(quests: any[], subsort: string): any[] {
@@ -362,7 +373,20 @@ function questButtonMenu(): Equicord.UiMenuItem[] {
             },
         },
     ];
-    if (activeAutoCompletes.size) {
+    const queueable = Array.from(questCache.values()).filter(quest =>
+        !questQueue.includes(String(quest.id)) && canAutoComplete(quest, ignored),
+    );
+    if (!settings.store.autoCompleteQuestsSimultaneously && queueable.length) {
+        items.push({
+            id: "queue-all-quests",
+            label: "Queue All Quests",
+            action() {
+                questQueue.push(...queueable.map(quest => String(quest.id)));
+                if (!activeAutoCompletes.size && sequentialTimer === null) startNextQueuedQuest();
+            },
+        });
+    }
+    if (activeAutoCompletes.size || questQueue.length) {
         items.push({ id: "clear-queue", label: "Clear Quest Queue", action: () => stopAllAutoCompletes(true) });
     }
     items.push({ id: "fetch-quests", label: "Fetch Quests", action: () => void pollQuests() });
@@ -420,6 +444,7 @@ function stopAutoComplete(questId: string, sendTerminal = true): boolean {
 }
 
 function stopAllAutoCompletes(sendTerminal = true): void {
+    questQueue.length = 0;
     if (sequentialTimer !== null) {
         clearTimeout(sequentialTimer);
         sequentialTimer = null;
@@ -437,6 +462,10 @@ function scheduleNextSequentialQuest(completedQuestId: string): void {
             completed_at: new Date().toISOString(),
         };
     }
+    if (running && questQueue.length) {
+        startNextQueuedQuest();
+        return;
+    }
     if (
         !running
         || settings.store.disableQuestsEverything
@@ -448,15 +477,9 @@ function scheduleNextSequentialQuest(completedQuestId: string): void {
     }
 
     const ignored = getIgnoredSet();
-    const nextQuest = Array.from(questCache.values()).find(q => {
-        const id = String(q?.id ?? "");
-        if (!id || id === completedQuestId || activeAutoCompletes.has(id)) return false;
-        if (ignored.has(id) || isHiddenByRelevancy(q) || isNotificationPrevented(q)) return false;
-        if (getQuestStatusGroup(q, ignored) !== "UNCLAIMED") return false;
-        const st = q?.user_status ?? q?.userStatus;
-        if (st?.completed_at || st?.completedAt) return false;
-        return getQuestTasks(q).some(t => VIDEO_TASKS.has(t.type) || PLAY_TASKS.has(t.type));
-    });
+    const nextQuest = Array.from(questCache.values()).find(q =>
+        String(q?.id ?? "") !== completedQuestId && !isNotificationPrevented(q) && canAutoComplete(q, ignored),
+    );
     if (!nextQuest) return;
 
     if (sequentialTimer !== null) {
@@ -475,6 +498,19 @@ function scheduleNextSequentialQuest(completedQuestId: string): void {
     } else {
         void startAutoComplete(nextQuest);
     }
+}
+
+function startNextQueuedQuest(): void {
+    const questId = questQueue.shift();
+    if (questId === undefined) return;
+    const quest = questCache.get(questId);
+    if (!quest || !canAutoComplete(quest, getIgnoredSet())) {
+        startNextQueuedQuest();
+        return;
+    }
+    void startAutoComplete(quest).then(failure => {
+        if (failure) startNextQueuedQuest();
+    });
 }
 
 async function startAutoComplete(quest: any): Promise<string> {
@@ -554,6 +590,7 @@ async function startAutoComplete(quest: any): Promise<string> {
         } catch {
             stopAutoComplete(questId, false);
             showToast?.(`Questify: auto-complete failed for ${entry.questName}.`, "danger");
+            if (running) startNextQueuedQuest();
         }
     };
 
