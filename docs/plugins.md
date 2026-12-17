@@ -156,7 +156,7 @@ The API is Equicord's: `userProfileBadges: [badge]` in the manifest, or `addProf
 
 ## Profile sections
 
-The API is Equicord's: `renderProfileSection: { render, priority }` in the manifest, or `addProfileSection(id, render, priority)` and `removeProfileSection(id)` from `@api/ProfileSections`. `render({ userId, isSideBar })` returns a UiNode, text or an array of them, or a promise of one, and its answer shows from the next frame on. Sections go under Member Since in the profile popout and the DM sidebar, higher priorities first, and not in the full profile. `isSideBar` is always false for now, the DM sidebar is not told apart from the popout yet. A render that throws is logged and skipped. `addProfileSection(id, meta, target)` with an object instead of a function adds a button to the profile like the other UI slots.
+The API is Equicord's: `renderProfileSection: { render, priority }` in the manifest, or `addProfileSection(id, render, priority)` and `removeProfileSection(id)` from `@api/ProfileSections`. `render({ userId, isSideBar })` returns a UiNode, text or an array of them, or a promise of one, and its answer shows from the next frame on. Sections go under Member Since in the profile popout and the DM sidebar, higher priorities first, and not in the full profile. `isSideBar` is true in the DM sidebar. A render that throws is logged and skipped. `addProfileSection(id, meta, target)` with an object instead of a function adds a button to the profile like the other UI slots.
 
 ## Member list decorators
 

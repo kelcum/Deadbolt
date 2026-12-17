@@ -24,6 +24,8 @@ static MODAL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CARD_USER: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SCOPE_USER: AtomicU64 = AtomicU64::new(0);
+static SCOPE_SIDE_BAR: AtomicBool = AtomicBool::new(false);
+static CARD_MODE: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_SHOWN: AtomicBool = AtomicBool::new(false);
 
 const MAX_PROFILE_SECTIONS: usize = 8;
@@ -220,6 +222,7 @@ pub struct ProfileBodies {
     pub popout_any: usize,
     pub about_div: Option<usize>,
     pub card_user: usize,
+    pub card_mode: usize,
 }
 
 fn function_using(image: &Image, needle: &[u8]) -> Result<usize, String> {
@@ -320,10 +323,32 @@ pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
     let [card_user] = offsets[..] else {
         return Err(format!("user id in the card not unique ({} matches)", offsets.len()));
     };
+    let card_mode = flow::walk_with_output(image, popout_any, popout_any + 0x100, |insn, state| {
+        let Op::Load {
+            mem: mem @ Mem { base: Some(base), .. },
+            size: 1,
+            ..
+        } = insn.op
+        else {
+            return ControlFlow::Continue(());
+        };
+        match state.value(base) {
+            Value::Argument(0) => ControlFlow::Break(mem.accessed()),
+            Value::Offset {
+                from: flow::Holder::Argument(0),
+                offset,
+            } => ControlFlow::Break(offset + mem.accessed()),
+            _ => ControlFlow::Continue(()),
+        }
+    })
+    .and_then(|mode| usize::try_from(mode).ok())
+    .filter(|&mode| mode > card_user)
+    .ok_or_else(|| format!("no card mode read at the start of the popout body {popout_any:#x}"))?;
     Ok(ProfileBodies {
         popout_any,
         about_div,
         card_user,
+        card_mode,
     })
 }
 
@@ -581,7 +606,7 @@ extern "C" fn eq_profile_popout_post(out: *mut [u64; 4], user_id: u64) {
         return;
     }
     let factories = MEMBER_SINCE_TRAMP.load(Ordering::Relaxed) == 0;
-    eq_profile_any_post(out, user_id, false, factories);
+    eq_profile_any_post(out, user_id, SCOPE_SIDE_BAR.load(Ordering::Relaxed), factories);
 }
 
 extern "C" fn eq_member_since_post(out: *mut [u64; 4]) {
@@ -590,7 +615,7 @@ extern "C" fn eq_member_since_post(out: *mut [u64; 4]) {
         return;
     }
     MEMBER_SINCE_SHOWN.store(true, Ordering::Relaxed);
-    eq_profile_any_post(out, user_id, false, true);
+    eq_profile_any_post(out, user_id, SCOPE_SIDE_BAR.load(Ordering::Relaxed), true);
 }
 
 extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool, factories: bool) {
@@ -641,12 +666,21 @@ core::arch::global_asm!(
     "    stp x19, x20, [sp, #16]",
     "    mov x19, x8",
     "    mov x20, #0",
+    "    adrp x9, {side_bar}@PAGE",
+    "    strb wzr, [x9, {side_bar}@PAGEOFF]",
     "    cbz x0, 1f",
     "    cmp x0, #0x10000",
     "    b.lo 1f",
     "    adrp x9, {card_user}@PAGE",
     "    ldr x9, [x9, {card_user}@PAGEOFF]",
     "    ldr x20, [x0, x9]",
+    "    adrp x9, {card_mode}@PAGE",
+    "    ldr x9, [x9, {card_mode}@PAGEOFF]",
+    "    ldrb w10, [x0, x9]",
+    "    cmp w10, #2",
+    "    cset w10, eq",
+    "    adrp x9, {side_bar}@PAGE",
+    "    strb w10, [x9, {side_bar}@PAGEOFF]",
     "1:",
     "    adrp x9, {shown}@PAGE",
     "    strb wzr, [x9, {shown}@PAGEOFF]",
@@ -711,6 +745,8 @@ core::arch::global_asm!(
     dates_tramp = sym MEMBER_SINCE_TRAMP,
     dates_post = sym eq_member_since_post,
     card_user = sym CARD_USER,
+    card_mode = sym CARD_MODE,
+    side_bar = sym SCOPE_SIDE_BAR,
     scope = sym SCOPE_USER,
     shown = sym MEMBER_SINCE_SHOWN,
 );
@@ -723,6 +759,7 @@ pub fn install(image: &Image) -> String {
         Err(err) => return format!("profile_sections: {err}"),
     };
     CARD_USER.store(hooks.card_user, Ordering::Relaxed);
+    CARD_MODE.store(hooks.card_mode, Ordering::Relaxed);
     // SAFETY: both targets have zero stack arguments and standard `x8` sret return slots.
     let pop_hook = match unsafe {
         Hook::install(
@@ -790,6 +827,9 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
     // SAFETY: set before the entry is patched.
     let original: Body = unsafe { core::mem::transmute(POPOUT_TRAMP.load(Ordering::Acquire)) };
     let user = card_user(card);
+    // SAFETY: `card` is the card Phoenix is rendering, and the mode offset was located in this body.
+    let side_bar = card >= 0x10000 && unsafe { ((card + CARD_MODE.load(Ordering::Relaxed)) as *const u8).read() } == 2;
+    SCOPE_SIDE_BAR.store(side_bar, Ordering::Relaxed);
     MEMBER_SINCE_SHOWN.store(false, Ordering::Relaxed);
     SCOPE_USER.store(user, Ordering::Relaxed);
     let result = original(out, card, a, b, cx);
@@ -852,6 +892,7 @@ pub fn install(image: &Image) -> String {
         return refusal;
     }
     CARD_USER.store(bodies.card_user, Ordering::Relaxed);
+    CARD_MODE.store(bodies.card_mode, Ordering::Relaxed);
     // SAFETY: every target starts a builder found by its strings, returns its element in the sret it takes
     // first, and its detour forwards every argument the check counted.
     let mut targets = vec![(bodies.popout_any, popout_detour as *const () as usize, &POPOUT_TRAMP)];
@@ -915,6 +956,7 @@ mod tests {
         pins.address("popout_any", bodies.popout_any);
         pins.pin("about_div", bodies.about_div.map(|at| Address(at - image.base)));
         pins.pin("card_user_offset", Offset(bodies.card_user));
+        pins.pin("card_mode_offset", Offset(bodies.card_mode));
     }
 
     #[test]
@@ -928,6 +970,7 @@ mod tests {
             pins.address("popout_any", bodies.popout_any);
             pins.pin("about_div", bodies.about_div.map(|at| Address(at - image.base)));
             pins.pin("card_user_offset", Offset(bodies.card_user));
+            pins.pin("card_mode_offset", Offset(bodies.card_mode));
             assert_eq!(crate::utils::arguments::forwards(&image, bodies.popout_any, 5), Ok(()));
             let Some(about_div) = bodies.about_div else {
                 continue;

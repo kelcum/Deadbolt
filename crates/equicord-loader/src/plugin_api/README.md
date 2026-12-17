@@ -22,8 +22,7 @@
 ### Needs Tested
 
 - ProfileSections
-  - Sections under Member Since in the popout and the DM sidebar on Windows, Linux and macOS
-  - isSideBar is always false, the DM sidebar is not told apart from the popout
+  - Sections under Member Since in the popout and the DM sidebar on Linux and macOS
 
 - NicknameIcons
   - Native profile rendering in live Linux x64 and Apple Silicon macOS clients

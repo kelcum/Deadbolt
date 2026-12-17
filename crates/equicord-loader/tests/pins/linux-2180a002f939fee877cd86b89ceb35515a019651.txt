@@ -329,6 +329,7 @@ open_channel.show_channel = 0x118a6e34
 open_channel.update_entity = 0x15f8b230
 plain_folder_icon.branch = 0xc7d7eaa
 profile_sections.about_div = none
+profile_sections.card_mode_offset = 0x27e0
 profile_sections.card_user_offset = 0x2248
 profile_sections.popout_any = 0xb8ace29
 profile_sections_member_since.dates = 0xb9b5d6e
