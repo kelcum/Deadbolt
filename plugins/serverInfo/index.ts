@@ -1,4 +1,4 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, RelationshipStore, UserStore } from "@api/Stores";
@@ -8,6 +8,15 @@ import definePlugin, { OptionType } from "@utils/types";
 import { timestampFromSnowflake } from "../shared/snowflake";
 
 const VERIFICATION_LEVELS = ["None", "Low", "Medium", "High", "Highest"] as const;
+
+const patchGuildContextMenu: NavContextMenuPatchCallback = (children, { guildId }) => {
+    if (!guildId) return;
+    findGroupChildrenByChildId("privacy", children)?.push({
+        id: "vc-server-info",
+        label: "Server Info",
+        onClick: () => openGuildInfoModal(guildId),
+    });
+};
 
 const settings = definePluginSettings({
     sorting: {
@@ -21,7 +30,6 @@ const settings = definePluginSettings({
     },
 });
 
-const cleanups: (() => void)[] = [];
 const ignoredUserIds = new Set<string>();
 
 function syncRelationship(rel: Record<string, any>) {
@@ -316,31 +324,12 @@ definePlugin({
     isModified: true,
     settings,
 
-    start() {
-        const openForEvent = async (event: Equicord.UiClickEvent) => {
-            const guildId = event.guildId
-                || (event.channelId && ChannelStore.getChannel(event.channelId)?.guild_id)
-                || "";
-            if (!guildId) {
-                showAlert("Server Info", "No server selected.");
-                return;
-            }
-            await openGuildInfoModal(guildId);
-        };
-        for (const navId of ["guild-context", "guild-header-popout"] as const) {
-            cleanups.push(
-                addContextMenuItem(navId, {
-                    id: "vc-server-info",
-                    label: "Server Info",
-                    after: ["Privacy Settings", "Edit Server Profile", "Notification Settings"],
-                    onClick: openForEvent,
-                }),
-            );
-        }
+    contextMenus: {
+        "guild-context": patchGuildContextMenu,
+        "guild-header-popout": patchGuildContextMenu,
     },
 
     stop() {
-        while (cleanups.length) cleanups.pop()?.();
         ignoredUserIds.clear();
     },
 
