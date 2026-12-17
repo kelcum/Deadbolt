@@ -15,10 +15,10 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | Partial | Missing |
 | --- | --- |
 | AudioPlayer | audioProcessorFunctions not exported |
-| Badges | name, detail, obtainedAt and rarity are accepted but never shown (no badge directory modal); onClick and onContextMenu get undefined for the mouse event |
+| Badges | name, detail, obtainedAt and rarity are never shown, upstream adds plugin badges to the Badge Directory and that needs live checks here |
 | ChatButtons | README Not Parity: chat "any" (isAnyChat) does not show in every composer; Vencord Buttons submenu in the textarea context menu not showing. Needs Tested: action row on Linux and macOS |
-| Commands | commands are parsed from typed text, not native slash options; ATTACHMENT options always fail; generateId has no leading - |
-| ContextMenu | patches get plain row objects instead of React children, so a native row can be moved or removed but not changed; native row ids not checked live, findGroupChildrenByChildId may only match native rows by label |
+| Commands | ATTACHMENT options always fail, Phoenix's option parser has no attachment case; generateId has no leading -, not checked whether Phoenix keeps such ids; native option values not checked live |
+| ContextMenu | relabeling native rows and the native row id field not checked live |
 | MessageAccessories | native hook only on Windows and Linux x64 and macOS arm64 |
 | MessageDecorations | README Needs Tested: shown above the message instead of after the name; compact is always false |
 | MessagePopover | README Needs Tested: buttons are in a pill of their own, not inside Phoenix's hover bar; no overflow scroll arrows |
