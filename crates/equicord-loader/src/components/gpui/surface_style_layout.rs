@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
-use super::locate::{Layout, abi, call_target, decode_arm64};
+use super::locate::{Layout, abi, call_target, decode_arm64, unwrap_arm64_call};
 use super::surface_resolver::x64_function;
 use crate::utils::arm64::{Addressing, Ins, writes_gpr};
 use crate::utils::image::Image;
@@ -27,7 +27,18 @@ pub(super) struct ComputedFields {
     pub(super) flex_wrap: Option<usize>,
     pub(super) overflow: [Option<usize>; 2],
     pub(super) alignment: [Option<usize>; 2],
+    pub(super) box_shadow: Option<Shadows>,
 }
+
+#[derive(Clone, Copy)]
+pub(super) struct Shadows {
+    pub(super) offset: usize,
+    pub(super) allocate: usize,
+    pub(super) release: usize,
+}
+
+const SHADOW_SIZE: u64 = size_of::<super::surface_style::NativeShadow>() as u64;
+const SHADOW_ALIGN: u64 = align_of::<super::surface_style::NativeShadow>() as u64;
 
 impl ComputedFields {
     pub(super) fn locate(image: &Image, refine: usize, layout: &Layout) -> Option<Self> {
@@ -139,7 +150,11 @@ impl ComputedFields {
         };
 
         let text = text_fields(image, &code, input, output, layout).unwrap_or_default();
-        Self::from_copies(layout, mapped, enum_byte, text)
+        let mut fields = Self::from_copies(layout, mapped, enum_byte, text)?;
+        fields.box_shadow = layout
+            .box_shadow
+            .and_then(|field| x64_shadows(image, &code, input, output, field));
+        Some(fields)
     }
 
     fn from_copies(
@@ -181,6 +196,7 @@ impl ComputedFields {
             flex_wrap: enum_byte(layout.flex_wrap, u8::MAX),
             overflow: [layout.overflow, layout.overflow + 1].map(|at| enum_byte(at, u8::MAX)),
             alignment: [layout.align_items, layout.justify_content].map(|at| enum_byte(at, u8::MAX)),
+            box_shadow: None,
         })
     }
 
@@ -255,8 +271,150 @@ impl ComputedFields {
             offsets.pop_first().filter(|_| offsets.is_empty())
         };
         let text = arm64_text_fields(image, &code, input, output, layout).unwrap_or_default();
-        Self::from_copies(layout, mapped, enum_byte, text)
+        let mut fields = Self::from_copies(layout, mapped, enum_byte, text)?;
+        fields.box_shadow = layout
+            .box_shadow
+            .and_then(|field| arm64_shadows(image, &code, input, output, field));
+        Some(fields)
     }
+}
+
+// Style::refine drops the Style's Vec<BoxShadow> with the element layout and
+// clones the refinement's through a helper that allocates after an empty shim.
+fn x64_shadows(
+    image: &Image,
+    code: &[Instruction],
+    input: Register,
+    output: Register,
+    field: usize,
+) -> Option<Shadows> {
+    let (args, args32) = abi(image);
+    if !code.iter().any(|ins| {
+        ins.mnemonic() == Mnemonic::Cmp
+            && ins.op0_kind() == OpKind::Memory
+            && ins.memory_base() == input
+            && ins.memory_index() == Register::None
+            && ins.memory_displacement64() as usize == field
+            && ins.memory_size().size() == 8
+    }) {
+        return None;
+    }
+    let immediate = |ins: &Instruction, register| {
+        (ins.mnemonic() == Mnemonic::Mov
+            && ins.op0_kind() == OpKind::Register
+            && ins.op0_register() == register
+            && ins.op1_kind() == OpKind::Immediate32)
+            .then(|| ins.immediate32())
+    };
+    let mut found = BTreeSet::new();
+    for (index, call) in code.iter().enumerate() {
+        let Some(release) = call_target(image, call) else {
+            continue;
+        };
+        let before = &code[index.saturating_sub(6)..index];
+        let Some(offset) = before.iter().find_map(|ins| {
+            (ins.mnemonic() == Mnemonic::Lea
+                && ins.op0_register() == args[0]
+                && ins.memory_base() == output
+                && ins.memory_index() == Register::None)
+                .then(|| ins.memory_displacement64() as usize)
+        }) else {
+            continue;
+        };
+        if !before
+            .iter()
+            .any(|ins| immediate(ins, args32[1]) == Some(SHADOW_ALIGN as u32))
+            || !before
+                .iter()
+                .any(|ins| immediate(ins, args32[2]) == Some(SHADOW_SIZE as u32))
+        {
+            continue;
+        }
+        let Some(clone) = code[..index].iter().rev().find_map(|ins| call_target(image, ins)) else {
+            continue;
+        };
+        let Some((start, end)) = image.function_bounds(clone).filter(|&(start, _)| start == clone) else {
+            continue;
+        };
+        let Some(&[shim, allocate, ..]) = super::locate::direct_calls(image, start, end - start, true)
+            .ok()
+            .as_deref()
+        else {
+            continue;
+        };
+        if image.read(shim, 1) == Some(&[0xc3][..]) {
+            found.insert((offset, allocate, release));
+        }
+    }
+    let (offset, allocate, release) = found.pop_first().filter(|_| found.is_empty())?;
+    Some(Shadows {
+        offset,
+        allocate,
+        release,
+    })
+}
+
+fn arm64_shadows(image: &Image, code: &[(usize, Ins)], input: u8, output: u8, field: usize) -> Option<Shadows> {
+    if !code.iter().any(|&(_, ins)| {
+        matches!(ins, Ins::Load { rn, offset, size: 8, mode: Addressing::Offset, simd: false, .. }
+            if rn == input && usize::try_from(offset).ok() == Some(field))
+    }) {
+        return None;
+    }
+    let mut found = BTreeSet::new();
+    for (index, &(pc, ins)) in code.iter().enumerate() {
+        let Ins::Bl(target) = ins else { continue };
+        let before = &code[index.saturating_sub(6)..index];
+        let Some(offset) = before.iter().find_map(|&(_, ins)| match ins {
+            Ins::Add {
+                rd: 0,
+                rn,
+                imm,
+                flags: false,
+            } if rn == output => usize::try_from(imm).ok(),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let moves = |register, value| {
+            before.iter().any(|&(_, ins)| {
+                ins == Ins::Mov {
+                    rd: register,
+                    imm: value,
+                }
+            })
+        };
+        if !moves(1, SHADOW_ALIGN) || !moves(2, SHADOW_SIZE) {
+            continue;
+        }
+        let Some(release) = unwrap_arm64_call(image, pc, target) else {
+            continue;
+        };
+        let Some(clone) = code[..index].iter().rev().find_map(|&(pc, ins)| match ins {
+            Ins::Bl(target) => unwrap_arm64_call(image, pc, target),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let Some((start, end)) = image.function_bounds(clone).filter(|&(start, _)| start == clone) else {
+            continue;
+        };
+        let Some(&[shim, allocate, ..]) = super::locate::direct_calls(image, start, end - start, true)
+            .ok()
+            .as_deref()
+        else {
+            continue;
+        };
+        if decode_arm64(image, shim, 4).is_ok_and(|code| matches!(code[..], [(_, Ins::Ret)])) {
+            found.insert((offset, allocate, release));
+        }
+    }
+    let (offset, allocate, release) = found.pop_first().filter(|_| found.is_empty())?;
+    Some(Shadows {
+        offset,
+        allocate,
+        release,
+    })
 }
 
 fn arm64_saved(code: &[(usize, Ins)], argument: u8) -> Option<u8> {
@@ -563,4 +721,84 @@ fn text_fields(
         }
     }
     (fields.len() == 1).then(|| *fields.first().unwrap())
+}
+
+#[test]
+fn locates_the_native_box_shadow_vector() {
+    use super::surface_style::NativeShadow;
+    use std::mem::offset_of;
+    for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+        let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+            continue;
+        };
+        let basics = super::locate::basics(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
+        let resolver =
+            super::surface_resolver::locate(&image, &basics).unwrap_or_else(|error| panic!("{variable}: {error}"));
+        let layout = Layout::resolve(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
+        let shadows = ComputedFields::locate(&image, resolver.refine, &layout)
+            .and_then(|fields| fields.box_shadow)
+            .unwrap_or_else(|| panic!("{variable}: native box shadow vector unavailable"));
+        assert_ne!(shadows.allocate, shadows.release, "{variable}");
+
+        let name = image.find(b"BoxShadow color offset");
+        let [formatter] = name[..] else {
+            panic!("{variable}: BoxShadow formatter name");
+        };
+        let mut sites = image
+            .lea_refs(formatter)
+            .into_iter()
+            .filter_map(|site| image.function_bounds(site));
+        let (start, end) = sites.next().expect("BoxShadow formatter");
+        assert!(sites.next().is_none(), "{variable}: one BoxShadow formatter");
+        let fields: BTreeSet<usize> = if image.arm64 {
+            let code = decode_arm64(&image, start, end - start).unwrap();
+            let this = code.iter().find_map(|&(_, ins)| match ins {
+                Ins::Load {
+                    rt,
+                    rn: 0,
+                    offset: 0,
+                    size: 8,
+                    ..
+                } => Some(rt),
+                _ => None,
+            });
+            code.iter()
+                .filter_map(|&(_, ins)| match ins {
+                    Ins::Add {
+                        rn, imm, flags: false, ..
+                    } if Some(rn) == this => usize::try_from(imm).ok(),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            let code = x64_function(&image, start).unwrap();
+            let this = code.iter().find_map(|ins| {
+                (ins.mnemonic() == Mnemonic::Mov
+                    && ins.op1_kind() == OpKind::Memory
+                    && ins.memory_base() == abi(&image).0[0]
+                    && ins.memory_displacement64() == 0)
+                    .then(|| ins.op0_register())
+            });
+            code.iter()
+                .filter(|ins| ins.mnemonic() == Mnemonic::Lea && Some(ins.memory_base()) == this)
+                .map(|ins| ins.memory_displacement64() as usize)
+                .collect()
+        };
+        assert_eq!(
+            fields,
+            BTreeSet::from([
+                offset_of!(NativeShadow, offset),
+                offset_of!(NativeShadow, blur),
+                offset_of!(NativeShadow, spread),
+                offset_of!(NativeShadow, inset),
+            ]),
+            "{variable}: BoxShadow fields"
+        );
+
+        let mut pins = crate::utils::pins::Pins::open(&image, "surface.box_shadow");
+        pins.pin("refinement_offset", layout.box_shadow.map(crate::utils::pins::Offset));
+        pins.pin("style_offset", crate::utils::pins::Offset(shadows.offset));
+        pins.address("allocate", shadows.allocate);
+        pins.address("release", shadows.release);
+    }
 }

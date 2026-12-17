@@ -24,7 +24,7 @@ Phoenix has no DOM and no web class names, so selectors like `[class*="chatConte
 
 Ids combine with `>`, descendant selectors, `:hover`, `:focus-within`, `:is`, `:not` and `:where`. An id that repeats, like `#guild` or `#dm-item`, matches every one of them.
 
-Supported properties: `opacity`, `color`, `background` and `background-color`, `border-color`, `border-width`, `border-radius`, `padding`, `gap`, sizes, `inset`, `position`, `display`, `flex`, `flex-wrap`, `align-items`, `justify-content`, `overflow`, `font-size`, `font-weight`, `transform`, `transition`, `pointer-events`, `z-index` and `grid-template-rows` and `-columns`.
+Supported properties: `opacity`, `color`, `background` and `background-color`, `border-color`, `border-width`, `border-radius`, `box-shadow` (px lengths), `padding`, `gap`, sizes, `inset`, `position`, `display`, `flex`, `flex-wrap`, `align-items`, `justify-content`, `overflow`, `font-size`, `font-weight`, `transform`, `transition`, `pointer-events`, `z-index` and `grid-template-rows` and `-columns`.
 
 Pictures need an `https://` URL and work on Windows only for now:
 

@@ -27,7 +27,7 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | ProfileSections | isSideBar is always false, the DM sidebar is not told apart from the popout; README Needs Tested: placement under Member Since in the popout and the DM sidebar on every platform |
 | ServerList | README Not Parity: nudgeOnClick; tile shape and colour on hover and when selected on arm64; Questify selected state and Queue All Quests in the right click menu |
 | SettingsSync | logger export missing |
-| SurfaceClasses | box-shadow in style is dropped, Phoenix's BoxShadow layout not mapped yet |
+| SurfaceClasses | box-shadow in style not checked live |
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |
 

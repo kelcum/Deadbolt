@@ -48,6 +48,25 @@ pub(super) enum Value {
     PointerEvents(Option<bool>),
     GridTemplate(std::sync::Arc<super::surface_grid::template::Template>),
     Picture(Option<std::sync::Arc<Picture>>),
+    Shadows(std::sync::Arc<[Shadow]>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Shadow {
+    pub(super) color: Option<[f32; 4]>,
+    pub(super) offset: [f32; 2],
+    pub(super) blur: f32,
+    pub(super) spread: f32,
+    pub(super) inset: bool,
+}
+
+#[repr(C)]
+pub(super) struct NativeShadow {
+    pub(super) color: [f32; 4],
+    pub(super) offset: [f32; 2],
+    pub(super) blur: f32,
+    pub(super) spread: f32,
+    pub(super) inset: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -145,6 +164,7 @@ pub(super) fn field(name: &str, fields: &ComputedFields) -> Option<usize> {
         "color" => return fields.foreground,
         "background" => return Some(fields.background),
         "border-color" => return Some(fields.border_color),
+        "box-shadow" => return fields.box_shadow.map(|shadows| shadows.offset),
         _ => {}
     }
     [
@@ -192,6 +212,9 @@ pub(super) fn parse(name: &str, text: &str) -> Option<Value> {
     }
     if matches!(name, "background-image" | "content") || (name == "background" && text.contains("url(")) {
         return picture(text).map(Value::Picture);
+    }
+    if name == "box-shadow" {
+        return shadows(text).map(|shadows| Value::Shadows(shadows.into()));
     }
     if name == "pointer-events" {
         return match text.to_ascii_lowercase().as_str() {
@@ -316,6 +339,62 @@ fn picture(text: &str) -> Option<Option<std::sync::Arc<Picture>>> {
     }
 }
 
+fn shadows(text: &str) -> Option<Vec<Shadow>> {
+    if text.eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
+    }
+    let mut input = ParserInput::new(text);
+    let mut parser = Parser::new(&mut input);
+    let parsed: Result<_, ParseError<()>> = parser.parse_comma_separated(|layer| {
+        let (mut lengths, mut color, mut inset) = (Vec::new(), None, false);
+        while !layer.is_exhausted() {
+            let start = layer.position();
+            match layer.next()?.clone() {
+                Token::Ident(name) if name.eq_ignore_ascii_case("inset") && !inset => inset = true,
+                Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => lengths.push(value),
+                Token::Number { value: 0.0, .. } => lengths.push(0.0),
+                token if color.is_none() => {
+                    if matches!(token, Token::Function(_)) {
+                        layer.parse_nested_block(|block| {
+                            while block.next().is_ok() {}
+                            Ok::<_, ParseError<()>>(())
+                        })?;
+                    }
+                    color = Some(layer.slice_from(start).trim());
+                }
+                _ => return Err(layer.new_custom_error(())),
+            }
+        }
+        let color = match color {
+            None => None,
+            Some(text) if text.eq_ignore_ascii_case("currentcolor") => None,
+            Some(text) if text.eq_ignore_ascii_case("transparent") => Some([0.0; 4]),
+            Some(text) => Some(
+                crate::api::styles::parse_css_color(text)
+                    .ok_or_else(|| layer.new_custom_error(()))?
+                    .0,
+            ),
+        };
+        let (x, y, blur, spread) = match lengths[..] {
+            [x, y] => (x, y, 0.0, 0.0),
+            [x, y, blur] => (x, y, blur, 0.0),
+            [x, y, blur, spread] => (x, y, blur, spread),
+            _ => return Err(layer.new_custom_error(())),
+        };
+        if blur < 0.0 || ![x, y, blur, spread].iter().all(|value| value.is_finite()) {
+            return Err(layer.new_custom_error(()));
+        }
+        Ok(Shadow {
+            color,
+            offset: [x, y],
+            blur,
+            spread,
+            inset,
+        })
+    });
+    parsed.ok()
+}
+
 fn shorthand(name: &str, text: &str) -> Option<Box<[(&'static str, Value)]>> {
     let parts: Vec<_> = text.split_ascii_whitespace().take(5).collect();
     match name {
@@ -408,6 +487,41 @@ pub(super) unsafe fn apply(out: *mut u8, fields: &ComputedFields, name: &str, va
             | Value::PointerEvents(_)
             | Value::GridTemplate(_)
             | Value::Picture(_) => {}
+            Value::Shadows(shadows) => {
+                let Some(native) = fields.box_shadow else { return };
+                // An omitted colour is currentcolor, the element's text colour when it sets one.
+                let current = fields
+                    .foreground
+                    .map(|at| out.add(at))
+                    .filter(|slot| slot.cast::<u32>().read_unaligned() == 1)
+                    .map_or([0.0, 0.0, 0.0, 1.0], |slot| {
+                        slot.add(4).cast::<[f32; 4]>().read_unaligned()
+                    });
+                let allocate: unsafe extern "C-unwind" fn(usize, usize) -> *mut NativeShadow =
+                    std::mem::transmute(native.allocate);
+                let release: unsafe extern "C-unwind" fn(*mut u8, usize, usize) = std::mem::transmute(native.release);
+                let buffer = if shadows.is_empty() {
+                    std::ptr::NonNull::<NativeShadow>::dangling().as_ptr()
+                } else {
+                    let buffer = allocate(size_of::<NativeShadow>() * shadows.len(), align_of::<NativeShadow>());
+                    if buffer.is_null() {
+                        return;
+                    }
+                    for (index, shadow) in shadows.iter().enumerate() {
+                        buffer.add(index).write(NativeShadow {
+                            color: shadow.color.unwrap_or(current),
+                            offset: shadow.offset,
+                            blur: shadow.blur,
+                            spread: shadow.spread,
+                            inset: shadow.inset,
+                        });
+                    }
+                    buffer
+                };
+                release(slot, align_of::<NativeShadow>(), size_of::<NativeShadow>());
+                slot.cast::<[usize; 3]>()
+                    .write_unaligned([shadows.len(), buffer as usize, shadows.len()]);
+            }
             Value::Color(color) => {
                 slot.cast::<u32>().write_unaligned(1);
                 slot.add(4).cast::<[f32; 4]>().write_unaligned(color);
@@ -538,6 +652,134 @@ fn surface_style_reads_pictures_with_one_flat_tint() {
     assert_eq!(parse("background-image", "none"), Some(Value::Picture(None)));
     assert_eq!(parse("background-image", "url(file:///c:/a.png)"), None);
     assert_eq!(parse("background", "#000"), Some(Value::Color([0.0, 0.0, 0.0, 1.0])));
+}
+
+#[test]
+fn surface_style_reads_box_shadow_layers() {
+    let read = |text| match parse("box-shadow", text) {
+        Some(Value::Shadows(shadows)) => Some(shadows.to_vec()),
+        _ => None,
+    };
+    let shadow = |color, offset, blur, spread, inset| Shadow {
+        color,
+        offset,
+        blur,
+        spread,
+        inset,
+    };
+    assert_eq!(
+        read("inset 0 0 10px 2px #808080"),
+        Some(vec![shadow(
+            crate::api::styles::parse_css_color("#808080").map(|color| color.0),
+            [0.0, 0.0],
+            10.0,
+            2.0,
+            true
+        )])
+    );
+    assert_eq!(
+        read("0 4px 6px -1px rgba(0, 0, 0, 0.5), #fff 1px -2px inset, 2px 3px"),
+        Some(vec![
+            shadow(Some([0.0, 0.0, 0.0, 0.5]), [0.0, 4.0], 6.0, -1.0, false),
+            shadow(Some([0.0, 0.0, 1.0, 1.0]), [1.0, -2.0], 0.0, 0.0, true),
+            shadow(None, [2.0, 3.0], 0.0, 0.0, false),
+        ])
+    );
+    assert_eq!(read("none"), Some(Vec::new()));
+    assert_eq!(read("1px 2px -3px #f00"), None);
+    assert_eq!(read("1px #f00 2px #00f"), None);
+    assert_eq!(read("1px"), None);
+    assert_eq!(read("1em 2px"), None);
+    assert_eq!(read("1px 2px 3px 4px 5px"), None);
+    assert_eq!(read("inset inset 1px 2px"), None);
+    assert_eq!(read("1px 2px nocolour"), None);
+    assert_eq!(size_of::<NativeShadow>(), 0x24);
+}
+
+#[test]
+fn surface_style_replaces_the_native_box_shadow_vector() {
+    use std::alloc::{Layout, alloc, dealloc};
+    unsafe extern "C-unwind" fn allocate(size: usize, align: usize) -> *mut u8 {
+        // SAFETY: the writer never asks for an empty buffer.
+        unsafe { alloc(Layout::from_size_align(size, align).unwrap()) }
+    }
+    unsafe extern "C-unwind" fn release(vector: *mut u8, align: usize, size: usize) {
+        // SAFETY: vector is the test Style's capacity and pointer pair.
+        unsafe {
+            let [capacity, buffer] = vector.cast::<[usize; 2]>().read_unaligned();
+            if capacity != 0 {
+                dealloc(
+                    buffer as *mut u8,
+                    Layout::from_size_align(capacity * size, align).unwrap(),
+                );
+            }
+        }
+    }
+    let mut fields = super::surface_style_layout::ComputedFields {
+        foreground: Some(0x40),
+        background: 0,
+        border_color: 0,
+        opacity: 0,
+        font_size: None,
+        font_weight: None,
+        display: None,
+        position: None,
+        sizes: [None; 7],
+        inset: [None; 4],
+        padding: [None; 4],
+        gap: [None; 2],
+        borders: [None; 4],
+        radii: [None; 4],
+        flex_factors: [None; 2],
+        flex_wrap: None,
+        overflow: [None; 2],
+        alignment: [None; 2],
+        box_shadow: None,
+    };
+    let mut style = [0u8; 0x60];
+    style[0x40..0x44].copy_from_slice(&1u32.to_le_bytes());
+    for (index, value) in [0.5f32, 0.25, 0.75, 1.0].into_iter().enumerate() {
+        style[0x44 + index * 4..0x48 + index * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    style[0x18..0x20].copy_from_slice(&4usize.to_le_bytes());
+    let read = |style: &[u8; 0x60]| -> [usize; 3] {
+        unsafe { style.as_ptr().add(0x10).cast::<[usize; 3]>().read_unaligned() }
+    };
+    let out = style.as_mut_ptr();
+    let Some(Value::Shadows(two)) = parse("box-shadow", "1px 2px 3px #000, inset 4px 5px") else {
+        panic!("two shadows");
+    };
+    // SAFETY: no locator ran, so the missing field leaves the Style untouched.
+    unsafe { apply(out, &fields, "box-shadow", Value::Shadows(two.clone())) };
+    assert_eq!(read(&style), [0, 4, 0]);
+    fields.box_shadow = Some(super::surface_style_layout::Shadows {
+        offset: 0x10,
+        allocate: allocate as *const () as usize,
+        release: release as *const () as usize,
+    });
+    for _ in 0..2 {
+        // SAFETY: the test Style owns its vector and uses the test allocator.
+        unsafe { apply(out, &fields, "box-shadow", Value::Shadows(two.clone())) };
+    }
+    let [capacity, buffer, length] = read(&style);
+    assert_eq!((capacity, length), (2, 2));
+    // SAFETY: the writer filled both elements of this buffer.
+    let written = unsafe { std::slice::from_raw_parts(buffer as *const NativeShadow, 2) };
+    assert_eq!(written[0].color, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(
+        (written[0].offset, written[0].blur, written[0].spread, written[0].inset),
+        ([1.0, 2.0], 3.0, 0.0, false)
+    );
+    assert_eq!(written[1].color, [0.5, 0.25, 0.75, 1.0]);
+    assert_eq!(
+        (written[1].offset, written[1].blur, written[1].inset),
+        ([4.0, 5.0], 0.0, true)
+    );
+    let Some(Value::Shadows(none)) = parse("box-shadow", "none") else {
+        panic!("no shadows");
+    };
+    unsafe { apply(out, &fields, "box-shadow", Value::Shadows(none)) };
+    assert_eq!(read(&style), [0, 4, 0]);
 }
 
 #[derive(Default)]
