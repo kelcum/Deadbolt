@@ -1300,6 +1300,21 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
     Ok((mouse_down, element_id, views, notify))
 }
 
+fn offset_into(address: Value, buffer: Value, builder: usize) -> Option<i64> {
+    let place = |value| match value {
+        Value::Stack(at) => Some((None, at)),
+        Value::Offset { from, offset } => Some((Some(from), offset)),
+        Value::Argument(n) => Some((Some(Holder::Argument(n)), 0)),
+        Value::Output => Some((Some(Holder::Output), 0)),
+        _ => None,
+    };
+    match (place(address)?, place(buffer)) {
+        ((Some(Holder::Returned(Some(callee))), offset), _) if callee == builder => Some(offset),
+        ((holder, at), Some((base, from))) if holder == base => Some(at - from),
+        _ => None,
+    }
+}
+
 fn prepare_button_fields(image: &Image, button_new: usize, button_size: usize) -> Result<(usize, usize), String> {
     // Phoenix sets a button's icon with a 2-byte store of the icon id right after Button::new.
     let icons = locate::icon_names(image, "icons/Settings.svg")?.len() as u64;
@@ -1309,18 +1324,11 @@ fn prepare_button_fields(image: &Image, button_new: usize, button_size: usize) -
         let Some(start) = image.function_start(site) else {
             continue;
         };
-        let place = |value: Value| match value {
-            Value::Stack(at) => Some((None, at)),
-            Value::Offset { from, offset } => Some((Some(from), offset)),
-            Value::Argument(n) => Some((Some(Holder::Argument(n)), 0)),
-            Value::Output => Some((Some(Holder::Output), 0)),
-            _ => None,
-        };
-        let mut buffer = None;
+        let mut buffer = Value::Unknown;
         let field = flow::walk(image, start, site + 0x60, |insn, state| {
             if insn.at <= site {
                 if insn.at == site {
-                    buffer = place(state.value(flow::output_register(abi)));
+                    buffer = state.value(flow::output_register(abi));
                 }
                 return ControlFlow::Continue(());
             }
@@ -1339,19 +1347,7 @@ fn prepare_button_fields(image: &Image, button_new: usize, button_size: usize) -
             if !matches!(state.operand(src), Value::Constant(id) if id < icons) {
                 return ControlFlow::Continue(());
             }
-            let field = match (state.address(mem, 0), buffer) {
-                (
-                    Value::Offset {
-                        from: Holder::Returned(Some(callee)),
-                        offset,
-                    },
-                    _,
-                ) if callee == button_new => Some(offset),
-                (address, Some((holder, base))) => {
-                    place(address).filter(|&(at, _)| at == holder).map(|(_, at)| at - base)
-                }
-                _ => None,
-            };
+            let field = offset_into(state.address(mem, 0), buffer, button_new);
             match field.and_then(|field| usize::try_from(field).ok()) {
                 Some(field) => ControlFlow::Break(Some(field)),
                 None => ControlFlow::Continue(()),
@@ -1666,107 +1662,48 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
         size_of::<Svg>(),
     )?;
     let switches = direct_calls(image, anchor(image, b"a11y-image-descriptions")?, 0x300, false)?;
-    let (args, _) = locate::abi(image);
     // On Linux the setter sits one call below a wrapper. A setter can also drop the old value through a helper
     // that gets the field's address.
     let field = |setter: usize| -> Result<usize, String> {
         let (mut function, mut base) = (setter, None);
         for _ in 0..3 {
-            let found = if image.arm64 {
-                let insns: Vec<_> = decode_arm64(image, function, 0x150)?
-                    .into_iter()
-                    .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
-                    .collect();
-                insns.windows(2).find_map(|window| {
-                    let [
-                        (
-                            _,
-                            Ins::Load {
-                                rt,
-                                rn,
-                                offset,
-                                size: 1,
-                                simd: false,
-                                ..
-                            },
-                        ),
-                        (
-                            _,
-                            Ins::Add {
-                                rd: 31,
-                                rn: crn,
-                                imm: -0xff,
-                                flags: true,
-                            },
-                        ),
-                    ] = window
-                    else {
-                        return None;
+            let found = flow::walk_with_output(image, function, function + 0x150, |insn, state| {
+                let Flags::Compared(Compared {
+                    lhs,
+                    rhs: Operand::Imm(0xff),
+                    and: false,
+                    size,
+                }) = insn.flags
+                else {
+                    return match insn.op {
+                        Op::Return => ControlFlow::Break(None),
+                        _ => ControlFlow::Continue(()),
                     };
-                    (*rn < 29 && (*offset > 0 || base.is_some()) && *crn == *rt)
-                        .then(|| base.unwrap_or(0) + *offset as usize)
-                })
-            } else {
-                let code: Vec<Instruction> = Decoder::with_ip(
-                    64,
-                    image.read(function, 0x150).ok_or("setter outside image")?,
-                    function as u64,
-                    DecoderOptions::NONE,
-                )
-                .into_iter()
-                .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-                .collect();
-                code.windows(2).find_map(|window| {
-                    let [tag, check] = window else { return None };
-                    let compared = base.is_some()
-                        && tag.mnemonic() == Mnemonic::Cmp
-                        && tag.op0_kind() == OpKind::Memory
-                        && tag.memory_size() == MemorySize::UInt8
-                        && tag.op1_kind() == OpKind::Immediate8
-                        && tag.immediate8() == 0xff;
-                    (compared
-                        || matches!(tag.mnemonic(), Mnemonic::Movzx | Mnemonic::Mov)
-                            && tag.memory_size() == MemorySize::UInt8
-                            && check.mnemonic() == Mnemonic::Cmp
-                            && check.op1_kind() == OpKind::Immediate8
-                            && check.immediate8() == 0xff)
-                        .then(|| base.unwrap_or(0) + tag.memory_displacement64() as usize)
-                })
-            };
+                };
+                let (lhs, direct) = match lhs {
+                    Operand::Mem(mem) => (state.load(mem, 0, size), true),
+                    lhs => (state.operand(lhs), false),
+                };
+                match lhs {
+                    Value::Loaded { offset, size: 1, .. } if (offset > 0 && !direct) || base.is_some() => {
+                        ControlFlow::Break(Some(base.unwrap_or(0) + offset as usize))
+                    }
+                    _ => ControlFlow::Continue(()),
+                }
+            })
+            .flatten();
             if let Some(found) = found {
                 return Ok(found);
             }
-            base = if image.arm64 {
-                decode_arm64(image, function, 0x80)?
-                    .into_iter()
-                    .take_while(|&(_, ins)| !matches!(ins, Ins::Bl(_)))
-                    .filter_map(|(_, ins)| match ins {
-                        Ins::Add {
-                            rd: 0,
-                            rn: 0,
-                            imm,
-                            flags: false,
-                        } if imm > 0 => Some(imm as usize),
-                        _ => None,
-                    })
-                    .last()
-            } else {
-                Decoder::with_ip(
-                    64,
-                    image.read(function, 0x80).ok_or("setter outside image")?,
-                    function as u64,
-                    DecoderOptions::NONE,
-                )
-                .into_iter()
-                .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-                .filter(|ins| {
-                    ins.mnemonic() == Mnemonic::Lea
-                        && ins.memory_base() == args[1]
-                        && ins.memory_index() == Register::None
-                })
-                .map(|ins| ins.memory_displacement64() as usize)
-                .last()
-            };
+            base = None;
+            flow::walk_with_output(image, function, function + 0x80, |insn, state| match insn.op {
+                Op::Call(_) => ControlFlow::Break(()),
+                Op::Add { src, imm, .. } if imm > 0 && state.value(src) == Value::Argument(0) => {
+                    base = Some(imm as usize);
+                    ControlFlow::Continue(())
+                }
+                _ => ControlFlow::Continue(()),
+            });
             function = *direct_calls(image, function, 0x80, true)?
                 .first()
                 .ok_or("GPUI setter field missing")?;
