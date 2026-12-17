@@ -238,6 +238,9 @@ pub enum Flags {
     Compared(Compared),
     /// From a float compare of `lhs` with `rhs`: x86 `ucomiss` and friends, arm64 `fcmp`.
     Float(Compared),
+    /// From a compare made only when the condition holds on the flags before it, else set to a constant: arm64
+    /// `ccmp`, and `ccmn` with an immediate.
+    Conditional(Compared, Cond),
     /// Set some other way, or left undefined.
     Changed,
 }
@@ -766,6 +769,7 @@ const ARM64_SHIFT_TYPE: u32 = 0x00c0_0000;
 const ARM64_CONDITIONAL_COMPARE_MASK: u32 = 0x7fe0_0410;
 const ARM64_CONDITIONAL_COMPARE: u32 = 0x7a40_0000;
 const ARM64_CONDITIONAL_COMPARE_IMMEDIATE: u32 = 1 << 11;
+const ARM64_CONDITIONAL_COMPARE_SUBTRACT: u32 = 1 << 30;
 const ARM64_HINT_MASK: u32 = 0xffff_e000;
 const ARM64_HINT: u32 = 0xd503_2000;
 const ARM64_MOVI_BITS_MASK: u32 = 0xbff8_fc00;
@@ -1214,6 +1218,25 @@ fn arm64_flags(word: u32, ins: Ins) -> (Flags, Option<Condition>) {
             None,
         ),
         Ins::AddReg { flags: true, .. } | Ins::Bl(_) | Ins::Blr(_) => (Flags::Changed, None),
+        _ if word & ARM64_CONDITIONAL_COMPARE_MASK & !ARM64_CONDITIONAL_COMPARE_SUBTRACT == ARM64_CONDITIONAL_FLAGS => {
+            let rm = (word >> 16 & 31) as u8;
+            let rhs = match (
+                word & ARM64_CONDITIONAL_COMPARE_IMMEDIATE != 0,
+                word & ARM64_CONDITIONAL_COMPARE_SUBTRACT != 0,
+            ) {
+                (true, true) => Operand::Imm(i64::from(rm)),
+                (true, false) => Operand::Imm(-i64::from(rm)),
+                (false, true) => Operand::Reg(general(rm)),
+                (false, false) => return (Flags::Changed, None),
+            };
+            let compared = Compared {
+                lhs: Operand::Reg(general((word >> 5 & 31) as u8)),
+                rhs,
+                and: false,
+                size,
+            };
+            (Flags::Conditional(compared, arm64_cond((word >> 12 & 15) as u8)), None)
+        }
         _ if word & ARM64_ANDS_IMMEDIATE_MASK == ARM64_ANDS_IMMEDIATE => {
             let flags = match arm64::decode(word & !ARM64_LOGICAL_OPC, 0) {
                 Ins::And { rn, imm, .. } => compared(Operand::Reg(general(rn)), Operand::Imm(imm as i64), true),
@@ -1576,6 +1599,27 @@ mod tests {
     }
 
     #[test]
+    fn arm64_conditional_compares_name_what_they_compare_and_when() {
+        // ASM: ccmp x8, #2, #0, ne, ccmn w8, #1, #4, eq, ccmn x1, x9, #0, ne
+        let bytes: Vec<u8> = [0xfa42_1900u32, 0x3a41_0904, 0xba49_1020]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let flags: Vec<Flags> = arm64_code(&bytes, AT).iter().map(|insn| insn.flags).collect();
+        assert_eq!(
+            flags,
+            [
+                Flags::Conditional(
+                    compared(Operand::Reg(Reg(8)), Operand::Imm(2), false, 8),
+                    Cond::NotEqual
+                ),
+                Flags::Conditional(compared(Operand::Reg(Reg(8)), Operand::Imm(-1), false, 4), Cond::Equal),
+                Flags::Changed,
+            ]
+        );
+    }
+
+    #[test]
     fn arm64_instructions_outside_the_shared_form_name_what_they_write() {
         // ASM: csinv x3, x4, x5, eq, rbit x6, x7, stp x1, x2, [x9], #16
         let bytes: Vec<u8> = [0xda85_0083u32, 0xdac0_00e6, 0xa881_0921]
@@ -1827,7 +1871,10 @@ mod tests {
                 Flags::Compared(compared(Operand::Reg(Reg(1)), Operand::Reg(Reg(2)), true, 8)),
                 Flags::Compared(compared(Operand::Reg(Reg(1)), Operand::Imm(0), false, 8)),
                 Flags::Float(compared(Operand::Reg(Reg(32)), Operand::Reg(Reg(33)), false, 4)),
-                Flags::Changed,
+                Flags::Conditional(
+                    compared(Operand::Reg(Reg(1)), Operand::Reg(Reg(9)), false, 8),
+                    Cond::NotEqual
+                ),
                 Flags::Changed,
                 Flags::Kept,
                 Flags::Changed,
