@@ -1,4 +1,4 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { definePluginSettings } from "@api/Settings";
@@ -99,7 +99,6 @@ let keybindError: string | null = null;
 let isViewingViaBookmark = false;
 let runId = 0;
 
-const cleanups: (() => void)[] = [];
 
 function isBookmarkFolder(item: BookmarkItem): item is BookmarkFolderEntry {
     return item != null && typeof item === "object" && "bookmarks" in item && Array.isArray((item as BookmarkFolderEntry).bookmarks);
@@ -849,6 +848,16 @@ function openFromContext(event: Equicord.UiClickEvent): void {
     );
 }
 
+const contextMenuPatch: NavContextMenuPatchCallback = children => {
+    const menuItem = { id: "open-link-in-tab", label: "Open in New Tab", icon: "icons/ChannelListPlus.svg", onClick: openFromContext };
+    const group = findGroupChildrenByChildId("channel-copy-link", children);
+    if (group) {
+        group.push(menuItem);
+    } else {
+        children.splice(-1, 0, [menuItem]);
+    }
+};
+
 function hydrateTabEntry(raw: any): TabEntry | null {
     if (!raw || typeof raw.channelId !== "string" || !raw.channelId) return null;
     return {
@@ -921,20 +930,15 @@ definePlugin({
     tags: ["Appearance", "Customisation", "Organisation", "Servers"],
     authors: [Devs.TheSun, Devs.TheKodeToad, EquicordDevs.keifufu, Devs.Nickyux, EquicordDevs.DiabeloDEV, EquicordDevs.justjxke, EquicordDevs.keircn],
     settings,
+    contextMenus: {
+        "channel-mention-context": contextMenuPatch,
+        "channel-context": contextMenuPatch,
+        "user-context": contextMenuPatch,
+        "gdm-context": contextMenuPatch,
+    },
 
     async start() {
         const myRun = ++runId;
-        const menuTargets = ["channel-context", "channel-mention-context", "gdm-context", "user-context"] as const;
-        cleanups.push(
-            ...menuTargets.map(navId =>
-                addContextMenuItem(navId, {
-                    icon: "icons/ChannelListPlus.svg",
-                    id: "open-link-in-tab",
-                    label: "Open in New Tab",
-                    onClick: openFromContext,
-                }),
-            ),
-        );
         addKeyListener("keydown", handleKeyDown);
 
         await hydrateFromStorage(myRun);
@@ -942,7 +946,6 @@ definePlugin({
 
     stop() {
         runId++;
-        while (cleanups.length) cleanups.pop()?.();
         removeKeyListener("keydown", handleKeyDown);
         isViewingViaBookmark = false;
         selectedTabId = undefined;
