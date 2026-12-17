@@ -123,9 +123,10 @@ pub enum Op {
     },
     /// `dst = src * by + plus`, `size` bytes wide. An arm64 `umaddl`, `smaddl`, `umull` or `smull` multiplies 32-bit
     /// `src` and `by` into 8 bytes. Their values are taken as held, so a negative `smaddl` source is not sign-extended.
+    /// `src` is memory only in an x86 `imul` of memory by an immediate.
     Multiply {
         dst: Reg,
-        src: Reg,
+        src: Operand,
         by: Operand,
         plus: Option<Reg>,
         size: u8,
@@ -642,7 +643,7 @@ fn x86_op(ins: &Instruction) -> Op {
             }
         }
         (Mnemonic::Imul, Some(Operand::Reg(dst)), Some(by)) if scalar => match (x86_operand(ins, 2), by) {
-            (Some(by @ Operand::Imm(_)), Operand::Reg(src)) => Op::Multiply {
+            (Some(by @ Operand::Imm(_)), src @ (Operand::Reg(_) | Operand::Mem(_))) => Op::Multiply {
                 dst,
                 src,
                 by,
@@ -651,7 +652,7 @@ fn x86_op(ins: &Instruction) -> Op {
             },
             (None, by) if ins.op_count() == 2 => Op::Multiply {
                 dst,
-                src: dst,
+                src: Operand::Reg(dst),
                 by,
                 plus: None,
                 size: width,
@@ -1130,7 +1131,7 @@ fn arm64_op(word: u32, ins: Ins) -> Op {
             let ra = (word >> 10 & 31) as u8;
             Op::Multiply {
                 dst: general((word & 31) as u8),
-                src: general((word >> 5 & 31) as u8),
+                src: Operand::Reg(general((word >> 5 & 31) as u8)),
                 by: Operand::Reg(general((word >> 16 & 31) as u8)),
                 plus: (ra != 31).then_some(Reg(ra)),
                 size: if wide { 8 } else { 4 },
@@ -1934,14 +1935,14 @@ mod tests {
             [
                 Op::Multiply {
                     dst: Reg(0),
-                    src: Reg(1),
+                    src: Operand::Reg(Reg(1)),
                     by: Operand::Imm(0x38),
                     plus: None,
                     size: 8
                 },
                 Op::Multiply {
                     dst: Reg(0),
-                    src: Reg(0),
+                    src: Operand::Reg(Reg(0)),
                     by: Operand::Reg(Reg(2)),
                     plus: None,
                     size: 8
@@ -1983,14 +1984,14 @@ mod tests {
             [
                 Op::Multiply {
                     dst: Reg(0),
-                    src: Reg(1),
+                    src: Operand::Reg(Reg(1)),
                     by: Operand::Reg(Reg(2)),
                     plus: None,
                     size: 8
                 },
                 Op::Multiply {
                     dst: Reg(0),
-                    src: Reg(1),
+                    src: Operand::Reg(Reg(1)),
                     by: Operand::Reg(Reg(2)),
                     plus: Some(Reg(3)),
                     size: 8
@@ -2026,6 +2027,31 @@ mod tests {
     }
 
     #[test]
+    fn x86_multiplies_of_memory_decode_with_the_memory_operand() {
+        // ASM: imul r9, [rdx+0x10], 0x210, imul eax, [rcx+8]
+        let ops = x86(&[0x4c, 0x69, 0x4a, 0x10, 0x10, 0x02, 0x00, 0x00, 0x0f, 0xaf, 0x41, 0x08]);
+        assert_eq!(
+            ops,
+            [
+                Op::Multiply {
+                    dst: Reg(9),
+                    src: Operand::Mem(Mem::at(Reg(2), 0x10)),
+                    by: Operand::Imm(0x210),
+                    plus: None,
+                    size: 8
+                },
+                Op::Multiply {
+                    dst: Reg(0),
+                    src: Operand::Reg(Reg(0)),
+                    by: Operand::Mem(Mem::at(Reg(1), 8)),
+                    plus: None,
+                    size: 4
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn arm64_long_multiplies_decode_to_a_multiply_into_eight_bytes() {
         // ASM: umaddl x0, w8, w9, x10, smull x1, w2, w3, umull x4, w5, w6, smaddl x7, w8, w9, x10,
         // umsubl x0, w8, w9, x10, umulh x0, x1, x2
@@ -2045,7 +2071,7 @@ mod tests {
         );
         let multiply = |dst: u8, src: u8, by: u8, plus: Option<u8>| Op::Multiply {
             dst: Reg(dst),
-            src: Reg(src),
+            src: Operand::Reg(Reg(src)),
             by: Operand::Reg(Reg(by)),
             plus: plus.map(Reg),
             size: 8,

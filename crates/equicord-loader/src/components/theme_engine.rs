@@ -384,7 +384,7 @@ fn extract_static_theme_size(image: &Image, (bs, be): (usize, usize)) -> Option<
             let Op::Multiply { src, by, .. } = insn.op else {
                 return ControlFlow::Continue(());
             };
-            [state.value(src), state.operand(by)]
+            [state.operand(src), state.operand(by)]
                 .into_iter()
                 .find_map(|value| match value {
                     Value::Constant(size) if (0x800..=0x2000).contains(&size) && size.is_multiple_of(8) => {

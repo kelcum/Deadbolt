@@ -2578,7 +2578,7 @@ fn locate_from_entries(image: &Image, gdm: usize, entry_size: usize) -> Result<u
             }
             flow::walk(image, start, end, |insn, state| match insn.op {
                 Op::Multiply { src, by, .. }
-                    if [state.value(src), state.operand(by)].contains(&Value::Constant(entry_size as u64)) =>
+                    if [state.operand(src), state.operand(by)].contains(&Value::Constant(entry_size as u64)) =>
                 {
                     ControlFlow::Break(target)
                 }

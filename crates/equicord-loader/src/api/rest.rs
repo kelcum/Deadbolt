@@ -1489,10 +1489,14 @@ mod native {
                         ..
                     } => {
                         let by_register = match by {
-                            Operand::Reg(by) => factor(by).zip(constant(Operand::Reg(src))),
+                            Operand::Reg(by) => factor(by).zip(constant(src)),
                             _ => None,
                         };
-                        if let Some((factor, by)) = factor(src).zip(constant(by)).or(by_register) {
+                        let by_constant = match src {
+                            Operand::Reg(src) => factor(src).zip(constant(by)),
+                            _ => None,
+                        };
+                        if let Some((factor, by)) = by_constant.or(by_register) {
                             grown.push((list, dst, factor * by));
                         }
                     }
