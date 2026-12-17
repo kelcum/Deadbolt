@@ -1,5 +1,5 @@
 import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
@@ -288,14 +288,31 @@ function showTranslationError(error: unknown) {
     showToast?.(`Translate failed: ${error instanceof Error ? error.message : String(error)}`, "danger");
 }
 
+function getMessageContent(message: Record<string, any>): string | undefined {
+    return message.content || message.message_snapshots?.[0]?.message?.content
+        || message.embeds?.find((embed: { type: string }) => embed.type === "auto_moderation_message")?.description;
+}
+
+const messageCtxPatch: NavContextMenuPatchCallback = (children, { channelId, messageId }) => {
+    const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+    if (message && !getMessageContent(message)) return;
+    const group = findGroupChildrenByChildId("copy-text", children);
+    if (!group) return;
+    group.splice(group.findIndex(row => row.id === "copy-text") + 1, 0, {
+        id: "vc-trans",
+        label: "Translate",
+        icon: ICON,
+        onClick: translateMessage,
+    } as Equicord.ContextMenuRow);
+};
+
 async function translateMessage(event: Equicord.UiClickEvent) {
     const { channelId, messageId } = event;
     if (!channelId || !messageId) return;
     try {
         const message = await getContextMessage(event);
         if (!message) return;
-        const text = message.content || message.message_snapshots?.[0]?.message?.content
-            || message.embeds?.find((embed: { type: string }) => embed.type === "auto_moderation_message")?.description;
+        const text = getMessageContent(message);
         if (!text?.trim()) return;
         const result = await translateTextWithMeta(text, settings.store.receivedInput, settings.store.receivedOutput);
         if (!running) return;
@@ -354,6 +371,22 @@ definePlugin({
     tags: ["Chat", "Utility"],
     settings,
 
+    contextMenus: {
+        "message": messageCtxPatch,
+    },
+
+    messagePopoverButton: {
+        icon: ICON,
+        render(message) {
+            if (message.author && !getMessageContent(message)) return null;
+            return {
+                label: "Translate",
+                icon: ICON,
+                onClick: translateMessage,
+            };
+        },
+    },
+
     start() {
         running = true;
         shownDeeplQuotaToast = false;
@@ -363,20 +396,6 @@ definePlugin({
                 ...buttonState(),
                 onClick: event => event.shiftKey ? setAutoTranslate(!settings.store.autoTranslate) : openTranslateModal(),
                 onContextMenu: () => setAutoTranslate(!settings.store.autoTranslate),
-            }),
-            addContextMenuItem("message", {
-                id: BUTTON_ID,
-                icon: ICON,
-                label: "Translate",
-                after: "Copy Text",
-                requires: "message",
-                render({ channelId, messageId }) {
-                    const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
-                    if (!message) return {};
-                    return message.content || message.message_snapshots?.[0]?.message?.content
-                        || message.embeds?.find((embed: { type: string }) => embed.type === "auto_moderation_message")?.description ? {} : null;
-                },
-                onClick: translateMessage,
             }),
         );
     },
