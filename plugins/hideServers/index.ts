@@ -1,8 +1,8 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { addServerListElement, updateServerListElement } from "@api/ServerList";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { ChannelStore, GuildStore } from "@api/Stores";
+import { GuildStore } from "@api/Stores";
 import { getUserSetting } from "@api/UserSettings";
 import { EquicordDevs } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
@@ -21,7 +21,6 @@ interface GuildFolder {
 let active = false;
 let draftGuildId = "";
 let removeIndicator: (() => void) | null = null;
-const cleanups: (() => void)[] = [];
 const knownGuildNames = new Map<string, string>();
 
 function loadHidden(): string[] {
@@ -261,12 +260,36 @@ const settings = definePluginSettings({
     },
 });
 
+const Patch: NavContextMenuPatchCallback = (children, { guildId }) => {
+    if (!guildId) return;
+    findGroupChildrenByChildId("privacy", children)?.push({
+        id: "vc-hide-server",
+        label: loadHidden().includes(guildId) ? "Unhide Server" : "Hide Server",
+        onClick: () => toggleGuildHidden(guildId),
+    });
+};
+
 definePlugin({
     name: "HideServers",
     description: "Allows you to hide servers from the guild list and quick switcher by right clicking them",
     authors: [EquicordDevs.bep, EquicordDevs.Panniku],
     tags: ["Servers", "Utility"],
     settings,
+
+    contextMenus: {
+        "guild-header-popout": Patch,
+        "guild-context": (children, context) => {
+            Patch(children, context);
+            const folder = context.guildId ? getFolderForGuild(context.guildId) : undefined;
+            if (!folder) return;
+            const hidden = loadHidden();
+            children.push({
+                id: "vc-hide-folder",
+                label: folder.guildIds.every(id => hidden.includes(id)) ? "Unhide Folder" : "Hide Folder",
+                onClick: () => toggleFolderHidden(folder),
+            });
+        },
+    },
 
     start() {
         active = true;
@@ -275,47 +298,6 @@ definePlugin({
                 knownGuildNames.set(g.id, g.name);
             }
         }
-        const onGuildMenu = (event: Equicord.UiClickEvent) => {
-            const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined) || "";
-            if (!guildId) {
-                showToast?.("No server in context.", "warning");
-                return;
-            }
-            toggleGuildHidden(guildId);
-        };
-        for (const navId of ["guild-context", "guild-header-popout"] as const) {
-            cleanups.push(
-                addContextMenuItem(navId, {
-                    id: "vc-hide-server",
-                    label: "Hide / Unhide Server",
-                    icon: "icons/EyeSlash.svg",
-                    render: ({ guildId }) => guildId ? { label: loadHidden().includes(guildId) ? "Unhide Server" : "Hide Server" } : {},
-                    onClick: onGuildMenu,
-                }),
-            );
-        }
-        cleanups.push(
-            addContextMenuItem("guild-context", {
-                id: "vc-hide-folder",
-                label: "Hide / Unhide Folder",
-                icon: "icons/Folder.svg",
-                render({ guildId }) {
-                    const folder = guildId ? getFolderForGuild(guildId) : undefined;
-                    if (!folder) return guildId ? null : {};
-                    const hidden = loadHidden();
-                    return { label: folder.guildIds.every(id => hidden.includes(id)) ? "Unhide Folder" : "Hide Folder" };
-                },
-                onClick(event) {
-                    const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined) || "";
-                    const folder = guildId ? getFolderForGuild(guildId) : undefined;
-                    if (!folder) {
-                        showToast?.("This server is not inside a folder.", "info");
-                        return;
-                    }
-                    toggleFolderHidden(folder);
-                },
-            }),
-        );
         updateIndicator();
     },
 
@@ -323,7 +305,6 @@ definePlugin({
         active = false;
         removeIndicator?.();
         removeIndicator = null;
-        while (cleanups.length) cleanups.pop()?.();
         knownGuildNames.clear();
         draftGuildId = "";
     },
