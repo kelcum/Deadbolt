@@ -11,6 +11,14 @@ export const RelationshipStore = Object.freeze({ getRelationship: stores.relatio
 export const VoiceStateStore = Object.freeze({ getVoiceStateForUser: stores.voiceState, getVoiceStatesForChannel: stores.voiceChannelUsers });
 export const PresenceStore = Object.freeze({ getPresence: stores.presence, getStatus: stores.status });
 export const MessageStore = Object.freeze({ getMessage: stores.message, getMessages: stores.messages });
+export const { DraftType } = equicord.commands;
+export const UploadAttachmentStore = Object.freeze({
+    getUpload: equicord.commands.uploads.getUpload,
+    getUploads: equicord.commands.uploads.getUploads,
+    getFirstUpload: equicord.commands.uploads.getFirstUpload,
+    getUploadCount: equicord.commands.uploads.getUploadCount,
+});
+export const UploadManager = Object.freeze({ clearAll: equicord.commands.uploads.clearAll });
 
 const ALL_PERMISSIONS = (1n << 64n) - 1n;
 const THREAD_TYPES = new Set([10, 11, 12]);

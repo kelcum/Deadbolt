@@ -4942,6 +4942,16 @@ fn vencord_commands_parse_options_run_sub_commands_and_report_errors() {
                     },
                 },
                 {
+                    name: "petfile",
+                    description: "Reads an attachment",
+                    options: [{ name: "image", description: "Image", type: T.ATTACHMENT, required: true }],
+                    inputType: ApplicationCommandInputType.BUILT_IN,
+                    execute(args, ctx) {
+                        const upload = equicord.commands.uploads.getUpload(ctx.channel.id, "image", equicord.commands.DraftType.SlashCommand);
+                        sendBotMessage(ctx.channel.id, { content: `${findOption(args, "image")} ${upload.item.file.name} ${upload.size} ${upload.isImage}` });
+                    },
+                },
+                {
                     name: "broken",
                     description: "Throws",
                     execute() {
@@ -4963,8 +4973,13 @@ fn vencord_commands_parse_options_run_sub_commands_and_report_errors() {
     );
     assert_eq!(rig.send("/repeat 3 true a b"), "A B A B A B");
     assert_eq!(rig.send("/repeat 3 true a b"), "true a b true a b true a b");
+    crate::plugin_api::commands::set_native_args(
+        "/petfile cat.png".to_owned(),
+        json!([{ "name": "image", "value": "cat.png", "upload": { "id": 7, "filename": "cat.png", "size": 3 } }]),
+    );
     let send = |content: &str| json!({ "channelId": "1", "content": content, "nonce": "2" }).to_string();
     for (content, reply) in [
+        ("/petfile cat.png", "cat.png cat.png 3 true"),
         ("/repeat many words", "count must be a whole number"),
         ("/repeat 2", "text is required"),
         ("/pick size Large", "value=l"),
@@ -4999,6 +5014,7 @@ fn vencord_commands_parse_options_run_sub_commands_and_report_errors() {
         usage,
         [
             json!("/broken"),
+            json!("/petfile <image>"),
             json!("/pick <user> <size>"),
             json!("/repeat <count> [loud] <text>")
         ]

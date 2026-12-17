@@ -1184,6 +1184,38 @@
 
     const registeredCommands = new Map();
 
+    const DraftType = Object.freeze({
+        ChannelMessage: 0, ThreadSettings: 1, FirstThreadMessage: 2, ApplicationLauncherCommand: 3, Poll: 4, SlashCommand: 5,
+        ForwardContextMessage: 6, InteractionModal: 7, ScheduledMessage: 8,
+    });
+    // Files picked for a command's ATTACHMENT options, by channel, under the option name as upstream's upload id.
+    const commandUploads = new Map();
+    const readUpload = id => new Promise((resolve, reject) => {
+        const request = host.requestId();
+        requests.set(request, { resolve, reject, file: "upload" });
+        host.readUpload(request, id);
+    });
+    const imageTypes = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp" };
+    const cloudUpload = (option, { id, filename, size }) => {
+        const mimeType = imageTypes[filename.split(".").pop().toLowerCase()] ?? "application/octet-stream";
+        const bytes = () => readUpload(id);
+        const file = Object.freeze({
+            name: filename, size, type: mimeType, lastModified: Date.now(),
+            bytes, arrayBuffer: async () => (await bytes()).buffer, text: async () => new (getCodecApis().TextDecoder)().decode(await bytes()),
+        });
+        return Object.freeze({ id: option, filename, size, mimeType, isImage: mimeType.startsWith("image/"), isVideo: false, item: Object.freeze({ file, platform: 1 }) });
+    };
+    const uploadsOf = (channelId, draftType) => draftType === DraftType.SlashCommand ? [...commandUploads.get(String(channelId))?.values() ?? []] : [];
+    const uploads = Object.freeze({
+        getUpload: (channelId, uploadId, draftType) => uploadsOf(channelId, draftType).find(upload => upload.id === uploadId),
+        getUploads: uploadsOf,
+        getFirstUpload: (channelId, draftType) => uploadsOf(channelId, draftType)[0] ?? null,
+        getUploadCount: (channelId, draftType) => uploadsOf(channelId, draftType).length,
+        clearAll: (channelId, draftType) => {
+            if (draftType === DraftType.SlashCommand) commandUploads.delete(String(channelId));
+        },
+    });
+
     const commandFailed = (command, channelId, error) => {
         log.error(`/${command.name}:`, error);
         sendBotMessage(channelId, {
@@ -1224,6 +1256,9 @@
                 if (!sub) throw new Error(`Pick one of ${command.options.map(option => option.name).join(", ")}`);
                 target = { ...command, ...sub, name: `${command.name} ${sub.name}`, rootCommand: command };
                 text = text.slice(name.length).trimStart();
+            }
+            if (native?.some(({ upload }) => upload)) {
+                commandUploads.set(message.channelId, new Map(native.filter(({ upload }) => upload).map(({ name, upload }) => [name, cloudUpload(name, upload)])));
             }
             args = native && target === command
                 ? native.map(({ name, value }) => {
@@ -1325,6 +1360,8 @@
         ApplicationCommandType,
         ApplicationCommandInputType,
         ApplicationCommandOptionType,
+        DraftType,
+        uploads,
         OptionalMessageOption: Object.freeze({
             name: "message", displayName: "message", description: "Your message", displayDescription: "Your message", type: Opt.STRING, required: false,
         }),
@@ -3298,6 +3335,7 @@
             if (file) {
                 if (error !== undefined) return reject(new Error(error));
                 if (file === "pick") return resolve(parsed.cancelled ? null : (text ?? null));
+                if (file === "upload") return resolve(base64ToBytes(parsed.bytesBase64));
                 return resolve(Boolean(parsed.saved));
             }
             if (error !== undefined) return reject(new Error(error));

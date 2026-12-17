@@ -583,6 +583,35 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     )?;
     let owner = name.to_owned();
     host.set(
+        "readUpload",
+        Function::new(ctx.clone(), move |id: u32, upload: u32| {
+            let plugin = owner.clone();
+            let path = crate::plugin_api::commands::UPLOADS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|(at, owner, _)| *at == u64::from(upload) && *owner == plugin)
+                .map(|(_, _, path)| path.clone());
+            std::thread::spawn(move || {
+                let payload = match path.map(|path| (std::fs::metadata(&path).map(|meta| meta.len()), path)) {
+                    None => json!({ "file": true, "error": "the upload is gone" }),
+                    Some((Ok(len), _)) if len > 8 << 20 => json!({ "file": true, "error": "file is too large" }),
+                    Some((Err(err), _)) => json!({ "file": true, "error": err.to_string() }),
+                    Some((Ok(_), path)) => match std::fs::read(path) {
+                        Ok(bytes) => json!({ "file": true, "bytesBase64": b64_encode(&bytes) }),
+                        Err(err) => json!({ "file": true, "error": err.to_string() }),
+                    },
+                };
+                super::send(Task::Settled {
+                    plugin,
+                    id,
+                    json: payload.to_string(),
+                });
+            });
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
         "saveFile",
         Function::new(ctx.clone(), move |id: u32, default_name: String, content: String| {
             let plugin = owner.clone();

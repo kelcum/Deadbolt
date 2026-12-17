@@ -348,6 +348,27 @@ declare namespace Equicord {
     }
 
     /** A number for INTEGER and NUMBER, a boolean for BOOLEAN, the id for USER, CHANNEL, ROLE and MENTIONABLE. */
+    interface CloudUpload {
+        id: string;
+        filename: string;
+        size: number;
+        mimeType: string;
+        isImage: boolean;
+        isVideo: boolean;
+        item: {
+            file: {
+                name: string;
+                size: number;
+                type: string;
+                lastModified: number;
+                bytes(): Promise<Uint8Array>;
+                arrayBuffer(): Promise<ArrayBuffer>;
+                text(): Promise<string>;
+            };
+            platform: number;
+        };
+    }
+
     interface CommandArgument {
         type: ApplicationCommandOptionType;
         name: string;
@@ -1368,6 +1389,26 @@ declare const equicord: {
             readonly MENTIONABLE: 9;
             readonly NUMBER: 10;
             readonly ATTACHMENT: 11;
+        };
+        readonly DraftType: {
+            readonly ChannelMessage: 0;
+            readonly ThreadSettings: 1;
+            readonly FirstThreadMessage: 2;
+            readonly ApplicationLauncherCommand: 3;
+            readonly Poll: 4;
+            readonly SlashCommand: 5;
+            readonly ForwardContextMessage: 6;
+            readonly InteractionModal: 7;
+            readonly ScheduledMessage: 8;
+        };
+        /** Files picked for ATTACHMENT options, kept per channel under DraftType.SlashCommand until the next command or
+         * clearAll. The upload id is the option name. Files over 8 MiB cannot be read. */
+        readonly uploads: {
+            getUpload(channelId: string, uploadId: string, draftType: number): Equicord.CloudUpload | undefined;
+            getUploads(channelId: string, draftType: number): Equicord.CloudUpload[];
+            getFirstUpload(channelId: string, draftType: number): Equicord.CloudUpload | null;
+            getUploadCount(channelId: string, draftType: number): number;
+            clearAll(channelId: string, draftType: number): void;
         };
         readonly OptionalMessageOption: Equicord.CommandOption;
         readonly RequiredMessageOption: Equicord.CommandOption;
