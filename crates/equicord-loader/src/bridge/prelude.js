@@ -1035,7 +1035,7 @@
             restartNeeded: !!def.restartNeeded,
             hidden: typeof def.hidden !== "function" && !!def.hidden,
             // The settings page asks the plugin about these, see settingStates and checkSetting.
-            checked: typeof def.hidden === "function" || !!def.disabled || !!def.isValid || !!def.placeholder
+            checked: typeof def.hidden === "function" || !!def.disabled || !!def.isValid || !!def.placeholder || !!def.multiline
                 || def.min !== undefined || def.max !== undefined,
         }));
         host.defineSettings(JSON.stringify(settings));
@@ -3335,7 +3335,7 @@
                 const [hidden, disabled] = [def.hidden, def.disabled].map(flag => typeof flag === "function"
                     ? !!guard(`hidden or disabled ${key}`, () => flag.call(plugin.settings))
                     : !!flag);
-                states[key] = { hidden, disabled, placeholder: def.placeholder };
+                states[key] = { hidden, disabled, placeholder: def.placeholder, multiline: def.multiline };
             }
             return JSON.stringify(states);
         },

@@ -1640,7 +1640,13 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
     }
 }
 
-fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting, placeholder: &str) -> Div {
+fn setting_row(
+    g: &Gpui,
+    plugin_name: &'static str,
+    setting: &'static Setting,
+    placeholder: &str,
+    multiline: bool,
+) -> Div {
     let placeholder = interned_placeholder(placeholder).unwrap_or_default();
     if matches!(setting.default, Literal::Component) {
         let short_key = setting.key.rsplit('.').next().unwrap_or(setting.key);
@@ -1756,7 +1762,12 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting, p
             style.flex_grow(1.0);
         })
     };
-    if let Some(input) = g.text_input(input, setting.key, value.as_str().unwrap_or(&text), placeholder, edit) {
+    let value = value.as_str().unwrap_or(&text);
+    if let Some(input) = multiline
+        .then(|| g.text_area(input, setting.key, value, placeholder, edit))
+        .flatten()
+        .or_else(|| g.text_input(input, setting.key, value, placeholder, edit))
+    {
         controls = g.child(controls, input);
     } else if number {
         controls = g.child(controls, button("-", "-1", step));
@@ -1925,6 +1936,7 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
             plugin.name,
             setting,
             state["placeholder"].as_str().unwrap_or_default(),
+            state["multiline"] == true,
         );
         if state["disabled"] == true {
             row = dim(g, row);

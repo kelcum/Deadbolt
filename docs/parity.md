@@ -8,9 +8,9 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-6 at parity, 16 partial, 6 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
+7 at parity, 15 partial, 6 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
 
-At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager.
+At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings.
 
 | Partial | Missing |
 | --- | --- |
@@ -25,10 +25,9 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
 | Notifications | README Not Parity: desktop notifications Windows x64 only, no image, onClose never called; card hover pause and close button do not work on Windows. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
 | ServerList | README Not Parity: nudgeOnClick; tile shape and colour on hover and when selected on arm64; Questify selected state and Queue All Quests in the right click menu |
-| Settings | multiline string settings show one line |
 | SettingsSync | logger export missing |
-| SurfaceClasses | style only takes properties that map to GPUI style fields, others such as filter and box-shadow are dropped silently |
-| Themes | popout window styling not ported |
+| SurfaceClasses | box-shadow in style is dropped, Phoenix's BoxShadow layout not mapped yet |
+| Themes | popout windows should get theme CSS through the shared hooks, not checked live |
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |
 
 Not ported: MessageEvents, ProfileCollections, ProfileSections, Styles, UserSettingDefinitions, UserSettings. MessageEvents, ProfileSections, Styles and UserSettings still have a reduced module in `plugins/shared/api` that plugins use, so a plugin built on one can be at parity.

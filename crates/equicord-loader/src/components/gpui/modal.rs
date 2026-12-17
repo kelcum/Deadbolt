@@ -178,6 +178,8 @@ struct Inputs {
     input_child: usize,
 }
 static INPUTS: OnceLock<Inputs> = OnceLock::new();
+// TextArea::new and its Div child. The TextArea takes the same FieldState as TextInput.
+static AREAS: OnceLock<[usize; 2]> = OnceLock::new();
 static PLACEHOLDER: OnceLock<usize> = OnceLock::new();
 // The strong FieldState handle is never dropped, so the entity keeps its text and focus.
 struct Field {
@@ -2792,6 +2794,34 @@ fn text_input_size(image: &Image, input_child: usize) -> Result<usize, String> {
         .ok_or_else(|| "TextInput size missing".to_owned())
 }
 
+// The sticker upload form builds its description TextArea right before it names it.
+fn prepare_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String> {
+    let site = anchor(image, b"sticker-description")?;
+    let (start, end) = image.function_bounds(site).ok_or("sticker form outside a function")?;
+    let area_new = *direct_calls(image, start, site - start, false)?
+        .last()
+        .ok_or("TextArea::new missing")?;
+    if direct_calls(image, area_new, 0x40, true)? != direct_calls(image, inputs.input_new, 0x40, true)? {
+        return Err("TextArea::new does not clone a FieldState like TextInput::new".to_owned());
+    }
+    let into_any: Vec<usize> = hosted_type(image, "text_area::TextArea")?
+        .into_iter()
+        .flat_map(|name| image.lea_refs(name))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    let area_child = direct_calls(image, site, end - site, false)?
+        .into_iter()
+        .find(|&call| {
+            direct_calls(image, call, 0x40, true)
+                .is_ok_and(|calls| calls.first().is_some_and(|first| into_any.contains(first)))
+        })
+        .ok_or("TextArea Div child missing")?;
+    if text_input_size(image, area_child)? > size_of::<InputBuffer>() {
+        return Err("TextArea layout changed".to_owned());
+    }
+    Ok([area_new, area_child])
+}
+
 // Phoenix passes this string to the setter as a field's placeholder.
 fn prepare_placeholder(image: &Image, inputs: &Inputs) -> Result<usize, String> {
     let site = anchor(image, b"The build's app id")?;
@@ -5265,6 +5295,12 @@ fn prepare_text_inputs(image: &Image, lookup: EntityLookup) -> Result<(), String
         }
         Err(err) => crate::log(&format!("settings: input placeholders unavailable: {err}")),
     }
+    match prepare_text_area(image, &inputs) {
+        Ok(area) => {
+            let _ = AREAS.set(area);
+        }
+        Err(err) => crate::log(&format!("settings: multiline inputs unavailable: {err}")),
+    }
     INPUTS
         .set(inputs)
         .map_err(|_| "text inputs already prepared".to_owned())
@@ -5612,6 +5648,37 @@ impl Gpui {
         edited: fn(&'static str, &str),
     ) -> Option<Div> {
         let inputs = INPUTS.get()?;
+        self.field_input(
+            parent,
+            id,
+            value,
+            placeholder,
+            edited,
+            [inputs.input_new, inputs.input_child],
+        )
+    }
+
+    pub fn text_area(
+        &self,
+        parent: impl FnOnce() -> Div,
+        id: &'static str,
+        value: &str,
+        placeholder: &'static str,
+        edited: fn(&'static str, &str),
+    ) -> Option<Div> {
+        self.field_input(parent, id, value, placeholder, edited, *AREAS.get()?)
+    }
+
+    fn field_input(
+        &self,
+        parent: impl FnOnce() -> Div,
+        id: &'static str,
+        value: &str,
+        placeholder: &'static str,
+        edited: fn(&'static str, &str),
+        [element_new, element_child]: [usize; 2],
+    ) -> Option<Div> {
+        let inputs = INPUTS.get()?;
         let (app, window) = (
             RENDER_APP.load(Ordering::Relaxed),
             RENDER_WINDOW.load(Ordering::Relaxed),
@@ -5672,20 +5739,20 @@ impl Gpui {
             let mut parent = parent();
             #[cfg(not(target_arch = "aarch64"))]
             {
-                let new: extern "C" fn(*mut u8, *const [u8; 0x20]) = transmute(inputs.input_new);
+                let new: extern "C" fn(*mut u8, *const [u8; 0x20]) = transmute(element_new);
                 new(input.0.as_mut_ptr(), &fields[id].handle);
-                let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(inputs.input_child);
+                let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(element_child);
                 child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), input.0.as_mut_ptr());
             }
             #[cfg(target_arch = "aarch64")]
             {
                 arm64::call_sret(
-                    inputs.input_new,
+                    element_new,
                     input.0.as_mut_ptr(),
                     [&fields[id].handle as *const [u8; 0x20] as usize, 0, 0, 0, 0, 0, 0, 0],
                 );
                 arm64::call_sret(
-                    inputs.input_child,
+                    element_child,
                     out.0.as_mut_ptr(),
                     [
                         parent.0.as_mut_ptr() as usize,
@@ -6696,6 +6763,25 @@ mod tests {
     #[test]
     fn locates_macos_modal_functions() {
         locates("EQUICORD_TEST_MACHO");
+    }
+
+    #[test]
+    fn locates_the_multiline_text_area() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let refused = |what: &str, refusal: String| -> ! { panic!("{variable}: {what}: {refusal}") };
+            let m = modals(&image, super::super::locate::section_renderer(&image).unwrap()).unwrap();
+            let inputs =
+                prepare_inputs(&image, m.entity.unwrap().lookup).unwrap_or_else(|refusal| refused("inputs", refusal));
+            let [area_new, area_child] =
+                prepare_text_area(&image, &inputs).unwrap_or_else(|refusal| refused("text area", refusal));
+            let mut pins = Pins::open(&image, "modal.text_area");
+            pins.address("new", area_new);
+            pins.address("child", area_child);
+            pins.pin("size", Size(text_input_size(&image, area_child).unwrap()));
+        }
     }
 
     #[test]

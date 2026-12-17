@@ -58,7 +58,6 @@ declare namespace Equicord {
     interface StringOption extends OptionBase<string> {
         type: "string";
         default?: string;
-        /** Phoenix shows one line. */
         multiline?: boolean;
     }
 
