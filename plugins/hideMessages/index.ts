@@ -1,5 +1,4 @@
-import { addContextMenuItem } from "@api/ContextMenu";
-import { addMessagePopoverButton } from "@api/MessagePopover";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore } from "@api/Stores";
@@ -10,8 +9,6 @@ import { getContextMessage } from "../viewRaw/messageContext";
 
 const hiddenMessages = new Map<string, { channelId: string; original: Record<string, unknown>; }>();
 const hiddenChannels = new Set<string>();
-const cleanups: (() => void)[] = [];
-let removePopover: (() => void) | null = null;
 let active = false;
 
 async function hideMessage(event: { channelId?: string; messageId?: string; }): Promise<string> {
@@ -64,24 +61,40 @@ function findDm(channelId: string | undefined, userId: string | undefined): Reco
         : (channel?.type === 1 ? channel : undefined);
 }
 
-function syncPopoverButton() {
-    removePopover?.();
-    removePopover = null;
-    if (!active || settings.store.hidePopoverButton) return;
-    removePopover = addMessagePopoverButton("hide-message", {
-        icon: "icons/EyeSlash.svg",
-        tooltip: "Hide",
+const messageCtxPatch: NavContextMenuPatchCallback = (children, { messageId }) => {
+    if (!messageId) return;
+    const group = findGroupChildrenByChildId("copy-text", children);
+    if (!group) return;
+    group.splice(group.findIndex(row => row.id === "copy-text") + 1, 0, {
+        id: "vc-hidemessages",
         label: "Hide",
+        icon: "icons/Eye.svg",
         onClick: handleHideClick,
-    });
-}
+    } as Equicord.ContextMenuRow);
+};
+
+const userCtxPatch: NavContextMenuPatchCallback = (children, { channelId, userId }) => {
+    const dm = findDm(channelId, userId);
+    if (!dm) return;
+    const group = findGroupChildrenByChildId("close-dm", children);
+    if (!group) return;
+    const dmId = String(dm.id);
+    group.splice(group.findIndex(row => row.id === "close-dm"), 0, {
+        id: "vc-hidemessages-dm",
+        label: hiddenChannels.has(dmId) ? "Unhide DM" : "Hide DM",
+        icon: "icons/Eye.svg",
+        onClick() {
+            const isHidden = toggleDmChannel(dmId);
+            showToast?.(isHidden ? "Temporarily hid DM until restart." : "Unhid DM.", "info");
+        },
+    } as Equicord.ContextMenuRow);
+};
 
 const settings = definePluginSettings({
     hidePopoverButton: {
         type: OptionType.BOOLEAN,
         description: "Hide the hide button in the message popover.",
         default: false,
-        onChange: syncPopoverButton,
     },
 });
 
@@ -100,42 +113,29 @@ definePlugin({
     authors: [EquicordDevs.yash],
     settings,
 
+    contextMenus: {
+        "message": messageCtxPatch,
+        "user-context": userCtxPatch,
+    },
+
+    messagePopoverButton: {
+        icon: "icons/Eye.svg",
+        render() {
+            if (settings.store.hidePopoverButton) return null;
+            return {
+                label: "Hide",
+                icon: "icons/Eye.svg",
+                onClick: handleHideClick,
+            };
+        },
+    },
+
     start() {
         active = true;
-        cleanups.push(
-            addContextMenuItem("message", {
-                icon: "icons/EyeSlash.svg",
-                id: "vc-hidemessages",
-                label: "Hide",
-                onClick: handleHideClick,
-            }),
-            addContextMenuItem("user-context", {
-                icon: "icons/EyeSlash.svg",
-                id: "vc-hidemessages-dm",
-                label: "Hide DM",
-                render({ channelId, userId }) {
-                    const dm = findDm(channelId, userId);
-                    return dm ? { label: hiddenChannels.has(String(dm.id)) ? "Unhide DM" : "Hide DM" } : null;
-                },
-                onClick(event) {
-                    const dm = findDm(event.channelId, event.userId);
-                    if (!dm) {
-                        showToast?.("No direct message channel in context.", "warning");
-                        return;
-                    }
-                    const isHidden = toggleDmChannel(String(dm.id));
-                    showToast?.(isHidden ? "Temporarily hid DM until restart." : "Unhid DM.", "info");
-                },
-            }),
-        );
-        syncPopoverButton();
     },
 
     stop() {
         active = false;
-        removePopover?.();
-        removePopover = null;
-        while (cleanups.length) cleanups.pop()?.();
         clearHiddenMessages();
     },
 
