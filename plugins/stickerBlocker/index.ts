@@ -1,4 +1,4 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { addContextMenuItem, findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
 import { MessageStore } from "@api/Stores";
@@ -178,6 +178,20 @@ function scrubStickers(msg: Record<string, any>): boolean {
     return changed;
 }
 
+const messageContextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, messageId }) => {
+    if (!channelId || !messageId) return;
+    const msg = MessageStore.getMessage(channelId, messageId);
+    const items: any[] = Array.isArray(msg?.sticker_items) ? msg.sticker_items : [];
+    const target = items.find(s => s?.id && s.format_type !== 3) ?? removedByMessage.get(messageId)?.[0];
+    if (!target) return;
+    const id = String(target.id);
+    findGroupChildrenByChildId("copy-link", children)?.push({
+        id: "add-sticker-block",
+        label: parseBlockedIds().has(id) ? "Unblock Sticker" : "Block Sticker",
+        onClick: () => toggleBlock(id),
+    });
+};
+
 definePlugin({
     name: "StickerBlocker",
     description: "Allows you to block stickers from being displayed.",
@@ -185,29 +199,12 @@ definePlugin({
     tags: ["Chat", "Emotes", "Utility"],
     settings,
 
+    contextMenus: {
+        "message": messageContextMenuPatch,
+    },
+
     start() {
         disposers.push(
-            addContextMenuItem("message", {
-                id: "add-sticker-block",
-                icon: "icons/StickerMinus.svg",
-                label: "Block / Unblock Sticker",
-                onClick(ev) {
-                    if (!ev.channelId || !ev.messageId) return;
-                    const msg = MessageStore.getMessage(ev.channelId, ev.messageId);
-                    const items: any[] = Array.isArray(msg?.sticker_items) ? msg.sticker_items : [];
-                    const target = items.find(s => s?.id && s.format_type !== 3)
-                        ?? removedByMessage.get(ev.messageId)?.[0];
-                    if (!target) {
-                        showToast?.("No blockable sticker on this message.", "info");
-                        return;
-                    }
-                    const nowBlocked = toggleBlock(String(target.id));
-                    showToast?.(
-                        `${nowBlocked ? "Blocked" : "Unblocked"} sticker ${target.name ?? target.id}.`,
-                        nowBlocked ? "warning" : "success",
-                    );
-                },
-            }),
             addContextMenuItem("expression-picker", {
                 id: "add-sticker-block",
                 icon: "icons/StickerMinus.svg",
