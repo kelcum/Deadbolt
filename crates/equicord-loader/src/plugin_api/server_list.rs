@@ -361,14 +361,11 @@ fn face(image: &Image) -> Result<usize, String> {
     let [(face, _)] = image.functions_at_column(RAIL_VIEW, 60)[..] else {
         return Err("rail icon face not unique".to_owned());
     };
-    if image.arm64 {
-        return Err("rail icon face takes a float, not called on arm64 yet".to_owned());
-    }
-    // The size is a float, which takes an argument slot on Windows and a vector register on System V.
-    let count = if matches!(arguments::abi(image), Ok(arguments::Abi::Win64)) {
-        7
-    } else {
-        6
+    // The size is a float, which takes an argument slot on Windows only. Arm64 returns through x8.
+    let count = match arguments::abi(image) {
+        Ok(arguments::Abi::Win64) => 7,
+        Ok(arguments::Abi::Arm64) => 5,
+        _ => 6,
     };
     arguments::forwards(image, face, count).map_err(|refusal| refusal.describe("rail icon face"))?;
     Ok(face)
@@ -728,14 +725,13 @@ fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> usize {
             && let (Some(&face), Some(glyph), true) = (FACE.get(), Gpui::icon_id(icon), app != 0)
         {
             let face = |id: &'static str, active: bool| {
-                let mut element = [0u64; 4];
                 // SAFETY: `face` is the rail's icon face with its argument count checked, `app` is the App of the
-                // rail render this runs in and `id` is static. It writes an AnyElement to `element`.
-                unsafe {
-                    let build: extern "C" fn(*mut [u64; 4], *const u8, usize, u16, f32, bool, usize) =
+                // rail render this runs in and `id` is static. It returns an AnyElement through the C sret.
+                let element = unsafe {
+                    let build: extern "C" fn(*const u8, usize, u16, f32, bool, usize) -> [u64; 4] =
                         std::mem::transmute(face);
-                    build(&mut element, id.as_ptr(), id.len(), glyph, icon_size, active, app);
-                }
+                    build(id.as_ptr(), id.len(), glyph, icon_size, active, app)
+                };
                 g.push_any(g.div(), element)
             };
             let mut area = g.group(face(arg, selected), FACE_GROUP);
@@ -942,26 +938,29 @@ core::arch::global_asm!(
     ".globl _eq_rail_item_entry",
     ".p2align 2",
     "_eq_rail_item_entry:",
-    "    stp x29, x30, [sp, #-48]!",
+    "    stp x29, x30, [sp, #-64]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
     "    stp x21, x22, [sp, #32]",
+    "    str x23, [sp, #48]",
     "    mov x19, x8",
     "    mov x20, x1",
     "    mov x21, x0",
     "    mov x22, x5",
+    "    mov x23, x6",
     "    adrp x16, {tramp}@PAGE",
     "    ldr x16, [x16, {tramp}@PAGEOFF]",
     "    blr x16",
     "    mov x0, x19",
     "    mov x1, x20",
     "    mov x2, x21",
-    "    mov x3, xzr",
+    "    ldr x3, [x23]",
     "    mov x4, x22",
     "    bl {post}",
+    "    ldr x23, [sp, #48]",
     "    ldp x21, x22, [sp, #32]",
     "    ldp x19, x20, [sp, #16]",
-    "    ldp x29, x30, [sp], #48",
+    "    ldp x29, x30, [sp], #64",
     "    ret",
     tramp = sym ITEM_TRAMP,
     post = sym eq_rail_item_post,
@@ -972,13 +971,15 @@ core::arch::global_asm!(
     ".globl _eq_rail_add_entry",
     ".p2align 2",
     "_eq_rail_add_entry:",
-    "    stp x29, x30, [sp, #-48]!",
+    "    stp x29, x30, [sp, #-64]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
     "    stp x21, x22, [sp, #32]",
+    "    str x23, [sp, #48]",
     "    mov x19, x8",
     "    mov x21, x0",
     "    mov x22, x1",
+    "    mov x23, x4",
     "    mov w20, #0",
     "    cbz x2, 1f",
     "    cmp x2, #0x10000",
@@ -992,11 +993,12 @@ core::arch::global_asm!(
     "    mov w1, w20",
     "    mov x2, x21",
     "    mov x3, x22",
-    "    mov x4, xzr",
+    "    ldr x4, [x23]",
     "    bl {post}",
+    "    ldr x23, [sp, #48]",
     "    ldp x21, x22, [sp, #32]",
     "    ldp x19, x20, [sp, #16]",
-    "    ldp x29, x30, [sp], #48",
+    "    ldp x29, x30, [sp], #64",
     "    ret",
     tramp = sym ADD_TRAMP,
     post = sym eq_rail_add_post,
