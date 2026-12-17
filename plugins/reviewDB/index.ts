@@ -1,4 +1,4 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
@@ -223,7 +223,6 @@ const settings = definePluginSettings({
     },
 });
 
-const cleanups: (() => void)[] = [];
 const reviewTargetCache = new Map<number, string>();
 let startupTimer: number | null = null;
 
@@ -412,6 +411,16 @@ function openServerReviews(event: Equicord.UiClickEvent) {
     openReviews(guildId, GuildStore.getGuild(guildId)?.name || guildId, ReviewType.Server);
 }
 
+const guildPopoutPatch: NavContextMenuPatchCallback = (children, { guildId }) => {
+    if (!guildId) return;
+    children.push({ id: "vc-rdb-server-reviews", label: "View Reviews", onClick: openServerReviews });
+};
+
+const userContextPatch: NavContextMenuPatchCallback = (children, { userId }) => {
+    if (!userId) return;
+    children.push({ id: "vc-rdb-user-reviews", label: "View Reviews", onClick: openUserReviews });
+};
+
 definePlugin({
     name: "ReviewDB",
     description: "Review other users (Adds a new settings to profiles)",
@@ -421,26 +430,16 @@ definePlugin({
     isModified: true,
     settings,
 
+    contextMenus: {
+        "guild-header-popout": guildPopoutPatch,
+        "guild-context": guildPopoutPatch,
+        "user-context": userContextPatch,
+        "user-profile-actions": userContextPatch,
+        "user-profile-overflow-menu": userContextPatch,
+    },
+
     start() {
         running = true;
-        for (const navId of ["user-context", "user-profile-actions", "user-profile-overflow-menu"] as const) {
-            cleanups.push(addContextMenuItem(navId, {
-                icon: "icons/LinkExternalSmall.svg",
-                id: "vc-rdb-user-reviews",
-                label: "View Reviews",
-                requires: "user",
-                onClick: openUserReviews,
-            }));
-        }
-        for (const navId of ["guild-context", "guild-header-popout"] as const) {
-            cleanups.push(addContextMenuItem(navId, {
-                icon: "icons/LinkExternalSmall.svg",
-                id: "vc-rdb-server-reviews",
-                label: "View Reviews",
-                requires: "guild",
-                onClick: openServerReviews,
-            }));
-        }
         startupTimer = setTimeout(() => {
             startupTimer = null;
             void checkNewReviews();
@@ -458,6 +457,5 @@ definePlugin({
             startupTimer = null;
         }
         reviewTargetCache.clear();
-        while (cleanups.length) cleanups.pop()?.();
     },
 });
