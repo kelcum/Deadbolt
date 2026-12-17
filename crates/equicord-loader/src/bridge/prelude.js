@@ -106,7 +106,7 @@
         const args = { userId: String(payload.userId), guildId: String(payload.guildId ?? "") };
         const shown = badge.getBadges ? badgeAnswers.get(`${args.userId}:${args.guildId}:${payload.key}`)?.[payload.index] : badge;
         const handler = payload.context ? shown?.onContextMenu : shown?.onClick;
-        if (typeof handler === "function") guard("badges", () => handler(undefined, { ...args, ...shown }));
+        if (typeof handler === "function") guard("badges", () => handler({ ...payload.event, preventDefault() {}, stopPropagation() {} }, { ...args, ...shown }));
     };
     const addProfileBadge = badge => {
         if (!badge || typeof badge !== "object") throw new TypeError("addProfileBadge expects a badge");

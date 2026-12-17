@@ -98,6 +98,8 @@ const CENTER: u8 = 4;
 const SPACE_BETWEEN: u8 = 6;
 const GROW: u64 = (0x3f80_0000 << 32) | 1;
 
+// The position, click count and modifiers of the last press captured by a click listener.
+pub static LAST_PRESS: Mutex<Option<([f32; 2], u32, u8)>> = Mutex::new(None);
 // Selects whose option list is open, by id.
 static OPEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 static SELECT_CALLBACK: CallbackVtable = CallbackVtable::new(on_select as *const c_void);
@@ -192,6 +194,31 @@ unsafe extern "C-unwind" fn on_button_event<const BUTTON: u8>(
     _window: *mut c_void,
     app: *mut c_void,
 ) {
+    #[cfg(any(
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    if phase != 0 {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let layout = super::surface_hooks::surface_input::POINTER
+            .get()
+            .map(|sites| &sites.event);
+        #[cfg(not(windows))]
+        let layout = super::surface_native_input::INPUT.get().map(|(sites, _)| &sites.event);
+        // SAFETY: MouseDownEvent starts with its position `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+        let ([x, y], [left, top, width, height]) =
+            unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+        if let Some(layout) = layout
+            && (left..=left + width).contains(&x)
+            && (top..=top + height).contains(&y)
+        {
+            // SAFETY: the up listeners get the button, modifiers and click count where the located MouseDownEvent
+            // keeps them, the button checks below read the same byte.
+            let press = unsafe { layout.read(event.cast(), super::surface_pointer::MouseInput::Down) };
+            *LAST_PRESS.lock().unwrap_or_else(|err| err.into_inner()) =
+                Some((press.position, press.detail, press.modifiers));
+        }
+    }
     // Only handle bubble phase (0) so we don't fire twice.
     if under_dialog(phase) {
         return;

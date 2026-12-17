@@ -8160,7 +8160,10 @@ fn a_profile_badge_shows_when_its_plugin_answers_and_gets_its_clicks() {
                 iconSrc: "https://example.com/a.png",
                 shouldShow: ({ userId }) => userId === "848339671629299742",
                 onClick: (_, badge) => equicord.storage.set("clicked", `${badge.id}:${badge.userId}`),
-                onContextMenu: (_, badge) => equicord.storage.set("context", `${badge.id}:${badge.guildId}`),
+                onContextMenu: (event, badge) => {
+                    event.preventDefault();
+                    equicord.storage.set("context", `${badge.id}:${badge.guildId}:${event.type}:${event.clientX}:${event.shiftKey}`);
+                },
             }],
         })"#,
     );
@@ -8206,10 +8209,14 @@ fn a_profile_badge_shows_when_its_plugin_answers_and_gets_its_clicks() {
         "index": 0,
         "userId": "848339671629299742",
         "guildId": "55",
-        "context": true
+        "context": true,
+        "event": { "type": "contextmenu", "clientX": 12.5, "shiftKey": true }
     });
     rig.after("equicord:badge-click", &context.to_string());
-    assert_eq!(rig.storage("BadgeAnswerTest")["context"], json!("answered:55"));
+    assert_eq!(
+        rig.storage("BadgeAnswerTest")["context"],
+        json!("answered:55:contextmenu:12.5:true")
+    );
 
     rig.disable("BadgeAnswerTest");
     assert!(shown("848339671629299742", "55").is_empty());

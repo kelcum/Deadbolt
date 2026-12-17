@@ -777,6 +777,10 @@ fn find(arg: &str) -> Option<(u64, String, ProfileBadge)> {
 
 fn dispatch(user: u64, guild: String, badge: &ProfileBadge, context: bool) {
     if let Source::Plugin { owner, key, index } = &badge.source {
+        let ([x, y], detail, modifiers) = gpui::LAST_PRESS
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .unwrap_or_default();
         crate::bridge::dispatch_event(
             "equicord:badge-click",
             json!({
@@ -786,6 +790,17 @@ fn dispatch(user: u64, guild: String, badge: &ProfileBadge, context: bool) {
                 "userId": user.to_string(),
                 "guildId": guild,
                 "context": context,
+                "event": {
+                    "type": if context { "contextmenu" } else { "click" },
+                    "clientX": x,
+                    "clientY": y,
+                    "button": if context { 2 } else { 0 },
+                    "detail": detail,
+                    "ctrlKey": modifiers & 1 != 0,
+                    "altKey": modifiers & 2 != 0,
+                    "shiftKey": modifiers & 4 != 0,
+                    "metaKey": modifiers & 8 != 0,
+                },
             }),
         );
     }

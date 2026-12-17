@@ -168,7 +168,7 @@ pub(crate) use scroll_offset::ScrollOffset;
 #[cfg(windows)]
 pub(crate) use widgets::MENU_SURFACE;
 pub(crate) use widgets::MenuMark;
-pub use widgets::{Choice, slider_value};
+pub use widgets::{Choice, LAST_PRESS, slider_value};
 
 #[repr(C, align(8))]
 pub struct Div([u8; 0x88]);

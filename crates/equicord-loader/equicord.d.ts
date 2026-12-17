@@ -746,6 +746,20 @@ declare namespace Equicord {
         readonly color?: string;
     }
 
+    interface BadgeMouseEvent {
+        readonly type: "click" | "contextmenu";
+        readonly clientX: number;
+        readonly clientY: number;
+        readonly button: number;
+        readonly detail: number;
+        readonly ctrlKey: boolean;
+        readonly altKey: boolean;
+        readonly shiftKey: boolean;
+        readonly metaKey: boolean;
+        preventDefault(): void;
+        stopPropagation(): void;
+    }
+
     interface BadgeUserArgs {
         userId: string;
         guildId: string;
@@ -766,8 +780,8 @@ declare namespace Equicord {
         /** ISO date. */
         obtainedAt?: string;
         rarity?: 1 | 2 | 3 | 5;
-        onClick?(event: undefined, props: ProfileBadge & BadgeUserArgs): void;
-        onContextMenu?(event: undefined, props: ProfileBadge & BadgeUserArgs): void;
+        onClick?(event: BadgeMouseEvent, props: ProfileBadge & BadgeUserArgs): void;
+        onContextMenu?(event: BadgeMouseEvent, props: ProfileBadge & BadgeUserArgs): void;
         shouldShow?(args: BadgeUserArgs): boolean;
         /** Returns the badges to show instead of this one. */
         getBadges?(args: BadgeUserArgs): ProfileBadge[];

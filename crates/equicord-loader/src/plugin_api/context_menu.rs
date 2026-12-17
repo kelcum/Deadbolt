@@ -372,9 +372,38 @@ fn js_patch_menu(target: &str, entries: &mut Vec<MenuEntry>, ctx: &extensions::L
                 let found = free.iter().zip(&children).position(|(entry, child)| {
                     entry.as_ref().is_some_and(|entry| !is_separator(entry))
                         && child.id.as_deref() == id
-                        && child.label.as_deref() == label
+                        && (child.label.as_deref() == label || child.label.as_deref() == row["label"].as_str())
                 });
-                rows.extend(found.and_then(|at| free[at].take()));
+                let Some((at, mut entry)) = found.and_then(|at| Some((at, free[at].take()?))) else {
+                    continue;
+                };
+                // SAFETY: a `MenuEntry` starts with its tag and holds a whole item for the tags matched here.
+                let item = match unsafe { entry.0.as_ptr().cast::<u64>().read_unaligned() } {
+                    2 => Some(ITEM_OFFSET),
+                    0 | 1 | 3 => Some(SUBMENU_ITEM_OFFSET),
+                    _ => None,
+                };
+                if let Some(item) = item
+                    && let Some(text) = row["label"]
+                        .as_str()
+                        .filter(|text| !text.is_empty() && Some(*text) != children[at].label.as_deref())
+                {
+                    // SAFETY: the label is a SharedString the row owns. Phoenix frees the new one with the row. The
+                    // old one gives up its count unless it is the last, which is leaked as there is no free here.
+                    unsafe {
+                        let at = entry.0.as_mut_ptr().add(item + ITEM_LABEL_OFFSET);
+                        let [tag, arc, _] = at.cast::<[usize; 3]>().read_unaligned();
+                        if tag as u8 == crate::api::ARC_TAG {
+                            let _ = AtomicUsize::from_ptr(arc as *mut usize).fetch_update(
+                                Ordering::Release,
+                                Ordering::Relaxed,
+                                |count| (count > 1).then(|| count - 1),
+                            );
+                        }
+                        at.cast::<SharedString>().write_unaligned(SharedString::owned(text));
+                    }
+                }
+                rows.push(entry);
                 continue;
             }
             let (Some(owner), Some(id), Some(label)) = (
@@ -4102,7 +4131,8 @@ mod tests {
             if data["navId"] != "ts-test-menu" {
                 return Verdict::Pass;
             }
-            let groups = data["children"].take();
+            let mut groups = data["children"].take();
+            groups[0][0]["label"] = json!("Answer");
             data["children"] = json!([[groups[1][1]], [groups[0][0], { "native": 99 }]]);
             Verdict::Replace(data.to_string())
         });
@@ -4117,8 +4147,10 @@ mod tests {
         let ctx = extensions::LiveUiContext::default();
         assert!(js_patch_menu("ts-test-menu", &mut entries, &ctx));
         assert_eq!(ids(&entries), ["copy-id", "-", "reply"]);
+        assert_eq!(MenuChild::read(entries[2]).label.as_deref(), Some("Answer"));
         assert!(js_patch_menu("ts-test-menu", &mut entries, &ctx));
         assert_eq!(ids(&entries), ["copy-id", "-", "reply"]);
+        assert_eq!(MenuChild::read(entries[2]).label.as_deref(), Some("Answer"));
         gateway::remove(handler);
     }
 
