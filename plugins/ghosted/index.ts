@@ -1,4 +1,4 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { addNicknameIcon } from "@api/NicknameIcons";
 import { addServerListElement, updateServerListElement } from "@api/ServerList";
@@ -24,7 +24,6 @@ interface GhostEntry {
 let ghostedDms: Record<string, GhostEntry> = {};
 const clearedChannels = new Map<string, string>();
 let removeIndicator: (() => void) | null = null;
-const menuCleanups: (() => void)[] = [];
 const dmIconCleanups: (() => void)[] = [];
 let started = false;
 
@@ -161,6 +160,21 @@ function findDmChannelForUser(userId: string): string | undefined {
     }
     return undefined;
 }
+
+function makeContextItem(channelId: string | undefined): Equicord.ContextMenuRow {
+    return {
+        id: "ec-ghosted-clear",
+        label: "unghost",
+        onClick: () => {
+            if (channelId) clearChannelFromGhost(channelId);
+        },
+    };
+}
+
+const patchDmContextMenu: NavContextMenuPatchCallback = (children, { channelId, userId }) => {
+    const group = findGroupChildrenByChildId("close-dm", children);
+    group?.push(makeContextItem(channelId || (userId ? findDmChannelForUser(userId) : undefined)));
+};
 
 function getTooltipText(entries: [string, GhostEntry][]): string {
     if (entries.length === 0) return "No Ghosted Users";
@@ -302,6 +316,14 @@ definePlugin({
     tags: ["Chat", "Utility"],
     authors: [EquicordDevs.vei, Devs.sadan, EquicordDevs.justjxke, Devs.iamme],
     settings,
+    contextMenus: {
+        "gdm-context": (children, { channelId }) => {
+            const group = findGroupChildrenByChildId("leave", children, true);
+            group?.unshift(makeContextItem(channelId));
+        },
+        "user-context": patchDmContextMenu,
+        "channel-context": patchDmContextMenu,
+    },
 
     async start() {
         started = true;
@@ -310,33 +332,6 @@ definePlugin({
         if (saved && typeof saved === "object") ghostedDms = { ...saved };
         scanCachedDms();
 
-        const unghostHandler = (event: Equicord.UiClickEvent) => {
-            const channelId = event.channelId || (event.userId ? findDmChannelForUser(event.userId) : undefined);
-            if (!channelId) {
-                showToast?.("Ghosted: no DM channel in context", "info");
-                return;
-            }
-            if (clearChannelFromGhost(channelId)) {
-                showToast?.(`Unghosted ${getChannelDisplayName(channelId)}`, "success");
-            } else {
-                showToast?.("This DM is not currently ghosted.", "info");
-            }
-        };
-
-        menuCleanups.push(
-            addContextMenuItem("gdm-context", {
-                icon: "icons/ChatCheck.svg",
-                id: "ec-ghosted-clear",
-                label: "Unghost",
-                onClick: unghostHandler,
-            }),
-            addContextMenuItem("user-context", {
-                icon: "icons/ChatCheck.svg",
-                id: "ec-ghosted-clear",
-                label: "Unghost",
-                onClick: unghostHandler,
-            }),
-        );
         syncIndicator();
     },
 
@@ -344,7 +339,6 @@ definePlugin({
         started = false;
         removeIndicator?.();
         removeIndicator = null;
-        while (menuCleanups.length) menuCleanups.pop()?.();
         while (dmIconCleanups.length) dmIconCleanups.pop()?.();
         clearedChannels.clear();
     },
