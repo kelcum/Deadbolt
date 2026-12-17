@@ -1,5 +1,4 @@
 import { playAudio } from "@api/AudioPlayer";
-import { addContextMenuItem } from "@api/ContextMenu";
 import { sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
@@ -21,7 +20,6 @@ let lastFiredChannel: string | null = null;
 let lastFiredAt = 0;
 let disconnectInFlight = false;
 let disconnectTimer: number | null = null;
-let removeMenu: (() => void) | null = null;
 
 function playConfiguredExitSound(channelId: string): Promise<void> {
     const soundId = Storage.get<string>(SOUND_KEY, "").trim();
@@ -287,6 +285,25 @@ definePlugin({
     authors: [Devs.prism],
     tags: ["Fun", "Voice"],
     settings,
+    contextMenus: {
+        "sound-button-context": children => {
+            children.splice(1, 0, [{
+                id: "set-global-exit-sound",
+                label: "Set as global exit sound",
+                onClick(event) {
+                    const soundId = (event.value || "").trim();
+                    const guildId = (event.guildId || "").trim();
+                    if (!soundId) {
+                        openExitSoundModal(guildId);
+                        return;
+                    }
+                    Storage.set(SOUND_KEY, soundId);
+                    if (guildId) Storage.set(GUILD_KEY, guildId);
+                    showToast?.(`ExitSounds: set global exit sound to ${soundId}.`, "success");
+                },
+            }]);
+        },
+    },
 
     start() {
         running = true;
@@ -297,23 +314,6 @@ definePlugin({
             currentVoiceChannel = typeof vs?.channel_id === "string" ? vs.channel_id : null;
             selfDeaf = Boolean(vs?.self_deaf || vs?.deaf);
         }
-
-        removeMenu = addContextMenuItem("sound-button-context", {
-            icon: "icons/Soundboard.svg",
-            id: "set-global-exit-sound",
-            label: "Set as global exit sound",
-            onClick(event) {
-                const soundId = (event.value || "").trim();
-                const guildId = (event.guildId || "").trim();
-                if (!soundId) {
-                    openExitSoundModal(guildId);
-                    return;
-                }
-                Storage.set(SOUND_KEY, soundId);
-                if (guildId) Storage.set(GUILD_KEY, guildId);
-                showToast?.(`ExitSounds: set global exit sound to ${soundId}.`, "success");
-            },
-        });
     },
 
     stop() {
@@ -322,8 +322,6 @@ definePlugin({
             clearTimeout(disconnectTimer);
             disconnectTimer = null;
         }
-        removeMenu?.();
-        removeMenu = null;
         selfId = null;
         currentVoiceChannel = null;
         selfDeaf = false;
