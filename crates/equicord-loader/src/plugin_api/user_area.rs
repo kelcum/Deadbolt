@@ -55,16 +55,22 @@ const CONTROLS_ARGUMENTS: usize = 8;
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const RENDER_ARGUMENTS: usize = 7;
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static MUSIC_CARD_HOVERED: AtomicBool = AtomicBool::new(false);
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static MUSIC_ANIMATING: AtomicBool = AtomicBool::new(false);
 static MUSIC_PLAYING: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "macos")]
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static MUSIC_TICKER_STARTED: AtomicBool = AtomicBool::new(false);
 static LAST_USER_PANELS_APP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_os = "macos")]
 static REDRAW_QUEUED: AtomicBool = AtomicBool::new(false);
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static MUSIC_TICKER_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static MUSIC_ICONS_REGISTERED: OnceLock<()> = OnceLock::new();
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static MUSIC_HOVER_ANIM: Mutex<Option<HoverAnimState>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
 static SPOTIFY_POLLER_STARTED: AtomicBool = AtomicBool::new(false);
@@ -79,19 +85,29 @@ const MOST_CACHED_ARTWORK: usize = 64;
 #[cfg(target_os = "macos")]
 static ARTWORK_CACHE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const HOVER_ANIM_SECS: f32 = 0.20;
 const MAX_TIME_LABEL_SECS: u64 = 10 * 60 * 60 - 1;
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const ICON_SHUFFLE: &str = "equicord/music/shuffle.svg";
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const ICON_PREV: &str = "equicord/music/prev.svg";
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const ICON_NEXT: &str = "equicord/music/next.svg";
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const ICON_REPEAT: &str = "equicord/music/repeat.svg";
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const SVG_SHUFFLE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>"#;
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const SVG_PREV: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 6h2v12H6V6zm3.5 6 8.5 6V6l-8.5 6z"/></svg>"#;
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const SVG_NEXT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>"#;
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const SVG_REPEAT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>"#;
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn ensure_music_icons() {
     MUSIC_ICONS_REGISTERED.get_or_init(|| {
         crate::components::artwork::add(ICON_SHUFFLE, SVG_SHUFFLE);
@@ -101,6 +117,7 @@ fn ensure_music_icons() {
     });
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn wake_music_ticker() {
     if let Some((lock, cvar)) = MUSIC_TICKER_WAKE.get()
         && let Ok(mut seq) = lock.lock()
@@ -111,6 +128,7 @@ fn wake_music_ticker() {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 struct HoverAnimState {
     from: f32,
     to: f32,
@@ -118,6 +136,7 @@ struct HoverAnimState {
 }
 
 impl HoverAnimState {
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     fn sample(&self) -> (f32, bool) {
         let raw_t = (self.started.elapsed().as_secs_f32() / HOVER_ANIM_SECS).clamp(0.0, 1.0);
         // Smooth ease-out cubic matching Stable's `hoverOnly.css` slide transition.
@@ -184,6 +203,7 @@ fn request_main_thread_redraw() {
     }
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn ensure_music_ticker() {
     #[cfg(target_os = "macos")]
     {
@@ -219,6 +239,7 @@ fn ensure_music_ticker() {
     }
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn on_music_card_hover(inside: bool, app: *mut c_void) {
     if let Ok(mut guard) = MUSIC_HOVER_ANIM.lock() {
         let cur = guard.map(|a| a.sample().0).unwrap_or(if inside { 0.0 } else { 1.0 });
@@ -235,6 +256,7 @@ fn on_music_card_hover(inside: bool, app: *mut c_void) {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 struct MusicPlayerState {
     service: String,
     track_id: String,
@@ -255,9 +277,11 @@ struct MusicPlayerState {
     repeating: bool,
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 type ActiveTrack = (MusicPlayerState, bool, bool);
 
 #[derive(Clone, Debug)]
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 struct MusicLyricsState {
     track_id: String,
     line_label: String,
@@ -845,6 +869,7 @@ fn ensure_spotify_poller() {
 }
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn run_spotify_applescript(script: String) {
     std::thread::spawn(move || {
         let _ = std::process::Command::new("/usr/bin/osascript")
@@ -860,10 +885,12 @@ fn run_spotify_applescript(script: String) {
     });
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn on_music_left_click(action: &'static str, app: *mut c_void) {
     on_music_action_with_app(action, app);
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn on_music_seek(pct: f32, app: *mut c_void) {
     let pct = f64::from(pct.clamp(0.0, 1.0));
     let is_spotify = SPOTIFY_STATE
@@ -897,6 +924,7 @@ fn on_music_seek(pct: f32, app: *mut c_void) {
     Gpui::notify_current_view(app);
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn on_music_action_with_app(action: &'static str, app: *mut c_void) {
     let is_spotify = SPOTIFY_STATE
         .lock()
@@ -1010,6 +1038,7 @@ fn on_music_action_with_app(action: &'static str, app: *mut c_void) {
     Gpui::notify_current_view(app);
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn render_music_control_btn(
     g: &Gpui,
     action: &'static str,
@@ -1034,6 +1063,7 @@ fn render_music_control_btn(
     g.child(btn, glyph)
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn render_lyrics_strip(g: &Gpui, line: &str) -> Div {
     let strip = g.style(g.flex(g.div()), |style| {
         style.width(1.0);
@@ -1057,6 +1087,7 @@ fn render_lyrics_strip(g: &Gpui, line: &str) -> Div {
     g.child(g.child(strip, note), txt)
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn active_music_track() -> Option<ActiveTrack> {
     if !settings_model::get_or("plugins.MusicControls.enabled", false) {
         return None;
@@ -1103,6 +1134,7 @@ fn active_music_track() -> Option<ActiveTrack> {
     Some((track, show_player, show_lyrics))
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, show_lyrics: bool) -> Div {
     let is_tidal = track.service == "Tidal";
 
@@ -1426,6 +1458,7 @@ fn on_user_area_right_click(arg: &'static str, _app: *mut c_void) {
 /// directly onto `UserPanels`'s own live `Div` — leaving Phoenix's native `justjxke` account bar 100%
 /// untouched in place.
 #[cfg(target_arch = "aarch64")]
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub fn attach_user_panels_overlays(orig_any: [u64; 4], app: *mut c_void) {
     let Some((track, show_player, show_lyrics)) = pending_overlays(app) else {
         return;
@@ -1434,6 +1467,7 @@ pub fn attach_user_panels_overlays(orig_any: [u64; 4], app: *mut c_void) {
     let _ = g.append_to_any_div(orig_any, || build_music_player_div(&g, track, show_player, show_lyrics));
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn pending_overlays(app: *mut c_void) -> Option<ActiveTrack> {
     if !app.is_null() {
         LAST_USER_PANELS_APP.store(app as usize, Ordering::Release);

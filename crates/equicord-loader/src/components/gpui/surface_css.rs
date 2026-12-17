@@ -1069,6 +1069,7 @@ pub(super) unsafe fn placement(
 }
 
 /// Evaluate the styles available while Phoenix constructs a root surface.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub(super) fn layer_priority(id: &str) -> Option<usize> {
     if !crate::plugin_api::surface_classes::active() {
         return None;

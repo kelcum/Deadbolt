@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use crate::components::gpui::{self, Div, Gpui};
+#[cfg(target_arch = "x86_64")]
 use crate::utils::arguments;
 use crate::utils::image::Image;
 

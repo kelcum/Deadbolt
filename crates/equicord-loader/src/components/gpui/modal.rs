@@ -233,10 +233,12 @@ pub(crate) fn workspace_id() -> u64 {
     WORKSPACE.load(Ordering::Relaxed)
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub(super) fn enter_gpui_busy() {
     GPUI_BUSY_DEPTH.fetch_add(1, Ordering::AcqRel);
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub(super) fn leave_gpui_busy() {
     GPUI_BUSY_DEPTH.fetch_sub(1, Ordering::AcqRel);
 }
@@ -3219,7 +3221,7 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
                 };
                 match insn.op {
                     Op::Call(ops::Target::Register(_)) | Op::Return => {
-                        ControlFlow::Break(Some((api, confirm, copied)).filter(|_| zero && copied > 0))
+                        ControlFlow::Break((zero && copied > 0).then_some((api, confirm, copied)))
                     }
                     Op::Call(_) => match state.argument(2) {
                         Value::Constant(size) if size > 0 => ControlFlow::Break(Some((api, confirm, size as usize))),

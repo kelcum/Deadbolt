@@ -300,6 +300,7 @@ mod native {
     use crate::utils::image::{Callees, Image};
     use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     struct Sites {
         profile: usize,
         header_call: Option<(usize, usize)>,

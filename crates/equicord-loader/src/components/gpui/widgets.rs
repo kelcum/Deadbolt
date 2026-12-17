@@ -119,6 +119,7 @@ static OWNED_LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable {
     ..LEFT_CLICK_CALLBACK
 };
 static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event as *const c_void);
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
 static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
 static SLIDE_DOWN_CALLBACK: CallbackVtable = CallbackVtable {
@@ -360,6 +361,7 @@ unsafe extern "C-unwind" fn on_id_click_event(
     handler([first as u64, second as u64], app);
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 unsafe extern "C-unwind" fn on_seek_click_event(
     listener: *const [usize; 3],
     event: *const [f32; 2],
@@ -1386,6 +1388,7 @@ impl Gpui {
     }
 
     /// Attach a pixel-accurate seek bar click listener to `div` (passes normalized `[0.0, 1.0]` X fraction).
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     pub fn attach_seek_bar(&self, div: Div, handler: fn(f32, *mut c_void)) -> Div {
         self.attach_mouse_up(div, || [handler as usize, 0, 0], &SEEK_CLICK_CALLBACK)
     }
@@ -1719,6 +1722,7 @@ impl Gpui {
 
     /// Resolve the live `*mut u8` (`*mut gpui::Div`) inside a boxed `Drawable<Div>` `AnyElement`
     /// without wrapping or disturbing its own layout/positioning.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     unsafe fn any_div_ptr(&self, target_any: [u64; 4]) -> Option<*mut u8> {
         const HOST_DIV_SIZE: usize = size_of::<Div>();
         let raw = target_any[1] as *mut u8;
@@ -1742,6 +1746,7 @@ impl Gpui {
     /// Push `child` directly into the `children` Vec of an existing `Drawable<Div>` `AnyElement`
     /// (preserving the original `Div`'s exact native style, size, and positioning).
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     pub fn append_to_any_div(&self, target_any: [u64; 4], child: impl FnOnce() -> Div) -> bool {
         let Some(basics) = BASICS.get() else {
             return false;
@@ -1870,6 +1875,7 @@ impl Gpui {
 
     /// Record the active GPUI view `EntityId` while `UserPanels` is rendering so clicks on
     /// `MusicControls` / `GameActivityToggle` immediately re-render the bottom-left dock.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     pub fn capture_user_panels_view(window: *mut c_void) {
         if window.is_null() {
             return;
@@ -1893,10 +1899,12 @@ impl Gpui {
     }
 
     /// Mark GPUI as actively inside a render/update pass (prevents main-queue timer re-entrancy).
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     pub fn enter_render_guard() {
         super::modal::enter_gpui_busy();
     }
 
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     pub fn leave_render_guard() {
         super::modal::leave_gpui_busy();
     }

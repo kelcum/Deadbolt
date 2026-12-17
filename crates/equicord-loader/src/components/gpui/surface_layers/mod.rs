@@ -26,6 +26,7 @@ pub(super) fn account_foreground_available() -> bool {
     false
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 struct Layer {
     children: usize,
     boxer: usize,
@@ -267,6 +268,7 @@ fn verified_children(image: &Image, push: usize) -> bool {
     }
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub(crate) struct PendingPanel<'a> {
     layer: &'a Layer,
     count: usize,
@@ -274,6 +276,7 @@ pub(crate) struct PendingPanel<'a> {
 }
 
 /// Records the host length before GPUI attempts to append the native account row.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub(crate) unsafe fn pending_user_panel(host: *const Div) -> Option<PendingPanel<'static>> {
     let layer = USER_PANEL.get()?;
     let id = surface_classes::native_id("userArea")?;
@@ -305,6 +308,7 @@ pub(crate) unsafe fn pending_user_panel(host: *const Div) -> Option<PendingPanel
 }
 
 impl PendingPanel<'_> {
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     pub(crate) unsafe fn defer(self, output: *mut Div) {
         // SAFETY: the original builder initialized the output using the checked GPUI layout.
         let Some(children) = (unsafe { self.layer.children(output) }) else {
@@ -327,6 +331,7 @@ impl PendingPanel<'_> {
     }
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 struct Children {
     elements: *mut AnyElement,
     length: *mut usize,
@@ -362,12 +367,14 @@ pub(super) unsafe fn last_child_first(div: *mut Div) {
 }
 
 impl Layer {
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     unsafe fn children(&self, div: *mut Div) -> Option<Children> {
         // SAFETY: prepare verified the Div field and native push's SmallVec layout.
         unsafe { children(div, self.children) }
     }
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 unsafe fn children(div: *mut Div, field: usize) -> Option<Children> {
     if div.is_null() {
         return None;
@@ -430,6 +437,7 @@ fn surface_layers_move_only_the_new_account_child() {
     }
 
     #[cfg(target_arch = "aarch64")]
+    #[allow(improper_ctypes_definitions)]
     unsafe extern "C-unwind" fn test_box(input: *const Payload) -> AnyElement {
         // SAFETY: the fixture calls the same ABI as the native boxer with a live input slot.
         tagged(unsafe { &*input })
