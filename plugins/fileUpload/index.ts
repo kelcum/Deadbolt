@@ -1,7 +1,7 @@
-import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId } from "@api/ContextMenu";
 import { pickJson } from "@api/Files";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, PermissionStore } from "@api/Stores";
+import { ChannelStore, MessageStore, PermissionStore } from "@api/Stores";
 import { copyToClipboard, readClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
@@ -284,12 +284,6 @@ async function uploadRemoteUrl(sourceUrl: string): Promise<string | null> {
     return null;
 }
 
-function updateUiLabels(): void {
-    const svc = getServiceLabel();
-    updateContextMenuItem("message", "file-upload", { label: `Upload to ${svc}` });
-    updateContextMenuItem("image-context", "file-upload", { label: `Upload to ${svc}` });
-}
-
 const settings = definePluginSettings({
     serviceType: {
         type: OptionType.SELECT,
@@ -297,7 +291,6 @@ const settings = definePluginSettings({
         default: "catbox",
         options: SERVICE_OPTIONS,
         hidden: true,
-        onChange: updateUiLabels,
     },
     serviceUrl: { type: OptionType.STRING, description: "Zipline service URL", default: "", hidden: true },
     ziplineToken: { type: OptionType.STRING, description: "Zipline auth token", default: "", hidden: true },
@@ -596,7 +589,6 @@ const settings = definePluginSettings({
         onAction(action: string, value?: string) {
             if (action === "set-service" && value) {
                 settings.store.serviceType = value as any;
-                updateUiLabels();
             } else if (action === "set-url" && typeof value === "string") settings.store.serviceUrl = value.trim();
             else if (action === "set-zipline-token" && typeof value === "string") settings.store.ziplineToken = value.trim();
             else if (action === "set-folder-id" && typeof value === "string") settings.store.folderId = value.trim();
@@ -677,7 +669,6 @@ const settings = definePluginSettings({
     },
 });
 
-const cleanups: (() => void)[] = [];
 
 async function handleContextUpload(event: Equicord.UiClickEvent): Promise<void> {
     if (event.value && /^https:\/\/\S+$/i.test(event.value.trim())) {
@@ -712,7 +703,7 @@ function handleChatButtonClick(event: Equicord.UiClickEvent): void {
                     ? "Catbox"
                     : serviceLabel;
         confirmAction({
-            title: "FileUpload — Re-host Clipboard URL",
+            title: "FileUpload: Re-host Clipboard URL",
             body: `Upload this URL via ${hostNote}?\n\n${clip}\n\nSelected service: ${serviceLabel}${settings.store.serviceUrl ? ` (${settings.store.serviceUrl})` : ""}`,
             confirmText: "Upload URL",
             onConfirm() {
@@ -754,35 +745,25 @@ definePlugin({
     authors: [Devs.creations, EquicordDevs.keircn, Devs.ScattrdBlade],
     settings,
 
-    start() {
-        const svc = getServiceLabel();
-        cleanups.push(
-            addContextMenuItem("message", {
-                icon: "icons/Upload.svg",
-                id: "file-upload",
-                label: `Upload to ${svc}`,
-                onClick: handleContextUpload,
-            }),
-            addContextMenuItem("image-context", {
-                icon: "icons/Upload.svg",
-                id: "file-upload",
-                label: `Upload to ${svc}`,
-                onClick: handleContextUpload,
-            }),
-            addContextMenuItem("channel-attach", {
-                icon: "icons/LinkExternalSmall.svg",
-                id: "file-upload-manual",
-                label: "Upload to Host",
-                render({ channelId }) {
-                    const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
-                    return channel?.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel) ? null : {};
-                },
-                onClick: handleChatButtonClick,
-            }),
-        );
-    },
-
-    stop() {
-        while (cleanups.length) cleanups.pop()?.();
+    contextMenus: {
+        "message": (children, { channelId, messageId }) => {
+            const msg = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+            if (msg && !msg.attachments?.length && !msg.embeds?.length) return;
+            const row = { id: "file-upload", label: `Upload to ${getServiceLabel()}`, onClick: handleContextUpload };
+            const group = findGroupChildrenByChildId(["open-native-link", "copy-link"], children);
+            if (group) group.push(row);
+            else children.push([row]);
+        },
+        "image-context": children => {
+            children.push([{ id: "file-upload", label: `Upload to ${getServiceLabel()}`, onClick: handleContextUpload }]);
+        },
+        "channel-attach": (children, { channelId }) => {
+            const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
+            if (channel?.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) return;
+            const row = { id: "file-upload-manual", label: "Upload to Host", onClick: handleChatButtonClick };
+            const group = children[0];
+            if (Array.isArray(group)) group.splice(1, 0, row);
+            else children.push([row]);
+        },
     },
 });
