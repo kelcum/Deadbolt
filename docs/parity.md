@@ -20,8 +20,8 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | Commands | Attachment files over 8 MiB cannot be read. ATTACHMENT options and native option values not checked live |
 | ContextMenu | relabeling native rows and the native row id field not checked live |
 | MessageAccessories | native hook not on Windows arm64 or Linux arm64; on Intel macOS message content is not passed and it is not checked live |
-| MessageDecorations | README Not Parity: shown above the message instead of in the header on Windows arm64, Linux arm64 and Intel macOS. Needs Tested: Linux x64 and macOS arm64 |
-| MessagePopover | README Not Parity: shown in a pill of their own instead of the hover bar on Windows arm64, Linux arm64 and Intel macOS. Needs Tested: Linux x64 and macOS arm64 |
+| MessageDecorations | README Needs Tested: Linux x64 and macOS arm64 |
+| MessagePopover | README Needs Tested: Linux x64 and macOS arm64 |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
 | Notifications | README Not Parity: desktop notifications Windows x64 only, onClose never called, image shown only when there is no icon. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
 | ProfileSections | README Needs Tested: placement under Member Since in the popout and the DM sidebar on Linux and macOS |

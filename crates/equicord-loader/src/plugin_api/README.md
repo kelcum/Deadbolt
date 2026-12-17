@@ -9,12 +9,6 @@
 - Notifications
   - desktop notifications are Windows x64 only and never call onClose, and show the image only when there is no icon
 
-- MessageDecorations
-  - shown above the message instead of in the header on Windows arm64, Linux arm64 and Intel macOS
-
-- MessagePopover
-  - shown in a pill of their own instead of the hover bar on Windows arm64, Linux arm64 and Intel macOS
-
 ### Needs Tested
 
 - ProfileSections
