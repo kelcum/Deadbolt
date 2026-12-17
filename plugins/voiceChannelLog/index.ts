@@ -1,10 +1,7 @@
-import { addContextMenuItem } from "@api/ContextMenu";
-import { addHeaderBarButton } from "@api/HeaderBar";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { ChannelStore, GuildStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
-import { setUiExtensionHidden } from "@api/UI";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
@@ -47,8 +44,6 @@ const appNameCache = new Map<string, string>();
 let active = false;
 let selfId: string | null = null;
 let callStartTime: number | null = null;
-let unregHeaderBar: (() => void) | null = null;
-let unregContextMenu: (() => void) | null = null;
 
 function getEntries(): VoiceLogEntry[] {
     const raw = Storage.get<unknown>(STORAGE_KEY, []);
@@ -328,11 +323,39 @@ definePlugin({
     authors: [Devs.Sqaaakoi, Devs.thororen, Devs.nyx, Devs.Moxxie, EquicordDevs.Fres, Devs.amy],
     tags: ["Servers", "Utility", "Voice"],
     settings,
+    contextMenus: {
+        "channel-context": (children, { channelId }) => {
+            if (![1, 2, 3, 13].includes(Number(channelId && ChannelStore.getChannel(channelId)?.type))) return;
+            children.push([{
+                id: "vc-view-voice-channel-logs",
+                label: "View Voice Channel Logs",
+                onClick() {
+                    openVoiceChannelLogModal(channelId);
+                },
+            }]);
+        },
+    },
 
     toolboxActions: {
         "Voice Channel Logs"() {
             const channelId = selfId ? VoiceStateStore.getVoiceStateForUser(selfId)?.channel_id : undefined;
             if (channelId) openVoiceChannelLogModal(String(channelId));
+        },
+    },
+
+    headerBarButton: {
+        icon: "icons/Transcript.svg",
+        render() {
+            const channelId = selfId ? VoiceStateStore.getVoiceStateForUser(selfId)?.channel_id : undefined;
+            if (!channelId) return null;
+            return {
+                icon: "icons/Transcript.svg",
+                tooltip: "Voice Channel Logs",
+                color: "default",
+                onClick() {
+                    openVoiceChannelLogModal(String(channelId));
+                },
+            };
         },
     },
 
@@ -363,34 +386,10 @@ definePlugin({
         for (const g of GuildStore.getGuilds()) {
             recordGuild(g);
         }
-
-        unregHeaderBar = addHeaderBarButton("voice-channel-logs", {
-            icon: "icons/Transcript.svg",
-            tooltip: "Voice Channel Logs",
-            color: "default",
-            onClick() {
-                openVoiceChannelLogModal();
-            },
-        });
-        setUiExtensionHidden("header_bar", "voice-channel-logs", !callStartTime);
-
-        unregContextMenu = addContextMenuItem("channel-context", {
-            id: "vc-view-voice-channel-logs",
-            label: "View Voice Channel Logs",
-            icon: "icons/Transcript.svg",
-            render: ({ channelId }) => [1, 2, 3, 13].includes(Number(channelId && ChannelStore.getChannel(channelId)?.type)) ? {} : null,
-            onClick(event) {
-                openVoiceChannelLogModal(event.channelId);
-            },
-        });
     },
 
     stop() {
         active = false;
-        unregHeaderBar?.();
-        unregHeaderBar = null;
-        unregContextMenu?.();
-        unregContextMenu = null;
         blockedUsers.clear();
         userNames.clear();
         channelNames.clear();
@@ -428,7 +427,6 @@ definePlugin({
         VOICE_STATE_UPDATE(vs: Record<string, any>) {
             const uid = vs?.user_id;
             if (typeof uid !== "string") return;
-            if (uid === selfId) setUiExtensionHidden("header_bar", "voice-channel-logs", typeof vs.channel_id !== "string");
             if (isBlocked(uid)) return;
             if (vs.member?.user) {
                 userNames.set(uid, vs.member.nick || vs.member.user.global_name || vs.member.user.username || uid);
