@@ -657,6 +657,10 @@ fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled
     let controls = g.child(g.child(controls, source_icon), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", enabled, change));
+    card_content(g, plugin, controls, CARD_HEIGHT)
+}
+
+fn card_content(g: &Gpui, plugin: &Plugin, controls: Div, height: f32) -> Div {
     let title = g.style(g.text(plugin.name, 16.0, 700.0, TEXT), |style| {
         style.flex_grow(1.0);
         style.flex_shrink(1.0);
@@ -667,7 +671,8 @@ fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled
         style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
     });
     let header = g.style(row(g, 6.0, SPACE_BETWEEN), |style| {
-        style.px::<1>(style.layout.size + 8, 24.0);
+        style.px::<1>(style.layout.min_size + 8, 24.0);
+        style.flex_shrink(0.0);
     });
     let header = g.child(g.child(header, title), controls);
     let note = g.style(g.text(plugin.description, 13.0, 0.0, MUTED), |style| {
@@ -679,8 +684,8 @@ fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled
         style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
     });
     let card = g.style(g.card(6.0, 12.0, SURFACE, true), |style| {
-        style.px::<1>(style.layout.size + 8, CARD_HEIGHT);
-        style.put(style.layout.overflow, [2u8; 2]);
+        style.px::<1>(style.layout.min_size + 8, height);
+        style.flex_shrink(0.0);
     });
     let card = g.child(g.child(card, header), note);
     if !plugin.required {
@@ -690,6 +695,48 @@ fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled
         style.put(style.layout.opacity, 1u32);
         style.put(style.layout.opacity + 4, 0.6f32);
     })
+}
+
+pub(crate) fn new_plugin_card(g: &Gpui, name: &str, is_new: bool) -> Div {
+    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
+        return g.div();
+    };
+    let mut controls = g.style(row(g, 10.0, START), |style| style.flex_shrink(0.0));
+    if is_new {
+        let badge = g.style(g.flex(g.div()), |style| {
+            style.px::<1>(style.layout.size, 35.0);
+            style.px::<1>(style.layout.size + 8, 24.0);
+            style.px::<4>(style.layout.corner_radii, 12.0);
+            style.put(style.layout.align_items, CENTER);
+            style.put(style.layout.justify_content, CENTER);
+            style.put(style.layout.white_space, 1u8);
+            style.flex_shrink(0.0);
+            style.background(crate::components::plugin_modal::RED);
+        });
+        let label = g.text("NEW", 11.0, 700.0, TEXT);
+        controls = g.child(controls, g.child(badge, label));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let badge = card_meta_batch(&[plugin])[0].source_badge;
+        controls = g.child(controls, g.image(badge, 20.0));
+    }
+    let icon = g.hover_icon("icons/Settings.svg", 20.0, ICON, TEXT);
+    let settings = g.attach_left_click_owned(
+        icon,
+        &format!("settings:{}", plugin.name),
+        crate::components::plugin_modal::on_modal_click,
+    );
+    controls = g.child(controls, settings);
+    let toggle = g.switch_with(plugin.name, "", "", plugin.enabled(), plugin.required, set_in_modal);
+    controls = g.child(controls, toggle);
+    card_content(g, plugin, controls, 90.0)
+}
+
+fn set_in_modal(name: &'static str, checked: bool) {
+    set(name, checked);
+    let _ = crate::components::gpui::redraw_view();
 }
 
 fn spacer(g: &Gpui, height: f32) -> Div {

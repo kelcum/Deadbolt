@@ -2896,9 +2896,9 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
     }
     let (args, args32) = abi(image);
     let copy_size = |function: usize| {
-        code(image, function, 0x200)
+        x86_instructions(image, function, 0x200)
             .ok()?
-            .iter()
+            .into_iter()
             .find(|ins| {
                 ins.mnemonic() == Mnemonic::Mov
                     && [Register::ECX, args32[2]].contains(&ins.op0_register())
@@ -2954,16 +2954,21 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
         .iter()
         .copied()
         .filter(|&callee| {
-            code(image, callee, 0x300).is_ok_and(|body| {
-                let Some(ret) = body.iter().position(|ins| ins.mnemonic() == Mnemonic::Ret) else {
-                    return false;
-                };
-                let body = &body[..ret];
-                body.iter().all(|ins| ins.mnemonic() != Mnemonic::Call)
-                    && body.iter().any(|ins| {
-                        ins.is_ip_rel_memory_operand() && ids.contains(&(ins.ip_rel_memory_address() as usize))
-                    })
-            })
+            let Ok(body) = x86_instructions(image, callee, 0x300) else {
+                return false;
+            };
+            let mut names_modal = false;
+            for ins in body {
+                match ins.mnemonic() {
+                    Mnemonic::Ret => return names_modal,
+                    Mnemonic::Call => return false,
+                    _ => {
+                        names_modal |=
+                            ins.is_ip_rel_memory_operand() && ids.contains(&(ins.ip_rel_memory_address() as usize));
+                    }
+                }
+            }
+            false
         })
         .collect();
     let [modal_new] = news[..] else {
@@ -2985,6 +2990,7 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
         .collect();
     callees.sort_unstable();
     callees.dedup();
+    callees.retain(|&callee| copy_size(callee) == Some(modal_size));
 
     // The on_close setter stores the Rc and its vtable as a pair; the vtable's
     // call jumps to code that reads the close slot from the app API table.
@@ -3041,9 +3047,7 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
             _ => return None,
         };
         let body = code(image, close_fn, 0x200).ok()?;
-        let getter = body.iter().position(|ins| {
-            direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api])
-        })?;
+        let getter = body.iter().position(|ins| call_target(image, ins) == Some(api))?;
         body[getter..]
             .iter()
             .find(|ins| {
@@ -3056,9 +3060,6 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
     let mut fields = Vec::new();
     let mut closes = Vec::new();
     for &setter in &callees {
-        if copy_size(setter) != Some(modal_size) {
-            continue;
-        }
         if let Some((field, vtable)) = on_close_pair(setter) {
             fields.push(field);
             if let Some(slot) = close_from_vtable(vtable) {
@@ -3078,9 +3079,7 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
             let Ok(body) = code(image, helper, 0x140) else {
                 continue;
             };
-            let Some(getter) = body.iter().position(|ins| {
-                direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api])
-            }) else {
+            let Some(getter) = body.iter().position(|ins| call_target(image, ins) == Some(api)) else {
                 continue;
             };
             let after = &body[getter + 1..];
@@ -3094,11 +3093,11 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
             }) else {
                 continue;
             };
-            let calls_before: Vec<usize> = body[..getter]
+            let calls_another_api_caller = body[..getter]
                 .iter()
                 .filter_map(|ins| call_target(image, ins))
-                .collect();
-            if !calls_before.iter().any(|&inner| api_callers.contains(&inner)) {
+                .any(|inner| api_callers.binary_search(&inner).is_ok());
+            if !calls_another_api_caller {
                 continue;
             }
             let tests_rax = after
@@ -3151,9 +3150,6 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
     };
 
     let is_modal_child = |callee: usize| -> Option<usize> {
-        if copy_size(callee) != Some(modal_size) {
-            return None;
-        }
         let body = code(image, callee, 0x100).ok()?;
         let ret = body
             .iter()
@@ -3909,11 +3905,13 @@ fn hosted_type(image: &Image, path: &str) -> Result<Vec<usize>, String> {
         .collect())
 }
 
-fn code(image: &Image, start: usize, len: usize) -> Result<Vec<Instruction>, String> {
+fn x86_instructions(image: &Image, start: usize, len: usize) -> Result<Decoder<'_>, String> {
     let bytes = image.read(start, len).ok_or("modal code outside image")?;
-    Ok(Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-        .into_iter()
-        .collect())
+    Ok(Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE))
+}
+
+fn code(image: &Image, start: usize, len: usize) -> Result<Vec<Instruction>, String> {
+    Ok(x86_instructions(image, start, len)?.into_iter().collect())
 }
 
 fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {

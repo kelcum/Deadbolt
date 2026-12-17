@@ -10,6 +10,7 @@ use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runtime, Value as JsValue};
 use serde_json::{Value, json};
 
+use super::prelude_bytecode::PreludeBytecode;
 use super::{MetaEntry, Source, Task};
 use crate::api::gateway::{self, Verdict};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
@@ -77,6 +78,7 @@ pub struct Engine {
     loaded: Vec<Loaded>,
     shared: Rc<Shared>,
     runtime: Runtime,
+    prelude_bytecode: Option<PreludeBytecode>,
 }
 
 fn leak(text: &str) -> &'static str {
@@ -1259,9 +1261,15 @@ impl Drop for Engine {
 impl Engine {
     pub fn new() -> Result<Engine, String> {
         let shared = Rc::new(Shared::default());
+        let runtime = Engine::new_runtime(&shared)?;
+        let prelude_bytecode = Context::full(&runtime)
+            .and_then(|context| context.with(|ctx| PreludeBytecode::compile(&ctx, PRELUDE)))
+            .map_err(|err| log(&format!("plugins: could not compile the prelude: {err}")))
+            .ok();
         Ok(Engine {
             loaded: Vec::new(),
-            runtime: Engine::new_runtime(&shared)?,
+            runtime,
+            prelude_bytecode,
             shared,
         })
     }
@@ -1367,12 +1375,21 @@ impl Engine {
         }
     }
 
+    fn prelude<'js>(&self, ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
+        if let Some(bytecode) = &self.prelude_bytecode
+            && let Ok(setup) = bytecode.evaluate(ctx).catch(ctx)
+        {
+            return Ok(setup);
+        }
+        ctx.eval(PRELUDE)
+    }
+
     fn materialize(&self, source: &Source) -> Result<LiveContext, String> {
         let context = Context::full(&self.runtime).map_err(|err| err.to_string())?;
         let deadline = self.arm(TASK_LIMIT);
         let bridge = context.with(|ctx| {
             let run = || -> rquickjs::Result<(bool, Vec<String>, Persistent<Object<'static>>)> {
-                let setup: Function = ctx.eval(PRELUDE)?;
+                let setup = self.prelude(&ctx)?;
                 let manifest = ctx.json_parse(source.manifest.to_string())?;
                 let bridge: Object = setup.call((host(&ctx, &self.shared, &source.name)?, manifest))?;
                 let mut options = EvalOptions::default();

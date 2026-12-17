@@ -2948,9 +2948,10 @@ impl Gpui {
         self.raster(asset, [width, height], 0.0, true, None)
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    pub(crate) fn animated_cover_rect(&self, asset: &str, width: f32, height: f32, radius: f32, id: u64) -> Div {
-        self.raster(asset, [width, height], radius, true, Some(id))
+    pub(crate) fn animated_cover_fill_width(&self, asset: &str, height: f32, radius: f32, id: u64) -> Div {
+        let width = (u64::from(1.0f32.to_bits()) << 32) | 2;
+        let height = u64::from((height * zoom()).to_bits()) << 32;
+        self.sized_raster(asset, [width, height], radius, true, Some(id))
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -3066,6 +3067,29 @@ impl Gpui {
             );
         }
         out
+    }
+
+    /// # Safety
+    /// A non-null window must be borrowed from the current native render callback.
+    pub(super) unsafe fn layout_viewport(window: *mut c_void) -> Option<[f32; 2]> {
+        #[cfg(any(
+            all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
+        {
+            // SAFETY: the caller borrows the native Window until the render returns.
+            let size = unsafe { surface_scene::viewport_size(window as usize) }?;
+            let scale = zoom();
+            (scale.is_finite() && scale > 0.0).then(|| size.map(|side| side / scale))
+        }
+        #[cfg(not(any(
+            all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )))]
+        {
+            let _ = window;
+            None
+        }
     }
 
     pub fn hover_icon(&self, asset: &'static str, size: f32, color: [f32; 4], hover: [f32; 4]) -> Div {

@@ -537,6 +537,61 @@ fn plugin_meta_is_read_again_only_when_its_own_code_changes() {
 }
 
 #[test]
+fn disabled_plugin_metadata_probes_have_separate_contexts() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.FirstContext.enabled", false);
+    settings_model::set("plugins.SecondContext.enabled", false);
+    rig.load(
+        "FirstContext",
+        "globalThis.contextMarker = 123; equicord.definePlugin({});",
+    );
+    rig.load(
+        "SecondContext",
+        "equicord.storage.set('separate', typeof globalThis.contextMarker === 'undefined'); equicord.definePlugin({});",
+    );
+    assert_eq!(rig.storage("SecondContext")["separate"], true);
+    assert_eq!(rig.engine.active_count(), 0);
+}
+
+#[test]
+fn bundled_plugins_cache_unused_migrations_and_execute_real_ones() {
+    let mut rig = Rig::new();
+    let existing_cursor_settings = settings_model::with_read(|values| {
+        values
+            .keys()
+            .filter(|key| key.starts_with("plugins.CursorBuddy."))
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    for key in existing_cursor_settings {
+        settings_model::remove(&key);
+    }
+    settings_model::set("plugins.Declutter.enabled", false);
+    settings_model::put("plugins.Oneko.speed", json!(3));
+    settings_model::remove("plugins.HideChatButtons.open");
+    settings_model::put("plugins.HideChatButtons.Open", json!(false));
+    settings_model::remove("plugins.VcNarrator.enabled");
+    settings_model::set("plugins.VcNarratorCustom.enabled", false);
+    let mut cache = BTreeMap::new();
+    let mut dirty = false;
+
+    for name in ["Declutter", "CursorBuddy", "HideChatButtons", "VcNarrator"] {
+        let source = builtin(name).unwrap();
+        rig.loaded.push(name.to_owned());
+        rig.engine.load_with_cache(source, &mut cache, &mut dirty);
+    }
+
+    assert_eq!(cache.keys().map(String::as_str).collect::<Vec<_>>(), ["Declutter"]);
+    assert_eq!(settings_model::value("plugins.CursorBuddy.speed"), Some(json!(3)));
+    assert_eq!(
+        settings_model::value("plugins.HideChatButtons.open"),
+        Some(json!(false))
+    );
+    assert_eq!(settings_model::value("plugins.VcNarrator.enabled"), Some(json!(false)));
+    assert_eq!(rig.engine.active_count(), 0);
+}
+
+#[test]
 fn a_meta_entry_keyed_by_the_plugin_code_alone_is_not_used() {
     let mut rig = Rig::new();
     rig.loaded.push("TestMeta".to_owned());

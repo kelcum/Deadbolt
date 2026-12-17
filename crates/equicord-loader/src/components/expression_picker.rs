@@ -28,8 +28,9 @@ mod video;
 const SLOT: &str = "expression_picker";
 const OPEN: &str = "open";
 const GALLERY_SCROLL: &str = "equicord-expression-favorites";
-const GALLERY_HEIGHT: f32 = 280.0;
-const GRID_WIDTH: f32 = 368.0;
+const GALLERY_HEIGHT: f32 = 360.0;
+const GRID_WIDTH: f32 = 456.0;
+const COMPACT_GRID_WIDTH: f32 = 368.0;
 const TILE_GAP: f32 = 6.0;
 const SECTION_GAP: f32 = 12.0;
 const LABEL_HEIGHT: f32 = 16.0;
@@ -842,7 +843,16 @@ fn tile(g: &Gpui, entry: &Value, kind: &str, index: usize) -> Div {
     g.child(row, remove)
 }
 
-fn content(g: &Gpui, extension: &ExtensionEntry) -> Div {
+fn content(g: &Gpui, extension: &ExtensionEntry, grid_width: f32) -> Div {
+    let (window, _) = RENDER_CONTEXT.get();
+    // SAFETY: RENDER_CONTEXT borrows Window from the active native picker render.
+    let (grid_width, gallery_height) =
+        unsafe { Gpui::layout_viewport(window) }.map_or((grid_width, GALLERY_HEIGHT), |[width, height]| {
+            (
+                (width - 40.0).clamp(108.0, grid_width),
+                (height - 120.0).clamp(64.0, GALLERY_HEIGHT),
+            )
+        });
     let mut body = g.style(g.stack(10.0), |s| {
         s.width(1.0);
         s.flex_grow(1.0);
@@ -900,7 +910,7 @@ fn content(g: &Gpui, extension: &ExtensionEntry) -> Div {
         }
         let gap = tile_gap(kind);
         let mut tiles = g.style(g.flex(g.div()), |s| {
-            s.px::<1>(s.layout.size, GRID_WIDTH);
+            s.px::<1>(s.layout.size, grid_width);
             s.put(s.layout.flex_wrap, 1u8);
             s.px::<2>(s.layout.gap, gap);
         });
@@ -910,7 +920,7 @@ fn content(g: &Gpui, extension: &ExtensionEntry) -> Div {
             count += 1;
         }
         let size = tile_size(kind);
-        let columns = ((GRID_WIDTH + gap) / (size + gap)) as usize;
+        let columns = ((grid_width + gap) / (size + gap)) as usize;
         let rows = count.div_ceil(columns);
         let tiles_height = if rows == 0 {
             LABEL_HEIGHT
@@ -943,14 +953,14 @@ fn content(g: &Gpui, extension: &ExtensionEntry) -> Div {
         );
     }
     content_height += (section_count as f32 - 1.0).max(0.0) * SECTION_GAP;
-    let scroll = g.scroll_box(GALLERY_SCROLL, Some(GALLERY_HEIGHT), None, None, false, sections);
+    let scroll = g.scroll_box(GALLERY_SCROLL, Some(gallery_height), None, None, false, sections);
     let viewport = g.child(g.div(), scroll);
-    g.child(body, gallery_scrollbar(g, viewport, content_height))
+    g.child(body, gallery_scrollbar(g, viewport, content_height, gallery_height))
 }
 
 #[cfg(windows)]
-fn gallery_scrollbar(g: &Gpui, viewport: Div, content_height: f32) -> Div {
-    let overflow = content_height - GALLERY_HEIGHT;
+fn gallery_scrollbar(g: &Gpui, viewport: Div, content_height: f32, gallery_height: f32) -> Div {
+    let overflow = content_height - gallery_height;
     if overflow <= 0.0 {
         return viewport;
     }
@@ -958,8 +968,8 @@ fn gallery_scrollbar(g: &Gpui, viewport: Div, content_height: f32) -> Div {
     // Refresh while the overflowing gallery is rendered so wheel input also
     // updates the thumb when there are no animated previews.
     refresh_gallery();
-    let track = GALLERY_HEIGHT - 4.0;
-    let height = (track * GALLERY_HEIGHT / content_height).max(24.0);
+    let track = gallery_height - 4.0;
+    let height = (track * gallery_height / content_height).max(24.0);
     let progress = (-g.menu_scroll_offset(GALLERY_SCROLL) / overflow).clamp(0.0, 1.0);
     let thumb = g.style(g.div(), |s| {
         s.put(s.layout.position, 1u8);
@@ -974,7 +984,7 @@ fn gallery_scrollbar(g: &Gpui, viewport: Div, content_height: f32) -> Div {
 }
 
 #[cfg(not(windows))]
-fn gallery_scrollbar(_: &Gpui, viewport: Div, _: f32) -> Div {
+fn gallery_scrollbar(_: &Gpui, viewport: Div, _: f32, _: f32) -> Div {
     viewport
 }
 
@@ -1020,18 +1030,36 @@ unsafe extern "C-unwind" fn render_tabs(out: *mut [u64; 4], row: *mut Div) -> *m
         let parent = unsafe { row.read() };
         let g = Gpui;
         let active = ACTIVE.load(Relaxed);
+        let (fallback_ink, overlay) = if crate::api::styles::host_light_mode() {
+            ([0.0, 0.0, 0.18, 1.0], 0.0)
+        } else {
+            ([0.628, 0.64, 0.88, 1.0], 1.0)
+        };
+        let (_, app) = RENDER_CONTEXT.get();
+        // SAFETY: the picker root supplies the app for this native render.
+        let ink = unsafe { super::theme_engine::active_token(app, "text-default") }.unwrap_or(fallback_ink);
         let tab = g.style(g.flex(g.div()), |s| {
-            s.px::<4>(s.layout.corner_radii, 6.0);
-            s.px::<1>(s.layout.padding + 8, 10.0);
-            s.px::<1>(s.layout.padding + 24, 10.0);
-            s.px::<1>(s.layout.size + 8, 24.0);
+            s.px::<4>(s.layout.corner_radii, 8.0);
+            s.px::<1>(s.layout.padding + 8, 12.0);
+            s.px::<1>(s.layout.padding + 24, 12.0);
+            s.px::<1>(s.layout.size + 8, 30.0);
             s.put(s.layout.align_items, 4u8);
+            s.put(s.layout.justify_content, 4u8);
+            s.put(s.layout.white_space, 1u8);
+            s.flex_shrink(0.0);
             if active {
-                s.background([0.0, 0.0, 1.0, 0.12]);
+                s.background([0.0, 0.0, overlay, 0.12]);
             }
         });
-        let tab = g.hover_background(tab, [0.0, 0.0, 1.0, 0.10]);
-        let tab = g.child(tab, g.text(label, 11.0, 500.0, TEXT));
+        let tab = if active {
+            tab
+        } else {
+            g.hover_background(tab, [0.0, 0.0, overlay, 0.08])
+        };
+        let label = g.style(g.text(label, 14.0, 600.0, ink), |s| {
+            s.px::<1>(s.layout.line_height, 18.0);
+        });
+        let tab = g.child(tab, label);
         let mut tabs = g.child(
             parent,
             g.attach_left_click(tab, OPEN, |action, app| {
@@ -1069,7 +1097,7 @@ unsafe extern "C-unwind" fn render_compact_panel(out: *mut Div, parent: *mut Div
         return unsafe { original(out, parent, child) };
     };
     let g = Gpui;
-    let body = content(&g, &entry);
+    let body = content(&g, &entry, COMPACT_GRID_WIDTH);
     let hidden = g.style(g.div(), |s| s.put(s.layout.display, 3u8));
     // SAFETY: move the original child into the hidden parent exactly once.
     let stock = g.push_any(hidden, unsafe { child.read() });
@@ -1089,7 +1117,7 @@ unsafe extern "C-unwind" fn render_panel(out: *mut c_void, child: *mut [u64; 4])
         return unsafe { original(out, child) };
     };
     let g = Gpui;
-    let body = content(&g, &entry);
+    let body = content(&g, &entry, GRID_WIDTH);
     let hidden = g.style(g.div(), |s| s.put(s.layout.display, 3u8));
     // SAFETY: take ownership of the stock AnyElement once and keep it mounted off the layout.
     let stock = g.push_any(hidden, unsafe { child.read() });

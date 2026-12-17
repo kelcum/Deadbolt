@@ -11,7 +11,7 @@ use iced_x86::{
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::flow::{self, Returns, Value};
-use crate::utils::image::{Image, Slots, Survivors, choose};
+use crate::utils::image::{Image, Slots, Survivors, byte_store_ends_at, choose};
 use crate::utils::ops::{self, Mem, Op, Operand, Reg, Target};
 
 pub static BASICS: OnceLock<Basics> = OnceLock::new();
@@ -1754,21 +1754,19 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
     };
 
     // The settings view stores a new page byte, then calls the nav bridge.
-    let stores = image
-        .find_code(&(page_at as u32).to_le_bytes())
+    let page_hits = if cfg!(windows) {
+        image.byte_store_offsets(page_at)
+    } else {
+        image.find_code(&(page_at as u32).to_le_bytes())
+    };
+    let stores = page_hits
         .unwrap_or_default()
         .into_iter()
         .flat_map(|hit| [(hit, hit.wrapping_sub(2)), (hit, hit.wrapping_sub(3))]);
     let nav = choose(stores, Survivors::Agree, |(hit, store)| {
         let mut code = decode(image, store, 0x30)?;
         let ins = code.decode();
-        if ins.mnemonic() != Mnemonic::Mov
-            || ins.op0_kind() != OpKind::Memory
-            || ins.memory_size() != MemorySize::UInt8
-            || matches!(ins.memory_base(), Register::RBP | Register::RSP)
-            || ins.memory_displacement64() as usize != page_at
-            || ins.next_ip() as usize != hit + 4
-        {
+        if !byte_store_ends_at(&ins, hit, page_at) {
             return Err(format!("no page store at {store:#x}"));
         }
         let nav = code

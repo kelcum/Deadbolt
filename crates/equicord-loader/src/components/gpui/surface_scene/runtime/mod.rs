@@ -552,7 +552,7 @@ unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8) -> usize 
 // GPUI reads the scale factor right after the rem size, from the same Window.
 fn window_scale(image: &Image) -> Option<usize> {
     use crate::utils::image::{Survivors, choose};
-    use iced_x86::{Mnemonic, OpKind, Register};
+    use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
     let rem = super::raw_mask::rem_size(image)?;
     choose(image.callers(rem), Survivors::Agree, |call| {
         let (start, end) = image.function_bounds(call).ok_or("caller outside a function")?;
@@ -608,24 +608,31 @@ fn window_scale(image: &Image) -> Option<usize> {
                 })
                 .ok_or_else(|| "no Window float after the rem size".to_owned())
         } else {
-            let body = super::x64_function(image, start).ok_or("caller not decoded")?;
-            let at = body
-                .iter()
-                .position(|ins| ins.ip() as usize == call)
-                .ok_or("call not decoded")?;
+            let bytes = image.read(start, end - start).ok_or("caller not decoded")?;
+            let mut decoder = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE);
+            let mut preceding = [0; 3];
+            while decoder.can_decode() && decoder.ip() < call as u64 {
+                preceding.rotate_left(1);
+                preceding[2] = decoder.position();
+                let _ = decoder.decode();
+            }
+            if !decoder.can_decode() || decoder.ip() != call as u64 {
+                return Err("call not decoded".to_owned());
+            }
+            let before = &bytes[preceding[0]..decoder.position()];
             let argument = locate::abi(image).0[0];
-            let window = body[at.saturating_sub(3)..at]
-                .iter()
-                .rev()
-                .find_map(|ins| {
-                    (ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == argument && ins.op1_register().is_gpr64())
-                        .then(|| ins.op1_register())
+            let window = Decoder::with_ip(64, before, (start + preceding[0]) as u64, DecoderOptions::NONE)
+                .into_iter()
+                .filter(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == argument && ins.op1_register().is_gpr64()
                 })
+                .map(|ins| ins.op1_register())
+                .last()
                 .filter(|&window| !matches!(window, Register::RSP | Register::RBP))
                 .ok_or("Window not passed from a register")?;
-            body.get(at + 1..)
-                .unwrap_or_default()
-                .iter()
+            let _ = decoder.decode();
+            decoder
+                .into_iter()
                 .take(8)
                 .find_map(|ins| {
                     (matches!(ins.mnemonic(), Mnemonic::Movss | Mnemonic::Movd)

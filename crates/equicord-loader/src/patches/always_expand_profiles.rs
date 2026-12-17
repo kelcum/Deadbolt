@@ -76,10 +76,8 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     };
     // The popout keys its view as "profile-{user}" and formats it from its request before anything else.
     let formats: BTreeSet<usize> = image
-        .find(b"profile-")
+        .literal_slice_refs(b"profile-")
         .into_iter()
-        .flat_map(|at| image.pointer_refs(at))
-        .filter(|&pieces| image.read_uint(pieces + 8, 8) == Some(8))
         .flat_map(|pieces| image.lea_refs(pieces))
         .collect();
     let (popout, user) = choose(formats, Survivors::Agree, |site| {

@@ -2,16 +2,45 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind};
+use iced_x86::{Code, Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::sys;
+
+fn path_separator(byte: u8) -> bool {
+    byte == b'/' || byte == b'\\'
+}
+
+fn path_ends_with_file(path: &[u8], file: &[u8]) -> bool {
+    let Some(offset) = path.len().checked_sub(file.len()) else {
+        return false;
+    };
+    let (before, name) = path.split_at(offset);
+    before.last().is_none_or(|&byte| path_separator(byte))
+        && name
+            .iter()
+            .zip(file)
+            .all(|(&have, &want)| have == want || path_separator(have) && path_separator(want))
+}
+
+pub(crate) fn byte_store_ends_at(ins: &Instruction, hit: usize, displacement: usize) -> bool {
+    ins.mnemonic() == Mnemonic::Mov
+        && ins.op0_kind() == OpKind::Memory
+        && ins.memory_size() == MemorySize::UInt8
+        && !matches!(ins.memory_base(), Register::RBP | Register::RSP)
+        && ins.memory_displacement64() as usize == displacement
+        && ins.next_ip() as usize == hit + 4
+}
 
 pub struct Image {
     pub base: usize,
     pub size: usize,
     mapped: Vec<(usize, usize)>,
     literals: Vec<(usize, usize)>,
+    #[cfg(windows)]
+    read_only_literals: Option<(usize, usize)>,
+    #[cfg(windows)]
+    filter_host_literals: bool,
     code: Option<(usize, usize)>,
     unwind: Option<(usize, usize)>,
     pub arm64: bool,
@@ -25,6 +54,12 @@ struct Index {
     loads: Mutex<Option<Arc<Vec<u64>>>>,
     indirect: Mutex<Option<Arc<Vec<u64>>>>,
     functions: Mutex<Option<Arc<Vec<u32>>>>,
+    #[cfg(windows)]
+    location_columns: Mutex<Option<Arc<Vec<u64>>>>,
+    #[cfg(windows)]
+    pointer_slots: Mutex<Option<Arc<Vec<u64>>>>,
+    #[cfg(windows)]
+    literal_filter: Mutex<Option<LiteralFilter>>,
     answers: Mutex<Answers>,
 }
 
@@ -60,6 +95,9 @@ enum Query {
     Indirect(u32),
     CallsOver(u32, u32),
     CallersOver(u32, u32),
+    LiteralSlice(Vec<u8>),
+    ByteStore(u32),
+    PointerSlot(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +230,13 @@ enum Reference {
     Indirect,
 }
 
+#[derive(Clone, Copy)]
+enum ReferenceLimit {
+    All,
+    First(usize),
+    Proof(usize),
+}
+
 struct Answer {
     hits: Vec<u32>,
     used: bool,
@@ -281,6 +326,173 @@ pub fn little_endian(bytes: &[u8], at: usize, len: usize) -> Option<usize> {
 
 static INDEXES: Mutex<Vec<(usize, usize, Weak<Index>)>> = Mutex::new(Vec::new());
 
+#[cfg(windows)]
+const LITERAL_BLOCK_BYTES: usize = 64 * 1024;
+#[cfg(windows)]
+const LITERAL_PREFIX_BYTES: usize = 64;
+#[cfg(windows)]
+const LITERAL_FILTER_WORDS: usize = 64;
+
+#[cfg(windows)]
+struct LiteralBlock {
+    grams: [u64; LITERAL_FILTER_WORDS],
+    changed: bool,
+}
+
+#[cfg(windows)]
+struct LiteralFilter {
+    base: usize,
+    len: usize,
+    blocks: Vec<LiteralBlock>,
+}
+
+#[cfg(windows)]
+impl LiteralFilter {
+    fn gram(bytes: &[u8]) -> Option<usize> {
+        let [a, b, c] = *bytes.first_chunk::<3>()?;
+        if !(b' '..=b'~').contains(&a) || !(b' '..=b'~').contains(&b) || !(b' '..=b'~').contains(&c) {
+            return None;
+        }
+        Some(Self::gram_key(a, b, c))
+    }
+
+    fn gram_key(a: u8, b: u8, c: u8) -> usize {
+        let shift = 32 - (LITERAL_FILTER_WORDS * 64).ilog2();
+        let hash = u32::from_le_bytes([a, b, c, 0]).wrapping_mul(0x9e37_79b1);
+        (hash >> shift) as usize
+    }
+
+    fn fill_grams(bytes: &[u8], grams: &mut [u64; LITERAL_FILTER_WORDS]) {
+        #[cfg(target_arch = "x86_64")]
+        let start = Self::fill_gram_blocks(bytes, grams);
+        #[cfg(not(target_arch = "x86_64"))]
+        let start = 0;
+        for key in bytes[start..].windows(3).filter_map(Self::gram) {
+            grams[key / 64] |= 1u64 << (key % 64);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn fill_gram_blocks(bytes: &[u8], grams: &mut [u64; LITERAL_FILTER_WORDS]) -> usize {
+        use std::arch::x86_64::{_mm_and_si128, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8};
+
+        let mut start = 0;
+        while start + 16 <= bytes.len() {
+            // SAFETY: x86-64 supports SSE2 and the loop leaves all sixteen bytes in bounds.
+            let printable = unsafe {
+                let input = _mm_loadu_si128(bytes.as_ptr().add(start).cast());
+                let lower = _mm_cmpgt_epi8(input, _mm_set1_epi8(31));
+                let upper = _mm_cmpgt_epi8(_mm_set1_epi8(127), input);
+                _mm_movemask_epi8(_mm_and_si128(lower, upper)) as u32
+            };
+            let mut triples = printable & (printable >> 1) & (printable >> 2);
+            while triples != 0 {
+                let at = start + triples.trailing_zeros() as usize;
+                let key = Self::gram_key(bytes[at], bytes[at + 1], bytes[at + 2]);
+                grams[key / 64] |= 1u64 << (key % 64);
+                triples &= triples - 1;
+            }
+            // The next load starts at the first possible gram crossing this load's end.
+            start += 14;
+        }
+        start
+    }
+
+    fn build(base: usize, bytes: &[u8]) -> Self {
+        let blocks = (0..bytes.len())
+            .step_by(LITERAL_BLOCK_BYTES)
+            .map(|start| {
+                // Prefix grams for matches starting at the end of this block can extend into the next one.
+                let end = (start + LITERAL_BLOCK_BYTES + LITERAL_PREFIX_BYTES).min(bytes.len());
+                let mut block = LiteralBlock {
+                    grams: [0; LITERAL_FILTER_WORDS],
+                    changed: false,
+                };
+                Self::fill_grams(&bytes[start..end], &mut block.grams);
+                block
+            })
+            .collect();
+        Self {
+            base,
+            len: bytes.len(),
+            blocks,
+        }
+    }
+
+    fn invalidate(&mut self, addr: usize, end: usize) {
+        let from = addr.max(self.base);
+        let end = end.min(self.base + self.len);
+        if from < end {
+            let first = (from - self.base).saturating_sub(LITERAL_PREFIX_BYTES) / LITERAL_BLOCK_BYTES;
+            let last = (end - self.base - 1) / LITERAL_BLOCK_BYTES;
+            for block in &mut self.blocks[first..=last] {
+                block.changed = true;
+            }
+        }
+    }
+
+    fn search(
+        &self,
+        data: &[u8],
+        finder: &memchr::memmem::Finder<'_>,
+        needle_len: usize,
+        keys: &[usize],
+        out: &mut Vec<usize>,
+    ) {
+        for (i, block) in self.blocks.iter().enumerate() {
+            if !block.changed
+                && keys
+                    .iter()
+                    .any(|&key| block.grams[key / 64] & (1u64 << (key % 64)) == 0)
+            {
+                continue;
+            }
+            let start = i * LITERAL_BLOCK_BYTES;
+            let len = LITERAL_BLOCK_BYTES.min(data.len() - start);
+            let end = (start + len + needle_len - 1).min(data.len());
+            find_in_slice(finder, self.base + start, &data[start..end], len, out);
+        }
+    }
+}
+
+#[cfg(windows)]
+static LITERAL_WRITES: Mutex<()> = Mutex::new(());
+
+#[cfg(windows)]
+pub(super) fn with_literal_write(addr: usize, len: usize, write: impl FnOnce()) {
+    // A filter built after a write begins must see the bytes after the write completes.
+    let _writes = LITERAL_WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    let indexes = INDEXES.lock().unwrap_or_else(PoisonError::into_inner);
+    let end = addr.saturating_add(len);
+    for (base, size, index) in indexes.iter() {
+        if *base < end
+            && addr < base.saturating_add(*size)
+            && let Some(index) = index.upgrade()
+            && let Some(filter) = index
+                .literal_filter
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+        {
+            filter.invalidate(addr, end);
+        }
+    }
+    drop(indexes);
+    write();
+}
+
+fn find_in_slice(finder: &memchr::memmem::Finder<'_>, base: usize, data: &[u8], starts: usize, out: &mut Vec<usize>) {
+    let mut offset = 0;
+    while let Some(found) = finder.find(&data[offset..]) {
+        let at = offset + found;
+        if at >= starts {
+            break;
+        }
+        out.push(base + at);
+        offset = at + 1;
+    }
+}
+
 fn arm64_kills_adrp_reg(word: u32, ins: Ins, rd: u8) -> bool {
     let reads = matches!(
         ins,
@@ -324,6 +536,10 @@ impl Image {
             size,
             mapped: vec![(0, size)],
             literals: vec![(0, size)],
+            #[cfg(windows)]
+            read_only_literals: None,
+            #[cfg(windows)]
+            filter_host_literals: false,
             code: None,
             unwind: None,
             arm64: false,
@@ -333,7 +549,14 @@ impl Image {
     }
 
     pub fn host() -> Option<Image> {
-        sys::host_image().map(|(base, size)| Image::loaded(base, size))
+        let (base, size) = sys::host_image()?;
+        let image = Image::loaded(base, size);
+        #[cfg(windows)]
+        let image = Image {
+            filter_host_literals: true,
+            ..image
+        };
+        Some(image)
     }
 
     // `base` must start a loaded module whose headers are mapped.
@@ -343,6 +566,8 @@ impl Image {
         let elf = whole.read(base, 4) == Some(&b"\x7fELF"[..]);
         let mut mapped = vec![(0, size)];
         let mut sections = Vec::new();
+        #[cfg(windows)]
+        let mut read_only_literals = None;
         let mut code = None;
         let mut unwind = None;
         let mut arm64 = false;
@@ -368,6 +593,8 @@ impl Image {
                 None => Err(Uncached::PeHeaderUnreadable),
             };
             const MEM_EXECUTE: usize = 0x2000_0000;
+            #[cfg(windows)]
+            const MEM_WRITE: usize = 0x8000_0000;
             const NEVER_LITERALS: [&[u8; 8]; 4] = [b".pdata\0\0", b".xdata\0\0", b".reloc\0\0", b".rsrc\0\0\0"];
             let table = pe + 0x18 + int(pe + 0x14, 2).unwrap_or(0);
             for header in (0..int(pe + 6, 2).unwrap_or(0)).map(|i| table + i * 40) {
@@ -382,6 +609,10 @@ impl Image {
                 let end = start.saturating_add(len).min(size);
                 if flags & MEM_EXECUTE == 0 && start < end && !NEVER_LITERALS.iter().any(|skip| name == &skip[..]) {
                     sections.push((start, end));
+                    #[cfg(windows)]
+                    if flags & MEM_WRITE == 0 && name == b".rdata\0\0" && build.is_ok() {
+                        read_only_literals = Some((start, end));
+                    }
                 }
             }
         } else if elf {
@@ -558,6 +789,10 @@ impl Image {
             size,
             mapped,
             literals,
+            #[cfg(windows)]
+            read_only_literals,
+            #[cfg(windows)]
+            filter_host_literals: false,
             code,
             unwind,
             arm64,
@@ -570,13 +805,23 @@ impl Image {
         image
     }
 
-    /// Drop cached scan tables (`calls`, `loads`, `functions`) to reclaim megabytes of RAM after startup.
+    /// Drop cached scan tables to reclaim megabytes of RAM after startup.
     /// The compact locate-answer cache remains intact so `snapshot()` can still persist answers.
     pub fn release_tables(&self) {
         *self.index.calls.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.index.loads.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.index.indirect.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.index.functions.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        #[cfg(windows)]
+        {
+            *self
+                .index
+                .location_columns
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            *self.index.pointer_slots.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            *self.index.literal_filter.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
     }
 
     fn slices<'a>(&'a self, ranges: &'a [(usize, usize)]) -> impl Iterator<Item = (usize, &'a [u8])> {
@@ -688,6 +933,9 @@ impl Image {
                 7 => Query::CallsOver(int(&mut rest)?, int(&mut rest)?),
                 8 => Query::CallersOver(int(&mut rest)?, int(&mut rest)?),
                 9 => Query::File(bytes(&mut rest)?),
+                10 => Query::LiteralSlice(bytes(&mut rest)?),
+                11 => Query::ByteStore(int(&mut rest)?),
+                12 => Query::PointerSlot(int(&mut rest)?),
                 _ => return Err(MalformedAnswers),
             };
             let count = int(&mut rest)? as usize;
@@ -778,6 +1026,18 @@ impl Image {
                     saved.push(9);
                     put(&mut saved, file);
                 }
+                Query::LiteralSlice(text) => {
+                    saved.push(10);
+                    put(&mut saved, text);
+                }
+                Query::ByteStore(displacement) => {
+                    saved.push(11);
+                    saved.extend(displacement.to_le_bytes());
+                }
+                Query::PointerSlot(target) => {
+                    saved.push(12);
+                    saved.extend(target.to_le_bytes());
+                }
             }
             saved.extend((answer.hits.len() as u32).to_le_bytes());
             saved.extend(answer.hits.iter().flat_map(|hit| hit.to_le_bytes()));
@@ -786,6 +1046,23 @@ impl Image {
             answer.saved = answer.used;
         }
         Some(saved)
+    }
+
+    /// Revalidate the complete saved literal lookup without starting a scan on a cache miss.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn cached_literal_lea_refs(&self, saved: &[u8], needle: &[u8]) -> Option<Vec<usize>> {
+        self.restore(saved).ok()?;
+        let hits = (|| {
+            let literals = self.recall(&Query::Find(needle.to_vec()))?;
+            let mut sites = Vec::new();
+            for literal in literals {
+                sites.extend(self.recall(&Query::Lea((literal - self.base) as u32))?);
+            }
+            Some(sites)
+        })();
+        // The media lookup owns this temporary image and performs an ordinary scan if these answers fail.
+        *self.index.answers.lock().unwrap_or_else(PoisonError::into_inner) = Answers::default();
+        hits
     }
 
     pub fn unsaved(&self) {
@@ -811,19 +1088,23 @@ impl Image {
             Query::Find(needle) => within(&self.literals, needle.len()),
             Query::Pointed(_, rest) => within(&self.literals, 8 + rest.len()),
             Query::Code(needle) => within(&code, needle.len()),
+            Query::ByteStore(_) => within(&code, 4),
             Query::Lea(_) => within(&code, if self.arm64 { 4 } else { 7 }),
             Query::Call(_) => within(&code, if self.arm64 { 4 } else { 5 }),
             Query::Column(..) | Query::File(_) => within(&self.literals, 24),
+            Query::LiteralSlice(_) => within(&self.literals, 8),
             Query::Indirect(_) => within(&code, 6),
-            Query::CallsOver(..) | Query::CallersOver(..) => true,
+            Query::CallsOver(..) | Query::CallersOver(..) | Query::PointerSlot(_) => true,
         } {
             return false;
         }
         match query {
             Query::Find(needle) | Query::Code(needle) => self.read(at, needle.len()) == Some(&needle[..]),
+            Query::ByteStore(displacement) => self.has_byte_store(at, *displacement),
             Query::Pointed(target, rest) => self.read(at, 8 + rest.len()).is_some_and(|bytes| {
                 bytes[..8] == (self.base + *target as usize).to_le_bytes() && bytes[8..] == rest[..]
             }),
+            Query::PointerSlot(target) => self.is_pointer_slot(at, self.base + *target as usize),
             Query::Lea(target) if self.arm64 => {
                 let want = self.base + *target as usize;
                 let word = |addr: usize| self.read(addr, 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
@@ -871,6 +1152,7 @@ impl Image {
                 .is_some_and(|code| matches!(code[0], 0xE8 | 0xE9) && reaches(at + 5, &code[1..], *target)),
             Query::Column(col, file) => self.is_location(at, file, Some(*col)),
             Query::File(file) => self.is_location(at, file, None),
+            Query::LiteralSlice(text) => self.is_literal_slice(at, text),
             Query::Indirect(slot) => self.read(at, 6).is_some_and(|code| {
                 code[0] == 0xFF && matches!(code[1], 0x15 | 0x25) && reaches(at + 6, &code[2..], *slot)
             }),
@@ -893,6 +1175,19 @@ impl Image {
             && self.literals.iter().any(|&literals| self.inside(literals, slot, 8))
             && !self.code.is_some_and(|code| self.inside(code, slot, 1))
             && self.read_uint(slot, 8) == Some(target)
+    }
+
+    fn is_literal_slice(&self, slot: usize, text: &[u8]) -> bool {
+        let Some(target) = self.read_uint(slot, 8) else {
+            return false;
+        };
+        self.read_uint(slot + 8, 8) == Some(text.len())
+            && self.is_pointer_slot(slot, target)
+            && self
+                .literals
+                .iter()
+                .any(|&range| self.inside(range, target, text.len()))
+            && self.read(target, text.len()) == Some(text)
     }
 
     fn slot_branch(&self, site: usize, branch: Branch) -> Option<usize> {
@@ -928,8 +1223,15 @@ impl Image {
             | Query::Code(needle)
             | Query::Pointed(_, needle)
             | Query::Column(_, needle)
-            | Query::File(needle) => needle.len(),
-            Query::Lea(_) | Query::Call(_) | Query::Indirect(_) | Query::CallsOver(..) | Query::CallersOver(..) => 0,
+            | Query::File(needle)
+            | Query::LiteralSlice(needle) => needle.len(),
+            Query::Lea(_)
+            | Query::Call(_)
+            | Query::Indirect(_)
+            | Query::CallsOver(..)
+            | Query::CallersOver(..)
+            | Query::PointerSlot(_)
+            | Query::ByteStore(_) => 0,
         };
         if self.build.is_err()
             || hits.len() > ANSWER_HITS_MAX
@@ -994,6 +1296,30 @@ impl Image {
         })
     }
 
+    /// Find x86 byte-store displacements, retaining only sites that decode as stores.
+    pub(crate) fn byte_store_offsets(&self, displacement: usize) -> Option<Vec<usize>> {
+        let operand = (displacement as u32).to_le_bytes();
+        let Ok(displacement) = u32::try_from(displacement) else {
+            return self.find_code(&operand);
+        };
+        let code = self.code()?;
+        Some(self.answered(Query::ByteStore(displacement), || {
+            let mut sites = code.search(&operand);
+            sites.retain(|&hit| self.has_byte_store(hit, displacement));
+            sites
+        }))
+    }
+
+    fn has_byte_store(&self, hit: usize, displacement: u32) -> bool {
+        [2, 3].into_iter().any(|len| {
+            let store = hit.wrapping_sub(len);
+            self.read(store, 0x30).is_some_and(|code| {
+                let ins = Decoder::with_ip(64, code, store as u64, DecoderOptions::NONE).decode();
+                byte_store_ends_at(&ins, hit, displacement as usize)
+            })
+        })
+    }
+
     fn search(&self, needle: &[u8]) -> Vec<usize> {
         let mut out = Vec::new();
         if needle.is_empty() {
@@ -1001,14 +1327,53 @@ impl Image {
         }
         let finder = memchr::memmem::Finder::new(needle);
         for (base, haystack) in self.slices(&self.literals) {
-            let mut start = 0;
-            while let Some(offset) = finder.find(&haystack[start..]) {
-                let offset = start + offset;
-                out.push(base + offset);
-                start = offset + 1;
+            #[cfg(windows)]
+            if self.filter_host_literals
+                && self.is_read_only_literal_slice(base, haystack)
+                && self.search_filtered_literals(base, haystack, needle, &finder, &mut out)
+            {
+                continue;
             }
+            find_in_slice(&finder, base, haystack, haystack.len(), &mut out);
         }
         out
+    }
+
+    #[cfg(windows)]
+    fn search_filtered_literals(
+        &self,
+        base: usize,
+        data: &[u8],
+        needle: &[u8],
+        finder: &memchr::memmem::Finder<'_>,
+        out: &mut Vec<usize>,
+    ) -> bool {
+        let mut keys: Vec<_> = needle[..needle.len().min(LITERAL_PREFIX_BYTES)]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter_map(|gram| LiteralFilter::gram(gram))
+            .collect();
+        if keys.is_empty() {
+            return false;
+        }
+        keys.sort_unstable();
+        keys.dedup();
+
+        let stored = self.index.literal_filter.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(filter) = stored.as_ref() {
+            filter.search(data, finder, needle.len(), &keys, out);
+        } else {
+            drop(stored);
+            let _writes = LITERAL_WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+            self.index
+                .literal_filter
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(|| LiteralFilter::build(base, data))
+                .search(data, finder, needle.len(), &keys, out);
+        }
+        true
     }
 
     // A false in `mask` makes that position a wildcard.
@@ -1138,10 +1503,20 @@ impl Image {
     }
 
     fn refs(&self, kind: Reference, target: usize) -> Vec<usize> {
-        self.refs_where(kind, target, usize::MAX, |_| true)
+        self.refs_where(kind, target, ReferenceLimit::All, |_| true)
     }
 
-    fn refs_where(&self, kind: Reference, target: usize, max: usize, keep: impl Fn(usize) -> bool) -> Vec<usize> {
+    fn refs_where(
+        &self,
+        kind: Reference,
+        target: usize,
+        limit: ReferenceLimit,
+        keep: impl Fn(usize) -> bool,
+    ) -> Vec<usize> {
+        let max = match limit {
+            ReferenceLimit::All => usize::MAX,
+            ReferenceLimit::First(max) | ReferenceLimit::Proof(max) => max,
+        };
         if self.code.is_none() {
             let mut out = Vec::new();
             self.scan(kind, |site, to| {
@@ -1170,16 +1545,28 @@ impl Image {
             } else {
                 drop(guard);
                 let rva = |to: usize| to.checked_sub(self.base).filter(|&to| to < self.size);
-                let mut entries = 0;
-                self.scan(kind, |_, to| entries += usize::from(rva(to).is_some()));
-                let mut built = Vec::with_capacity(entries);
+                let mut built = if cfg!(windows) {
+                    Vec::new()
+                } else {
+                    let mut entries = 0;
+                    self.scan(kind, |_, to| entries += usize::from(rva(to).is_some()));
+                    Vec::with_capacity(entries)
+                };
                 self.scan(kind, |site, to| {
                     if let Some(to) = rva(to) {
+                        // Gradual growth keeps the spare capacity of large Windows tables small.
+                        const GROWTH_CHUNK: usize = 32 * 1024;
+                        if cfg!(windows) && built.len() == built.capacity() && built.capacity() >= GROWTH_CHUNK {
+                            built.reserve_exact((built.capacity() / 4).max(GROWTH_CHUNK));
+                        }
                         built.push((to as u64) << 32 | (site - self.base) as u64);
                     }
                 });
                 built.sort_unstable();
                 built.dedup();
+                if cfg!(windows) {
+                    built.shrink_to_fit();
+                }
                 let arc = Arc::new(built);
                 let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.get_or_insert_with(|| arc.clone()).clone()
@@ -1187,11 +1574,32 @@ impl Image {
         };
         let from = table.partition_point(|&entry| entry >> 32 < rva as u64);
         let to = table.partition_point(|&entry| entry >> 32 <= rva as u64);
-        let sites = table[from..to].iter().map(|&entry| self.base + (entry as u32) as usize);
+        let entries = &table[from..to];
+        let address = |&entry: &u64| self.base + entry as u32 as usize;
         if to - from > max {
-            return sites.filter(|&site| keep(site)).take(max).collect();
+            if cfg!(windows) && matches!(limit, ReferenceLimit::Proof(_)) {
+                // A threshold proof can use any qualifying sites. Concentrating the witnesses
+                // keeps warm revalidation from touching as many code pages.
+                let mut pages: Vec<_> = entries.chunk_by(|a, b| *a as u32 / 4096 == *b as u32 / 4096).collect();
+                pages.sort_unstable_by_key(|page| (std::cmp::Reverse(page.len()), page[0]));
+                let mut proof: Vec<_> = pages
+                    .into_iter()
+                    .flatten()
+                    .map(address)
+                    .filter(|&site| keep(site))
+                    .take(max)
+                    .collect();
+                proof.sort_unstable();
+                return proof;
+            }
+            return entries
+                .iter()
+                .map(address)
+                .filter(|&site| keep(site))
+                .take(max)
+                .collect();
         }
-        let all: Vec<usize> = sites.collect();
+        let all: Vec<usize> = entries.iter().map(address).collect();
         self.remember(query, &all);
         all.into_iter().filter(|&site| keep(site)).collect()
     }
@@ -1362,10 +1770,93 @@ impl Image {
 
     #[allow(dead_code)]
     pub fn pointer_refs(&self, target: usize) -> Vec<usize> {
+        if self.build.is_ok()
+            && let Some(offset) = target.checked_sub(self.base).filter(|&offset| offset < self.size)
+        {
+            return self.answered(Query::PointerSlot(offset as u32), || self.search_pointer_slots(target));
+        }
         self.find(&target.to_le_bytes())
             .into_iter()
             .filter(|&at| self.is_pointer_slot(at, target))
             .collect()
+    }
+
+    fn search_pointer_slots(&self, target: usize) -> Vec<usize> {
+        let mut hits = Vec::new();
+        let needle = target.to_le_bytes();
+        for (base, haystack) in self.slices(&self.literals) {
+            #[cfg(windows)]
+            if self.is_read_only_literal_slice(base, haystack) {
+                let slots = self.pointer_slots(base, haystack);
+                let offset = (target - self.base) as u64;
+                let first = slots.partition_point(|&entry| entry >> 32 < offset);
+                let end = slots.partition_point(|&entry| entry >> 32 <= offset);
+                hits.extend(slots[first..end].iter().map(|&entry| self.base + entry as u32 as usize));
+                continue;
+            }
+            let align = base.next_multiple_of(8) - base;
+            let (words, _) = haystack.get(align..).unwrap_or_default().as_chunks::<8>();
+            hits.extend(
+                words
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, word)| (*word == needle).then_some(base + align + i * 8)),
+            );
+        }
+        hits.retain(|&at| self.is_pointer_slot(at, target));
+        hits
+    }
+
+    #[cfg(windows)]
+    fn pointer_slots(&self, base: usize, haystack: &[u8]) -> Arc<Vec<u64>> {
+        let mut slots = self.index.pointer_slots.lock().unwrap_or_else(PoisonError::into_inner);
+        slots
+            .get_or_insert_with(|| {
+                let align = base.next_multiple_of(8) - base;
+                let first = base + align - self.base;
+                let (words, _) = haystack.get(align..).unwrap_or_default().as_chunks::<8>();
+                let mut entries: Vec<u64> = words
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &word)| {
+                        let target = usize::from_le_bytes(word).wrapping_sub(self.base);
+                        (target < self.size).then_some((target as u64) << 32 | (first + i * 8) as u64)
+                    })
+                    .collect();
+                entries.sort_unstable();
+                entries.shrink_to_fit();
+                Arc::new(entries)
+            })
+            .clone()
+    }
+
+    pub fn literal_slice_refs(&self, text: &[u8]) -> Vec<usize> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        self.answered(Query::LiteralSlice(text.to_vec()), || {
+            let len = text.len().to_le_bytes();
+            let mut refs = Vec::new();
+            for (base, bytes) in self.slices(&self.literals) {
+                let start = base.next_multiple_of(8) - base;
+                let Some(words) = bytes.get(start..).map(|aligned| aligned.as_chunks::<8>().0) else {
+                    continue;
+                };
+                for (index, &size) in words.iter().skip(1).enumerate() {
+                    let slot = base + start + index * 8;
+                    if size == len && self.is_literal_slice(slot, text) {
+                        refs.push(slot);
+                    }
+                }
+                if let Some(last) = words.len().checked_sub(1) {
+                    let slot = base + start + last * 8;
+                    if self.is_literal_slice(slot, text) {
+                        refs.push(slot);
+                    }
+                }
+            }
+            refs
+        })
     }
 
     // `core::panic::Location` structs whose file path ends with `file`.
@@ -1374,6 +1865,19 @@ impl Image {
         let search = || {
             let mut out = Vec::new();
             for (base, haystack) in self.slices(&self.literals) {
+                #[cfg(windows)]
+                if self.is_read_only_literal_slice(base, haystack) {
+                    let columns = self.location_columns(base, haystack);
+                    let from = columns.partition_point(|&entry| entry >> 32 < col as u64);
+                    let to = columns.partition_point(|&entry| entry >> 32 <= col as u64);
+                    out.extend(
+                        columns[from..to]
+                            .iter()
+                            .map(|&entry| self.base + entry as u32 as usize)
+                            .filter(|&at| self.is_location(at, file, Some(col))),
+                    );
+                    continue;
+                }
                 let first = base.next_multiple_of(8) - base;
                 for offset in (first..haystack.len().saturating_sub(23)).step_by(8) {
                     if haystack[offset + 20..offset + 24] == col.to_le_bytes()
@@ -1391,32 +1895,92 @@ impl Image {
         self.answered(Query::Column(col, file.to_vec()), search)
     }
 
+    #[cfg(windows)]
+    fn is_read_only_literal_slice(&self, base: usize, haystack: &[u8]) -> bool {
+        self.read_only_literals
+            .is_some_and(|(start, end)| self.base + start == base && end - start == haystack.len())
+    }
+
+    #[cfg(windows)]
+    fn location_columns(&self, base: usize, haystack: &[u8]) -> Arc<Vec<u64>> {
+        let mut columns = self
+            .index
+            .location_columns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        columns
+            .get_or_insert_with(|| {
+                let align = base.next_multiple_of(8) - base;
+                let first = base + align - self.base;
+                let (words, _) = haystack.get(align..).unwrap_or_default().as_chunks::<8>();
+                // Index possible Location records by column. The query still validates the actual path.
+                let mut entries: Vec<u64> = words
+                    .windows(3)
+                    .enumerate()
+                    .filter_map(|(i, words)| {
+                        let pointer = usize::from_le_bytes(words[0]).wrapping_sub(self.base);
+                        let len = usize::from_le_bytes(words[1]);
+                        let line_and_column = u64::from_le_bytes(words[2]);
+                        (pointer <= self.size && len <= self.size - pointer && line_and_column as u32 != 0)
+                            .then_some((line_and_column & 0xffff_ffff_0000_0000) | (first + i * 8) as u64)
+                    })
+                    .collect();
+                entries.sort_unstable();
+                entries.shrink_to_fit();
+                Arc::new(entries)
+            })
+            .clone()
+    }
+
     pub fn locations_in_file(&self, file: &[u8]) -> Vec<usize> {
         let search = || {
-            let name = file
-                .rsplit(|&byte| byte == b'/' || byte == b'\\')
-                .next()
-                .unwrap_or(file);
+            let name = file.rsplit(|&byte| path_separator(byte)).next().unwrap_or(file);
             let finder = memchr::memmem::Finder::new(name);
             let mut ends: Vec<usize> = self
                 .segments()
-                .flat_map(|(base, bytes)| finder.find_iter(bytes).map(move |at| base + at + name.len()))
+                .flat_map(|(base, bytes)| {
+                    finder.find_iter(bytes).filter_map(move |at| {
+                        let end = at + name.len();
+                        let suffix = bytes.get(end.checked_sub(file.len())?..end)?;
+                        path_ends_with_file(suffix, file).then_some(base + end)
+                    })
+                })
                 .collect();
+            if ends.is_empty() {
+                return Vec::new();
+            }
             ends.sort_unstable();
             let mut out = Vec::new();
+            let location = |at, words: &[[u8; 8]]| {
+                let end = usize::from_le_bytes(words[0]).wrapping_add(usize::from_le_bytes(words[1]));
+                (ends.binary_search(&end).is_ok() && self.is_location(at, file, None)).then_some(at)
+            };
             for (base, haystack) in self.slices(&self.literals) {
                 let first = base.next_multiple_of(8) - base;
                 let Some(words) = haystack.get(first..).map(|aligned| aligned.as_chunks::<8>().0) else {
                     continue;
                 };
-                for (at, pair) in words.windows(3).enumerate() {
-                    let end = usize::from_le_bytes(pair[0]).wrapping_add(usize::from_le_bytes(pair[1]));
-                    let at = base + first + at * 8;
-                    if ends.binary_search(&end).is_ok() && self.is_location(at, file, None) {
-                        out.push(at);
-                    }
+                #[cfg(windows)]
+                if self.is_read_only_literal_slice(base, haystack) {
+                    let columns = self.location_columns(base, haystack);
+                    // Whole-file queries accept any nonzero column.
+                    let first_nonzero = columns.partition_point(|&entry| entry >> 32 == 0);
+                    out.extend(columns[first_nonzero..].iter().filter_map(|&entry| {
+                        let at = self.base + entry as u32 as usize;
+                        let word = (at - base - first) / 8;
+                        location(at, &words[word..])
+                    }));
+                    continue;
                 }
+                out.extend(
+                    words
+                        .windows(3)
+                        .enumerate()
+                        .filter_map(|(i, words)| location(base + first + i * 8, words)),
+                );
             }
+            #[cfg(windows)]
+            out.sort_unstable();
             out
         };
         if self.build.is_err() {
@@ -1520,18 +2084,10 @@ impl Image {
             && self
                 .read_uint(at + 20, 4)
                 .is_some_and(|column| col.map_or(column != 0, |col| column == col as usize))
-            && int(at).zip(int(at + 8)).is_some_and(|(ptr, len)| {
-                let separator = |byte: u8| byte == b'/' || byte == b'\\';
-                let Some(path) = self.read(ptr, len).filter(|path| path.len() >= file.len()) else {
-                    return false;
-                };
-                let (before, name) = path.split_at(path.len() - file.len());
-                before.last().is_none_or(|&byte| separator(byte))
-                    && name
-                        .iter()
-                        .zip(file)
-                        .all(|(&have, &want)| have == want || separator(have) && separator(want))
-            })
+            && int(at)
+                .zip(int(at + 8))
+                .and_then(|(ptr, len)| self.read(ptr, len))
+                .is_some_and(|path| path_ends_with_file(path, file))
     }
 
     #[allow(dead_code)]
@@ -1775,13 +2331,13 @@ impl Image {
 
     pub fn call_refs_within(&self, target: usize, limit: u32) -> Bounded {
         self.bounded(Query::CallsOver, target, limit, |max| {
-            self.refs_where(Reference::Call, target, max, |_| true)
+            self.refs_where(Reference::Call, target, ReferenceLimit::Proof(max), |_| true)
         })
     }
 
     pub fn callers_within(&self, target: usize, limit: u32) -> Bounded {
         self.bounded(Query::CallersOver, target, limit, |max| {
-            let mut sites = self.refs_where(Reference::Call, target, max, |_| true);
+            let mut sites = self.refs_where(Reference::Call, target, ReferenceLimit::Proof(max), |_| true);
             let mut through_slots = self.slot_sites(target, Branch::Call, max - sites.len());
             through_slots.sort_unstable();
             sites.extend(through_slots);
@@ -1847,9 +2403,11 @@ impl Image {
             if left == 0 {
                 break;
             }
-            sites.extend(self.refs_where(Reference::Indirect, slot, left, |site| {
-                self.slot_branch(site, branch).is_some()
-            }));
+            sites.extend(
+                self.refs_where(Reference::Indirect, slot, ReferenceLimit::First(left), |site| {
+                    self.slot_branch(site, branch).is_some()
+                }),
+            );
         }
         sites
     }
@@ -2182,7 +2740,108 @@ mod tests {
         super::Image::loaded(base, memory.len())
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn literal_filter_preserves_boundary_matches_and_reads_modified_blocks() {
+        let mut memory = amd64_image(0x2100);
+        let first = 0x2000;
+        let edge = first + super::LITERAL_BLOCK_BYTES;
+        let size = edge + super::LITERAL_BLOCK_BYTES + 0x1000;
+        memory.resize(size, 0);
+        memory[0xd0..0xd4].copy_from_slice(&(size as u32).to_le_bytes());
+        memory[0x1b8..0x1bc].copy_from_slice(&((size - first) as u32).to_le_bytes());
+        let anchor = b"visible native anchor";
+        let old = b"AbcTestSeven";
+        let new = b"AbcTweakFour";
+        let start = edge - 4;
+        memory[0x2500..0x2500 + anchor.len()].copy_from_slice(anchor);
+        memory[start..start + old.len()].copy_from_slice(old);
+        memory[edge + 0x80..edge + 0x84].copy_from_slice(&[0, 0x81, 0xff, 0xff]);
+        let mut image = loaded(&mut memory);
+        image.filter_host_literals = true;
+
+        assert_eq!(image.find(anchor), [image.base + 0x2500]);
+        assert!(image.index.literal_filter.lock().unwrap().is_some());
+        assert_eq!(image.find(old), [image.base + start]);
+        assert_eq!(image.find(&[0x81, 0xff, 0xff]), [image.base + edge + 0x81]);
+        super::with_literal_write(image.base + edge, new.len() - 4, || {
+            memory[edge..start + old.len()].copy_from_slice(&new[4..]);
+        });
+        assert!(image.find(old).is_empty());
+        assert_eq!(image.find(new), [image.base + start]);
+
+        image.release_tables();
+        assert!(image.index.literal_filter.lock().unwrap().is_none());
+        assert_eq!(image.find(new), [image.base + start]);
+        assert!(image.index.literal_filter.lock().unwrap().is_none());
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn vectorized_literal_grams_match_scalar_across_load_boundaries() {
+        use super::{LITERAL_FILTER_WORDS, LiteralFilter};
+        let bytes: Vec<_> = (0..=u8::MAX).flat_map(|byte| [byte, b'A', b'b', b'!']).collect();
+        for len in 0..=bytes.len() {
+            let mut vector = [0; LITERAL_FILTER_WORDS];
+            LiteralFilter::fill_grams(&bytes[..len], &mut vector);
+
+            let mut scalar = [0; LITERAL_FILTER_WORDS];
+            for key in bytes[..len].windows(3).filter_map(LiteralFilter::gram) {
+                scalar[key / 64] |= 1u64 << (key % 64);
+            }
+            assert_eq!(vector, scalar, "gram map for a {len}-byte slice");
+        }
+    }
+
     const LEA: [u8; 3] = [0x48, 0x8D, 0x05];
+
+    #[test]
+    fn byte_store_cache_excludes_raw_matches_and_revalidates_the_instruction() {
+        let offset = 0x2c0usize;
+        let operand = (offset as u32).to_le_bytes();
+        let make_image = |store: usize| {
+            let mut memory = amd64_image(0x2100);
+            memory[0x1100..0x1104].copy_from_slice(&operand);
+            memory[0x1140..0x1143].copy_from_slice(&[0x88, 0x8c, 0x24]);
+            memory[0x1143..0x1147].copy_from_slice(&operand);
+            memory[store..store + 2].copy_from_slice(&[0x88, 0x88]);
+            memory[store + 2..store + 6].copy_from_slice(&operand);
+            memory
+        };
+        let mut first = make_image(0x1180);
+        let image = loaded(&mut first);
+        assert_eq!(image.byte_store_offsets(offset), Some(vec![image.base + 0x1182]));
+        let saved = image.snapshot().unwrap();
+
+        let mut moved = make_image(0x1200);
+        moved[0x1180..0x1182].copy_from_slice(&[0x8a, 0x88]);
+        moved[0x1182..0x1186].copy_from_slice(&operand);
+        let image = loaded(&mut moved);
+        assert_eq!(image.restore(&saved), Ok(1));
+        assert_eq!(image.byte_store_offsets(offset), Some(vec![image.base + 0x1202]));
+    }
+
+    #[test]
+    fn literal_slices_check_both_the_pointer_and_length_when_reusing_saved_answers() {
+        let fixture = |first: usize, second: usize| {
+            let mut bytes = amd64_image(0x2100);
+            bytes[0x2210..0x2218].copy_from_slice(&first.to_le_bytes());
+            bytes[0x2500..0x250b].copy_from_slice(b"anchor-long");
+            let other = bytes.as_ptr() as usize + 0x2500;
+            bytes[0x2250..0x2258].copy_from_slice(&other.to_le_bytes());
+            bytes[0x2258..0x2260].copy_from_slice(&second.to_le_bytes());
+            bytes
+        };
+        let mut first = fixture(6, 11);
+        let image = loaded(&mut first);
+        assert_eq!(image.literal_slice_refs(b"anchor"), [image.base + 0x2208]);
+        let saved = image.snapshot().unwrap();
+
+        let mut changed = fixture(7, 6);
+        let image = loaded(&mut changed);
+        assert_eq!(image.restore(&saved), Ok(1));
+        assert_eq!(image.literal_slice_refs(b"anchor"), [image.base + 0x2250]);
+    }
 
     #[test]
     fn saved_answers_are_reused_only_while_the_bytes_still_agree() {
@@ -2214,6 +2873,45 @@ mod tests {
         assert!(image.lea_refs(image.base + 0x2100).is_empty());
         assert_eq!(image.lea_refs(image.base + 0x2300), [image.base + 0x1040]);
         assert!(image.snapshot().is_some());
+    }
+
+    #[test]
+    fn pointer_and_byte_queries_keep_distinct_saved_answers() {
+        let fixture = || {
+            let mut memory = amd64_image(0x2100);
+            let base = memory.as_ptr() as usize;
+            memory[0x1100..0x1108].copy_from_slice(&(base + 0x2100).to_le_bytes());
+            memory[0x2221..0x2229].copy_from_slice(&(base + 0x2100).to_le_bytes());
+            memory
+        };
+        let mut original = fixture();
+        let image = loaded(&mut original);
+        let target = image.base + 0x2100;
+        assert_eq!(image.pointer_refs(target), [image.base + 0x2208]);
+        assert_eq!(
+            image.find(&target.to_le_bytes()),
+            [image.base + 0x2208, image.base + 0x2221]
+        );
+        let saved = image.snapshot().unwrap();
+        #[cfg(windows)]
+        assert!(image.index.pointer_slots.lock().unwrap().is_some());
+        image.release_tables();
+        assert_eq!(image.pointer_refs(target), [image.base + 0x2208]);
+        #[cfg(windows)]
+        assert!(image.index.pointer_slots.lock().unwrap().is_none());
+
+        let mut rebased = fixture();
+        let image = loaded(&mut rebased);
+        let target = image.base + 0x2100;
+        assert_eq!(image.restore(&saved), Ok(2));
+        assert_eq!(
+            image.find(&target.to_le_bytes()),
+            [image.base + 0x2208, image.base + 0x2221]
+        );
+        assert_eq!(image.pointer_refs(target), [image.base + 0x2208]);
+        assert_eq!(image.snapshot(), None);
+        #[cfg(windows)]
+        assert!(image.index.pointer_slots.lock().unwrap().is_none());
     }
 
     #[test]
@@ -2337,6 +3035,57 @@ mod tests {
         assert!(image.snapshot().is_some());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn indexes_read_only_columns_and_scans_writable_records_live() {
+        let mut memory = amd64_image(0x2100);
+        memory.resize(0x4000, 0);
+        memory[0x86..0x88].copy_from_slice(&3u16.to_le_bytes());
+        memory[0xd0..0xd4].copy_from_slice(&0x4000u32.to_le_bytes());
+        memory[0x1d8..0x1e0].copy_from_slice(b".data\0\0\0");
+        memory[0x1e0..0x1e4].copy_from_slice(&0x1000u32.to_le_bytes());
+        memory[0x1e4..0x1e8].copy_from_slice(&0x3000u32.to_le_bytes());
+        memory[0x1fc..0x200].copy_from_slice(&0xc000_0040u32.to_le_bytes());
+
+        put_location(&mut memory, 0x2600);
+        put_location(&mut memory, 0x2640);
+        memory[0x2654..0x2658].copy_from_slice(&0u32.to_le_bytes());
+        put_location(&mut memory, 0x3600);
+        let image = loaded(&mut memory);
+
+        assert_eq!(
+            image.locations_at_column(b"src\\x.rs", 7),
+            [image.base + 0x2600, image.base + 0x3600]
+        );
+        assert_eq!(image.locations_at_column(b"x.rs", 0), [image.base + 0x2640]);
+        assert!(image.index.location_columns.lock().unwrap().is_some());
+
+        memory[0x3614..0x3618].copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(image.locations_at_column(b"x.rs", 9), [image.base + 0x3600]);
+        assert_eq!(image.locations_at_column(b"x.rs", 7), [image.base + 0x2600]);
+        let path = image.read_uint(image.base + 0x2600, 8).unwrap();
+        assert_eq!(
+            image.pointer_refs(path),
+            [image.base + 0x2600, image.base + 0x2640, image.base + 0x3600]
+        );
+        assert_eq!(
+            image.locations_in_file(b"src/x.rs"),
+            [image.base + 0x2600, image.base + 0x3600]
+        );
+        let replacement = image.base + 0x3680;
+        memory[0x3680..0x3688].copy_from_slice(b"alt/x.rs");
+        memory[0x3600..0x3608].copy_from_slice(&replacement.to_le_bytes());
+        assert_eq!(image.pointer_refs(replacement), [image.base + 0x3600]);
+        assert_eq!(image.pointer_refs(path), [image.base + 0x2600, image.base + 0x2640]);
+        assert_eq!(image.locations_in_file(b"alt/x.rs"), [image.base + 0x3600]);
+        assert_eq!(image.locations_in_file(b"src/x.rs"), [image.base + 0x2600]);
+        image.release_tables();
+        assert!(image.index.location_columns.lock().unwrap().is_none());
+        assert!(image.index.pointer_slots.lock().unwrap().is_none());
+        assert_eq!(image.locations_at_column(b"x.rs", 0), [image.base + 0x2640]);
+        assert!(image.index.location_columns.lock().unwrap().is_none());
+    }
+
     #[test]
     fn finds_the_locations_of_a_file_at_every_column() {
         let mut memory = amd64_image(0x2100);
@@ -2345,9 +3094,16 @@ mod tests {
         memory[0x2654..0x2658].copy_from_slice(&9u32.to_le_bytes());
         put_location(&mut memory, 0x2680);
         memory[0x2694..0x2698].copy_from_slice(&0u32.to_le_bytes());
+        put_location(&mut memory, 0x26c0);
+        memory[0x2480..0x2488].copy_from_slice(b"alt\\x.rs");
+        let other_path = memory.as_ptr() as usize + 0x2480;
+        memory[0x26c0..0x26c8].copy_from_slice(&other_path.to_le_bytes());
         let image = loaded(&mut memory);
         let both = [image.base + 0x2600, image.base + 0x2640];
-        assert_eq!(image.locations_in_file(b"x.rs"), both);
+        assert_eq!(
+            image.locations_in_file(b"x.rs"),
+            [image.base + 0x2600, image.base + 0x2640, image.base + 0x26c0]
+        );
         assert_eq!(image.locations_in_file(b"src\\x.rs"), both);
         assert!(image.locations_in_file(b"c/x.rs").is_empty());
         assert!(image.locations_in_file(b"y.rs").is_empty());
@@ -2588,6 +3344,47 @@ mod tests {
         let answers = image.index.answers.lock().unwrap();
         assert!(!answers.known.contains_key(&Query::Call(0x2100)));
         assert_eq!(answers.known[&Query::CallsOver(0x2100, 1)].hits, [0x1100, 0x1200]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_large_direct_proof_prefers_fewer_code_pages() {
+        use super::{Bounded, Image, Query};
+        let mut memory = amd64_image(0x2100);
+        memory.resize(0x7000, 0);
+        memory[0x9c..0xa0].copy_from_slice(&0x4000u32.to_le_bytes());
+        memory[0xd0..0xd4].copy_from_slice(&0x7000u32.to_le_bytes());
+        memory[0x190..0x194].copy_from_slice(&0x4000u32.to_le_bytes());
+        memory[0x1bc..0x1c0].copy_from_slice(&0x5000u32.to_le_bytes());
+        for site in [0x1100, 0x2200, 0x3100, 0x3140, 0x3180] {
+            put_call(&mut memory, site);
+        }
+
+        let image = Image::loaded(memory.as_ptr() as usize, memory.len());
+        let target = image.base + 0x2100;
+        assert_eq!(image.call_refs_within(target, 2), Bounded::Over);
+        assert_eq!(image.callers_within(target, 2), Bounded::Over);
+        let answers = image.index.answers.lock().unwrap();
+        assert_eq!(
+            answers.known[&Query::CallsOver(0x2100, 2)].hits,
+            [0x3100, 0x3140, 0x3180]
+        );
+        assert_eq!(
+            answers.known[&Query::CallersOver(0x2100, 2)].hits,
+            [0x3100, 0x3140, 0x3180]
+        );
+        assert!(!answers.known.contains_key(&Query::Call(0x2100)));
+        assert!(answers.known.contains_key(&Query::PointerSlot(0x2100)));
+        drop(answers);
+        let saved = image.snapshot().unwrap();
+        drop(image);
+
+        let image = Image::loaded(memory.as_ptr() as usize, memory.len());
+        assert_eq!(image.restore(&saved), Ok(3));
+        assert_eq!(image.call_refs_within(target, 2), Bounded::Over);
+        assert_eq!(image.callers_within(target, 2), Bounded::Over);
+        assert!(image.index.calls.lock().unwrap().is_none());
+        assert!(image.index.indirect.lock().unwrap().is_none());
     }
 
     #[test]

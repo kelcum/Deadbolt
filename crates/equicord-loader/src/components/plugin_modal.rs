@@ -240,7 +240,7 @@ fn on_modal_slide(arg: &str, fraction: f32, _: *mut c_void) {
     }
 }
 
-fn on_modal_click(token: &str, _app: *mut c_void) {
+pub(super) fn on_modal_click(token: &str, _app: *mut c_void) {
     dispatch_modal_action(token, None);
 }
 
@@ -798,6 +798,42 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                 g.divider()
             }
         }
+        "plugin_card" => {
+            let name = node["name"].as_str().unwrap_or_default();
+            super::settings::tabs::plugins::new_plugin_card(g, name, node["isNew"].as_bool().unwrap_or(false))
+        }
+        "plugin_settings" => {
+            let name = node["name"].as_str().unwrap_or_default();
+            super::settings::tabs::plugins::modal(g, name)
+        }
+        "checkbox" => {
+            let checked = node["value"].as_bool() == Some(true);
+            let box_div = g.style(g.flex(g.div()), |style| {
+                style.px::<2>(style.layout.size, 20.0);
+                style.px::<4>(style.layout.corner_radii, 5.0);
+                style.put(style.layout.align_items, CENTER);
+                style.put(style.layout.justify_content, CENTER);
+                style.flex_shrink(0.0);
+                if checked {
+                    style.background(BRAND);
+                } else {
+                    style.border_with_color(MUTED);
+                }
+            });
+            let box_div = if checked {
+                g.child(box_div, g.hover_icon("icons/CheckmarkLargeBold.svg", 13.0, TEXT, TEXT))
+            } else {
+                box_div
+            };
+            let label = g.text(node["label"].as_str().unwrap_or_default(), 13.0, 500.0, TEXT);
+            let row = g.style(g.flex(g.div()), |style| {
+                style.put(style.layout.align_items, CENTER);
+                style.px::<2>(style.layout.gap, 8.0);
+            });
+            let row = g.child(g.child(row, box_div), label);
+            let action = node["action"].as_str().unwrap_or_default();
+            g.attach_left_click_owned(row, action, on_modal_click)
+        }
         "heading" => {
             let title = node["title"].as_str().unwrap_or_default();
             let mut box_div = g.child(g.stack(4.0), g.text(title, 15.0, 700.0, TEXT));
@@ -1054,7 +1090,15 @@ fn render_active_modal(g: &Gpui, _title: &str) -> Div {
     };
 
     let mut root = g.stack(12.0);
-    if let Some(mw) = min_width {
+    if let Some(width) = modal.body["width"]
+        .as_f64()
+        .filter(|&width| width.is_finite() && width > 0.0)
+    {
+        root = g.style(root, |style| {
+            style.px::<1>(style.layout.size, width as f32);
+            style.px::<1>(style.layout.min_size, 0.0);
+        });
+    } else if let Some(mw) = min_width {
         root = g.style(root, |style| {
             style.px::<1>(style.layout.min_size, mw);
         });
