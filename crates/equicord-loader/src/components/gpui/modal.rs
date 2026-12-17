@@ -4371,426 +4371,182 @@ fn confirm_labels(image: &Image, modals: &Modals, labels: usize) -> Result<Confi
     Ok(Confirm::Labels { cancel, variant })
 }
 
-// ASM: the body is Option<Message> at 0, three Messages, then the variant byte. The wrapper drops a body it cannot open with a tail jump to the body drop, which drops each Message, then tail jumps to the Option drop.
+// The body is Option<Message> at 0, three Messages, then the variant byte. The wrapper drops a body it cannot open
+// with a tail jump to the body drop, which drops each Message, then drops the Option, inline or with a tail jump.
 fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
-    if image.arm64 {
-        return confirm_records_arm64(image, modals);
-    }
-    let (args, _) = abi(image);
     let variant = CONFIRM_RECORDS_BODY - 8;
-    let heap = |ins: &Instruction| {
-        ins.op0_kind() == OpKind::Memory
-            && ins.memory_index() == Register::None
-            && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
-    };
-    let builder: Vec<_> = code(image, modals.builder, 0x200)?
-        .into_iter()
-        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-        .collect();
-    let some = builder.iter().any(|ins| {
-        ins.mnemonic() == Mnemonic::Mov
-            && heap(ins)
-            && ins.memory_displacement64() == 0
-            && ins.memory_size() == MemorySize::UInt64
-            && ins.op1_kind() == OpKind::Immediate32to64
-            && ins.immediate32to64() == 1
-    });
-    let style = builder.iter().any(|ins| {
-        ins.mnemonic() == Mnemonic::Mov
-            && heap(ins)
-            && ins.memory_displacement64() as usize == variant
-            && ins.op1_kind() == OpKind::Immediate8
-            && ins.immediate8() == 2
-    });
-    if !some || !style {
-        return Err("confirm builder does not set a cancel and the variant".to_owned());
-    }
-    // On Linux the maker is called through its GOT slot, or a register loaded from it.
-    let mut makers: Vec<usize> = builder
-        .iter()
-        .enumerate()
-        .filter(|(_, ins)| ins.mnemonic() == Mnemonic::Call)
-        .filter_map(|(at, ins)| match ins.op0_kind() {
-            OpKind::Register => builder[..at]
-                .iter()
-                .rfind(|load| load.mnemonic() == Mnemonic::Mov && load.op0_register() == ins.op0_register())
-                .filter(|load| load.is_ip_rel_memory_operand())
-                .and_then(|load| image.read(load.ip_rel_memory_address() as usize, 8))
-                .map(|slot| usize::from_le_bytes(slot.try_into().unwrap())),
-            _ => call_target(image, ins),
-        })
-        .collect();
-    let calls = makers.len();
-    makers.dedup();
-    let [maker] = makers[..] else {
-        return Err(format!(
-            "confirm builder calls {calls} functions, expected one Message maker four times"
-        ));
-    };
-    let reads_hash = code(image, maker, 0x60)?.iter().any(|ins| {
-        ins.mnemonic() == Mnemonic::Mov
-            && ins.op1_kind() == OpKind::Memory
-            && ins.memory_size() == MemorySize::UInt64
-            && ins.memory_displacement64() as usize == size_of::<IntlRecord>() - 8
-            && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
-    });
-    if calls != 4 || !reads_hash {
-        return Err("confirm Message maker does not take an intl record".to_owned());
-    }
-    let tail = |function: usize, len: usize| -> Result<usize, String> {
-        let (start, end) = image.function_bounds(function).unwrap_or((function, function + len));
-        code(image, function, (end - function).min(len))?
-            .into_iter()
-            .filter(|ins| ins.mnemonic() == Mnemonic::Jmp && ins.op0_kind() == OpKind::NearBranch64)
-            .map(|ins| ins.near_branch_target() as usize)
-            .rfind(|target| !(start..end).contains(target))
-            .ok_or_else(|| format!("no tail jump in {function:#x}"))
-    };
-    let body_drop = tail(modals.wrapper, 0x200)?;
-    let (_, drop_end) = image
-        .function_bounds(body_drop)
-        .filter(|&(start, _)| start == body_drop)
-        .ok_or("confirm body drop has no unwind info")?;
-    let cancel_drop = tail(body_drop, 0x80)?;
-    // Linux keeps the landing pads after the tail jump.
-    let drop_code: Vec<_> = code(image, body_drop, drop_end - body_drop)?
-        .into_iter()
-        .take_while(|ins| ins.mnemonic() != Mnemonic::Jmp || ins.near_branch_target() as usize != cancel_drop)
-        .collect();
-    let mut fields = Vec::new();
-    let mut message_drop = None;
-    for pair in drop_code.windows(2) {
-        let [set, call] = pair else { continue };
-        if call.mnemonic() != Mnemonic::Call || call.op0_kind() != OpKind::NearBranch64 {
-            continue;
-        }
-        let field = match set.mnemonic() {
-            Mnemonic::Add if set.op0_register() == args[0] => set.immediate32to64() as usize,
-            Mnemonic::Lea if set.op0_register() == args[0] => set.memory_displacement64() as usize,
-            _ => return Err(format!("confirm body drop at {:#x} has an unknown call", call.ip())),
-        };
-        if *message_drop.get_or_insert(call.near_branch_target()) != call.near_branch_target() {
-            return Err("confirm body drop calls two drops".to_owned());
-        }
-        fields.push(field);
-    }
-    let message_drop = message_drop.ok_or("confirm body drop calls nothing")? as usize;
-    let (option, payload_offset) = if cancel_drop == message_drop {
-        // Newer builds inline Option::drop into body_drop and tail-jump straight to message_drop.
-        let inline = drop_code
-            .windows(4)
-            .rposition(|w| {
-                w[0].mnemonic() == Mnemonic::Cmp
-                    && w[0].memory_displacement64() == 0
-                    && matches!(w[0].memory_size(), MemorySize::UInt8 | MemorySize::UInt64)
-                    && w[0].immediate32to64() == 0
-                    && w[1].mnemonic() == Mnemonic::Je
-            })
-            .and_then(|test| {
-                drop_code[test..]
-                    .iter()
-                    .find(|ins| {
-                        ins.mnemonic() == Mnemonic::Add
-                            && ins.op0_register() != Register::RSP
-                            && ins.op1_kind() == OpKind::Immediate8to64
-                    })
-                    .map(|ins| ins.immediate32to64() as usize)
-            })
-            .ok_or_else(|| format!("{cancel_drop:#x} is not an inlined cancel Option drop"))?;
-        (inline, inline)
-    } else {
-        let option = match code(image, cancel_drop, 0x10)?.as_slice() {
-            [test, skip, step, jmp, ..]
-                if test.mnemonic() == Mnemonic::Cmp
-                    && test.memory_base() == args[0]
-                    && test.memory_displacement64() == 0
-                    && test.memory_size() == MemorySize::UInt8
-                    && test.immediate8() == 0
-                    && skip.mnemonic() == Mnemonic::Je
-                    && step.mnemonic() == Mnemonic::Add
-                    && step.op0_register() == args[0]
-                    && jmp.mnemonic() == Mnemonic::Jmp
-                    && jmp.near_branch_target() as usize == message_drop =>
-            {
-                step.immediate32to64() as usize
-            }
-            _ => return Err(format!("{cancel_drop:#x} is not the cancel Option drop")),
-        };
-        (option, 0)
-    };
-    let message = fields.first().map_or(0, |first| first - option);
-    if option != 8
-        || fields != [option + message, option + 2 * message, option + 3 * message]
-        || option + 4 * message != variant
-    {
-        return Err(format!(
-            "confirm body fields {fields:x?} with the cancel at 0x{option:x} do not fit 0x{CONFIRM_RECORDS_BODY:x} bytes"
-        ));
-    }
-    Ok(Confirm::Records {
-        cancel_drop,
-        payload_offset,
-    })
-}
-
-fn confirm_records_arm64(image: &Image, modals: &Modals) -> Result<Confirm, String> {
-    let variant = CONFIRM_RECORDS_BODY - 8;
-    let builder = decode_arm64(image, modals.builder, 0x200)?;
-    let end = builder
-        .iter()
-        .position(|&(_, ins)| matches!(ins, Ins::Ret | Ins::B(_)))
-        .unwrap_or(builder.len());
-    let body = &builder[..end];
-    // Confirm builder writes Option::Some discriminant `1` at [out + 0] (inline or via an outlined helper)
-    // and variant byte `2` at [out + variant].
-    let sets_some = |insns: &[(usize, Ins)]| {
-        insns.windows(2).any(|w| {
-            matches!(
-                w,
-                [(_, Ins::Mov { rd, imm: 1 }), (_, Ins::Store {
-                    rt,
-                    rn,
-                    offset: 0,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                })] if *rt == *rd && *rn < 29
-            )
-        })
-    };
-    let some = sets_some(body)
-        || body.iter().any(|&(_, ins)| {
-            let Ins::Bl(helper) = ins else { return false };
-            decode_arm64(image, helper, 24).is_ok_and(|h| {
-                let h_end = h.iter().position(|&(_, hi)| matches!(hi, Ins::Ret)).unwrap_or(0);
-                sets_some(&h[..h_end])
-            })
-        });
-    let style = body.windows(2).any(|w| {
-        matches!(
-            w,
-            [(_, Ins::Mov { rd, imm: 2 }), (_, Ins::Store {
-                rt,
-                rn,
-                offset,
-                size: 1,
-                mode: Addressing::Offset,
-                simd: false,
-            })] if *rt == *rd && *rn < 29 && *offset as usize == variant
-        )
-    });
-    if !some || !style {
-        return Err("confirm builder does not set a cancel and the variant".to_owned());
-    }
-    let mut makers: Vec<usize> = body
-        .iter()
-        .filter_map(|&(pc, ins)| match ins {
-            Ins::Bl(target) => unwrap_arm64_call(image, pc, target),
-            _ => None,
-        })
-        .collect();
-    let calls = makers.len();
-    makers.dedup();
-    let [maker] = makers[..] else {
-        return Err(format!(
-            "confirm builder calls {calls} functions, expected one Message maker four times"
-        ));
-    };
-    let reads_hash = decode_arm64(image, maker, 0x80)?.iter().any(|&(_, ins)| {
-        matches!(
-            ins,
-            Ins::Load {
-                rn,
-                offset,
-                size: 8,
-                mode: Addressing::Offset,
-                simd: false,
-                ..
-            } if rn < 29 && offset as usize == size_of::<IntlRecord>() - 8
-        )
-    });
-    if calls != 4 || !reads_hash {
-        return Err("confirm Message maker does not take an intl record".to_owned());
-    }
-    let tail_arm64 = |function: usize, len: usize| -> Result<usize, String> {
-        let (start, end) = image.function_bounds(function).unwrap_or((function, function + len));
-        let insns = decode_arm64(image, function, (end - function).min(len))?;
-        let target = insns
-            .iter()
-            .rev()
-            .find_map(|&(pc, ins)| match ins {
-                Ins::B(dest) if !(start..end).contains(&dest) => Some((pc, dest)),
-                _ => None,
-            })
-            .ok_or_else(|| format!("no tail jump in {function:#x}"))?;
-        // Unwrap any outlined epilogue stub (restores callee-saved regs / releases sp, no `bl`,
-        // tail-branches to the real drop) even if it has its own `LC_FUNCTION_STARTS` entry.
-        let mut dest = target.1;
-        for _ in 0..3 {
-            let Ok(h) = decode_arm64(image, dest, 32) else { break };
-            let mut tail = None;
-            let mut epilogue_only = true;
-            for &(_, hi) in &h {
-                match hi {
-                    Ins::B(next) => {
-                        tail = Some(next);
-                        break;
-                    }
-                    Ins::Load { rn: 31, .. }
-                    | Ins::LoadPair { rn: 31, .. }
-                    | Ins::Add {
-                        rd: 31,
-                        rn: 31,
-                        flags: false,
-                        ..
-                    } => {}
-                    _ => {
-                        epilogue_only = false;
-                        break;
+    let builder = modals.builder..modals.builder + 0x200;
+    let own = image
+        .function_bounds(modals.builder)
+        .map_or(builder.clone(), |(start, end)| start..end);
+    let (mut some, mut style, mut makers) = (false, false, Vec::new());
+    flow::walk_outlined(
+        image,
+        flow::Returns::InRegister,
+        builder.start,
+        builder.end,
+        |insn, state| {
+            match insn.op {
+                Op::Return if builder.contains(&insn.at) => return ControlFlow::Break(()),
+                Op::Jump(target)
+                    if builder.contains(&insn.at)
+                        && !matches!(target, ops::Target::Direct(at) if own.contains(&at)) =>
+                {
+                    return ControlFlow::Break(());
+                }
+                Op::Store { src, mem, size, .. }
+                    if !matches!(state.address(mem, 0), Value::Stack(_) | Value::Address(_)) =>
+                {
+                    let value = state.operand(src);
+                    some |= size == 8 && mem.accessed() == 0 && value == Value::Constant(1);
+                    style |= size == 1 && mem.accessed() as usize == variant && value == Value::Constant(2);
+                }
+                Op::Call(ops::Target::Register(reg)) if builder.contains(&insn.at) => {
+                    if let Value::Static(slot) = state.value(reg) {
+                        makers.extend(image.slot(slot, Slots::Unchecked));
                     }
                 }
+                Op::Call(_) if builder.contains(&insn.at) => {
+                    makers.extend(
+                        direct_calls(image, insn.at, insn.len, false)
+                            .ok()
+                            .and_then(|calls| calls.first().copied()),
+                    );
+                }
+                _ => {}
             }
-            match tail.filter(|_| epilogue_only) {
+            ControlFlow::Continue(())
+        },
+    );
+    if !some || !style {
+        return Err("confirm builder does not set a cancel and the variant".to_owned());
+    }
+    let calls = makers.len();
+    makers.dedup();
+    let [maker] = makers[..] else {
+        return Err(format!(
+            "confirm builder calls {calls} functions, expected one Message maker four times"
+        ));
+    };
+    let reads_hash = flow::walk(image, maker, maker + 0x80, |insn, state| match insn.op {
+        Op::Load { mem, size: 8, pair: None, .. }
+            if matches!(state.load(mem, 0, 8), Value::Loaded { offset, size: 8, .. } if offset as usize == size_of::<IntlRecord>() - 8) =>
+        {
+            ControlFlow::Break(())
+        }
+        _ => ControlFlow::Continue(()),
+    })
+    .is_some();
+    if calls != 4 || !reads_hash {
+        return Err("confirm Message maker does not take an intl record".to_owned());
+    }
+    let unwrap = |mut dest: usize| {
+        for _ in 0..3 {
+            let tail = ops::code(image, dest, dest + 32)
+                .into_iter()
+                .find_map(|insn| match insn.op {
+                    Op::Jump(ops::Target::Direct(next)) => Some(Some(next)),
+                    Op::Load { mem, .. } if mem.base == Some(ops::Reg::SP) => None,
+                    Op::Add {
+                        dst: ops::Reg::SP,
+                        src: ops::Reg::SP,
+                        ..
+                    } => None,
+                    _ => Some(None),
+                });
+            match tail.flatten() {
                 Some(next) => dest = next,
                 None => break,
             }
         }
-        Ok(dest)
+        dest
     };
-    let body_drop = tail_arm64(modals.wrapper, 0x200)?;
+    let (start, end) = image
+        .function_bounds(modals.wrapper)
+        .unwrap_or((modals.wrapper, modals.wrapper + 0x200));
+    let body_drop = ops::code(image, modals.wrapper, end.min(modals.wrapper + 0x200))
+        .into_iter()
+        .rev()
+        .filter_map(|insn| match insn.op {
+            Op::Jump(ops::Target::Direct(target)) if !(start..end).contains(&target) => Some(target),
+            _ => None,
+        })
+        .next()
+        .map(unwrap)
+        .ok_or_else(|| format!("no tail jump in {:#x}", modals.wrapper))?;
     let (_, drop_end) = image
         .function_bounds(body_drop)
         .filter(|&(start, _)| start == body_drop)
         .ok_or("confirm body drop has no unwind info")?;
-    let cancel_drop = tail_arm64(body_drop, drop_end - body_drop)?;
-    let drop_code: Vec<_> = decode_arm64(image, body_drop, drop_end - body_drop)?
-        .into_iter()
-        .take_while(|&(_, ins)| !matches!(ins, Ins::B(t) if t == cancel_drop))
-        .collect();
+    let in_body = |value: Value| match value {
+        Value::Offset {
+            from: Holder::Argument(0),
+            offset,
+        } if offset > 0 => Some(offset as usize),
+        _ => None,
+    };
+    let tested = |test: Option<flow::Test>| {
+        test.is_some_and(|test| {
+            matches!(
+                test.lhs,
+                Value::Loaded {
+                    from: Holder::Argument(0),
+                    offset: 0,
+                    ..
+                }
+            ) && test.rhs == Value::Constant(0)
+                && test.cond == ops::Cond::Equal
+        })
+    };
     let mut fields = Vec::new();
     let mut message_drop = None;
-    for pair in drop_code.windows(2) {
-        let [(_, set), (call_pc, Ins::Bl(target))] = pair else {
-            continue;
-        };
-        let Some(real) = unwrap_arm64_call(image, *call_pc, *target) else {
-            continue;
-        };
-        let Ins::Add {
-            rd: 0,
-            rn,
-            imm,
-            flags: false,
-        } = *set
-        else {
-            return Err(format!("confirm body drop at {call_pc:#x} has an unknown call"));
-        };
-        if rn >= 29 || imm <= 0 {
-            return Err(format!("confirm body drop at {call_pc:#x} has an unknown offset"));
+    let mut checked = false;
+    let (cancel_drop, passed) = flow::walk(image, body_drop, drop_end, |insn, state| {
+        match insn.op {
+            Op::Jump(ops::Target::Direct(target)) if !(body_drop..drop_end).contains(&target) => {
+                return ControlFlow::Break(Ok((unwrap(target), in_body(state.argument(0)).filter(|_| checked))));
+            }
+            Op::Call(_) => {
+                let Some(real) = direct_calls(image, insn.at, insn.len, false)
+                    .ok()
+                    .and_then(|calls| calls.first().copied())
+                else {
+                    return ControlFlow::Continue(());
+                };
+                let Some(field) = in_body(state.argument(0)) else {
+                    return ControlFlow::Break(Err(format!("confirm body drop at {:#x} has an unknown call", insn.at)));
+                };
+                if *message_drop.get_or_insert(real) != real {
+                    return ControlFlow::Break(Err("confirm body drop calls two drops".to_owned()));
+                }
+                fields.push(field);
+            }
+            Op::Branch(_) => checked |= tested(state.test(insn)),
+            _ => {}
         }
-        if *message_drop.get_or_insert(real) != real {
-            return Err("confirm body drop calls two drops".to_owned());
-        }
-        fields.push(imm as usize);
-    }
+        ControlFlow::Continue(())
+    })
+    .unwrap_or_else(|| Err(format!("no tail jump in {body_drop:#x}")))?;
     let message_drop = message_drop.ok_or("confirm body drop calls nothing")?;
     let (option, payload_offset) = if cancel_drop == message_drop {
-        // Newer builds inline Option::drop into body_drop and tail-jump straight to message_drop:
-        // `ldr xR, [base, #0]; cbz xR, ...; add x0, base, #option; ...; b message_drop`.
-        let inline = drop_code
-            .windows(3)
-            .rfind(|w| {
-                matches!(
-                    (w[0].1, w[1].1, w[2].1),
-                    (
-                        Ins::Load {
-                            rt,
-                            rn,
-                            offset: 0,
-                            size: 8,
-                            mode: Addressing::Offset,
-                            simd: false,
-                        },
-                        Ins::Cbz {
-                            rt: crt,
-                            nonzero: false,
-                            ..
-                        },
-                        Ins::Add {
-                            rd: 0,
-                            rn: arn,
-                            imm,
-                            flags: false,
-                        },
-                    ) if rt == crt && rn < 29 && arn == rn && imm > 0
-                )
-            })
-            .and_then(|w| match w[2].1 {
-                Ins::Add { imm, .. } => Some(imm as usize),
-                _ => None,
-            })
-            .ok_or_else(|| format!("{cancel_drop:#x} is not an inlined cancel Option drop"))?;
+        // Newer builds inline Option::drop into body_drop and tail-jump straight to message_drop.
+        let inline = passed.ok_or_else(|| format!("{cancel_drop:#x} is not an inlined cancel Option drop"))?;
         (inline, inline)
     } else {
-        let cancel_insns = decode_arm64(image, cancel_drop, 0x14)?;
-        let option = match cancel_insns.as_slice() {
-            [
-                (
-                    _,
-                    Ins::Load {
-                        rt,
-                        rn: 0,
-                        offset,
-                        size: 8,
-                        mode: Addressing::PostIndex,
-                        simd: false,
-                    },
-                ),
-                (
-                    _,
-                    Ins::Cbz {
-                        rt: crt,
-                        nonzero: false,
-                        ..
-                    },
-                ),
-                (_, Ins::B(dest)),
-                ..,
-            ] if *rt == *crt && *offset > 0 && *dest == message_drop => *offset as usize,
-            [
-                (
-                    _,
-                    Ins::Load {
-                        rt,
-                        rn: 0,
-                        offset: 0,
-                        size: 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    },
-                ),
-                (
-                    _,
-                    Ins::Cbz {
-                        rt: crt,
-                        nonzero: false,
-                        ..
-                    },
-                ),
-                (
-                    _,
-                    Ins::Add {
-                        rd: 0,
-                        rn: 0,
-                        imm,
-                        flags: false,
-                    },
-                ),
-                (_, Ins::B(dest)),
-                ..,
-            ] if *rt == *crt && *imm > 0 && *dest == message_drop => *imm as usize,
-            _ => return Err(format!("{cancel_drop:#x} is not the cancel Option drop")),
-        };
+        let mut checked = false;
+        let option = flow::walk(image, cancel_drop, cancel_drop + 0x14, |insn, state| match insn.op {
+            Op::Branch(_) => {
+                checked |= tested(state.test(insn));
+                ControlFlow::Continue(())
+            }
+            Op::Jump(ops::Target::Direct(target)) if target == message_drop && checked => {
+                ControlFlow::Break(in_body(state.argument(0)))
+            }
+            Op::Call(_) | Op::Jump(_) | Op::Return => ControlFlow::Break(None),
+            _ => ControlFlow::Continue(()),
+        })
+        .flatten()
+        .ok_or_else(|| format!("{cancel_drop:#x} is not the cancel Option drop"))?;
         (option, 0)
     };
     let message = fields.first().map_or(0, |first| first - option);
