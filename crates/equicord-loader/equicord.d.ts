@@ -134,6 +134,9 @@ declare namespace Equicord {
         | (UiBoxStyle & { type: "card"; gap?: number; padding?: number; bordered?: boolean; children: UiNode[]; })
         | { type: "divider"; vertical?: boolean; height?: number; }
         | { type: "heading"; title: string; description?: string; }
+        | { type: "plugin_card"; name: string; isNew?: boolean; }
+        | { type: "plugin_settings"; name: string; }
+        | { type: "checkbox"; label: string; value: boolean; action: string; }
         | { type: "text"; text: string; size?: number; weight?: number; color?: "text" | "muted" | "danger" | "positive" | "brand" | "link" | "warn" | string; width?: number; flexGrow?: number; }
         | { type: "dot"; color?: string; size?: number; }
         | { type: "badge"; text: string; color?: string; bg?: string; }
@@ -685,6 +688,7 @@ declare namespace Equicord {
         } | null): boolean;
         /** Turns Phoenix's mic test loopback on or off. False where it can't run, as on Linux. */
         setMicLoopback?(enabled: boolean): boolean;
+        listPluginSettings?(): Record<string, string[]>;
         getDebugInfo?(): {
             equicordVersion: string;
             gitHash: string;

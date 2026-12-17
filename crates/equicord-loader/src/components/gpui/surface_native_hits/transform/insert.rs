@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use iced_x86::{Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
 use super::super::{Addressing, Image, Ins, arm_function, locate, x64_function, x64_load};
 
@@ -29,21 +29,28 @@ pub(super) fn locate(image: &Image, hitboxes: usize, mask: usize) -> Option<usiz
             }
         })
         .collect();
+    let mut code = Vec::new();
     let mut targets = candidates.into_iter().filter(|&entry| {
         if image.arm64 {
             arm_insert(image, entry, hitboxes, mask)
         } else {
-            x64_insert(image, entry, hitboxes, mask)
+            x64_insert(image, entry, hitboxes, mask, &mut code)
         }
     });
     targets.next().filter(|_| targets.next().is_none())
 }
 
-fn x64_insert(image: &Image, entry: usize, hitboxes: usize, mask: usize) -> bool {
+fn x64_insert(image: &Image, entry: usize, hitboxes: usize, mask: usize, code: &mut Vec<Instruction>) -> bool {
     let ([out, window, bounds, ..], _) = locate::abi(image);
-    let Some(code) = x64_function(image, entry) else {
+    let Some((start, end)) = image.function_bounds(entry).filter(|&(start, _)| start == entry) else {
         return false;
     };
+    let Some(bytes) = image.read(start, end - start) else {
+        return false;
+    };
+    let mut decoder = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE).into_iter();
+    code.clear();
+    code.extend(decoder.by_ref().take(38));
     let saved = |arg| {
         code.iter().take(18).find_map(|op| {
             (op.mnemonic() == Mnemonic::Mov && op.op0_register().is_gpr64() && op.op1_register() == arg)
@@ -54,11 +61,11 @@ fn x64_insert(image: &Image, entry: usize, hitboxes: usize, mask: usize) -> bool
         return false;
     };
     let from_window = |op: &Instruction, at| x64_load(op, owner, 8) == Some(at) || x64_load(op, window, 8) == Some(at);
-    if !code.iter().take(38).any(|op| from_window(op, mask + 8))
-        || !code.iter().take(38).any(|op| from_window(op, mask))
-    {
+    if !code.iter().any(|op| from_window(op, mask + 8)) || !code.iter().any(|op| from_window(op, mask)) {
         return false;
     }
+    let bounds = [bounds, saved(bounds).unwrap_or(bounds)];
+    code.extend(decoder);
     let output = |op: &Instruction, field, size| {
         op.op0_kind() == OpKind::Memory
             && op.memory_base() == out
@@ -66,8 +73,10 @@ fn x64_insert(image: &Image, entry: usize, hitboxes: usize, mask: usize) -> bool
             && op.memory_displacement64() as usize == field
             && op.memory_size().size() == size
     };
-    let bounds = [bounds, saved(bounds).unwrap_or(bounds)];
     let record = code.iter().enumerate().find_map(|(at, id)| {
+        if id.mnemonic() != Mnemonic::Mov || !output(id, 0, 8) {
+            return None;
+        }
         let span = code.get(at..at + 10)?;
         let cursor = span
             .iter()
@@ -75,24 +84,23 @@ fn x64_insert(image: &Image, entry: usize, hitboxes: usize, mask: usize) -> bool
         let load = span.iter().find(|op| {
             op.mnemonic() == Mnemonic::Movups && bounds.iter().any(|&bounds| x64_load(op, bounds, 16) == Some(0))
         })?;
-        (id.mnemonic() == Mnemonic::Mov
-            && output(id, 0, 8)
-            && span.iter().any(|rect| {
-                rect.mnemonic() == Mnemonic::Movups && output(rect, 8, 16) && rect.op1_register() == load.op0_register()
-            })
-            && span.iter().any(|clip| {
-                clip.op0_kind() == OpKind::Memory
-                    && clip.memory_base() == out
-                    && clip.memory_index() == Register::None
-                    && clip.memory_displacement64() == 24
-            })
-            && span
-                .iter()
-                .any(|behavior| behavior.mnemonic() == Mnemonic::Mov && output(behavior, 40, 1)))
+        (span.iter().any(|rect| {
+            rect.mnemonic() == Mnemonic::Movups && output(rect, 8, 16) && rect.op1_register() == load.op0_register()
+        }) && span.iter().any(|clip| {
+            clip.op0_kind() == OpKind::Memory
+                && clip.memory_base() == out
+                && clip.memory_index() == Register::None
+                && clip.memory_displacement64() == 24
+        }) && span
+            .iter()
+            .any(|behavior| behavior.mnemonic() == Mnemonic::Mov && output(behavior, 40, 1)))
         .then(|| (id.op1_register(), cursor.op0_register()))
     });
     let Some((id, cursor)) = record else { return false };
     code.iter().enumerate().any(|(at, data)| {
+        if data.mnemonic() != Mnemonic::Mov || x64_load(data, owner, 8) != Some(hitboxes) {
+            return false;
+        }
         let Some(span) = code.get(at..at + 12) else {
             return false;
         };
@@ -111,11 +119,8 @@ fn x64_insert(image: &Image, entry: usize, hitboxes: usize, mask: usize) -> bool
                 && op.memory_index() == index
                 && op.memory_displacement64() as usize == at
         };
-        data.mnemonic() == Mnemonic::Mov
-            && x64_load(data, owner, 8) == Some(hitboxes)
-            && span.iter().any(|shift| {
-                shift.mnemonic() == Mnemonic::Shl && shift.op0_register() == index && shift.immediate8() == 4
-            })
+        span.iter()
+            .any(|shift| shift.mnemonic() == Mnemonic::Shl && shift.op0_register() == index && shift.immediate8() == 4)
             && span
                 .iter()
                 .any(|write| write.mnemonic() == Mnemonic::Mov && field(write, 0) && write.op1_register() == id)

@@ -19,10 +19,10 @@ pub(super) const SLOT: &str = "gif_picker";
 const INPUT: &str = "gif-providers-query";
 const SCROLL: &str = "gif-providers-results";
 const HOME_SCROLL: &str = "gif-providers-home";
-const WIDTH: f32 = 368.0;
-const HEIGHT: f32 = 310.0;
+const HEIGHT: f32 = 360.0;
 const GAP: f32 = 8.0;
-const TILE: f32 = (WIDTH - GAP) / 2.0;
+const COLUMN_FRACTION: f32 = 0.49;
+const TILE_REFERENCE_WIDTH: f32 = 228.0;
 const TEXT: [f32; 4] = [0.0, 0.0, 0.98, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.73, 1.0];
 const FIELD: [f32; 4] = [0.0, 0.0, 1.0, 0.08];
@@ -153,7 +153,7 @@ fn source(value: &Value) -> Option<&str> {
 
 fn tile(g: &Gpui, label: Div, src: Option<&str>, height: f32, action: &str, badge: bool) -> Div {
     let tile = g.style(g.div(), |s| {
-        s.px::<2>(s.layout.size, TILE);
+        s.width(COLUMN_FRACTION);
         s.px::<1>(s.layout.size + 8, height);
         s.px::<4>(s.layout.corner_radii, 5.0);
         s.put(s.layout.overflow, [2u8; 2]);
@@ -164,7 +164,7 @@ fn tile(g: &Gpui, label: Div, src: Option<&str>, height: f32, action: &str, badg
     if let Some(src) = src {
         let mut hasher = DefaultHasher::new();
         ("equicord/gif-providers", action, src).hash(&mut hasher);
-        tile = g.child(tile, g.animated_cover_rect(src, TILE, height, 5.0, hasher.finish()));
+        tile = g.child(tile, g.animated_cover_fill_width(src, height, 5.0, hasher.finish()));
     }
     let label = g.style(g.child(g.flex(g.div()), label), |s| {
         s.put(s.layout.position, 1u8);
@@ -179,7 +179,7 @@ fn tile(g: &Gpui, label: Div, src: Option<&str>, height: f32, action: &str, badg
             s.px::<4>(s.layout.corner_radii, 9.0);
             s.background(BLURPLE);
         } else {
-            s.px::<2>(s.layout.size, TILE);
+            s.width(1.0);
             s.px::<1>(s.layout.size + 8, height);
             s.px::<1>(s.layout.inset, 0.0);
             s.px::<1>(s.layout.inset + 24, 0.0);
@@ -199,7 +199,8 @@ fn home(g: &Gpui, data: &Value) -> Div {
     let mut grid = g.style(g.flex(g.div()), |s| {
         s.width(1.0);
         s.put(s.layout.flex_wrap, 1u8);
-        s.px::<2>(s.layout.gap, GAP);
+        s.put(s.layout.justify_content, 6u8);
+        s.px::<1>(s.layout.gap + 8, GAP);
     });
     let favorites_cover = source(&data["categories"][1]["src"]);
     for (name, action, src) in [
@@ -223,14 +224,14 @@ fn home(g: &Gpui, data: &Value) -> Div {
 
 #[derive(Clone, Copy)]
 struct TileSlot {
-    left: f32,
+    right_column: bool,
     top: f32,
     height: f32,
 }
 
 impl TileSlot {
-    fn near(self, scroll: f32) -> bool {
-        self.top + self.height >= scroll - HEIGHT && self.top <= scroll + HEIGHT * 2.0
+    fn near(self, scroll: f32, viewport_height: f32) -> bool {
+        self.top + self.height >= scroll - viewport_height && self.top <= scroll + viewport_height * 2.0
     }
 }
 
@@ -243,7 +244,7 @@ fn masonry(heights: impl IntoIterator<Item = f32>) -> (Vec<TileSlot>, f32) {
             let top = bottoms[column];
             bottoms[column] += height + GAP;
             TileSlot {
-                left: (TILE + GAP) * column as f32,
+                right_column: column == 1,
                 top,
                 height,
             }
@@ -273,17 +274,17 @@ fn refresh_results() {
     }
 }
 
-fn results(g: &Gpui, data: &Value) -> (Div, f32, f32) {
+fn results(g: &Gpui, data: &Value, viewport_height: f32) -> (Div, f32, f32) {
     let items = data["items"].as_array().map(Vec::as_slice).unwrap_or_default();
     let (slots, content_height) = masonry(items.iter().map(|item| {
         let width = item["width"].as_f64().unwrap_or(1.0).max(1.0);
         let height = item["height"].as_f64().unwrap_or(1.0).max(1.0);
-        (TILE * (height / width) as f32).clamp(72.0, 240.0)
+        (TILE_REFERENCE_WIDTH * (height / width) as f32).clamp(72.0, 240.0)
     }));
-    let scroll = (-g.menu_scroll_offset(SCROLL)).clamp(0.0, (content_height - HEIGHT).max(0.0));
+    let scroll = (-g.menu_scroll_offset(SCROLL)).clamp(0.0, (content_height - viewport_height).max(0.0));
     let windowed = g.tracks_scroll_offsets();
     let mut canvas = g.style(g.div(), |s| {
-        s.px::<1>(s.layout.size, WIDTH);
+        s.width(1.0);
         s.px::<1>(s.layout.size + 8, content_height);
         s.flex_shrink(0.0);
     });
@@ -291,7 +292,7 @@ fn results(g: &Gpui, data: &Value) -> (Div, f32, f32) {
     for (item, slot) in items
         .iter()
         .zip(slots)
-        .filter(|(_, slot)| !windowed || slot.near(scroll))
+        .filter(|(_, slot)| !windowed || slot.near(scroll, viewport_height))
     {
         let Some(id) = item["id"].as_str() else { continue };
         let Some((_, label)) = PROVIDERS.iter().find(|(key, _)| item["provider"] == *key) else {
@@ -310,45 +311,50 @@ fn results(g: &Gpui, data: &Value) -> (Div, f32, f32) {
             g.style(preview, |s| {
                 s.put(s.layout.position, 1u8);
                 s.px::<1>(s.layout.inset, slot.top);
-                s.px::<1>(s.layout.inset + 24, slot.left);
+                let side = if slot.right_column { 8 } else { 24 };
+                s.px::<1>(s.layout.inset + side, 0.0);
             }),
         );
         mounted += 1;
     }
-    if windowed && content_height > HEIGHT {
+    if windowed && content_height > viewport_height {
         refresh_results();
     }
     if TRACE_DRAW.load(Relaxed) {
-        let state = (SCROLL_REQUEST.load(Relaxed), mounted, (scroll / HEIGHT).floor() as i32);
+        let state = (
+            SCROLL_REQUEST.load(Relaxed),
+            mounted,
+            (scroll / viewport_height).floor() as i32,
+        );
         let mut last = TRACED_SCROLL.lock().unwrap_or_else(|error| error.into_inner());
         if last.replace(state) != Some(state) {
             crate::log(&format!(
                 "gif_picker: {} results, {mounted} mounted, offset {scroll:.0}/{:.0}, native scroll {windowed}",
                 items.len(),
-                (content_height - HEIGHT).max(0.0)
+                (content_height - viewport_height).max(0.0)
             ));
         }
     }
     (canvas, content_height, scroll)
 }
 
-fn result_viewport(g: &Gpui, data: &Value) -> Div {
-    let (canvas, content_height, scroll) = results(g, data);
+fn result_viewport(g: &Gpui, data: &Value, viewport_height: f32) -> Div {
+    let (canvas, content_height, scroll) = results(g, data, viewport_height);
     let mut contents = g.child(g.stack(0.0), canvas);
     if let Some(suggestions) = suggestion_row(g, data) {
         contents = g.child(contents, suggestions);
     }
-    let viewport = g.scroll_box(SCROLL, Some(HEIGHT), None, Some(WIDTH), false, contents);
-    if content_height <= HEIGHT {
+    let viewport = g.scroll_box(SCROLL, Some(viewport_height), None, None, false, contents);
+    if content_height <= viewport_height {
         return viewport;
     }
-    let track = HEIGHT - 4.0;
-    let height = (track * HEIGHT / content_height).max(24.0);
-    let top = 2.0 + scroll / (content_height - HEIGHT) * (track - height);
+    let track = viewport_height - 4.0;
+    let height = (track * viewport_height / content_height).max(24.0);
+    let top = 2.0 + scroll / (content_height - viewport_height) * (track - height);
     let thumb = g.style(g.div(), |s| {
         s.put(s.layout.position, 1u8);
         s.px::<1>(s.layout.inset, top);
-        s.px::<1>(s.layout.inset + 8, -4.0);
+        s.px::<1>(s.layout.inset + 8, -6.0);
         s.px::<1>(s.layout.size, 3.0);
         s.px::<1>(s.layout.size + 8, height);
         s.px::<4>(s.layout.corner_radii, 2.0);
@@ -392,7 +398,7 @@ fn provider_menu(g: &Gpui, chosen: &[(&str, &str)]) -> Div {
     menu
 }
 
-fn content(g: &Gpui, data: &Value) -> Div {
+fn content(g: &Gpui, data: &Value, viewport_height: f32) -> Div {
     let chosen: Vec<_> = PROVIDERS
         .into_iter()
         .filter(|(key, _)| {
@@ -416,7 +422,7 @@ fn content(g: &Gpui, data: &Value) -> Div {
         g.reset_menu_scroll(HOME_SCROLL);
     }
     let panel = g.style(g.stack(GAP), |s| {
-        s.px::<1>(s.layout.size, WIDTH + 20.0);
+        s.width(1.0);
         s.px::<4>(s.layout.padding, 10.0);
         s.px::<1>(s.layout.min_size + 8, 0.0);
     });
@@ -444,18 +450,21 @@ fn content(g: &Gpui, data: &Value) -> Div {
             interned_placeholder(&placeholder).unwrap_or("Search GIFs"),
             edit_query,
         )
+        .map(|input| {
+            // Center the native text line in the clip that hides Mana's standalone border.
+            g.style(input, |s| {
+                s.put(s.layout.position, 1u8);
+                s.px::<1>(s.layout.inset, -8.0);
+                s.px::<1>(s.layout.inset + 8, -4.0);
+                s.px::<1>(s.layout.inset + 24, -4.0);
+            })
+        })
         .unwrap_or_else(|| g.text("GIF search unavailable", 12.0, 400.0, MUTED));
-    // Crop the standalone input chrome so the icons and editor share one field border.
-    let input = g.style(input, |s| {
-        s.put(s.layout.position, 1u8);
-        s.px::<1>(s.layout.inset, -4.0);
-        s.px::<1>(s.layout.inset + 8, -4.0);
-        s.px::<1>(s.layout.inset + 24, -4.0);
-    });
-    let editor = g.style(g.child(g.div(), input), |s| {
+    let editor = g.style(g.child(g.flex(g.div()), input), |s| {
         s.flex_grow(1.0);
         s.px::<1>(s.layout.min_size, 0.0);
         s.px::<1>(s.layout.size + 8, 24.0);
+        s.put(s.layout.align_items, 4u8);
         s.put(s.layout.overflow, [2u8; 2]);
     });
     let field = g.style(g.flex(g.div()), |s| {
@@ -511,13 +520,13 @@ fn content(g: &Gpui, data: &Value) -> Div {
     let body = match mode {
         "home" => g.scroll_box(
             HOME_SCROLL,
-            Some(HEIGHT),
+            Some(viewport_height),
             None,
-            Some(WIDTH),
+            None,
             false,
             g.child(g.stack(0.0), g.style(home(g, data), |s| s.flex_shrink(0.0))),
         ),
-        "results" => result_viewport(g, data),
+        "results" => result_viewport(g, data, viewport_height),
         "loading" => g.child(g.stack(GAP), g.text("Searching GIFs…", 12.0, 400.0, MUTED)),
         "rate-limited" => g.child(
             g.stack(GAP),
@@ -598,7 +607,10 @@ unsafe extern "C-unwind" fn render(
                     let back = button(&g, g.text("← Browse GIFs", 12.0, 500.0, TEXT), "browse", FIELD);
                     g.child(g.stack(GAP), back)
                 } else {
-                    content(&g, &entry.meta)
+                    // SAFETY: the native picker borrows Window for this render.
+                    let height = unsafe { Gpui::layout_viewport(window) }
+                        .map_or(HEIGHT, |[_, height]| (height - 120.0).clamp(64.0, HEIGHT));
+                    content(&g, &entry.meta, height)
                 }
             }))
         })
@@ -734,11 +746,12 @@ fn locates_the_native_gif_picker_view_adapter() {
 fn masonry_keeps_later_tiles_reachable_without_mounting_the_whole_grid() {
     let (tiles, extent) = masonry([100.0; 90]);
     assert_eq!(tiles.len(), 90);
-    assert_eq!(tiles[1].left, TILE + GAP);
+    assert!(!tiles[0].right_column);
+    assert!(tiles[1].right_column);
     assert_eq!(tiles[2].top, 108.0);
     assert_eq!(extent, 4852.0);
-    assert_eq!(tiles.iter().filter(|tile| tile.near(0.0)).count(), 12);
+    assert_eq!(tiles.iter().filter(|tile| tile.near(0.0, HEIGHT)).count(), 14);
     let end = extent - HEIGHT;
-    assert!(!tiles[0].near(end));
-    assert!(tiles[89].near(end));
+    assert!(!tiles[0].near(end, HEIGHT));
+    assert!(tiles[89].near(end, HEIGHT));
 }

@@ -1578,8 +1578,12 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
             .map(|(pc, _)| (pc, pc + 4))
             .collect()
     } else {
-        image
-            .find_code(&(page_at as u32).to_le_bytes())
+        let page_hits = if cfg!(windows) {
+            image.byte_store_offsets(page_at)
+        } else {
+            image.find_code(&(page_at as u32).to_le_bytes())
+        };
+        page_hits
             .unwrap_or_default()
             .into_iter()
             .flat_map(|hit| [(hit.wrapping_sub(2), hit + 4), (hit.wrapping_sub(3), hit + 4)])

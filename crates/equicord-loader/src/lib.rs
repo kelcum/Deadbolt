@@ -12,6 +12,8 @@ mod utils;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::sync::Mutex;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -50,15 +52,21 @@ fn restore_answers(host: &Image) -> Result<(PathBuf, String), String> {
     Ok((path, status))
 }
 
+fn write_locator_cache(path: &Path, dir: &Path, saved: &[u8]) -> std::io::Result<()> {
+    let staged = path.with_extension(format!("{}.new", std::process::id()));
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&staged, saved))
+        .and_then(|()| std::fs::rename(&staged, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    written
+}
+
 fn save_answers(host: &Image, path: &Path) -> Option<String> {
     let saved = host.snapshot()?;
     let dir = path.parent()?;
-    let staged = path.with_extension(format!("{}.new", std::process::id()));
-    let written = std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&staged, &saved))
-        .and_then(|()| std::fs::rename(&staged, path));
-    if let Err(err) = written {
-        let _ = std::fs::remove_file(&staged);
+    if let Err(err) = write_locator_cache(path, dir, &saved) {
         host.unsaved();
         return Some(format!("locate cache: could not save {}: {err}", path.display()));
     }
@@ -76,6 +84,49 @@ fn save_answers(host: &Image, path: &Path) -> Option<String> {
         }
     }
     Some(format!("locate cache: saved {} bytes for the next launch", saved.len()))
+}
+
+#[cfg(windows)]
+static ACTIVE_ANSWERS_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+#[cfg(windows)]
+struct ActiveAnswers;
+
+#[cfg(windows)]
+impl ActiveAnswers {
+    fn new(path: &Path) -> Self {
+        *ACTIVE_ANSWERS_PATH.lock().unwrap_or_else(|err| err.into_inner()) = Some(path.to_owned());
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ActiveAnswers {
+    fn drop(&mut self) {
+        *ACTIVE_ANSWERS_PATH.lock().unwrap_or_else(|err| err.into_inner()) = None;
+    }
+}
+
+#[cfg(windows)]
+fn save_active_answers(host: &Image) -> Option<String> {
+    // The startup worker owns the restored index while this path is registered.
+    // Hold the lock through the write so two snapshots cannot share a staging file.
+    let active = ACTIVE_ANSWERS_PATH.lock().unwrap_or_else(|err| err.into_inner());
+    save_answers(host, active.as_deref()?)
+}
+
+#[cfg(windows)]
+fn save_delayed_answers(host: Image) {
+    if let Err(err) = std::thread::Builder::new()
+        .name("equicord-locator-save".into())
+        .spawn(move || {
+            if let Some(saved) = save_active_answers(&host) {
+                log(&saved);
+            }
+        })
+    {
+        log(&format!("locate cache: could not start background save: {err}"));
+    }
 }
 
 fn on_attach() {
@@ -287,6 +338,8 @@ fn on_attach() {
     let mut timings = StartupTimings::new(attach_started.elapsed());
     std::thread::spawn(move || {
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            patches::block_krisp::preload_media_cache();
             log(&format!(
                 "loaded into {}",
                 std::env::current_exe().map_or_else(|_| "the host".into(), |p| p.display().to_string())
@@ -355,10 +408,18 @@ fn on_attach() {
             }
             log(&timings.summary());
             if let (Some(host), Some(Ok((path, _)))) = (&host, &answers) {
+                #[cfg(windows)]
+                let _active = ActiveAnswers::new(path);
                 for wait in SAVE_ANSWERS_AFTER {
                     std::thread::sleep(wait);
                     run_startup_step(StartupStep::SaveAnswers, || {
-                        if let Some(saved) = save_answers(host, path) {
+                        #[cfg(all(windows, target_arch = "x86_64"))]
+                        patches::block_krisp::save_media_cache();
+                        #[cfg(windows)]
+                        let saved = save_active_answers(host);
+                        #[cfg(not(windows))]
+                        let saved = save_answers(host, path);
+                        if let Some(saved) = saved {
                             log(&saved);
                         }
                         host.release_tables();

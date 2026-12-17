@@ -54,7 +54,9 @@ mod imp {
         if VirtualProtect(addr as *const c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
             return false;
         }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
+        crate::utils::image::with_literal_write(addr, bytes.len(), || {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
+        });
         let mut ignored = 0u32;
         VirtualProtect(addr as *const c_void, bytes.len(), old, &mut ignored);
         FlushInstructionCache(GetCurrentProcess(), addr as *const c_void, bytes.len());

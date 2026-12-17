@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use iced_x86::Register;
 
-use super::locate::{OUTSIDE_DIRECT_AND_SLOT_CALLS, functions_referencing};
+use super::locate::{OUTSIDE_DIRECT_AND_SLOT_CALLS, box_pool_click_field, box_pool_make_mut, functions_referencing};
 use crate::api::{SharedString, settings_model};
 use crate::components::gpui::locate::{Base, field_load};
 use crate::components::gpui::{self, Gpui};
@@ -189,9 +189,9 @@ fn box_size(image: &Image, function: usize) -> Option<usize> {
     .flatten()
 }
 
-fn locate_click(image: &Image, make_mut: usize) -> Result<(usize, usize), String> {
+fn locate_click(image: &Image, make_mut: usize, callers: &[usize]) -> Result<(usize, usize), String> {
     let mut sites: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
-    for site in image.callers(make_mut) {
+    for &site in callers {
         if let Some(bounds) = image.function_bounds(site) {
             sites.entry(bounds).or_default().push(site);
         }
@@ -307,14 +307,11 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         image,
         b"discord_desktop_channel_list_view::channel_permissions::PermsMsg",
     )?;
-    let make_mut = image
-        .functions_at_column(b"leyline/src/box_pool.rs", 47)
-        .into_iter()
-        .map(|(start, _)| (image.callers(start).len(), start))
-        .max()
-        .map(|(_, start)| start)
-        .ok_or("AdvancedPermissions: no box_pool.rs make_mut")?;
-    let click = locate_click(image, make_mut).ok();
+    let (make_mut, callers) = box_pool_make_mut(image).ok_or("AdvancedPermissions: no box_pool.rs make_mut")?;
+    let click = box_pool_click_field(image, &callers)
+        .ok()
+        .map(|field| (make_mut, field))
+        .or_else(|| locate_click(image, make_mut, &callers).ok());
     let drop_slow = unique(
         image
             .callees(make_mut, OUTSIDE_DIRECT_AND_SLOT_CALLS)
