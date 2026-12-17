@@ -10,7 +10,7 @@
 
 use core::ffi::c_void;
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU64;
 use std::ops::ControlFlow;
 use std::rc::Rc;
@@ -40,6 +40,11 @@ mod native_accessories;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub(crate) use native_accessories::runtime::append_nickname_icons;
+#[cfg(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) use native_accessories::runtime::hosts_views;
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -1606,7 +1611,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
     } else {
         Vec::new()
     };
-    if !popovers.is_empty() {
+    if !popovers.is_empty() && !super::message_popover::buttons_in_hover_bar() {
         let no_quick_reacts = crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.enabled", false)
             && crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.noQuickReacts", true);
         let right_offset = if no_quick_reacts { 172.0 } else { 244.0 };
@@ -1682,6 +1687,238 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
 
     // SAFETY: `orig` was moved into `outer`; `into_any` writes the replacement `AnyElement` into `out`.
     g.into_any(outer, out.cast());
+}
+
+const POPOVER_BUTTON_SIZE: f32 = 28.0;
+const POPOVER_ICON_SIZE: f32 = 20.0;
+const POPOVER_BUTTON_RADIUS: f32 = 6.0;
+const POPOVER_SEPARATOR_WIDTH: f32 = 9.0;
+const POPOVER_ARROW_WIDTH: f32 = 24.0;
+const POPOVER_MOST_VISIBLE: f32 = 10.0 * POPOVER_BUTTON_SIZE;
+const POPOVER_SCROLL: &str = "message_popover_bar";
+static POPOVER_SCROLLED_FOR: AtomicU64 = AtomicU64::new(0);
+static POPOVER_SPAN: AtomicU64 = AtomicU64::new(0);
+static POPOVER_HOVERED: AtomicU64 = AtomicU64::new(0);
+static POPOVER_TOOLTIPS: Mutex<(u64, BTreeMap<u64, String>)> = Mutex::new((0, BTreeMap::new()));
+
+#[cfg(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) fn append_hover_bar_buttons(bar: usize, message: u64) -> usize {
+    if bar == 0
+        || !gpui::is_ready()
+        || !crate::plugin_api::extensions::is_snowflake(message)
+        || !crate::plugin_api::extensions::has_visible_slot(RowKind::Popover.slot())
+    {
+        return bar;
+    }
+    let rendered = RENDERED_ROWS
+        .lock()
+        .ok()
+        .map(|rows| rows[message as usize % ROW_ID_SLOTS])
+        .filter(|&(_, id)| id == message)
+        .map(|(channel, _)| channel);
+    let channel = rendered.or_else(|| {
+        let live = crate::plugin_api::extensions::live_context();
+        (live.message_id == message && live.channel_id != 0).then_some(live.channel_id)
+    });
+    let Some(channel) = channel else { return bar };
+    let (message_str, channel_str) = (message.to_string(), channel.to_string());
+    let author = crate::api::state::message_author(&channel_str, &message_str).unwrap_or_default();
+    let [popovers] = crate::plugin_api::extensions::visible_matching([RowKind::Popover.slot()], |e| {
+        super::message_accessories::is_factory(e) || entry_matches_row(e, &message_str, &channel_str, &author)
+    });
+    let entries = super::message_accessories::resolve_nodes(RowKind::Popover.slot(), channel, message, popovers);
+    if entries.is_empty() {
+        return bar;
+    }
+    let row = RowIds {
+        message,
+        channel,
+        author: author.parse().unwrap_or(0),
+    };
+    native_accessories::runtime::append_popover_buttons(bar, entries, row)
+}
+
+fn popover_bar(g: &Gpui, entries: &[ExtensionEntry], row: RowIds) -> Div {
+    let mut track = g.style(g.flex(g.div()), |style| {
+        style.put(style.layout.align_items, 4u8);
+        style.flex_shrink(0.0);
+    });
+    let mut width = 0.0;
+    for entry in entries {
+        if entry.meta["separator"].as_bool() == Some(true) {
+            let rule = g.style(g.div(), |style| {
+                style.px::<1>(style.layout.size, 1.0);
+                style.px::<1>(style.layout.size + 8, 24.0);
+                style.background([0.0, 0.0, 1.0, 0.12]);
+            });
+            let gap = g.style(g.div(), |style| {
+                style.px::<1>(style.layout.padding + 8, 4.0);
+                style.px::<1>(style.layout.padding + 24, 4.0);
+                style.flex_shrink(0.0);
+            });
+            track = g.child(track, g.child(gap, rule));
+            width += POPOVER_SEPARATOR_WIDTH;
+        }
+        let mut arg = slot_arg(RowKind::Popover, entry, row);
+        if !entry.target.is_empty() {
+            arg.push('\x1f');
+            arg.push_str(&entry.target);
+        }
+        let Ok(id) = gpui::interned(&format!(
+            "{}\x1f{}\x1f{}",
+            RowKind::Popover.slot(),
+            entry.owner,
+            entry.id
+        )) else {
+            continue;
+        };
+        let disabled = entry.meta["disabled"].as_bool() == Some(true);
+        let click = if disabled {
+            ignore_popover_click
+        } else {
+            on_message_slot_click
+        };
+        let tooltip = entry.meta["tooltipText"]
+            .as_str()
+            .or_else(|| entry.meta["tooltip"].as_str())
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map_or_else(|| short_label(entry, 64), str::to_owned);
+        let mut button = match g.valid_icon(&entry.meta) {
+            Some(icon) => {
+                let color = match (disabled, entry.meta["dangerous"].as_bool() == Some(true)) {
+                    (true, _) => json!({ "color": "muted" }),
+                    (false, true) => json!({ "color": "danger" }),
+                    (false, false) => entry.meta.clone(),
+                };
+                let (color, hover, bg) = Gpui::slot_icon_colors(&color);
+                let glyph = g.hover_icon(icon, POPOVER_ICON_SIZE, color, hover);
+                width += POPOVER_BUTTON_SIZE;
+                g.slot_glyph_button_owned(
+                    id,
+                    &arg,
+                    &tooltip,
+                    glyph,
+                    POPOVER_BUTTON_SIZE,
+                    POPOVER_BUTTON_RADIUS,
+                    bg,
+                    click,
+                )
+            }
+            None => {
+                let label = short_label(entry, 16);
+                width += 24.0 + 7.0 * label.chars().count() as f32;
+                let variant = Gpui::slot_button_variant(&entry.meta);
+                g.button_for_icon_owned(g.div(), id, &arg, &label, variant, 0, None, click)
+            }
+        };
+        if disabled {
+            button = g.style(button, |style| {
+                style.put(style.layout.opacity, 1u32);
+                style.put(style.layout.opacity + 4, 0.5f32);
+            });
+        } else {
+            button = g.attach_right_click_owned(g.child(g.div(), button), &arg, on_message_slot_right_click);
+        }
+        if entry.meta["tooltipEvents"].as_bool() == Some(true) {
+            let key = fnv1a_64(FNV1A_64_OFFSET, id.as_bytes());
+            let mut tooltips = POPOVER_TOOLTIPS.lock().unwrap_or_else(|error| error.into_inner());
+            tooltips.1.insert(key, arg);
+            drop(tooltips);
+            button = g.attach_hover_id(button, key, &POPOVER_HOVERED, on_popover_tooltip);
+        }
+        track = g.child(track, button);
+    }
+    let visible = width.min(POPOVER_MOST_VISIBLE);
+    let overflow = width - visible;
+    let scroller = g.scroll_box(
+        POPOVER_SCROLL,
+        None,
+        None,
+        Some(visible),
+        false,
+        g.child(g.div(), track),
+    );
+    let scroller = g.style(scroller, |style| style.put(style.layout.overflow, [3u8, 2u8]));
+    if overflow <= 0.0 {
+        return scroller;
+    }
+    POPOVER_SPAN.store(
+        u64::from(overflow.to_bits()) << 32 | u64::from(visible.to_bits()),
+        Ordering::Relaxed,
+    );
+    let scale = gpui::zoom();
+    let offset = g.scroll_x(POPOVER_SCROLL, |x| {
+        if POPOVER_SCROLLED_FOR.swap(row.message, Ordering::Relaxed) != row.message {
+            *x = -overflow * scale;
+        }
+        *x = x.clamp(-overflow * scale, 0.0);
+        *x / scale
+    });
+    let mut bar = g.style(g.flex(g.div()), |style| style.put(style.layout.align_items, 4u8));
+    bar = g.child(bar, scroller);
+    let Some(offset) = offset else { return bar };
+    for (direction, icon, side, shown) in [
+        ("left", "icons/ChevronSmallLeft.svg", 24, offset < -0.5),
+        ("right", "icons/ChevronSmallRight.svg", 8, offset > 0.5 - overflow),
+    ] {
+        if !shown {
+            continue;
+        }
+        let arrow = g.style(g.flex(g.div()), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset, 0.0);
+            style.px::<1>(style.layout.inset + side, 0.0);
+            style.px::<1>(style.layout.size, POPOVER_ARROW_WIDTH);
+            style.px::<1>(style.layout.size + 8, POPOVER_BUTTON_SIZE);
+            style.put(style.layout.align_items, 4u8);
+            style.put(style.layout.justify_content, 4u8);
+            style.background([0.62, 0.07, 0.16, 1.0]);
+        });
+        let (color, hover, _) = Gpui::slot_icon_colors(&serde_json::Value::Null);
+        let arrow = g.child(arrow, g.hover_icon(icon, POPOVER_ICON_SIZE, color, hover));
+        bar = g.child(
+            bar,
+            g.attach_left_click(g.block_mouse(arrow), direction, on_popover_scroll),
+        );
+    }
+    bar
+}
+
+fn ignore_popover_click(_: &str) {}
+
+fn on_popover_scroll(direction: &'static str, app: *mut c_void) {
+    let span = POPOVER_SPAN.load(Ordering::Relaxed);
+    let (overflow, visible) = (f32::from_bits((span >> 32) as u32), f32::from_bits(span as u32));
+    let scale = gpui::zoom();
+    let step = if direction == "left" { 0.75 } else { -0.75 } * visible * scale;
+    Gpui.scroll_x(POPOVER_SCROLL, |x| *x = (*x + step).clamp(-overflow * scale, 0.0));
+    redraw_accessories(app);
+}
+
+fn on_popover_tooltip(key: u64, entered: bool, _app: *mut c_void) {
+    let mut tooltips = POPOVER_TOOLTIPS.lock().unwrap_or_else(|error| error.into_inner());
+    let (shown, args) = &mut *tooltips;
+    // A move straight from one button to the next can enter the next one before it leaves the first.
+    let hide = (*shown != 0 && (entered || *shown == key)).then(|| std::mem::take(shown));
+    if entered {
+        *shown = key;
+    }
+    let events: Vec<_> = [(hide, false), (entered.then_some(key), true)]
+        .into_iter()
+        .filter_map(|(key, shown)| Some((args.get(&key?)?.clone(), shown)))
+        .collect();
+    drop(tooltips);
+    let context = crate::plugin_api::extensions::live_context();
+    for (arg, shown) in events {
+        if let Some(mut payload) = slot_payload(&arg, &context) {
+            payload["shown"] = json!(shown);
+            crate::bridge::dispatch_event("equicord:extension-tooltip", payload);
+        }
+    }
 }
 
 struct DeletedOverrideGuard(bool);

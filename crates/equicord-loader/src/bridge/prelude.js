@@ -2115,9 +2115,13 @@
                         node: shown ? {
                             label: String(item.label ?? id),
                             ...(typeof item.icon === "string" ? { icon: item.icon } : {}),
-                            ...(item.dangerous ? { color: "danger" } : item.disabled ? { color: "muted" } : {}),
+                            ...(item.dangerous ? { color: "danger", dangerous: true } : item.disabled ? { color: "muted" } : {}),
                             ...(item.disabled ? { disabled: true } : {}),
-                            ...(item.ariaLabel ? { tooltip: String(item.ariaLabel) } : {}),
+                            ...(item.separator ? { separator: true } : {}),
+                            ...(item.ariaLabel ? { ariaLabel: String(item.ariaLabel) } : {}),
+                            ...(typeof item.tooltipText === "string" ? { tooltipText: item.tooltipText } : {}),
+                            ...(typeof item.onTooltipShow === "function" || typeof item.onTooltipHide === "function"
+                                ? { tooltipEvents: true } : {}),
                         } : null,
                     }));
                 }
@@ -2140,6 +2144,8 @@
                             listen("after")("equicord:render-message-popover", renderPopover),
                             listen("after")("equicord:extension-click", clickPopoverButton("onClick")),
                             listen("after")("equicord:extension-context", clickPopoverButton("onContextMenu")),
+                            listen("after")("equicord:extension-tooltip", payload =>
+                                clickPopoverButton(payload?.shown ? "onTooltipShow" : "onTooltipHide")(payload)),
                         ];
                         stopRenderingPopover = () => {
                             for (const stop of stops) stop();

@@ -8,16 +8,56 @@
 //! hovered message row inside `crate::plugin_api::message_decorations`.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicUsize;
-#[cfg(target_arch = "x86_64")]
-use std::sync::atomic::Ordering;
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::utils::arguments;
-use crate::utils::image::{Image, Slots};
+use crate::utils::flow::{self, Holder, Value};
+use crate::utils::image::{Callees, Image, Slots};
 use crate::utils::ops::{self, Op, Target};
 
 static POPOVER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static HOVER_BAR_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static REACT_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static MESSAGE_FIELD: AtomicUsize = AtomicUsize::new(0);
+static IN_HOVER_BAR: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn buttons_in_hover_bar() -> bool {
+    #[cfg(any(
+        all(target_arch = "x86_64", any(windows, target_os = "linux")),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    let hosted = crate::plugin_api::message_decorations::hosts_views();
+    #[cfg(not(any(
+        all(target_arch = "x86_64", any(windows, target_os = "linux")),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    let hosted = false;
+    hosted && IN_HOVER_BAR.load(Ordering::Acquire)
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+extern "C-unwind" fn react_button(bar: usize, show: *const bool, context: *const *const u8) -> usize {
+    type Build = extern "C-unwind" fn(usize, *const bool, *const *const u8) -> usize;
+    // SAFETY: set before the entry is patched.
+    let original: Build = unsafe { std::mem::transmute(REACT_TRAMP.load(Ordering::Acquire)) };
+    let field = MESSAGE_FIELD.load(Ordering::Relaxed);
+    // SAFETY: the render passes its context by double reference, and the locator found the pointer to the
+    // message id at `field` in it.
+    let message = unsafe {
+        context
+            .as_ref()
+            .and_then(|context| context.add(field).cast::<*const u64>().read().as_ref())
+            .map_or(0, |id| *id)
+    };
+    let bar =
+        std::panic::catch_unwind(|| crate::plugin_api::message_decorations::append_hover_bar_buttons(bar, message))
+            .unwrap_or(bar);
+    original(bar, show, context)
+}
 
 const ARGUMENTS: usize = 7;
 
@@ -73,6 +113,100 @@ pub fn locate_hover_bar_render(image: &Image) -> Result<usize, String> {
         )),
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoverBarButtons {
+    pub primitive: usize,
+    pub react: usize,
+    pub message_field: usize,
+}
+
+pub fn locate_hover_bar_buttons(image: &Image, render: usize) -> Result<HoverBarButtons, String> {
+    let primitives: Vec<usize> = functions_referencing(image, b"bar-slot-").into_iter().collect();
+    let [primitive] = primitives[..] else {
+        return Err(format!("hover bar button not unique ({} matches)", primitives.len()));
+    };
+    let reactions = functions_referencing(image, b"ADD_REACTION");
+    let mut builders: Vec<usize> = image
+        .branches_of(render, Callees::DIRECT_AND_SLOT_CALLS)
+        .into_iter()
+        .map(|(_, target)| target)
+        .filter(|target| reactions.contains(target) && image.callees(*target, Callees::DIRECT).contains(&primitive))
+        .collect();
+    builders.dedup();
+    let [react] = builders[..] else {
+        return Err(format!(
+            "hover bar React builder not unique ({} matches)",
+            builders.len()
+        ));
+    };
+    let (_, end) = image.function_bounds(render).ok_or("hover bar render has no bounds")?;
+    let mut props = Vec::new();
+    let mut themes = Vec::new();
+    let mut ids = Vec::new();
+    // The context the render hands every button builder starts with its props and theme arguments and holds a
+    // pointer to its copy of the message id.
+    flow::walk(image, render, end, |insn, state| {
+        if let Op::Store {
+            src,
+            pair,
+            mem,
+            size: 8,
+        } = insn.op
+        {
+            for (word, value) in [Some(state.operand(src)), pair.map(|pair| state.value(pair))]
+                .into_iter()
+                .enumerate()
+            {
+                let (Some(value), Value::Stack(to)) = (value, state.address(mem, word as i64 * 8)) else {
+                    continue;
+                };
+                match (value, state.pointee(value)) {
+                    (Value::Argument(0), _) => props.push(to),
+                    (Value::Argument(1), _) => themes.push(to),
+                    (
+                        Value::Stack(_),
+                        Value::Loaded {
+                            from: Holder::Argument(0),
+                            size: 8,
+                            ..
+                        },
+                    ) => ids.push(to),
+                    _ => {}
+                }
+            }
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    props.retain(|at| themes.contains(&(at + 8)));
+    let mut fields: Vec<usize> = ids
+        .iter()
+        .flat_map(|&id| props.iter().filter_map(move |&props| usize::try_from(id - props).ok()))
+        .filter(|field| (8..0x20).contains(field))
+        .collect();
+    fields.sort_unstable();
+    fields.dedup();
+    let [message_field] = fields[..] else {
+        return Err(format!(
+            "hover bar message id field not unique ({} matches)",
+            fields.len()
+        ));
+    };
+    if image.arm64 {
+        Ok(())
+    } else {
+        match arguments::forwards(image, react, 3) {
+            Ok(()) | Err(arguments::Refusal::Fewer { .. }) => Ok(()),
+            Err(refusal) => Err(refusal.describe("hover bar React builder")),
+        }
+    }?;
+    Ok(HoverBarButtons {
+        primitive,
+        react,
+        message_field,
+    })
+}
+
 /// Locate Phoenix's message hover `"..."` popover button builder via `"message-menu"` ∩ `"Message Actions"`.
 pub fn locate_message_popover_render(image: &Image) -> Result<usize, String> {
     let menu = functions_referencing(image, b"message-menu");
@@ -323,6 +457,29 @@ pub fn install(image: &Image) -> String {
             std::mem::forget(h);
             msg.push_str(&format!(" (+ MessageHoverBar at {:#x})", hb - image.base));
         }
+        #[cfg(any(
+            all(target_arch = "x86_64", any(windows, target_os = "linux")),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
+        match locate_hover_bar_buttons(image, hb) {
+            Ok(buttons) => {
+                MESSAGE_FIELD.store(buttons.message_field, Ordering::Relaxed);
+                // SAFETY: `buttons.react` takes three pointer arguments and returns the bar, checked by the locator,
+                // and the detour forwards all three.
+                match unsafe { Hook::install(buttons.react, react_button as *const () as usize, &REACT_TRAMP) } {
+                    Ok(h) => {
+                        std::mem::forget(h);
+                        IN_HOVER_BAR.store(true, Ordering::Release);
+                        msg.push_str(&format!(" (+ plugin buttons at {:#x})", buttons.react - image.base));
+                    }
+                    Err(err) => msg.push_str(&format!(
+                        " (+ plugin buttons: hook failed at {:#x}: {err})",
+                        buttons.react - image.base
+                    )),
+                }
+            }
+            Err(err) => msg.push_str(&format!(" (+ plugin buttons: {err})")),
+        }
     }
     msg
 }
@@ -330,7 +487,7 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use crate::utils::image::testing::load;
-    use crate::utils::pins::{Address, Pins};
+    use crate::utils::pins::{Address, Offset, Pins};
 
     #[test]
     fn locates_message_popover_hook() {
@@ -342,6 +499,40 @@ mod tests {
             pins.pin("renderer", super::entry(&image).ok().map(|at| Address(at - image.base)));
             let hover_bar = super::locate_hover_bar_render(&image).ok();
             pins.pin("hover_bar", hover_bar.map(|at| Address(at - image.base)));
+            let buttons = hover_bar.map(|render| {
+                super::locate_hover_bar_buttons(&image, render).unwrap_or_else(|err| panic!("{variable}: {err}"))
+            });
+            pins.pin("bar_button", buttons.map(|found| Address(found.primitive - image.base)));
+            pins.pin("react_button", buttons.map(|found| Address(found.react - image.base)));
+            pins.pin("bar_message_offset", buttons.map(|found| Offset(found.message_field)));
+        }
+    }
+
+    #[test]
+    fn hover_bar_buttons_are_28_px_with_20_px_icons() {
+        use crate::utils::flow::{self, Value};
+        use crate::utils::ops::Op;
+        use std::ops::ControlFlow;
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let render = super::locate_hover_bar_render(&image).unwrap();
+            let primitive = super::locate_hover_bar_buttons(&image, render).unwrap().primitive;
+            let (_, end) = image.function_bounds(primitive).unwrap();
+            let mut floats = Vec::new();
+            flow::walk(&image, primitive, end, |insn, state| {
+                if let Op::Store { src, size: 4, .. } = insn.op
+                    && let Value::Constant(bits) = state.operand(src)
+                {
+                    floats.push(f32::from_bits(bits as u32));
+                }
+                ControlFlow::<()>::Continue(())
+            });
+            assert!(
+                floats.contains(&28.0) && floats.contains(&20.0),
+                "{variable}: {floats:?}"
+            );
         }
     }
 }

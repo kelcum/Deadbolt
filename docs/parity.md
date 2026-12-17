@@ -21,7 +21,7 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | ContextMenu | relabeling native rows and the native row id field not checked live |
 | MessageAccessories | native hook not on Windows arm64 or Linux arm64; on Intel macOS message content is not passed and it is not checked live |
 | MessageDecorations | README Needs Tested: shown above the message instead of after the name; compact is always false |
-| MessagePopover | README Needs Tested: buttons are in a pill of their own, not inside Phoenix's hover bar; no overflow scroll arrows |
+| MessagePopover | README Needs Tested: only the plugin buttons scroll, once wider than ten buttons instead of when the bar overflows the message; arrows jump instead of scrolling smoothly; tooltipText is text only and the tooltip events follow the pointer; ariaLabel is not read out; icons are bundled icon paths instead of components |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
 | Notifications | README Not Parity: desktop notifications Windows x64 only, no image, onClose never called; card hover pause and close button do not work on Windows. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
 | ProfileSections | not in the separate full profile frame (`fp-member-since`); README Needs Tested: placement under Member Since and the isSideBar value on every platform |

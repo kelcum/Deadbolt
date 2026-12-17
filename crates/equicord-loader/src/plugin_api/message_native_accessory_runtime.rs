@@ -17,6 +17,11 @@ use crate::utils::arguments::{self, Abi};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Image, Slots};
 
+#[cfg(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+use super::super::popover_bar;
 use super::super::{
     ROW_ID_SLOTS, RowIds, RowKind, accessory_index, extract_row_ids, node_control_id, render_accessory_in,
     rendered_message_content, row_message_arc,
@@ -119,6 +124,11 @@ enum HostedContent {
         all(target_os = "macos", target_arch = "aarch64")
     ))]
     Nickname(Vec<crate::plugin_api::nickname_icons::Icon>),
+    #[cfg(any(
+        all(target_arch = "x86_64", any(windows, target_os = "linux")),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    Popover(Vec<ExtensionEntry>, RowIds),
 }
 
 #[repr(C)]
@@ -212,6 +222,14 @@ unsafe extern "C-unwind" fn eq_accessory_render(
         ))]
         HostedContent::Nickname(icons) => {
             g.into_any(crate::plugin_api::nickname_icons::render_icons(&g, icons), out.cast());
+            return out;
+        }
+        #[cfg(any(
+            all(target_arch = "x86_64", any(windows, target_os = "linux")),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
+        HostedContent::Popover(entries, row) => {
+            g.into_any(popover_bar(&g, entries, *row), out.cast());
             return out;
         }
     };
@@ -309,14 +327,38 @@ impl PreparedView {
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub(crate) fn append_nickname_icons(node: usize, icons: Vec<crate::plugin_api::nickname_icons::Icon>) -> usize {
+    append_view(node, HostedContent::Nickname(icons))
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+fn append_view(node: usize, content: HostedContent) -> usize {
     let Some(targets) = TARGETS.get() else { return node };
     let workspace = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
         .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()));
     let Some(workspace) = workspace else { return node };
-    let Some(view) = PreparedView::new(HostedContent::Nickname(icons), workspace.get() as usize, targets) else {
+    let Some(view) = PreparedView::new(content, workspace.get() as usize, targets) else {
         return node;
     };
     view.append_to(node, targets)
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) fn hosts_views() -> bool {
+    TARGETS.get().is_some()
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) fn append_popover_buttons(node: usize, entries: Vec<ExtensionEntry>, row: RowIds) -> usize {
+    append_view(node, HostedContent::Popover(entries, row))
 }
 
 extern "C-unwind" fn collect(registry: *mut c_void, capture: *const u8) {

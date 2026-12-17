@@ -38,7 +38,8 @@
   - shown above the message instead of after the name
 
 - MessagePopover
-  - buttons sit in our own pill, not inside Phoenix's hover bar, with no overflow scroll arrows
+  - only the plugin buttons scroll, the native ones stay put, and they scroll once wider than ten buttons instead of when the bar overflows the message
+  - tooltipText is text only, and onTooltipShow and onTooltipHide follow the pointer instead of the tooltip
 
 ### Not Ported
 

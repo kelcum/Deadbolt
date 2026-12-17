@@ -5844,6 +5844,70 @@ fn message_popover_factories_click_the_latest_item_of_their_message_and_follow_t
 }
 
 #[test]
+fn message_popover_items_keep_separator_disabled_tooltip_and_aria_fields_and_hear_tooltip_events() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{POPOVER, resolve_nodes};
+
+    const CHANNEL: u64 = 234567890123456789;
+    const MESSAGE: u64 = 123456789012345678;
+    const OTHER: u64 = 345678901234567890;
+    const OWNER: &str = "TestMessagePopoverFields";
+    let render = |message| resolve_nodes(POPOVER, CHANNEL, message, visible_for_slot(POPOVER));
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    for (id, content) in [(MESSAGE, "one"), (OTHER, "two")] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({ "id": id.to_string(), "channel_id": CHANNEL.to_string(), "content": content }).to_string(),
+        );
+    }
+    rig.load(
+        OWNER,
+        r#"equicord.definePlugin({
+            messagePopoverButton: {
+                icon: "icons/Language.svg",
+                render(message) {
+                    return {
+                        label: "Translate",
+                        icon: "icons/Language.svg",
+                        separator: true,
+                        disabled: message.content === "two",
+                        ariaLabel: "Translate message",
+                        tooltipText: "Translate to English",
+                        onTooltipShow: () => equicord.storage.set("tooltip", ["shown", message.id]),
+                        onTooltipHide: () => equicord.storage.set("tooltip", ["hidden", message.id]),
+                    };
+                },
+            },
+        })"#,
+    );
+    render(MESSAGE);
+    render(OTHER);
+    rig.pump();
+    let shown = render(MESSAGE);
+    assert_eq!(shown.len(), 1);
+    let meta = &shown[0].meta;
+    assert_eq!(meta["separator"], true);
+    assert_eq!(meta["ariaLabel"], "Translate message");
+    assert_eq!(meta["tooltipText"], "Translate to English");
+    assert_eq!(meta["tooltipEvents"], true);
+    assert_eq!(meta.get("disabled"), None);
+    assert_eq!(meta.get("tooltip"), None);
+    let disabled = render(OTHER);
+    assert_eq!(disabled[0].meta["disabled"], true);
+    assert_eq!(disabled[0].meta["color"], "muted");
+
+    let tooltip = |shown: bool| {
+        json!({ "slot": "message_popover", "owner": OWNER, "id": OWNER, "messageId": MESSAGE.to_string(), "shown": shown })
+            .to_string()
+    };
+    rig.after("equicord:extension-tooltip", &tooltip(true));
+    assert_eq!(rig.storage(OWNER)["tooltip"], json!(["shown", MESSAGE.to_string()]));
+    rig.after("equicord:extension-tooltip", &tooltip(false));
+    assert_eq!(rig.storage(OWNER)["tooltip"], json!(["hidden", MESSAGE.to_string()]));
+}
+
+#[test]
 fn gateway_send_ui_extensions_notices_styles_and_message_updater_work_end_to_end() {
     let mut rig = Rig::new();
     crate::api::state::reset();

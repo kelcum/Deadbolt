@@ -1219,6 +1219,19 @@ impl Gpui {
         }
     }
 
+    pub(crate) fn scroll_x<R>(&self, key: &'static str, update: impl FnOnce(&mut f32) -> R) -> Option<R> {
+        let handles = SCROLL_BOXES.lock().unwrap_or_else(|error| error.into_inner());
+        let &address = handles.get(key)?;
+        // SAFETY: the map owns the scroll ref, and renders and clicks run on the GPUI thread.
+        unsafe {
+            let mut offset = ScrollOffset::new(address as *mut u8);
+            if offset.borrow() != 0 {
+                return None;
+            }
+            Some(update(offset.x_mut()))
+        }
+    }
+
     #[cfg(windows)]
     pub(crate) fn menu_scroll_offset(&self, key: &'static str) -> f32 {
         self.menu_offset(key, |offset| *offset / zoom()).unwrap_or(0.0)

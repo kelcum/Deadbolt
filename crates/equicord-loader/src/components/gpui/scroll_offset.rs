@@ -4,6 +4,7 @@
 const STRONG: usize = 0;
 const BORROW: usize = 0x10;
 const POINT: usize = 0x18;
+const X: usize = POINT;
 const Y: usize = 0x1c;
 
 /// A live `RcBox<RefCell<Point<Pixels>>>`, read and written only through this handle.
@@ -46,6 +47,11 @@ impl ScrollOffset {
     pub(crate) fn y(&self) -> f32 {
         // SAFETY: `new`'s contract keeps the box live on this thread.
         unsafe { self.0.add(Y).cast::<f32>().read() }
+    }
+
+    pub(crate) fn x_mut(&mut self) -> &mut f32 {
+        // SAFETY: `new`'s contract keeps the box live on this thread, and the borrow is tied to this handle.
+        unsafe { &mut *self.0.add(X).cast::<f32>() }
     }
 
     #[cfg(windows)]
@@ -96,6 +102,14 @@ mod tests {
         // SAFETY: `memory` is a writable `[usize; 4]`.
         unsafe { ScrollOffset::new(memory.as_mut_ptr().cast()).init() };
         assert_eq!(memory, [1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn x_mut_writes_only_x() {
+        let mut memory = rc_box(2, 1, 0, 12.5, -40.0);
+        // SAFETY: `memory` is laid out as the RcBox and outlives the borrow.
+        *unsafe { ScrollOffset::new(memory.as_mut_ptr().cast()) }.x_mut() = -8.0;
+        assert_eq!(memory, rc_box(2, 1, 0, -8.0, -40.0));
     }
 
     #[cfg(windows)]

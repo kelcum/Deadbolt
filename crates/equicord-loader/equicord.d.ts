@@ -985,8 +985,12 @@ declare namespace Equicord {
         ariaLabel?: string;
         dangerous?: boolean;
         disabled?: boolean;
+        separator?: boolean;
+        tooltipText?: string;
         onClick?: (event: UiClickEvent) => void;
         onContextMenu?: (event: UiClickEvent) => void;
+        onTooltipShow?: () => void;
+        onTooltipHide?: () => void;
         [key: string]: any;
     }
 
