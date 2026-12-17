@@ -79,6 +79,7 @@ clickable_roles.roles_adapter = 0xd37f60
 clickable_roles.row = 0x2fb1db4
 commands.collector.function = 0xdbeb81c
 commands.collector.table = 0x1a076c60
+commands.executor.execute = 0xddd3020
 commands.executor.function = 0xdf38698
 commands.executor.try_alloc = 0x8d282c8
 context_menu.builders.channel = 0x30f1130

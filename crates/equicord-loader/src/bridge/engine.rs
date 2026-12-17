@@ -652,6 +652,12 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         Function::new(ctx.clone(), crate::plugin_api::commands::generate_id)?,
     )?;
     host.set(
+        "takeCommandArgs",
+        Function::new(ctx.clone(), |content: String| {
+            crate::plugin_api::commands::take_native_args(&content)
+        })?,
+    )?;
+    host.set(
         "listCommands",
         Function::new(ctx.clone(), || crate::plugin_api::commands::list().to_string())?,
     )?;

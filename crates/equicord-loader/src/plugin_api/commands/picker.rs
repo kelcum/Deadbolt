@@ -24,6 +24,9 @@ const BUILT_IN_STRIDE: usize = 0x58;
 const COMMAND_SIZES: [usize; 2] = [0x238, 0xa0];
 const FIRST_EQUICORD_ID: u8 = 32;
 const MAX_EQUICORD_COMMANDS: usize = 220;
+const STRING: u8 = 3;
+const UNKNOWN_COMMAND: usize = 0x11;
+const NICHE: usize = 1 << 63;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Targets {
@@ -34,6 +37,7 @@ pub struct Targets {
 
 static COLLECT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static REWRITE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static EXECUTE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TRY_ALLOC_FN: AtomicUsize = AtomicUsize::new(0);
 static TABLE_START: AtomicUsize = AtomicUsize::new(0);
 static TABLE_END: AtomicUsize = AtomicUsize::new(0);
@@ -101,27 +105,33 @@ const MOST_OPTION_SETS: usize = 256;
 /// Names and descriptions Phoenix reads from the command table for as long as it runs.
 static COMMAND_TEXTS: Interner = Interner::new("command names", MOST_COMMAND_TEXTS, MOST_COMMAND_TEXT_BYTES);
 
-// Every option is offered as STRING: other kinds carry ranges and choice sets Phoenix reads from its own tables.
+// Choices and ATTACHMENT are offered as STRING: Phoenix reads choice sets from its own tables and has no attachment value.
 /// The options Phoenix shows for `entry`, or `None` when they do not all fit, so a command never loses one.
 fn options_of(entry: &commands::CommandEntry) -> Option<&'static [BuiltInOption]> {
     static SETS_FULL_LOGGED: AtomicBool = AtomicBool::new(false);
     static OPTIONS: Mutex<Option<std::collections::HashMap<String, &'static [BuiltInOption]>>> = Mutex::new(None);
-    let mut shown: Vec<(&str, String, bool)> = match entry.options.first() {
+    let mut shown: Vec<(&str, String, bool, u8)> = match entry.options.first() {
         Some(first) if first.kind == commands::SUB_COMMAND => {
             let names: Vec<&str> = entry.options.iter().map(|option| option.name.as_str()).collect();
-            vec![("subcommand", names.join(", "), true)]
+            vec![("subcommand", names.join(", "), true, STRING)]
         }
         Some(_) => entry
             .options
             .iter()
-            .map(|option| (option.name.as_str(), option.description.clone(), option.required))
+            .map(|option| {
+                let kind = match option.kind {
+                    4..=10 if !option.choices => option.kind,
+                    _ => STRING,
+                };
+                (option.name.as_str(), option.description.clone(), option.required, kind)
+            })
             .collect(),
         None if entry.usage.trim() != format!("/{}", entry.name) => {
-            vec![("args", entry.usage.trim().to_owned(), false)]
+            vec![("args", entry.usage.trim().to_owned(), false, STRING)]
         }
         None => Vec::new(),
     };
-    shown.retain(|(name, _, _)| is_valid_command_name(name));
+    shown.retain(|(name, _, _, _)| is_valid_command_name(name));
     let key = format!("{shown:?}");
     let mut guard = OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(std::collections::HashMap::new);
@@ -138,7 +148,7 @@ fn options_of(entry: &commands::CommandEntry) -> Option<&'static [BuiltInOption]
     }
     let built: Vec<BuiltInOption> = shown
         .into_iter()
-        .map(|(name, description, required)| {
+        .map(|(name, description, required, kind)| {
             let name = COMMAND_TEXTS.get(name).ok()?;
             let desc = match description.trim() {
                 "" => name,
@@ -152,7 +162,7 @@ fn options_of(entry: &commands::CommandEntry) -> Option<&'static [BuiltInOption]
                 desc_key_len: 0,
                 desc_ptr: desc.as_ptr(),
                 desc_len: desc.len(),
-                flags: 0x0000_0003_0000_0000 | if required { 0x101 } else { 0 },
+                flags: u64::from(kind) << 32 | if required { 0x101 } else { 0 },
             })
         })
         .collect::<Option<_>>()?;
@@ -289,12 +299,43 @@ unsafe extern "C" {
     fn eq_rewrite_command_entry();
 }
 
-extern "C" fn eq_rewrite_command_post(ptr: *const u8, len: usize, out: *mut [usize; 4]) {
-    if out.is_null() || ptr.is_null() || len == 0 || len > 4096 {
-        return;
-    }
+fn phoenix_string(text: &str) -> Option<(usize, usize)> {
     let alloc_fn = TRY_ALLOC_FN.load(Ordering::Relaxed);
     if alloc_fn == 0 {
+        return None;
+    }
+    let mut alloc_out = [usize::MAX, 0usize, 0usize];
+    // SAFETY: `alloc_fn` is Phoenix's `RawVec::try_allocate_in(cap, zeroed=0, size=1, align=1)`,
+    // returning `Result<(cap, ptr), Err>` in `x8` (`alloc_out[0] == 0` => Ok, `[1] = cap`, `[2] = ptr`).
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        arm64::call_sret(
+            alloc_fn,
+            alloc_out.as_mut_ptr().cast(),
+            [text.len(), 0, 1, 1, 0, 0, 0, 0],
+        );
+    }
+    // SAFETY: as above, with the result slot as the hidden first argument.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        std::mem::transmute::<usize, extern "C" fn(*mut usize, usize, usize, usize, usize)>(alloc_fn)(
+            alloc_out.as_mut_ptr(),
+            text.len(),
+            0,
+            1,
+            1,
+        );
+    }
+    if alloc_out[0] != 0 || alloc_out[2] == 0 {
+        return None;
+    }
+    // SAFETY: `alloc_out[2]` is a freshly allocated Phoenix heap buffer of `alloc_out[1] >= text.len()` bytes.
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), alloc_out[2] as *mut u8, text.len()) };
+    Some((alloc_out[1], alloc_out[2]))
+}
+
+extern "C" fn eq_rewrite_command_post(ptr: *const u8, len: usize, out: *mut [usize; 4]) {
+    if out.is_null() || ptr.is_null() || len == 0 || len > 4096 {
         return;
     }
     // SAFETY: `out` is Phoenix's `Option<(String, bool)>` sret slot (`None` writes `usize::MAX` at word 0).
@@ -320,40 +361,86 @@ extern "C" fn eq_rewrite_command_post(ptr: *const u8, len: usize, out: *mut [usi
         } else {
             format!("/{trimmed}")
         };
-        let mut alloc_out = [usize::MAX, 0usize, 0usize];
-        // SAFETY: `alloc_fn` is Phoenix's `RawVec::try_allocate_in(cap, zeroed=0, size=1, align=1)`,
-        // returning `Result<(cap, ptr), Err>` in `x8` (`alloc_out[0] == 0` => Ok, `[1] = cap`, `[2] = ptr`).
-        #[cfg(target_arch = "aarch64")]
-        unsafe {
-            arm64::call_sret(
-                alloc_fn,
-                alloc_out.as_mut_ptr().cast(),
-                [full.len(), 0, 1, 1, 0, 0, 0, 0],
-            );
-        }
-        // SAFETY: as above, with the result slot as the hidden first argument.
-        #[cfg(target_arch = "x86_64")]
-        unsafe {
-            std::mem::transmute::<usize, extern "C" fn(*mut usize, usize, usize, usize, usize)>(alloc_fn)(
-                alloc_out.as_mut_ptr(),
-                full.len(),
-                0,
-                1,
-                1,
-            );
-        }
-        if alloc_out[0] != 0 || alloc_out[2] == 0 {
+        let Some((cap, text)) = phoenix_string(&full) else {
             return;
-        }
-        // SAFETY: `alloc_out[2]` is a freshly allocated Phoenix heap buffer of `alloc_out[1] >= full.len()` bytes.
+        };
+        // SAFETY: `out` is the `Option<(String, bool)>` slot checked above.
         unsafe {
-            std::ptr::copy_nonoverlapping(full.as_ptr(), alloc_out[2] as *mut u8, full.len());
-            (*out)[0] = alloc_out[1]; // String::cap
-            (*out)[1] = alloc_out[2]; // String::ptr
+            (*out)[0] = cap; // String::cap
+            (*out)[1] = text; // String::ptr
             (*out)[2] = full.len(); // String::len
             (*out)[3] = 0; // tts = false
         }
     }));
+}
+
+fn native_args(name: *const u8, name_len: usize, options: *const [usize; 3]) -> Option<(String, serde_json::Value)> {
+    if name.is_null() || options.is_null() || name_len > 64 {
+        return None;
+    }
+    // SAFETY: the executor's command name is a UTF-8 slice of `name_len` bytes.
+    let name = std::str::from_utf8(unsafe { std::slice::from_raw_parts(name, name_len) }).ok()?;
+    if !commands::has_command(name) {
+        return None;
+    }
+    // SAFETY: `options` is the executor's `&Vec<TypedOption>` (cap, ptr, len), elements of 0x30 bytes:
+    // name String at +0 and the value at +0x18, a String or `1 << 63` plus the variant (integer, number, boolean, user,
+    // channel, role, mentionable) with the payload at +0x20.
+    let [_, ptr, len] = unsafe { *options };
+    let elements = if len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(ptr as *const [usize; 6], len) }
+    };
+    let text =
+        |ptr: usize, len: usize| unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(ptr as *const u8, len)) };
+    let mut full = format!("/{name}");
+    let mut args = Vec::with_capacity(elements.len());
+    for &[_, name_ptr, name_len, tag, payload, string_len] in elements {
+        let value = match tag.checked_sub(NICHE) {
+            None => serde_json::json!(text(payload, string_len)),
+            Some(0) => serde_json::json!(payload as i64),
+            Some(1) => serde_json::json!(f64::from_bits(payload as u64)),
+            Some(2) => serde_json::json!(payload as u8 != 0),
+            Some(3..=6) => serde_json::json!(payload.to_string()),
+            Some(_) => return None,
+        };
+        full = match &value {
+            serde_json::Value::String(value) => format!("{full} {value}"),
+            value => format!("{full} {value}"),
+        };
+        args.push(serde_json::json!({ "name": text(name_ptr, name_len), "value": value }));
+    }
+    Some((full, serde_json::Value::Array(args)))
+}
+
+type Execute = extern "C-unwind" fn(*mut [usize; 10], usize, usize, *const u8, usize, usize, *const [usize; 3]);
+
+extern "C-unwind" fn execute_detour(
+    out: *mut [usize; 10],
+    ctx: usize,
+    other: usize,
+    name: *const u8,
+    name_len: usize,
+    state: usize,
+    options: *const [usize; 3],
+) {
+    let native = catch_unwind(AssertUnwindSafe(|| native_args(name, name_len, options)))
+        .ok()
+        .flatten();
+    // SAFETY: set before the entry is patched.
+    let original: Execute = unsafe { std::mem::transmute(EXECUTE_TRAMP.load(Ordering::Acquire)) };
+    original(out, ctx, other, name, name_len, state, options);
+    // SAFETY: `out` is the executor's result: an error tag at word 0, or `-2` and the action at word 1.
+    let Some((full, args)) = native.filter(|_| unsafe { (*out)[0] } == UNKNOWN_COMMAND) else {
+        return;
+    };
+    let Some((cap, text)) = phoenix_string(&full) else {
+        return;
+    };
+    // SAFETY: `UNKNOWN_COMMAND` owns nothing, so the slot is overwritten with the send text action.
+    unsafe { *out = [usize::MAX - 1, 0, cap, text, full.len(), 0, 0, 0, 0, 0] };
+    commands::set_native_args(full, args);
 }
 
 fn swap_in_combined_table(iter: *mut BuiltInIterHead) -> Option<Arc<Vec<BuiltInCommand>>> {
@@ -544,9 +631,9 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     Ok(targets)
 }
 
-/// Locate Phoenix's built-in command rewriter (`rewrite_built_in_command`) and its
-/// `RawVec::try_allocate_in` callee, the one function writing the shrug and table flip faces that names no command.
-pub fn locate_executor(image: &Image) -> Result<(usize, usize), String> {
+/// Locate Phoenix's built-in command rewriter (`rewrite_built_in_command`), its `RawVec::try_allocate_in` callee and
+/// the executor calling it, the one function writing the shrug and table flip faces that names no command.
+pub fn locate_executor(image: &Image) -> Result<(usize, usize, usize), String> {
     let [shrug, flip, names, executor] = ["¯\\_(ツ)_/¯", "(╯°□°)╯︵ ┻━┻", "tableflip", "new_nick"].map(|needle| {
         image
             .find(needle.as_bytes())
@@ -556,19 +643,19 @@ pub fn locate_executor(image: &Image) -> Result<(usize, usize), String> {
             .collect::<BTreeSet<usize>>()
     });
     // Other callers inline a copy of the rewriter. Its own caller is the executor that names /nick's option.
-    let hits: Vec<usize> = shrug
+    let hits: Vec<(usize, usize)> = shrug
         .intersection(&flip)
         .filter(|at| !names.contains(at))
-        .filter(|&&at| {
+        .filter_map(|&at| {
             image
                 .callers(at)
                 .into_iter()
                 .filter_map(|site| image.function_start(site))
-                .any(|caller| executor.contains(&caller))
+                .find(|caller| executor.contains(caller))
+                .map(|caller| (at, caller))
         })
-        .copied()
         .collect();
-    let [rewrite_fn] = hits[..] else {
+    let [(rewrite_fn, execute_fn)] = hits[..] else {
         return Err(format!("rewrite_built_in_command not unique ({} matches)", hits.len()));
     };
 
@@ -601,7 +688,7 @@ pub fn locate_executor(image: &Image) -> Result<(usize, usize), String> {
             allocs.len()
         ));
     };
-    Ok((rewrite_fn, try_alloc))
+    Ok((rewrite_fn, try_alloc, execute_fn))
 }
 
 pub fn install(image: &Image) -> String {
@@ -634,13 +721,27 @@ pub fn install(image: &Image) -> String {
     };
 
     match locate_executor(image) {
-        Ok((rewrite_fn, try_alloc)) => {
+        Ok((rewrite_fn, try_alloc, execute_fn)) => {
             if !image.arm64
                 && let Err(refusal) = arguments::forwards(image, rewrite_fn, 3)
             {
                 return format!("{collect_status}; executor {}", refusal.describe("rewriter"));
             }
             TRY_ALLOC_FN.store(try_alloc, Ordering::Relaxed);
+            let execute_status = match arguments::forwards(image, execute_fn, 7) {
+                Err(refusal) => refusal.describe("executor"),
+                // SAFETY: `execute_fn` takes `(out, ctx, ctx, name ptr, name len, state, &Vec<TypedOption>)` as
+                // plain C arguments on every platform, the result slot included, and returns nothing that is read.
+                Ok(()) => {
+                    match unsafe { Hook::install(execute_fn, execute_detour as *const () as usize, &EXECUTE_TRAMP) } {
+                        Ok(h) => {
+                            std::mem::forget(h);
+                            format!("executor hooked at {:#x}", execute_fn - image.base)
+                        }
+                        Err(err) => format!("executor hook skipped: {err}"),
+                    }
+                }
+            };
             #[cfg(target_arch = "aarch64")]
             let rewrite_detour = eq_rewrite_command_entry as *const () as usize;
             #[cfg(target_arch = "x86_64")]
@@ -651,12 +752,12 @@ pub fn install(image: &Image) -> String {
                 Ok(h) => {
                     std::mem::forget(h);
                     format!(
-                        "{collect_status}; executor hooked at {:#x} (alloc={:#x})",
+                        "{collect_status}; rewriter hooked at {:#x} (alloc={:#x}); {execute_status}",
                         rewrite_fn - image.base,
                         try_alloc - image.base
                     )
                 }
-                Err(err) => format!("{collect_status}; executor hook skipped: {err}"),
+                Err(err) => format!("{collect_status}; rewriter hook skipped: {err}; {execute_status}"),
             }
         }
         Err(err) => format!("{collect_status}; executor locate skipped: {err}"),
@@ -693,14 +794,16 @@ mod tests {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            let (rewrite_fn, try_alloc) =
+            let (rewrite_fn, try_alloc, execute_fn) =
                 locate_executor(&image).expect("rewrite_built_in_command executor should resolve");
             if !image.arm64 {
                 arguments::forwards(&image, rewrite_fn, 3).expect("rewriter forwards its arguments");
             }
+            arguments::forwards(&image, execute_fn, 7).expect("executor forwards its arguments");
             let mut pins = Pins::open(&image, "commands.executor");
             pins.pin("function", Address(rewrite_fn - image.base));
             pins.pin("try_alloc", Address(try_alloc - image.base));
+            pins.pin("execute", Address(execute_fn - image.base));
         }
     }
 }

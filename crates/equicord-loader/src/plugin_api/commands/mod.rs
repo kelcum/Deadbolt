@@ -4,8 +4,8 @@ pub mod picker;
 // Each plugin executes its own command handler in its isolated QuickJS sandbox while
 // sharing metadata here so `/eqhelp` and `equicord.commands.list()` see all active commands.
 
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ pub struct CommandOption {
     pub description: String,
     pub kind: u8,
     pub required: bool,
+    pub choices: bool,
 }
 
 pub const SUB_COMMAND: u8 = 1;
@@ -185,12 +186,26 @@ fn options(definition: &Value) -> Vec<CommandOption> {
                 },
                 kind: option["type"].as_u64().and_then(|kind| kind.try_into().ok())?,
                 required: option["required"].as_bool().unwrap_or(false),
+                choices: !choices.is_empty(),
             })
         })
         .collect()
 }
 
 static COMMANDS: RwLock<Vec<CommandEntry>> = RwLock::new(Vec::new());
+static NATIVE_ARGS: Mutex<Option<(String, Value)>> = Mutex::new(None);
+
+pub fn set_native_args(text: String, args: Value) {
+    *NATIVE_ARGS.lock().unwrap_or_else(|e| e.into_inner()) = Some((text, args));
+}
+
+pub fn take_native_args(content: &str) -> Option<String> {
+    let mut pending = NATIVE_ARGS.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.as_ref()?.0.trim() != content.trim() {
+        return None;
+    }
+    pending.take().map(|(_, args)| args.to_string())
+}
 static VERSION: AtomicU64 = AtomicU64::new(0);
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]

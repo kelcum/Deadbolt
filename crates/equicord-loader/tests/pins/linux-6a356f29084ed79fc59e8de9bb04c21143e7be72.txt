@@ -82,6 +82,7 @@ clickable_roles.row = 0xd9790ca
 color_sighted.status_morph_geometry = 0x14c83de0
 commands.collector.function = 0x198ae820
 commands.collector.table = 0x1ab202a8
+commands.executor.execute = 0x19652420
 commands.executor.function = 0x19816c30
 commands.executor.try_alloc = 0x1a18ada0
 context_menu.builders.channel = 0xda76336

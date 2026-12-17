@@ -4901,6 +4901,12 @@ fn vencord_commands_parse_options_run_sub_commands_and_report_errors() {
         rig.send("/repeat count:2 text:spaced out text"),
         "spaced out text spaced out text"
     );
+    crate::plugin_api::commands::set_native_args(
+        "/repeat 3 true a b".to_owned(),
+        json!([{ "name": "count", "value": 3 }, { "name": "loud", "value": true }, { "name": "text", "value": "a b" }]),
+    );
+    assert_eq!(rig.send("/repeat 3 true a b"), "A B A B A B");
+    assert_eq!(rig.send("/repeat 3 true a b"), "true a b true a b true a b");
     let send = |content: &str| json!({ "channelId": "1", "content": content, "nonce": "2" }).to_string();
     for (content, reply) in [
         ("/repeat many words", "count must be a whole number"),

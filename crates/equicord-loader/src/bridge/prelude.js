@@ -1201,7 +1201,7 @@
         }
     };
 
-    const runCommand = (command, message, text) => {
+    const runCommand = (command, message, text, native) => {
         // `usage` marks a command that reads its own text.
         if (typeof command.usage === "string") {
             return command.execute({
@@ -1225,7 +1225,13 @@
                 target = { ...command, ...sub, name: `${command.name} ${sub.name}`, rootCommand: command };
                 text = text.slice(name.length).trimStart();
             }
-            args = parseOptions(target.options ?? [], text);
+            args = native && target === command
+                ? native.map(({ name, value }) => {
+                    const option = command.options?.find(option => option.name === name) ?? { name, type: Opt.STRING };
+                    const converted = option.choices?.length ? convertOption(option, String(value)) : value;
+                    return { type: option.type, name, value: converted, focused: undefined, options: [] };
+                })
+                : parseOptions(target.options ?? [], text);
         } catch (error) {
             return { reply: `/${target.name}: ${error.message}` };
         }
@@ -1245,7 +1251,8 @@
             }
             return false;
         };
-        const run = () => runCommand(command, message, (match[2] ?? "").trim());
+        const native = JSON.parse(host.takeCommandArgs(message.content) ?? "null");
+        const run = () => runCommand(command, message, (match[2] ?? "").trim(), native);
         if (command.inputType === ApplicationCommandInputType.BUILT_IN && !command.predicate) {
             setTimeout(async () => {
                 try {
