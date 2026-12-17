@@ -945,6 +945,22 @@ definePlugin({
     tags: ["Chat", "Utility"],
     settings,
 
+    messagePopoverButton: {
+        icon: "icons/Clock.svg",
+        render(message) {
+            if (!doesHaveHistory(cache.get(message.id))) return null;
+            return {
+                label: "Clear history",
+                icon: "icons/Clock.svg",
+                onClick() {
+                    const entry = cache.get(message.id);
+                    if (!entry || !doesHaveHistory(entry)) return;
+                    clearMessageHistory(entry);
+                },
+            };
+        },
+    },
+
     start() {
         cache.clear();
         nonces.clear();
