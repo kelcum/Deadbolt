@@ -1,5 +1,4 @@
 import { addChatBarButton } from "@api/ChatButtons";
-import { addMessagePopoverButton } from "@api/MessagePopover";
 import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
@@ -125,6 +124,25 @@ function attachDecryptedEmbed(msg: Record<string, any>) {
     return msg;
 }
 
+async function buildEmbed(msg: Record<string, any> | undefined, revealed: string) {
+    if (msg?.channel_id && msg?.id) {
+        const embeds = Array.isArray(msg.embeds) ? [...msg.embeds] : [];
+        const hasDecrypted = embeds.some(
+            (e: any) => e?.title === "Decrypted Message"
+                && (e?.footer?.text === "Made with ❤️ by c0dine and Sammy!" || e?.footer?.text === "InvisibleChat"),
+        );
+        if (!hasDecrypted) {
+            embeds.push(makeDecryptedEmbed(revealed));
+            const urlMatch = revealed.match(URL_REGEX);
+            if (urlMatch?.[0]) {
+                const unfurled = await fetchUrlEmbed(urlMatch[0]);
+                if (unfurled) embeds.push(unfurled);
+            }
+            updateMessage(String(msg.channel_id), String(msg.id), { embeds });
+        }
+    }
+}
+
 function openEncryptModal(channelId: string): void {
     let secret = "";
     let cover = "";
@@ -184,20 +202,13 @@ definePlugin({
     tags: ["Chat"],
     settings,
 
-    start() {
-        cleanups.push(
-            addChatBarButton("invisible-chat", {
-                chat: "main",
-                icon: "icons/Lock.svg",
-                tooltip: "Encrypt Message",
-                onClick({ channelId }) {
-                    if (channelId) openEncryptModal(channelId);
-                },
-            }),
-            addMessagePopoverButton("invisible-chat-decrypt", {
-                icon: "icons/LockUnlocked.svg",
+    messagePopoverButton: {
+        icon: "icons/LockUnlocked.svg",
+        render(message) {
+            if (message.author && !STEGO_RE.test(typeof message.content === "string" ? message.content : "")) return null;
+            return {
                 label: "Decrypt Message",
-                tooltip: "Decrypt Message",
+                icon: "icons/LockUnlocked.svg",
                 async onClick(event) {
                     const msg = await getContextMessage(event);
                     const content = typeof msg?.content === "string" ? msg.content : "";
@@ -207,26 +218,51 @@ definePlugin({
                     }
                     const revealed = tryDecrypt(content);
                     if (revealed === null) {
-                        showToast?.("InvisibleChat: could not decrypt with saved passwords. Add the password in plugin settings.", "warning");
+                        let password = "password";
+                        const modal = openModal({
+                            title: "Decrypt Message",
+                            size: "sm",
+                            body: {
+                                type: "stack",
+                                gap: 8,
+                                children: [
+                                    { type: "text", text: "Message with Encryption" },
+                                    { type: "text", text: content },
+                                    { type: "text", text: "Password" },
+                                    { type: "input", id: "ic-dec-password", value: "", action: "password" },
+                                ],
+                            },
+                            footer: [
+                                { id: "ic-decrypt", label: "Decrypt", variant: "primary", action: "decrypt" },
+                                { id: "ic-dec-cancel", label: "Cancel", variant: "secondary", action: "cancel" },
+                            ],
+                            onAction(action, value) {
+                                if (action === "password") password = value ?? "";
+                                if (action === "cancel") modal.close();
+                                if (action !== "decrypt") return;
+                                const plain = tryDecrypt(content, password);
+                                if (plain === null) return;
+                                modal.close();
+                                void buildEmbed(msg, plain);
+                            },
+                        });
                         return;
                     }
-                    if (msg?.channel_id && msg?.id) {
-                        const embeds = Array.isArray(msg.embeds) ? [...msg.embeds] : [];
-                        const hasDecrypted = embeds.some(
-                            (e: any) => e?.title === "Decrypted Message"
-                                && (e?.footer?.text === "Made with ❤️ by c0dine and Sammy!" || e?.footer?.text === "InvisibleChat"),
-                        );
-                        if (!hasDecrypted) {
-                            embeds.push(makeDecryptedEmbed(revealed));
-                            const urlMatch = revealed.match(URL_REGEX);
-                            if (urlMatch?.[0]) {
-                                const unfurled = await fetchUrlEmbed(urlMatch[0]);
-                                if (unfurled) embeds.push(unfurled);
-                            }
-                            updateMessage(String(msg.channel_id), String(msg.id), { embeds });
-                        }
-                    }
+                    await buildEmbed(msg, revealed);
                     showAlert("Decrypted Message", revealed);
+                },
+            };
+        },
+    },
+
+    start() {
+        cleanups.push(
+            addChatBarButton("invisible-chat", {
+                chat: "main",
+                icon: "icons/Lock.svg",
+                tooltip: "Encrypt Message",
+                onClick({ channelId }) {
+                    if (channelId) openEncryptModal(channelId);
                 },
             }),
         );
