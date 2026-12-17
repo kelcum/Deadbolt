@@ -139,7 +139,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::components::artwork;
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::flow::{self, Holder, Value};
+use crate::utils::flow::{self, Holder, Returns, Value};
 use crate::utils::image::{Image, Slots, Survivors, choose};
 pub use crate::utils::intern::PoolFull;
 use crate::utils::leaked_text;
@@ -1728,128 +1728,42 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
         return Err("Image descriptions switch layout changed".to_owned());
     }
     let remove = anchor(image, b"forum-reaction-remove")?;
-    let arm64_button_byte_store = |site: usize| -> Option<usize> {
-        let (start, end) = image.function_bounds(site)?;
-        let code = image.read(start, end.min(site.checked_add(0x40)?) - start)?;
-        let mut buf = None;
-        let mut saw_new = false;
-        let mut one_regs: Vec<u8> = Vec::new();
-        // The compiler can save the stack address of the button before the label is loaded.
-        let mut frame = std::collections::HashMap::from([(31, 0i64)]);
-        for (i, &bytes) in code.as_chunks::<4>().0.iter().enumerate() {
-            let pc = start + i * 4;
-            let word = u32::from_le_bytes(bytes);
-            let ins = crate::utils::arm64::decode(word, pc);
-            let result_buffer = frame.get(&8).copied();
-            let alias = match ins {
-                Ins::Add {
-                    rd,
-                    rn,
-                    imm,
-                    flags: false,
-                } if word >> 31 == 1 && rd != 31 => frame.get(&rn).map(|base| (rd, base + imm)),
-                Ins::MovReg { rd, rm } if word >> 31 == 1 && rd != 31 && rm != 31 => {
-                    frame.get(&rm).map(|base| (rd, *base))
-                }
-                _ => None,
-            };
-            if crate::utils::arm64::writes_sp(word) {
-                frame.retain(|&reg, _| reg == 31);
-            } else {
-                let is_call = matches!(ins, Ins::Bl(_) | Ins::Blr(_));
-                frame.retain(|&reg, _| {
-                    (!is_call || (19..=29).contains(&reg) || reg == 31) && !crate::utils::arm64::writes_gpr(word, reg)
-                });
-                if let Some((reg, offset)) = alias {
-                    frame.insert(reg, offset);
-                }
+    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("button byte store"))?;
+    // The flag store can sit in an outlined helper after Button::new.
+    let button_byte_store = |site: usize| -> Option<usize> {
+        let start = image.function_start(site)?;
+        let end = site.checked_add(0x40)?;
+        let (mut at, mut buffer) = (start, None);
+        flow::walk_outlined(image, Returns::InRegister, start, end, |insn, state| {
+            if (start..end).contains(&insn.at) {
+                at = insn.at;
             }
-            if pc < site {
-                continue;
+            if at < site {
+                return ControlFlow::Continue(());
             }
-            match ins {
-                Ins::Bl(target) => {
-                    if !saw_new {
-                        buf = result_buffer.filter(|&offset| offset > 0);
-                        if let Ok(h) = decode_arm64(image, target, 24) {
-                            for &(_, hins) in &h {
-                                if let Ins::Add {
-                                    rd: 8,
-                                    rn: 31,
-                                    imm,
-                                    flags: false,
-                                } = hins
-                                {
-                                    buf = Some(imm);
-                                }
-                            }
-                        }
-                        if unwrap_arm64_call(image, pc, target) == Some(builders.button_new) {
-                            saw_new = true;
-                        }
-                    } else if let Ok(h) = decode_arm64(image, target, 24) {
-                        let mut h_one = Vec::new();
-                        for &(_, hins) in &h {
-                            match hins {
-                                Ins::Mov { rd, imm: 1 } => h_one.push(rd),
-                                Ins::Store {
-                                    rt,
-                                    rn: 31,
-                                    offset,
-                                    size: 1,
-                                    mode: Addressing::Offset,
-                                    simd: false,
-                                } if h_one.contains(&rt) => {
-                                    if let Some(b) = buf
-                                        && offset > b
-                                        && ((offset - b) as usize) < builders.button_size
-                                    {
-                                        return Some((offset - b) as usize);
-                                    }
-                                }
-                                Ins::Ret | Ins::B(_) => break,
-                                _ => {}
-                            }
-                        }
-                    }
+            match insn.op {
+                Op::Call(_) if real_target(image, insn) == Some(builders.button_new) => {
+                    buffer = Some(state.value(flow::output_register(abi)));
                 }
-                Ins::Mov { rd, imm: 1 } if saw_new => one_regs.push(rd),
-                Ins::Store {
-                    rt,
-                    rn,
-                    offset,
+                Op::Store {
+                    src,
+                    pair: None,
+                    mem,
                     size: 1,
-                    mode: Addressing::Offset,
-                    simd: false,
-                } if saw_new && one_regs.contains(&rt) && frame.contains_key(&rn) => {
-                    let offset = frame[&rn] + offset;
-                    if let Some(b) = buf
-                        && offset > b
-                        && ((offset - b) as usize) < builders.button_size
+                } if state.operand(src) == Value::Constant(1) => {
+                    if let Some(field) = buffer
+                        .and_then(|buffer| offset_into(state.address(mem, 0), buffer, builders.button_new))
+                        .filter(|&field| field > 0 && (field as usize) < builders.button_size)
                     {
-                        return Some((offset - b) as usize);
+                        return ControlFlow::Break(field as usize);
                     }
                 }
                 _ => {}
             }
-        }
-        None
+            ControlFlow::Continue(())
+        })
     };
-    let button_scale = if image.arm64 {
-        arm64_button_byte_store(remove).ok_or("forum reaction button size missing")?
-    } else {
-        let code = image.read(remove, 0x40).ok_or("forum reaction button outside image")?;
-        Decoder::with_ip(64, code, remove as u64, DecoderOptions::NONE)
-            .into_iter()
-            .find(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && ins.memory_size() == MemorySize::UInt8
-                    && ins.op1_kind() == OpKind::Immediate8
-                    && ins.immediate8() == 1
-            })
-            .ok_or("forum reaction button size missing")?
-            .memory_displacement64() as usize
-    };
+    let button_scale = button_byte_store(remove).ok_or("forum reaction button size missing")?;
     if button_scale >= builders.button_size {
         return Err("forum reaction button size outside its buffer".to_owned());
     }
@@ -1858,22 +1772,7 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
         .into_iter()
         .flat_map(|id| image.find(id))
         .flat_map(|at| image.lea_refs(at))
-        .filter_map(|site| {
-            if image.arm64 {
-                arm64_button_byte_store(site)
-            } else {
-                Decoder::with_ip(64, image.read(site, 0x40)?, site as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .skip_while(|ins| locate::call_target(image, ins) != Some(builders.button_new))
-                    .find(|ins| {
-                        ins.mnemonic() == Mnemonic::Mov
-                            && ins.memory_size() == MemorySize::UInt8
-                            && ins.op1_kind() == OpKind::Immediate8
-                            && ins.immediate8() == 1
-                    })
-                    .map(|ins| ins.memory_displacement64() as usize)
-            }
-        })
+        .filter_map(button_byte_store)
         .filter(|&at| at < builders.button_size && at != button_scale)
         .collect();
     wide.sort_unstable();
