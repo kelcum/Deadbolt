@@ -44,7 +44,6 @@
 ### Not Ported
 
 - UserSettings
-- ProfileSections
 - MessageEvents
 - UserSettingDefinitions
 - ProfileCollections

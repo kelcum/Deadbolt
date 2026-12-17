@@ -2189,6 +2189,45 @@
                     return Boolean(JSON.parse(host.extensionOp("removeNicknameIcon", JSON.stringify({ id }))).ok);
                 },
             });
+            const profileSectionFactories = new Map();
+            let stopRenderingProfileSections;
+            function answerProfileSections({ userId, isSideBar, request, factories }) {
+                for (const [owner, id] of factories) {
+                    if (owner !== manifest.name) continue;
+                    const render = profileSectionFactories.get(id);
+                    if (!render) continue;
+                    void (async () => {
+                        let node = null;
+                        try {
+                            node = JSON.stringify(toUiNode(await render({ userId, isSideBar })));
+                        } catch (error) {
+                            log.error(`Failed to render profile section: ${id}`, error);
+                        }
+                        host.extensionOp("profileSectionResult", JSON.stringify({ userId, isSideBar, request, id, node: node ? JSON.parse(node) : null }));
+                    })();
+                }
+            }
+            const profileSectionSlot = makeSlot("profile_section");
+            const profileSections = Object.freeze({
+                ...profileSectionSlot,
+                addProfileSection(id, render, priority = 0) {
+                    if (typeof render !== "function") return profileSectionSlot.add(...arguments);
+                    id = String(id);
+                    profileSectionFactories.set(id, render);
+                    stopRenderingProfileSections ??= listen("after")("equicord:render-profile-sections", answerProfileSections);
+                    const encodedPriority = Math.abs(priority) === Infinity ? String(priority) : priority;
+                    host.extensionOp("addProfileSection", JSON.stringify({ id, priority: encodedPriority }));
+                },
+                removeProfileSection(id, target) {
+                    id = String(id);
+                    if (!profileSectionFactories.delete(id)) return profileSectionSlot.remove(id, target);
+                    if (!profileSectionFactories.size) {
+                        stopRenderingProfileSections?.();
+                        stopRenderingProfileSections = undefined;
+                    }
+                    return Boolean(JSON.parse(host.extensionOp("removeProfileSection", JSON.stringify({ id }))).ok);
+                },
+            });
             const bindContextMenu = (key, target, itemId, parentHandler, childHandlers) => {
                 const prev = contextMenuHandlers.get(key);
                 if (prev?.unsub) prev.unsub();
@@ -2466,7 +2505,7 @@
                 memberList: makeSlot("member_list"),
                 serverList: makeSlot("server_list"),
                 nicknameIcons,
-                profileSections: makeSlot("profile_section"),
+                profileSections,
                 modals: Object.freeze({
                     alert(title, body = "") {
                         const opts = typeof title === "object" && title !== null ? title : { title: String(title ?? ""), body: String(body ?? "") };
@@ -3118,6 +3157,10 @@
             }
             if (plugin.renderNicknameIcon) {
                 equicord.ui.nicknameIcons.addNicknameIcon(manifest.name, plugin.renderNicknameIcon.bind(plugin));
+            }
+            if (plugin.renderProfileSection) {
+                const { render, priority } = plugin.renderProfileSection;
+                equicord.ui.profileSections.addProfileSection(manifest.name, render.bind(plugin), priority);
             }
             if (plugin.onBeforeRestRequest) equicord.RestAPI.onBeforeRequest(plugin.onBeforeRestRequest.bind(plugin));
             if (plugin.gatewaySendBefore) {

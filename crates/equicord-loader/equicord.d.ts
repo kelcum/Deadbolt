@@ -314,6 +314,8 @@ declare namespace Equicord {
         /** Context menu patches by navId, see equicord.ui.contextMenus.addPatch. */
         contextMenus?: Record<string, Equicord.NavContextMenuPatchCallback>;
         headerBarButton?: Equicord.HeaderBarButtonData;
+        /** Added near Member Since in user profiles. Higher priorities render first. */
+        renderProfileSection?: { render: Equicord.ProfileSectionFactory; priority?: number; };
     }
 
     /** Values of equicord.commands.ApplicationCommandOptionType: SUB_COMMAND 1, STRING 3, INTEGER 4, BOOLEAN 5,
@@ -1008,6 +1010,21 @@ declare namespace Equicord {
         removeNicknameIcon(id: string): boolean;
     }
 
+    interface ProfileSectionProps {
+        readonly userId: string;
+        readonly isSideBar: boolean;
+    }
+
+    type ProfileSection = UiNode | readonly ProfileSection[] | string | number | boolean | null | undefined;
+    type ProfileSectionFactory = (props: ProfileSectionProps) => ProfileSection | Promise<ProfileSection>;
+
+    interface ProfileSectionRegistry extends UiSlotRegistry {
+        /** Higher priorities render first. The default is zero. */
+        addProfileSection(id: string, render: ProfileSectionFactory, priority?: number): void;
+        addProfileSection(id: string, meta?: UiSlotMeta, target?: string): () => void;
+        removeProfileSection(id: string, target?: string): boolean;
+    }
+
     interface AppNotice {
         readonly id: string;
         readonly owner: string;
@@ -1225,7 +1242,7 @@ declare const equicord: {
         readonly memberList: Equicord.UiSlotRegistry;
         readonly serverList: Equicord.UiSlotRegistry;
         readonly nicknameIcons: Equicord.NicknameIconRegistry;
-        readonly profileSections: Equicord.UiSlotRegistry;
+        readonly profileSections: Equicord.ProfileSectionRegistry;
         readonly modals: {
             alert(title: string | { title: string; body?: string; message?: string; }, body?: string): boolean;
             confirm(options: string | { title?: string; body?: string; message?: string; confirmText?: string; onConfirm?: (event: { id: number; owner: string; }) => void; }): { id: number; native: boolean; };

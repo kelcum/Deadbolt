@@ -6,11 +6,13 @@
 //! native Equicord section card containing clickable entries that dispatch
 //! `equicord:extension-click`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 use crate::components::gpui::{self, Div, Gpui};
 use crate::utils::flow::{self, Value};
@@ -27,6 +29,179 @@ const HOST_DIV_SIZE: usize = 0x88;
 const BODY_ARGUMENTS: usize = 5;
 const WINDOWS_ABOUT_ARGUMENTS: usize = 5;
 const SYSV_ABOUT_ARGUMENTS: usize = 8;
+const MAX_PROFILES: usize = 128;
+const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
+
+struct Factory {
+    owner: String,
+    id: String,
+    priority: f64,
+}
+
+struct Profile {
+    request: u64,
+    requested_at: Instant,
+    pending: HashMap<String, u64>,
+    nodes: HashMap<String, Json>,
+}
+
+struct Registry {
+    factories: Vec<Factory>,
+    profiles: HashMap<(u64, bool), Profile>,
+    next_request: u64,
+}
+
+static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
+    Mutex::new(Registry {
+        factories: Vec::new(),
+        profiles: HashMap::new(),
+        next_request: 1,
+    })
+});
+
+pub fn register(owner: &str, id: &str, priority: f64) {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    let factory = Factory {
+        owner: owner.to_owned(),
+        id: id.to_owned(),
+        priority,
+    };
+    if let Some(existing) = registry.factories.iter_mut().find(|factory| factory.id == id) {
+        *existing = factory;
+    } else {
+        registry.factories.push(factory);
+    }
+    registry.profiles.clear();
+    drop(registry);
+    gpui::redraw_workspace();
+}
+
+pub fn remove(id: &str) -> bool {
+    remove_where(|factory| factory.id == id)
+}
+
+pub fn clear_owner(owner: &str) {
+    remove_where(|factory| factory.owner == owner);
+}
+
+fn remove_where(matches: impl Fn(&Factory) -> bool) -> bool {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    let before = registry.factories.len();
+    registry.factories.retain(|factory| !matches(factory));
+    if registry.factories.len() == before {
+        return false;
+    }
+    registry.profiles.clear();
+    drop(registry);
+    gpui::redraw_workspace();
+    true
+}
+
+pub fn accept(owner: &str, payload: &Json) -> bool {
+    let field = |key: &str| payload[key].as_str()?.parse::<u64>().ok();
+    let (Some(user), Some(request), Some(id)) = (field("userId"), field("request"), payload["id"].as_str()) else {
+        return false;
+    };
+    let side_bar = payload["isSideBar"].as_bool() == Some(true);
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    if !registry
+        .factories
+        .iter()
+        .any(|factory| factory.owner == owner && factory.id == id)
+    {
+        return false;
+    }
+    let Some(profile) = registry.profiles.get_mut(&(user, side_bar)) else {
+        return false;
+    };
+    if profile.pending.get(id) != Some(&request) {
+        return false;
+    }
+    profile.pending.remove(id);
+    let node = &payload["node"];
+    let changed = if node.is_object() {
+        profile.nodes.insert(id.to_owned(), node.clone()).as_ref() != Some(node)
+    } else {
+        profile.nodes.remove(id).is_some()
+    };
+    drop(registry);
+    if changed {
+        gpui::redraw_workspace();
+    }
+    true
+}
+
+fn resolve(user: u64, side_bar: bool) -> Vec<(String, String, Json)> {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    if registry.factories.is_empty() || !crate::plugin_api::extensions::is_snowflake(user) {
+        return Vec::new();
+    }
+    let key = (user, side_bar);
+    let profile = registry.profiles.get(&key);
+    let mut factories: Vec<_> = registry.factories.iter().collect();
+    factories.sort_by(|a, b| b.priority.total_cmp(&a.priority));
+    let sections = factories
+        .into_iter()
+        .filter_map(|factory| {
+            let node = profile?.nodes.get(&factory.id)?.clone();
+            Some((factory.owner.clone(), factory.id.clone(), node))
+        })
+        .collect();
+    if profile.is_some_and(|profile| profile.requested_at.elapsed() < REFRESH_INTERVAL) {
+        return sections;
+    }
+
+    let factories: Vec<_> = registry
+        .factories
+        .iter()
+        .filter(|factory| profile.is_none_or(|profile| !profile.pending.contains_key(&factory.id)))
+        .map(|factory| (factory.owner.clone(), factory.id.clone()))
+        .collect();
+    if factories.is_empty() {
+        return sections;
+    }
+
+    let needs_profile = profile.is_none();
+    let request = registry.next_request;
+    registry.next_request += 1;
+    if needs_profile
+        && registry.profiles.len() == MAX_PROFILES
+        && let Some(oldest) = registry
+            .profiles
+            .iter()
+            .min_by_key(|(_, profile)| profile.request)
+            .map(|(&key, _)| key)
+    {
+        registry.profiles.remove(&oldest);
+    }
+    let now = Instant::now();
+    let profile = registry.profiles.entry(key).or_insert_with(|| Profile {
+        request,
+        requested_at: now,
+        pending: HashMap::new(),
+        nodes: HashMap::new(),
+    });
+    profile.request = request;
+    profile.requested_at = now;
+    profile
+        .pending
+        .extend(factories.iter().map(|(_, id)| (id.clone(), request)));
+    drop(registry);
+
+    let event = json!({
+        "userId": user.to_string(),
+        "isSideBar": side_bar,
+        "request": request.to_string(),
+        "factories": factories,
+    });
+    if !crate::bridge::try_dispatch_event("equicord:render-profile-sections", event) {
+        let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(profile) = registry.profiles.get_mut(&key) {
+            profile.pending.retain(|_, pending| *pending != request);
+        }
+    }
+    sections
+}
 
 fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
     image
@@ -315,6 +490,27 @@ fn visible_profile_sections() -> Vec<crate::plugin_api::extensions::ExtensionEnt
         .collect()
 }
 
+fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool) -> Option<Div> {
+    let sections = std::panic::catch_unwind(|| resolve(user_id, side_bar)).unwrap_or_default();
+    let card = build_profile_sections_div(g, &visible_profile_sections());
+    if sections.is_empty() {
+        return card;
+    }
+    let mut column = g.style(g.flex_col(g.flex(g.div())), |style| {
+        style.width(1.0);
+        style.px::<2>(style.layout.gap, 8.0);
+    });
+    for (owner, id, node) in &sections {
+        let rendered =
+            crate::components::settings::tabs::plugins::render_extension_node(g, "profile_section", owner, id, node);
+        column = g.child(column, rendered);
+    }
+    if let Some(card) = card {
+        column = g.child(column, card);
+    }
+    Some(column)
+}
+
 #[cfg(target_arch = "x86_64")]
 extern "C" fn eq_profile_div_post(out: *mut u8, user_id: u64) {
     if crate::plugin_api::extensions::is_snowflake(user_id) {
@@ -323,12 +519,8 @@ extern "C" fn eq_profile_div_post(out: *mut u8, user_id: u64) {
     if out.is_null() || !gpui::is_ready() {
         return;
     }
-    let entries = visible_profile_sections();
-    if entries.is_empty() {
-        return;
-    }
     let g = Gpui;
-    let Some(section) = build_profile_sections_div(&g, &entries) else {
+    let Some(section) = profile_sections_div(&g, user_id, false) else {
         return;
     };
     let mut orig_slot = core::mem::MaybeUninit::<Div>::zeroed();
@@ -345,7 +537,7 @@ extern "C" fn eq_profile_div_post(out: *mut u8, user_id: u64) {
     }
 }
 
-extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64) {
+extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool) {
     if crate::plugin_api::extensions::is_snowflake(user_id) {
         crate::plugin_api::extensions::record_profile_user(user_id);
     }
@@ -357,12 +549,8 @@ extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64) {
     if orig[0] == 0 {
         return;
     }
-    let entries = visible_profile_sections();
-    if entries.is_empty() {
-        return;
-    }
     let g = Gpui;
-    let Some(section) = build_profile_sections_div(&g, &entries) else {
+    let Some(section) = profile_sections_div(&g, user_id, side_bar) else {
         return;
     };
     let outer = g.style(g.flex_col(g.flex(g.div())), |style| {
@@ -403,6 +591,7 @@ core::arch::global_asm!(
     "    blr x16",
     "    mov x0, x19",
     "    mov x1, x20",
+    "    mov w2, #1",
     "    bl {pop_post}",
     "    ldp x19, x20, [sp, #16]",
     "    ldp x29, x30, [sp], #32",
@@ -427,6 +616,7 @@ core::arch::global_asm!(
     "    blr x16",
     "    mov x0, x19",
     "    mov x1, x20",
+    "    mov w2, #0",
     "    bl {mod_post}",
     "    ldp x19, x20, [sp, #16]",
     "    ldp x29, x30, [sp], #32",
@@ -493,7 +683,7 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
     // SAFETY: set before the entry is patched.
     let original: Body = unsafe { core::mem::transmute(POPOUT_TRAMP.load(Ordering::Acquire)) };
     let result = original(out, card, a, b, cx);
-    eq_profile_any_post(out.cast(), card_user(card));
+    eq_profile_any_post(out.cast(), card_user(card), true);
     result
 }
 
@@ -558,6 +748,17 @@ pub fn install(image: &Image) -> String {
         ),
         Err((target, err)) => format!("profile_sections: hook at {target:#x} failed: {err}"),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_age_sections(user: u64, side_bar: bool, age: Duration) {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    registry.profiles.get_mut(&(user, side_bar)).unwrap().requested_at -= age;
+}
+
+#[cfg(test)]
+pub(crate) fn test_sections(user: u64, side_bar: bool) -> Vec<(String, String, Json)> {
+    resolve(user, side_bar)
 }
 
 #[cfg(test)]

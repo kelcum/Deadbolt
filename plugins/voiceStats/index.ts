@@ -93,6 +93,25 @@ definePlugin({
     description: "Shows how long you've spent in voice with each user in their profile",
     authors: [EquicordDevs.Moowi],
     tags: ["Voice", "Friends"],
+    renderProfileSection: {
+        render({ userId, isSideBar }) {
+            const started = sessionStarts.get(userId);
+            const seconds = (totals.get(userId) ?? 0) + (started ? Math.floor((Date.now() - started) / 1000) : 0);
+            if (seconds <= 0) return null;
+            const h = Math.floor(seconds / 3600);
+            const m = Math.floor((seconds % 3600) / 60);
+            const s = seconds % 60;
+            const text: Equicord.UiNode = { type: "text", text: h > 0 ? `${h}h ${m}m ${s}s` : m > 0 ? `${m}m ${s}s` : `${s}s`, size: 14 };
+            const heading: Equicord.UiNode = { type: "text", text: "Voice Time", size: 12, weight: isSideBar ? 600 : 500 };
+            if (isSideBar) return { type: "stack", gap: 4, children: [heading, text] };
+            return {
+                type: "stack",
+                gap: 4,
+                children: [heading, { type: "row", gap: 8, align: "center", children: [{ type: "icon", icon: "icons/Microphone.svg", size: 16 }, text] }],
+            };
+        },
+        priority: 0,
+    },
 
     start() {
         loadTotals();

@@ -18,7 +18,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 | | quickThemeSwitcher | themes |
 | MessagePopover | baseDecoder, downloadAllAttachments, husk, unitConverter, translatePlus, repeatMessages, quickMention, addAttachments, translate, triviaAI | popover button |
 | MessageDecorations | showBadgesInChat, streaks, friendshipRanks (icon), showRolesInChat (role indicator) | decoration next to the name |
-| ProfileSections | voiceStats ("Voice Time"), reviewDB | profile section |
 | ProfileCollections | reviewDB | profile card |
 
 ## Missing pieces

@@ -9492,6 +9492,80 @@ fn nickname_icons_use_profile_identity_and_keep_priority_order_after_replacement
 }
 
 #[test]
+fn profile_sections_render_per_user_and_side_in_priority_order() {
+    use crate::plugin_api::profile_sections::{test_age_sections, test_sections};
+
+    let mut rig = Rig::new();
+    rig.load(
+        "TestProfileSections",
+        r#"
+            const { definePlugin, ui } = equicord;
+            const { addProfileSection, removeProfileSection } = ui.profileSections;
+            definePlugin({
+                renderProfileSection: {
+                    render: ({ userId, isSideBar }) => (isSideBar ? "side:" : "full:") + userId,
+                    priority: 5,
+                },
+                start() {
+                    addProfileSection("low", async () => "low", -1);
+                    addProfileSection("high", () => ["high", "second"], 10);
+                    addProfileSection("broken", () => { throw Error("fixture"); }, 20);
+                    addProfileSection("absent", () => null);
+                    addProfileSection("button", { label: "Legacy" });
+                },
+                gateway: {
+                    REMOVE_TEST_PROFILE_SECTION: () => removeProfileSection("high"),
+                },
+            });
+        "#,
+    );
+
+    let user = 848339671629299742;
+    let texts = |sections: &[(String, String, Value)]| {
+        sections
+            .iter()
+            .map(|(_, id, node)| {
+                format!(
+                    "{id}={}",
+                    node["text"]
+                        .as_str()
+                        .unwrap_or(node["type"].as_str().unwrap_or_default())
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(test_sections(user, true).is_empty());
+    rig.pump();
+    assert_eq!(
+        texts(&test_sections(user, true)),
+        ["high=stack", "TestProfileSections=side:848339671629299742", "low=low"]
+    );
+    assert!(test_sections(user, false).is_empty());
+    rig.pump();
+    assert_eq!(
+        texts(&test_sections(user, false))[1],
+        "TestProfileSections=full:848339671629299742"
+    );
+    assert!(
+        crate::plugin_api::extensions::visible_for_slot("profile_section")
+            .iter()
+            .any(|entry| entry.id == "button")
+    );
+
+    rig.after("REMOVE_TEST_PROFILE_SECTION", "{}");
+    assert!(test_sections(user, true).is_empty());
+    rig.pump();
+    test_age_sections(user, true, std::time::Duration::from_secs(1));
+    assert_eq!(
+        texts(&test_sections(user, true)),
+        ["TestProfileSections=side:848339671629299742", "low=low"]
+    );
+
+    rig.disable("TestProfileSections");
+    assert!(test_sections(user, true).is_empty());
+}
+
+#[test]
 fn a_keybind_takes_its_key_from_phoenix_with_dom_key_names() {
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();
