@@ -71,8 +71,24 @@ function subscribe(listener: () => void) {
     };
 }
 
+let observer: IntersectionObserver | undefined;
+
+function getObserver() {
+    return observer ??= new IntersectionObserver(entries => {
+        for (const entry of entries) entry.target.classList.toggle("vc-live", entry.isIntersecting);
+    });
+}
+
 function RowImpl({ userId, badges, badgeSize, maxBadges }: { userId: string; badges: Badge[]; badgeSize: number; maxBadges: number; }) {
     const RenderBadge = BadgeAPI.renderBadgeComponent;
+    const ref = React.useRef<HTMLSpanElement>(null);
+    React.useEffect(() => {
+        const el = ref.current;
+        if (!el) return;
+        const io = getObserver();
+        io.observe(el);
+        return () => io.unobserve(el);
+    }, []);
     const shown = badges.length > maxBadges ? badges.slice(0, maxBadges - 1) : badges;
     const rest = badges.slice(shown.length);
 
@@ -82,7 +98,7 @@ function RowImpl({ userId, badges, badgeSize, maxBadges }: { userId: string; bad
     );
 
     return (
-        <span className="vc-deadbolt-chat-badges" style={{ "--vc-deadbolt-chat-badge-size": `${badgeSize}px` } as React.CSSProperties}>
+        <span ref={ref} className="vc-deadbolt-chat-badges" style={{ "--vc-deadbolt-chat-badge-size": `${badgeSize}px` } as React.CSSProperties}>
             {shown.map(badge => badge.component
                 ? (
                     <span key={badge.id} className="vc-deadbolt-chat-badge" style={{ zoom: badgeSize / 22 }}>
@@ -129,6 +145,8 @@ export default definePlugin({
     stop() {
         cache.clear();
         cachedVersion = -1;
+        observer?.disconnect();
+        observer = undefined;
     },
     renderMessageDecoration(props) {
         const author = props.message?.author;

@@ -49,15 +49,19 @@
     background: var(--background-modifier-selected);
 }
 
-.vc-deadbolt-chat-badges,
-.vc-deadbolt-chat-badges *,
-.vc-deadbolt-chat-badges *::before,
-.vc-deadbolt-chat-badges *::after {
+.vc-deadbolt-chat-badges:not(.vc-live),
+.vc-deadbolt-chat-badges:not(.vc-live) *,
+.vc-deadbolt-chat-badges:not(.vc-live) *::before,
+.vc-deadbolt-chat-badges:not(.vc-live) *::after {
     animation: none !important;
-    transition: none !important;
-    will-change: auto !important;
-    filter: none !important;
-    box-shadow: none !important;
+}
+
+.vc-deadbolt-chat-badges :is(.deadbolt-creator-badge, .deadbolt-contributor-badge, .deadbolt-plugin-creator-badge, .ruinednz-badge) {
+    animation: none !important;
+}
+
+.vc-deadbolt-chat-badges :is(.deadbolt-creator-badge, .deadbolt-contributor-badge, .ruinednz-badge, .null-creator-badge, .avora-creator-badge) img {
+    animation: none !important;
 }
 
 .vc-deadbolt-chat-badges {
