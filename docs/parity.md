@@ -16,7 +16,7 @@ At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, 
 | --- | --- |
 | AudioPlayer | audioProcessorFunctions not exported |
 | Badges | name, detail, obtainedAt and rarity are never shown, upstream adds plugin badges to the Badge Directory and that needs live checks here |
-| ChatButtons | README Not Parity: Vencord Buttons submenu in the textarea context menu is x86-64 only. Needs Tested: action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
+| ChatButtons | README Needs Tested: action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | Attachment files over 8 MiB cannot be read. ATTACHMENT options and native option values not checked live |
 | ContextMenu | relabeling native rows and the native row id field not checked live |
 | MessageAccessories | native hook not on Windows arm64 or Linux arm64; on Intel macOS message content is not passed and it is not checked live |

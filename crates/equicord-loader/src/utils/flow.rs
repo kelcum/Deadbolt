@@ -825,6 +825,26 @@ mod tests {
     }
 
     #[test]
+    fn a_push_from_memory_moves_the_stack_and_passes_a_stack_argument() {
+        // ASM: push qword [r14], lea rdi, [rsp+0x10], call +0
+        let code = [
+            0x41, 0xff, 0x36, 0x48, 0x8d, 0x7c, 0x24, 0x10, 0xe8, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let (_memory, image) = image(&code, b"\x7fELF", false);
+        let (_, call) = states(&image).pop().unwrap();
+        assert_eq!(call.value(Reg::SP), Value::Stack(-8));
+        assert_eq!(call.argument(0), Value::Stack(8));
+        assert_eq!(
+            call.argument(6),
+            Value::Loaded {
+                from: Holder::Register(Reg(14)),
+                offset: 0,
+                size: 8
+            }
+        );
+    }
+
+    #[test]
     fn arm64_arguments_follow_pairs_frames_and_page_addresses() {
         let at = |index: usize| CODE + 4 * index;
         // ASM: stp x29, x30, [sp, #-16]!, mov x19, x1, str x0, [sp, #8], adrp x8, page, add x8, x8, #0x10,

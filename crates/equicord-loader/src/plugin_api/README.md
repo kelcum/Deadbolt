@@ -3,9 +3,6 @@
 - ServerList
   - Questify: selected state, there is no Quests page signal to select it on
 
-- ChatButtons
-  - Vencord Buttons submenu in the textarea context menu is x86-64 only, the text area menu is not hooked on arm64
-
 - Notifications
   - desktop notifications are Windows x64 only and never call onClose, and show the image only when there is no icon
 

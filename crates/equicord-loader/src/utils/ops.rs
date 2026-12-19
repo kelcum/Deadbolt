@@ -696,18 +696,16 @@ fn x86_op(ins: &Instruction) -> Op {
                 shift: 0,
             }
         }
-        (Mnemonic::Push, Some(src @ (Operand::Reg(_) | Operand::Imm(_))), _) if ins.code() != Code::Pushw_imm8 => {
-            Op::Store {
-                src,
-                pair: None,
-                mem: Mem {
-                    base: Some(Reg::SP),
-                    offset: -8,
-                    mode: Addressing::PreIndex,
-                },
-                size: 8,
-            }
-        }
+        (Mnemonic::Push, Some(src), _) if !matches!(ins.code(), Code::Pushw_imm8 | Code::Push_rm16) => Op::Store {
+            src,
+            pair: None,
+            mem: Mem {
+                base: Some(Reg::SP),
+                offset: -8,
+                mode: Addressing::PreIndex,
+            },
+            size: 8,
+        },
         (Mnemonic::Pop, Some(Operand::Reg(dst)), _) if ins.op0_register().is_gpr64() => Op::Load {
             dst,
             pair: None,

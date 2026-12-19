@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
 
 use crate::api::SharedString;
@@ -94,7 +94,6 @@ const LEYLINE_ID_PREFIX: &str = "equicord-menu-";
 
 static MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MENU_EXTEND_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static TEXTAREA_MENU: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static GUILD_CLICK_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -1024,6 +1023,20 @@ core::arch::global_asm!(
     "    adrp x16, {extend_tramp}@PAGE",
     "    ldr x16, [x16, {extend_tramp}@PAGEOFF]",
     "    br x16",
+    ".globl _eq_textarea_menu_entry",
+    ".p2align 2",
+    "_eq_textarea_menu_entry:",
+    "    stp x29, x30, [sp, #-48]!",
+    "    mov x29, sp",
+    "    stp x0, x1, [sp, #16]",
+    "    str x8, [sp, #32]",
+    "    bl _eq_transform_menu_vec",
+    "    ldr x8, [sp, #32]",
+    "    ldp x0, x1, [sp, #16]",
+    "    ldp x29, x30, [sp], #48",
+    "    adrp x16, {textarea_menu}@PAGE",
+    "    ldr x16, [x16, {textarea_menu}@PAGEOFF]",
+    "    br x16",
     ".globl _eq_call_menu_item_new",
     ".p2align 2",
     "_eq_call_menu_item_new:",
@@ -1086,6 +1099,7 @@ core::arch::global_asm!(
     "    br x16",
     menu_tramp = sym MENU_TRAMP,
     extend_tramp = sym MENU_EXTEND_TRAMP,
+    textarea_menu = sym TEXTAREA_MENU,
     rec_chat_msg = sym record_chat_message_menu_ids,
     chat_msg_tramp = sym CHAT_MSG_MENU_TRAMP,
     rows_tramp = sym HEADER_ROWS_TRAMP,
@@ -1096,6 +1110,7 @@ core::arch::global_asm!(
 unsafe extern "C" {
     fn eq_menu_from_entries_entry();
     fn eq_menu_extend_entry();
+    fn eq_textarea_menu_entry();
     fn eq_call_menu_item_new(fn_ptr: usize, label: *const SharedString, kind: u8, checked: u8, out: *mut u8);
     fn eq_call_header_row_new(fn_ptr: usize, row: *mut u8, id: *const u8, len: usize, label: *const SharedString);
     fn eq_guild_header_rows_entry();
@@ -2480,71 +2495,94 @@ fn locate_extend_iter_x86(image: &Image, message: usize, entry_size: usize) -> R
     }
 }
 
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn locate_textarea_x86(image: &Image, grow_one: usize) -> Result<(usize, usize), String> {
+fn locate_textarea(image: &Image, grow_one: usize) -> Result<(usize, usize), String> {
     let builder = unique_intersection(image, b"TEXTAREA_ACTIONS_SUBMIT_BUTTON", b"paste-as-plain-text")
         .ok_or("text area menu builder not unique")?;
     let (start, end) = image
         .function_bounds(builder)
         .ok_or("text area menu builder bounds unavailable")?;
-    let bytes = image
-        .read(start, end - start)
-        .ok_or("text area menu code unavailable")?;
-    let code: Vec<Instruction> = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-        .into_iter()
-        .collect();
-    let arg = match crate::utils::arguments::abi(image) {
-        Ok(crate::utils::arguments::Abi::Win64) => Register::RCX,
-        _ => Register::RDI,
-    };
-    let call_target = |ins: &Instruction| match ins.code() {
-        Code::Call_rel32_64 => Some(ins.near_branch_target() as usize),
-        Code::Call_rm64 if ins.memory_base() == Register::RIP => {
-            image.read_uint(ins.memory_displacement64() as usize, 8)
-        }
+    let callee = |insn: &ops::Insn| match insn.op {
+        Op::Call(Target::Direct(at)) => Some(at),
+        Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InImage),
         _ => None,
     };
-    let frame = |ins: &Instruction| {
-        matches!(ins.memory_base(), Register::RBP | Register::RSP) && ins.memory_index() == Register::None
-    };
     // The root menu's rows are the vector the builder grows one row at a time.
-    let rows: HashSet<u64> = code
-        .windows(2)
-        .filter(|pair| {
-            pair[0].mnemonic() == Mnemonic::Lea
-                && pair[0].op0_register() == arg
-                && frame(&pair[0])
-                && call_target(&pair[1]) == Some(grow_one)
-        })
-        .map(|pair| pair[0].memory_displacement64())
-        .collect();
-    let mut sites = code.iter().enumerate().filter_map(|(index, call)| {
-        let target = call_target(call)?;
-        let window = &code[index.checked_sub(8)?..index];
-        let at = window.iter().position(|store| {
-            store.code() == Code::Mov_rm64_r64 && store.memory_base() == arg && store.memory_displacement64() == 16
-        })?;
-        let len = window[..at]
-            .iter()
-            .rev()
-            .find(|load| load.code() == Code::Mov_r64_rm64 && load.op0_register() == window[at].op1_register())?;
-        (frame(len) && rows.contains(&len.memory_displacement64().wrapping_sub(16)))
-            .then_some((call.ip() as usize, target))
+    let mut rows = HashSet::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let (Some(target), Value::Stack(at)) = (callee(insn), state.argument(0))
+            && (target == grow_one || unwrap_tail(image, target) == grow_one)
+        {
+            rows.insert(at);
+        }
+        ControlFlow::Continue(())
     });
-    let (edit_rows, target) = sites
+    // The rows are moved into the argument of the call that takes them, length last.
+    let mut lengths = 0u64;
+    let mut moved = HashSet::new();
+    let mut calls = Vec::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        let length_of_rows =
+            |mem, extra| matches!(state.address(mem, extra), Value::Stack(at) if rows.contains(&(at - 16)));
+        let mut loaded = 0;
+        match insn.op {
+            Op::Load {
+                dst,
+                pair,
+                mem,
+                size: 8,
+            } => {
+                if length_of_rows(mem, 0) {
+                    loaded |= dst.bit();
+                }
+                if let Some(pair) = pair
+                    && length_of_rows(mem, 8)
+                {
+                    loaded |= pair.bit();
+                }
+            }
+            Op::Store {
+                src,
+                pair,
+                mem,
+                size: 8,
+            } => {
+                for (src, extra) in [(Some(src), 0), (pair.map(Operand::Reg), 8)] {
+                    if let Some(Operand::Reg(reg)) = src
+                        && lengths & reg.bit() != 0
+                        && let Value::Stack(at) = state.address(mem, extra)
+                    {
+                        moved.insert(at - 16);
+                    }
+                }
+            }
+            Op::Call(_) => {
+                if let Some(target) = callee(insn) {
+                    let takes_rows = matches!(state.argument(0), Value::Stack(at) if moved.remove(&at));
+                    calls.push((insn.at, target, takes_rows));
+                }
+                lengths = 0;
+            }
+            _ => {}
+        }
+        lengths = lengths & !insn.writes | loaded;
+        ControlFlow::Continue(())
+    });
+    let mut sites = calls.iter().filter(|&&(_, _, takes_rows)| takes_rows);
+    let &(edit_rows, target, _) = sites
         .next()
         .filter(|_| sites.next().is_none())
         .ok_or("text area menu rows not handed to one call")?;
     // The edit rows are the last group, the group with Send Message Button goes to the same call first.
-    let mut first = code
+    let mut first = calls
         .iter()
-        .filter(|call| call_target(call) == Some(target) && (call.ip() as usize) < edit_rows);
+        .filter(|&&(at, called, _)| called == target && at < edit_rows);
     let found = first
         .next()
         .filter(|_| first.next().is_none())
-        .map(|call| (call.ip() as usize, target))
+        .map(|&(at, ..)| (at, target))
         .ok_or("text area menu send button group not handed to one call")?;
-    crate::utils::arguments::forwards(image, found.1, 1).map_err(|err| err.describe("text area menu"))?;
+    crate::utils::arguments::forwards(image, unwrap_tail(image, target), 1)
+        .map_err(|err| err.describe("text area menu"))?;
     Ok(found)
 }
 
@@ -3243,6 +3281,19 @@ pub fn install(image: &Image) -> String {
         let _ = HEADER.set(found);
     }
     msg.push_str(&format!("; server header [{}]", hooked.join(", ")));
+
+    let textarea = locate_textarea(image, targets.grow_one).and_then(|(site, target)| {
+        let detour = eq_textarea_menu_entry as *const () as usize;
+        crate::utils::hook::replace_direct_call(image, site, target, detour, || {
+            TEXTAREA_MENU.store(target, Ordering::Release);
+            Ok(())
+        })?;
+        Ok(site)
+    });
+    match textarea {
+        Ok(at) => msg.push_str(&format!("; textarea={:#x}", at - image.base)),
+        Err(err) => msg.push_str(&format!("; textarea off: {err}")),
+    }
     msg
 }
 
@@ -3947,7 +3998,7 @@ pub fn install(image: &Image) -> String {
     if let (Ok(found), true) = (header, HEADER_CLICK_TRAMP.load(Ordering::Acquire) != 0) {
         let _ = HEADER.set(found);
     }
-    let textarea = locate_textarea_x86(image, grow_one).and_then(|(site, target)| {
+    let textarea = locate_textarea(image, grow_one).and_then(|(site, target)| {
         let detour = eq_textarea_menu_x86 as *const () as usize;
         crate::utils::hook::replace_direct_call(image, site, target, detour, || {
             TEXTAREA_MENU.store(target, Ordering::Release);
@@ -4340,12 +4391,17 @@ mod tests {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            if image.arm64 {
-                continue;
-            }
-            let message = locate_builders(&image)[0].1.clone().unwrap();
-            let (grow_one, _, _) = locate_rows_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
-            let (site, menu) = locate_textarea_x86(&image, grow_one).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let grow_one = if image.arm64 {
+                locate(&image)
+                    .unwrap_or_else(|err| panic!("{variable}: {err}"))
+                    .grow_one
+            } else {
+                let message = locate_builders(&image)[0].1.clone().unwrap();
+                locate_rows_x86(&image, message)
+                    .unwrap_or_else(|err| panic!("{variable}: {err}"))
+                    .0
+            };
+            let (site, menu) = locate_textarea(&image, grow_one).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let mut pins = Pins::open(&image, "text_area_menu");
             pins.address("site", site);
             pins.address("menu", menu);
