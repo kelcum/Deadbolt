@@ -10,10 +10,10 @@
     {
         "key": "vesper_creator",
         "badgeId": "vesper_creator_badge",
-        "name": "Vesper Creator",
+        "name": "NOCT Creator",
         "users": ["195516525631897600"],
-        "colors": ["#a596ff", "#e4defe"],
-        "icon": "vesperCreatorLogo.png"
+        "colors": ["#a3d9b4", "#d8e5d9"],
+        "icon": "noctCreatorLogo.png"
     },
     {
         "key": "vitra_creator",

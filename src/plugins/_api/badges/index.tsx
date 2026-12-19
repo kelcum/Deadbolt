@@ -39,9 +39,10 @@ import { ContextMenuApi, Menu, showToast, Tooltip, UserStore } from "@webpack/co
 import avoraCreatorLogo from "file://avoraCreatorLogo.png?base64";
 import deadboltCreatorLogo from "file://deadboltCreatorLogo.png?base64";
 import koraCreatorSaturn from "file://koraCreatorSaturn.png?base64";
+import noctCreatorLogo from "file://noctCreatorLogo.png?base64";
+import noctCreatorSweep from "file://noctCreatorSweep.png?base64";
 import nullCreatorLogo from "file://nullCreatorLogo.png?base64";
 import ruinednzBadge from "file://ruinednzBadge.png?base64";
-import vesperCreatorLogo from "file://vesperCreatorLogo.png?base64";
 
 import Plugins, { PluginMeta } from "~plugins";
 
@@ -91,7 +92,8 @@ const NULL_CREATOR_IDS = teamUsers("null_creator");
 const AVORA_CREATOR_BADGE_ICON = `data:image/png;base64,${avoraCreatorLogo}`;
 const AVORA_CREATOR_IDS = teamUsers("avora_creator");
 
-const VESPER_CREATOR_BADGE_ICON = `data:image/png;base64,${vesperCreatorLogo}`;
+const VESPER_CREATOR_BADGE_ICON = `data:image/png;base64,${noctCreatorLogo}`;
+const VESPER_CREATOR_BADGE_SWEEP = `data:image/png;base64,${noctCreatorSweep}`;
 const VESPER_CREATOR_IDS = teamUsers("vesper_creator");
 
 const VITRA_CREATOR_BADGE_ICON = `data:image/png;base64,${koraCreatorSaturn}`;
@@ -226,8 +228,8 @@ function AnimatedVesperCreatorBadge() {
         <Tooltip
             text={
                 <div className="deadbolt-creator-tip">
-                    <div className="vesper-creator-tip-title">Vesper Creator</div>
-                    <div className="deadbolt-creator-tip-sub">Rose {VESPER_CREATED}</div>
+                    <div className="vesper-creator-tip-title">NOCT Creator</div>
+                    <div className="deadbolt-creator-tip-sub">Woke up {VESPER_CREATED}</div>
                 </div>
             }
         >
@@ -235,13 +237,11 @@ function AnimatedVesperCreatorBadge() {
                 <span
                     className="vesper-creator-badge"
                     role="img"
-                    aria-label="Vesper Creator"
+                    aria-label="NOCT Creator"
                     onMouseEnter={onMouseEnter}
                     onMouseLeave={onMouseLeave}
-                >
-                    <img src={VESPER_CREATOR_BADGE_ICON} alt="" draggable={false} />
-                    <span className="vesper-creator-star" />
-                </span>
+                    style={{ backgroundImage: `url("${VESPER_CREATOR_BADGE_SWEEP}")` }}
+                />
             )}
         </Tooltip>
     );
@@ -249,10 +249,10 @@ function AnimatedVesperCreatorBadge() {
 
 const VesperCreatorBadge: ProfileBadge = {
     id: "vesper_creator_badge",
-    description: "Vesper Creator",
-    key: "Vesper Creator",
-    name: "Vesper Creator",
-    detail: "Created Vesper.",
+    description: "NOCT Creator",
+    key: "NOCT Creator",
+    name: "NOCT Creator",
+    detail: "Created NOCT.",
     infoLabel: "Deadbolt",
     rarity: BadgeRarity.MYTHIC,
     iconSrc: VESPER_CREATOR_BADGE_ICON,
