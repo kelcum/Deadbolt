@@ -48,3 +48,18 @@
 .vc-deadbolt-chat-badges-more:hover {
     background: var(--background-modifier-selected);
 }
+
+.vc-deadbolt-chat-badges,
+.vc-deadbolt-chat-badges *,
+.vc-deadbolt-chat-badges *::before,
+.vc-deadbolt-chat-badges *::after {
+    animation: none !important;
+    transition: none !important;
+    will-change: auto !important;
+    filter: none !important;
+    box-shadow: none !important;
+}
+
+.vc-deadbolt-chat-badges {
+    contain: layout style;
+}

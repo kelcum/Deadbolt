@@ -10,7 +10,6 @@ import { definePluginSettings } from "@api/Settings";
 import BadgeAPI, { badgeChangesVersion, openBadgeDirectory, subscribeBadgeChanges, visibleDeadboltBadgesOf } from "@plugins/_api/badges";
 import { Devs } from "@utils/constants";
 import definePlugin, { makeRange, OptionType } from "@utils/types";
-import { User } from "@vencord/discord-types";
 import { findComponentByCodeLazy, findCssClassesLazy } from "@webpack";
 import { Clickable, React } from "@webpack/common";
 
@@ -34,20 +33,52 @@ const settings = definePluginSettings({
 
 const SETTING_KEYS: ("badgeSize" | "maxBadges")[] = ["badgeSize", "maxBadges"];
 
-function DeadboltChatBadges({ author }: { author: User; }) {
-    React.useSyncExternalStore(subscribeBadgeChanges, badgeChangesVersion);
-    const { badgeSize, maxBadges } = settings.use(SETTING_KEYS);
+type Badge = ReturnType<typeof visibleDeadboltBadgesOf>[number];
 
-    const badges = visibleDeadboltBadgesOf(author.id).filter(b => b.component || b.iconSrc);
-    if (!badges.length) return null;
+const cache = new Map<string, Badge[]>();
+const CACHE_LIMIT = 500;
+const NONE: Badge[] = [];
+let cachedVersion = -1;
 
+function badgesFor(userId: string) {
+    const version = badgeChangesVersion();
+    if (version !== cachedVersion) {
+        cache.clear();
+        cachedVersion = version;
+    }
+    let list = cache.get(userId);
+    if (!list) {
+        const found = visibleDeadboltBadgesOf(userId).filter(b => b.component || b.iconSrc);
+        list = found.length ? found : NONE;
+        if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+        cache.set(userId, list);
+    }
+    return list;
+}
+
+const listeners = new Set<() => void>();
+let unsubscribe: (() => void) | undefined;
+
+function subscribe(listener: () => void) {
+    listeners.add(listener);
+    if (!unsubscribe) unsubscribe = subscribeBadgeChanges(() => listeners.forEach(l => l()));
+    return () => {
+        listeners.delete(listener);
+        if (!listeners.size) {
+            unsubscribe?.();
+            unsubscribe = undefined;
+        }
+    };
+}
+
+const Row = React.memo(function Row({ userId, badges, badgeSize, maxBadges }: { userId: string; badges: Badge[]; badgeSize: number; maxBadges: number; }) {
     const RenderBadge = BadgeAPI.renderBadgeComponent;
     const shown = badges.length > maxBadges ? badges.slice(0, maxBadges - 1) : badges;
     const rest = badges.slice(shown.length);
 
     const openRest = () => openBadgeDirectory(
-        { ...rest[0], userId: author.id, guildId: "" },
-        BadgeAPI.getDirectoryBadgeId(rest[0].id ?? "", author.id)
+        { ...rest[0], userId, guildId: "" },
+        BadgeAPI.getDirectoryBadgeId(rest[0].id ?? "", userId)
     );
 
     return (
@@ -55,7 +86,7 @@ function DeadboltChatBadges({ author }: { author: User; }) {
             {shown.map(badge => badge.component
                 ? (
                     <span key={badge.id} className="vc-deadbolt-chat-badge" style={{ zoom: badgeSize / 22 }}>
-                        <RenderBadge {...badge} userId={author.id} guildId="" />
+                        <RenderBadge {...badge} userId={userId} guildId="" />
                     </span>
                 )
                 : (
@@ -74,6 +105,14 @@ function DeadboltChatBadges({ author }: { author: User; }) {
             )}
         </span>
     );
+});
+
+function DeadboltChatBadges({ userId }: { userId: string; }) {
+    React.useSyncExternalStore(subscribe, badgeChangesVersion);
+    const { badgeSize, maxBadges } = settings.use(SETTING_KEYS);
+    const badges = badgesFor(userId);
+    if (!badges.length) return null;
+    return <Row userId={userId} badges={badges} badgeSize={badgeSize} maxBadges={maxBadges} />;
 }
 
 export default definePlugin({
@@ -84,8 +123,12 @@ export default definePlugin({
     dependencies: ["MessageDecorationsAPI"],
     enabledByDefault: true,
     settings,
+    stop() {
+        cache.clear();
+        cachedVersion = -1;
+    },
     renderMessageDecoration(props) {
         const author = props.message?.author;
-        return author ? <DeadboltChatBadges author={author} /> : null;
+        return author ? <DeadboltChatBadges userId={author.id} /> : null;
     }
 });
