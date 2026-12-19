@@ -71,7 +71,7 @@ function subscribe(listener: () => void) {
     };
 }
 
-const Row = React.memo(function Row({ userId, badges, badgeSize, maxBadges }: { userId: string; badges: Badge[]; badgeSize: number; maxBadges: number; }) {
+function RowImpl({ userId, badges, badgeSize, maxBadges }: { userId: string; badges: Badge[]; badgeSize: number; maxBadges: number; }) {
     const RenderBadge = BadgeAPI.renderBadgeComponent;
     const shown = badges.length > maxBadges ? badges.slice(0, maxBadges - 1) : badges;
     const rest = badges.slice(shown.length);
@@ -105,14 +105,17 @@ const Row = React.memo(function Row({ userId, badges, badgeSize, maxBadges }: { 
             )}
         </span>
     );
-});
+}
+
+let MemoRow: typeof RowImpl | undefined;
 
 function DeadboltChatBadges({ userId }: { userId: string; }) {
     React.useSyncExternalStore(subscribe, badgeChangesVersion);
     const { badgeSize, maxBadges } = settings.use(SETTING_KEYS);
     const badges = badgesFor(userId);
     if (!badges.length) return null;
-    return <Row userId={userId} badges={badges} badgeSize={badgeSize} maxBadges={maxBadges} />;
+    MemoRow ??= React.memo(RowImpl) as typeof RowImpl;
+    return <MemoRow userId={userId} badges={badges} badgeSize={badgeSize} maxBadges={maxBadges} />;
 }
 
 export default definePlugin({
