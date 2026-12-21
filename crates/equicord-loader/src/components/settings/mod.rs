@@ -226,6 +226,7 @@ unsafe extern "C-unwind" {
 #[cfg(target_arch = "aarch64")]
 unsafe extern "C-unwind" {
     fn eq_section_detour(view: *mut u8, a: usize, b: usize, c: usize, d: usize) -> usize;
+    fn eq_section_captured_detour(id: usize, captures: *const usize) -> usize;
 }
 
 // Section render takes stack arguments, so the native path must be a tail jump.
@@ -282,8 +283,19 @@ global_asm!(
     "    sub w10, w10, #{first}",
     "    cmp w10, #{count}",
     "    b.lo 2f",
+    "3:",
     crate::utils::arm64::load_trampoline!("{tramp}"),
     "    br x16",
+    ".globl {eq_section_captured_detour}",
+    "{eq_section_captured_detour}:",
+    crate::utils::arm64::page_access!("adrp x9, ", "ldr x9, [x9, ", "{page_at}", "]"),
+    "    ldr x11, [x1]",
+    "    ldrb w10, [x11, x9]",
+    "    sub w10, w10, #{first}",
+    "    cmp w10, #{count}",
+    "    b.hs 3b",
+    "    mov x0, x11",
+    "    ldp x3, x4, [x1, #24]",
     "2:",
     "    mov x5, x8",
     "    b {render}",
@@ -293,6 +305,7 @@ global_asm!(
     first = const FIRST_PAGE,
     count = const PAGE_LABELS.len(),
     eq_section_detour = sym eq_section_detour,
+    eq_section_captured_detour = sym eq_section_captured_detour,
 );
 
 #[cfg(not(target_arch = "aarch64"))]
@@ -1068,13 +1081,10 @@ pub fn install(image: &Image) -> Result<Installed, String> {
     if let Err(err) = gpui::prepare_modals(image, sidebar.render) {
         crate::log(&format!("settings: plugin modals unavailable: {err}"));
     }
-    #[cfg(not(target_arch = "aarch64"))]
     let (section_detour, forwarded) = match sidebar.view {
         gpui::SectionView::Argument => (eq_section_detour as *const () as usize, SECTION_ARGUMENTS),
         gpui::SectionView::Captured => (eq_section_captured_detour as *const () as usize, 3),
     };
-    #[cfg(target_arch = "aarch64")]
-    let (section_detour, forwarded) = (eq_section_detour as *const () as usize, SECTION_ARGUMENTS);
     arguments::forwards(image, sidebar.render, forwarded).map_err(|refusal| refusal.describe("section render"))?;
     PAGE_AT.store(sidebar.page_at, Ordering::Relaxed);
     LABEL_CTOR.store(sidebar.label_ctor, Ordering::Relaxed);
@@ -1443,14 +1453,18 @@ mod tests {
     }
 
     #[test]
-    fn the_section_render_reads_the_six_arguments_its_detour_forwards() {
+    fn the_section_detour_forwards_the_renderers_arguments() {
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
             let sidebar = gpui::sidebar(&image, &PAGE_LABELS.map(|(_, _, icon)| icon)).unwrap();
+            let forwarded = match sidebar.view {
+                gpui::SectionView::Argument => SECTION_ARGUMENTS,
+                gpui::SectionView::Captured => 3,
+            };
             assert_eq!(
-                arguments::forwards(&image, sidebar.render, SECTION_ARGUMENTS),
+                arguments::forwards(&image, sidebar.render, forwarded),
                 Ok(()),
                 "{variable}"
             );

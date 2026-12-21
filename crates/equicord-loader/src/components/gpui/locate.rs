@@ -1264,7 +1264,6 @@ pub enum SectionView {
 
 pub struct Sidebar {
     pub render: usize,
-    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     pub view: SectionView,
     pub nav: usize,
     pub page_at: usize,
@@ -1567,13 +1566,12 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
 
     let (page_at, view) = match page_read(image, render, argument_after_output(image, 0)?) {
         Some(page_at) => (page_at, SectionView::Argument),
-        None if image.arm64 => return Err("settings active page field missing".to_owned()),
         None => {
             let mut views = Vec::new();
-            let call = flow::walk(image, render, render + 0x200, |insn, state| {
+            let call = flow::walk_with_output(image, render, render + 0x200, |insn, state| {
                 if let Op::Load { dst, mem, size: 8, .. } = insn.op
                     && let Value::Loaded {
-                        from: Holder::Argument(2),
+                        from: Holder::Argument(1),
                         offset,
                         size: 8,
                     } = state.load(mem, 0, 8)
@@ -1586,14 +1584,14 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
                 match (state.argument(0), state.argument(1)) {
                     (
                         Value::Loaded {
-                            from: Holder::Argument(2),
+                            from: Holder::Argument(1),
                             offset: window,
                             size: 8,
                         },
                         Value::Loaded {
                             from:
                                 Holder::Loaded {
-                                    from: flow::Root::Argument(2),
+                                    from: flow::Root::Argument(1),
                                     offset: cx,
                                 },
                             offset: 0,
