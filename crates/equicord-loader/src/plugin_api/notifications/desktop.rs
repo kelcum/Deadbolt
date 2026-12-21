@@ -1,27 +1,33 @@
-// Windows only: the Linux build inlines os_notifications::show into its callers.
 use core::ffi::c_void;
 use core::mem::transmute;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(windows)]
 use serde_json::json;
 
-use super::card::{CLICK_EVENT, Click};
+#[cfg(windows)]
+use super::card::CLICK_EVENT;
+use super::card::Click;
 use crate::api::SharedString;
 use crate::components::gpui;
 use crate::log;
+use crate::utils::flow::{self, Value};
+#[cfg(windows)]
 use crate::utils::hook::Hook;
-use crate::utils::image::{Image, Survivors};
+use crate::utils::image::{Branch, Image, Survivors};
 
-const JOIN_CLOSURE: &[u8] = b"discord_desktop_voice::voice::op_runner::run<discord_desktop_voice::voice::joins::select_voice_channel<discord_desktop_voice::voice::joins::switch_to_voice_channel::{{closure}}>";
-
-// os_notifications::Notification, moved into show.
-const NOTIFICATION: usize = 0x1b8;
+// os_notifications::Notification, moved into show. A Windows PathBuf ends in a flag the Unix one lacks, which moves
+// everything after the second path up a word.
+const PATH: usize = if cfg!(windows) { 0x20 } else { 0x18 };
+const SHIFT: usize = 0x20 - PATH;
+const NOTIFICATION: usize = 0x1b8 - SHIFT;
 const ICON: usize = 0x40;
-const TAG: usize = 0x90;
-const TITLE: usize = 0xa8;
-const BODY: usize = 0xc0;
+const TAG: usize = 0x90 - SHIFT;
+const TITLE: usize = 0xa8 - SHIFT;
+const BODY: usize = 0xc0 - SHIFT;
 
 static SHOW: AtomicUsize = AtomicUsize::new(0);
 static SESSION: AtomicUsize = AtomicUsize::new(0);
@@ -57,11 +63,18 @@ static POSTED: Vtable = Vtable {
 
 extern "C-unwind" fn posted(_closure: usize, _shown: bool, _app: *mut c_void) {}
 
-// os_notifications::show: &Session, the Notification it moves, the posted callback and &mut App.
+// Windows os_notifications::show: &Session, the Notification it moves, the posted callback and &mut App.
+#[cfg(windows)]
 type Show = extern "C-unwind" fn(*const u8, *mut u8, usize, *const Vtable, *mut c_void);
+// The show Linux and macOS post with: &Session, the Notification it moves, no reply target, the options, the posted
+// callback and &mut App.
+#[cfg(not(windows))]
+type Show = extern "C-unwind" fn(*const u8, *mut u8, usize, usize, *const [u8; 2], usize, *const Vtable, *mut c_void);
 // The toast click handler: the launch argument as a &str, then the typed reply.
+#[cfg(windows)]
 type ToastClick = extern "C-unwind" fn(*const u8, usize, *mut c_void);
 
+#[cfg(windows)]
 extern "C-unwind" fn toast_clicked(launch: *const u8, len: usize, reply: *mut c_void) {
     // SAFETY: Phoenix passes the launch argument as a valid &str.
     let text = unsafe { core::slice::from_raw_parts(launch, len) };
@@ -97,11 +110,11 @@ fn notification(desktop: &Desktop) -> Option<[u8; NOTIFICATION]> {
     for vec in [0x10, 0x28] {
         out[vec + 8] = 8;
     }
-    for none in [ICON, 0x60, 0x78] {
+    for none in [ICON, 0x60 - SHIFT, 0x78 - SHIFT] {
         out[none..none + 8].fill(0xff);
     }
     for none in [0xd8, 0xf0, 0x108, 0x120, 0x138, 0x150, 0x198] {
-        out[none] = 0xff;
+        out[none - SHIFT] = 0xff;
     }
     out[TAG..TAG + 24].copy_from_slice(&smol(&format!("equicord-{}", desktop.id))?);
     out[TITLE..TITLE + 24].copy_from_slice(&smol(&desktop.title)?);
@@ -137,10 +150,15 @@ fn show_queued(app: *mut c_void) {
                 notification[ICON..ICON + 8].copy_from_slice(&path.len().to_le_bytes());
                 notification[ICON + 8..ICON + 16].copy_from_slice(&(bytes as usize).to_le_bytes());
                 notification[ICON + 16..ICON + 24].copy_from_slice(&path.len().to_le_bytes());
-                notification[ICON + 24] = 1;
+                if cfg!(windows) {
+                    notification[ICON + 24] = 1;
+                }
             }
         }
+        #[cfg(windows)]
         show(session, notification.as_mut_ptr(), 1, &POSTED, app);
+        #[cfg(not(windows))]
+        show(session, notification.as_mut_ptr(), 0, 0, &[0, 1], 1, &POSTED, app);
     }
 }
 
@@ -181,8 +199,8 @@ pub fn show(id: u64, title: &str, body: &str, icon: Option<String>, click: Click
     });
 }
 
-// Friend request alert -> os_notifications::show -> post, which logs at column 42 of
-// os_notifications/mod.rs.
+// Friend request alert -> os_notifications::show -> post, which logs at column 42 of os_notifications/mod.rs. Linux
+// calls post itself with the options.
 fn locate_show(image: &Image) -> Result<usize, String> {
     let alerts: Vec<usize> = image
         .find(b"friend request alert")
@@ -194,6 +212,9 @@ fn locate_show(image: &Image) -> Result<usize, String> {
         .collect();
     image
         .choose_in_file(&[b"os_notifications/mod.rs"], 42, Survivors::Agree, |(post, _)| {
+            if alerts.contains(&post) {
+                return Ok(post);
+            }
             let posters: Vec<usize> = image
                 .call_refs(post)
                 .into_iter()
@@ -230,63 +251,69 @@ fn locate_click(image: &Image) -> Result<usize, String> {
     }
 }
 
-// switch_to_voice_channel starts with the active session.
+// The voice session lookup falls back to any signed-in account with a warning that names "voice".
 fn locate_session(image: &Image) -> Result<usize, String> {
-    let mut starts: Vec<usize> = image
-        .find(JOIN_CLOSURE)
+    let mut lookups = Vec::new();
+    for fallback in image
+        .find(b"call isn't bound to an account window; using a signed-in account")
         .into_iter()
         .flat_map(|at| image.lea_refs(at))
         .filter_map(|site| image.function_start(site))
-        .collect();
-    starts.sort_unstable();
-    starts.dedup();
-    let mut entries = Vec::new();
-    for mut function in starts {
-        for _ in 0..8 {
-            let mut callers: Vec<usize> = image
-                .callers(function)
-                .into_iter()
-                .filter_map(|site| image.function_start(site))
-                .collect();
-            callers.sort_unstable();
-            callers.dedup();
-            let [caller] = callers[..] else { break };
-            function = caller;
+    {
+        let mut sites = image.call_refs(fallback);
+        sites.extend(image.through_slots(fallback, Branch::CallOrJump));
+        for site in sites {
+            let Some((start, end)) = image.function_bounds(site) else {
+                continue;
+            };
+            let asker = flow::walk(image, start, end, |insn, state| {
+                if insn.at == site {
+                    ControlFlow::Break(state.argument(0))
+                } else {
+                    ControlFlow::Continue(())
+                }
+            });
+            if let Some(Value::Address(text)) = asker
+                && image.read(text, 5) == Some(b"voice")
+            {
+                lookups.push(start);
+            }
         }
-        entries.push(function);
     }
-    entries.sort_unstable();
-    entries.dedup();
-    let [entry] = entries[..] else {
-        return Err(format!("voice join entry not unique ({} matches)", entries.len()));
-    };
-    let (start, end) = image.function_bounds(entry).ok_or("voice join has no bounds")?;
-    image
-        .calls_in(start, end)
-        .into_iter()
-        .map(|(_, target)| target)
-        .find(|target| !(start..end).contains(target))
-        .ok_or_else(|| "session lookup not found".to_owned())
+    lookups.sort_unstable();
+    lookups.dedup();
+    match lookups[..] {
+        [lookup] => Ok(lookup),
+        _ => Err(format!("session lookup not unique ({} matches)", lookups.len())),
+    }
 }
 
 pub fn install(image: &Image) -> String {
-    if image.arm64 {
+    if cfg!(windows) && image.arm64 {
         return "no desktop notifications on arm64".to_owned();
     }
-    let found = locate_show(image).and_then(|show| Ok((show, locate_click(image)?, locate_session(image)?)));
-    let (show, click, session) = match found {
+    let found = locate_show(image).and_then(|show| Ok((show, locate_session(image)?)));
+    let (show, session) = match found {
         Ok(found) => found,
         Err(err) => return format!("desktop notifications: {err}"),
     };
-    // SAFETY: click starts the toast click handler, whose ABI ToastClick matches.
-    match unsafe { Hook::install(click, toast_clicked as *const () as usize, &TRAMPOLINE) } {
-        Ok(_) => {
-            SESSION.store(session, Ordering::Relaxed);
-            SHOW.store(show, Ordering::Relaxed);
-            format!("desktop notifications at {show:#x}, clicks at {click:#x}")
+    #[cfg(windows)]
+    let clicks = {
+        let click = match locate_click(image) {
+            Ok(click) => click,
+            Err(err) => return format!("desktop notifications: {err}"),
+        };
+        // SAFETY: click starts the toast click handler, whose ABI ToastClick matches.
+        if let Err(err) = unsafe { Hook::install(click, toast_clicked as *const () as usize, &TRAMPOLINE) } {
+            return format!("desktop notifications: click hook failed: {err}");
         }
-        Err(err) => format!("desktop notifications: click hook failed: {err}"),
-    }
+        format!(", clicks at {click:#x}")
+    };
+    #[cfg(not(windows))]
+    let clicks = "";
+    SESSION.store(session, Ordering::Relaxed);
+    SHOW.store(show, Ordering::Relaxed);
+    format!("desktop notifications at {show:#x}{clicks}")
 }
 
 #[cfg(test)]
@@ -316,15 +343,16 @@ mod tests {
 
     #[test]
     fn locates_the_desktop_notification() {
-        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        if image.arm64 {
-            return;
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let mut pins = Pins::open(&image, "desktop_notifications");
+            pins.address("show", super::locate_show(&image).unwrap());
+            pins.address("session", super::locate_session(&image).unwrap());
+            if variable == "EQUICORD_TEST_PE" {
+                pins.address("click", super::locate_click(&image).unwrap());
+            }
         }
-        let mut pins = Pins::open(&image, "desktop_notifications");
-        pins.address("show", super::locate_show(&image).unwrap());
-        pins.address("click", super::locate_click(&image).unwrap());
-        pins.address("session", super::locate_session(&image).unwrap());
     }
 }

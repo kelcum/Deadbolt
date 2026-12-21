@@ -492,7 +492,10 @@ fn hook_app_tasks(image: &Image) -> Result<usize, String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn install_app_tasks(image: &Image) -> String {
     match hook_app_tasks(image) {
-        Ok(flush) => format!("app tasks: hooked App::flush_effects at {flush:#x}"),
+        Ok(flush) => format!(
+            "app tasks: hooked App::flush_effects at {flush:#x}, {}",
+            desktop::install(image)
+        ),
         Err(error) => format!("app tasks: {error}"),
     }
 }

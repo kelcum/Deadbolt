@@ -228,6 +228,10 @@ fn deadline_detour(session: *mut u8) -> Option<u64> {
     }
 }
 
+pub fn allocator() -> usize {
+    PHOENIX_ALLOC.load(Ordering::Acquire)
+}
+
 // Allocates a Phoenix-owned `String` (`[cap, ptr, len]`) using Phoenix's global allocator.
 // SAFETY: `PHOENIX_ALLOC` must be initialized to Phoenix's `__rust_alloc(size, align)`.
 unsafe fn alloc_phoenix_string(text: &str) -> Option<[usize; 3]> {

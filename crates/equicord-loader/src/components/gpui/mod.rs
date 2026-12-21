@@ -392,11 +392,16 @@ pub fn click_app() -> *mut c_void {
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub fn allocate(align: usize, size: usize) -> *mut u8 {
-    let Some(controls) = CONTROLS.get() else {
+    let allocate = CONTROLS
+        .get()
+        .map_or_else(crate::patches::gateway::allocator, |controls| {
+            controls.builders.allocate
+        });
+    if allocate == 0 {
         return core::ptr::null_mut();
-    };
+    }
     // SAFETY: `allocate` is Phoenix's allocator, the one its own Vecs and Boxes are freed with.
-    let allocate: extern "C" fn(usize, usize) -> *mut u8 = unsafe { transmute(controls.builders.allocate) };
+    let allocate: extern "C" fn(usize, usize) -> *mut u8 = unsafe { transmute(allocate) };
     allocate(size, align)
 }
 

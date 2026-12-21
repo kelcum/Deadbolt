@@ -4,7 +4,9 @@
   - Questify: selected state, there is no Quests page signal to select it on
 
 - Notifications
-  - desktop notifications are Windows x64 only and never call onClose, and show the image only when there is no icon
+  - desktop notifications are Windows x64, Linux x64 and macOS arm64, and on Linux and macOS they only show with useNative set to always, the window focus check is Windows only
+  - desktop notifications never call onClose, and call onClick only on Windows. Phoenix's Linux signal loop reads NotificationClosed and ActionInvoked but only drops or routes its own pending entry, and the macOS response delegate is not hooked
+  - a desktop notification shows the image only when there is no icon, Phoenix's Windows toast and Linux image-path hint have one image slot
 
 - MessageEvents
   - send listeners get content, nonce and flags, options with only channelId and content, and props with only content and channel. Phoenix's send hook does not see emojis, tts, uploads, stickers or the reply
@@ -67,6 +69,8 @@
   - timeout and log limit sliders
   - toasts in each corner, their opacity, stacking up to the limit, the icon and the timer pausing on hover
   - bottom right and a card appearing while Phoenix is idle on Linux and macOS
+  - desktop notifications on macOS arm64, only located offline
+  - the Linux desktop notification on screen, it was only seen as a Notify call with the icon as image-path on a locked session
 
 - MessageDecorations
   - inline in the message header on Linux x64 and macOS arm64
