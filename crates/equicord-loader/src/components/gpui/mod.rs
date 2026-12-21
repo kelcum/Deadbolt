@@ -1045,10 +1045,27 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
     let (start, end) = image
         .function_bounds(paint)
         .ok_or("Interactivity::paint bounds missing")?;
+    let linux_arm64 = image.arm64 && image.read(image.base, 4) == Some(b"\x7fELF");
+    let mut drains = Vec::new();
     let mut listeners = Vec::new();
     let mut vec = None;
     flow::walk::<()>(image, start, end, |insn, state| {
-        if let Some((base, offset)) = vec
+        if linux_arm64
+            && let Some((base, field)) = vec
+            && let Op::Call(Target::Direct(target)) = insn.op
+            && let Value::Loaded {
+                from: Holder::Argument(0),
+                offset,
+                size: 8,
+            } = state.argument(0)
+            && let Value::Address(location) = state.argument(1)
+            && state.value(base) == Value::Argument(0)
+            && offset == field + 16
+        {
+            drains.push((target, location, base, field as usize));
+        }
+        if !linux_arm64
+            && let Some((base, offset)) = vec
             && let Op::Load {
                 mem:
                     ops::Mem {
@@ -1070,12 +1087,28 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
             {
                 Some((src, imm))
             }
+            Op::Move { .. } if linux_arm64 => vec,
             _ => None,
         };
         ControlFlow::Continue(())
     });
     let mut listeners = listeners.into_iter();
-    let (_base, mouse_down) = listeners.next().ok_or("mouse_down_listeners missing")?;
+    let (_base, mouse_down) = if linux_arm64 {
+        let mut matches = drains.windows(9).filter(|fields| {
+            let (target, location, base, down) = fields[0];
+            fields
+                .iter()
+                .enumerate()
+                .all(|(i, &field)| field == (target, location, base, down + i * size_of::<Vec<usize>>()))
+        });
+        let fields = matches
+            .next()
+            .filter(|_| matches.next().is_none())
+            .ok_or("Div mouse listener vectors missing or ambiguous")?;
+        (fields[0].2, fields[0].3)
+    } else {
+        listeners.next().ok_or("mouse_down_listeners missing")?
+    };
     #[cfg(windows)]
     if listeners
         .take(3)

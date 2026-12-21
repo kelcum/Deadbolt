@@ -2638,6 +2638,58 @@ pub fn mana_asset_loader(image: &Image) -> Result<usize, String> {
     asset_loader_for(image, b"lottie/OrbsEarnSpend.json", "mana")
 }
 
+fn callback_allocator(image: &Image, on_change: usize) -> Result<usize, String> {
+    // Each `__rust_alloc(size, align)` call follows a call to an empty shim. Older builds reach it through an
+    // `(align, size)` wrapper.
+    let empty = |function: usize| {
+        if image.arm64 {
+            decode_arm64(image, function, 4).is_ok_and(|code| matches!(code[..], [(_, Ins::Ret)]))
+        } else {
+            decode(image, unframed_entry(image, function), 1)
+                .is_ok_and(|mut code| code.decode().mnemonic() == Mnemonic::Ret)
+        }
+    };
+    let mut calls = direct_calls(image, on_change, 0x80, true)?;
+    if image.arm64
+        && image.read(image.base, 4) == Some(b"\x7fELF")
+        && let [prefix, candidate, ..] = calls[..]
+        && !empty(prefix)
+        && !empty(candidate)
+        && direct_calls(image, prefix, 0x60, true)?.is_empty()
+        && let Some(wrapper) = flow::walk_outlined(
+            image,
+            Returns::InRegister,
+            on_change,
+            on_change + 0x80,
+            |insn, state| {
+                if let Op::Call(Target::Direct(target)) = insn.op
+                    && state.argument(0) == Value::Constant(8)
+                    && let Value::Constant(size) = state.argument(1)
+                    && size >= 16
+                    && size.is_multiple_of(8)
+                {
+                    return ControlFlow::Break(target);
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        && candidate == wrapper
+    {
+        calls.remove(0);
+    }
+    if !calls.first().is_some_and(|&shim| empty(shim)) {
+        let wrapper = *calls.first().ok_or("GPUI callback allocator missing")?;
+        calls = direct_calls(image, wrapper, 0x60, true)?;
+    }
+    let [shim, allocate, ..] = calls[..] else {
+        return Err("GPUI callback allocator missing".to_owned());
+    };
+    if !empty(shim) {
+        return Err("GPUI callback allocator shim missing".to_owned());
+    }
+    Ok(allocate)
+}
+
 pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, svg: usize) -> Result<Builders, String> {
     let switches = direct_calls(image, anchor(image, b"a11y-image-descriptions")?, 0x300, false)?;
     let into = switches.iter().position(|&call| {
@@ -2651,27 +2703,7 @@ pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, sv
     if switch_size > switch {
         return Err("Image descriptions switch layout changed".to_owned());
     }
-    // Each `__rust_alloc(size, align)` call follows a call to an empty shim. Older builds reach it through an
-    // `(align, size)` wrapper.
-    let empty = |function: usize| {
-        if image.arm64 {
-            decode_arm64(image, function, 4).is_ok_and(|code| matches!(code[..], [(_, Ins::Ret)]))
-        } else {
-            decode(image, unframed_entry(image, function), 1)
-                .is_ok_and(|mut code| code.decode().mnemonic() == Mnemonic::Ret)
-        }
-    };
-    let mut calls = direct_calls(image, *on_change, 0x80, true)?;
-    if !calls.first().is_some_and(|&shim| empty(shim)) {
-        let wrapper = *calls.first().ok_or("GPUI callback allocator missing")?;
-        calls = direct_calls(image, wrapper, 0x60, true)?;
-    }
-    let [shim, allocate, ..] = calls[..] else {
-        return Err("GPUI callback allocator missing".to_owned());
-    };
-    if !empty(shim) {
-        return Err("GPUI callback allocator shim missing".to_owned());
-    }
+    let allocate = callback_allocator(image, *on_change)?;
 
     let buttons = direct_calls(image, basics.sign_in, 0x1b0, false)?;
     let [button_new, after @ ..] = buttons.as_slice() else {
@@ -3357,6 +3389,31 @@ mod tests {
         pins.addresses("icon_sites", s.icon_sites.iter().copied());
         drop(pins);
         Some((memory, image, builders))
+    }
+
+    #[test]
+    fn linux_arm64_switch_and_button_callbacks_share_the_allocator() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_ELF") else {
+            return;
+        };
+        if !image.arm64 {
+            return;
+        }
+        let mut pins = Pins::open(&image, "gpui.callbacks");
+        let mut allocators = Vec::new();
+        for (anchor_name, count) in [("a11y-image-descriptions", 8), ("phoenix-updates-sign-in", 3)] {
+            let site = anchor(&image, anchor_name.as_bytes()).unwrap();
+            let mut found = direct_calls(&image, site, 0x300, false)
+                .unwrap()
+                .into_iter()
+                .take(count)
+                .filter(|&setter| callback_layout(&image, setter).is_ok())
+                .filter_map(|setter| callback_allocator(&image, setter).ok());
+            allocators.push(found.next().unwrap());
+            assert!(found.next().is_none());
+        }
+        assert_eq!(allocators[0], allocators[1]);
+        pins.address("allocate", allocators[0]);
     }
 
     #[test]
