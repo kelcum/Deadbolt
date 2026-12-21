@@ -279,7 +279,7 @@ pub(super) fn surface_style(image: &Image, basics: &Basics) -> Result<StyleSites
         div_field,
         request_layout,
         paint,
-        pointer_hits: body(image, resolver).and_then(|code| PointerHits::locate_win64(&code)),
+        pointer_hits: PointerHits::locate_native(image, resolver),
         style,
         style_refinement,
         refinement_background: layout.background,
