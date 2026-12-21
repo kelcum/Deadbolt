@@ -2852,48 +2852,30 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
 // (`ONE_READER | WRITERS_PARKED_BIT`), and branches on equal (`b.eq`) to `bl unlock_shared_slow`.
 fn locate_unlock_shared_slow_arm64(image: &Image, upgrade: usize) -> Option<usize> {
     let (start, end) = image.function_bounds(upgrade).unwrap_or((upgrade, upgrade + 0x300));
-    let len = end.saturating_sub(start).min(0x400);
-    let insns = decode_arm64(image, start, len).ok()?;
-    let first_bl = |addr: usize| -> Option<usize> {
-        let block = decode_arm64(image, addr, 0x24).ok()?;
-        for &(pc, ins) in &block {
-            match ins {
-                Ins::Bl(dest) => return unwrap_arm64_call(image, pc, dest),
-                Ins::Ret | Ins::B(_) | Ins::Br(_) | Ins::BCond { .. } | Ins::Cbz { .. } | Ins::Tbz { .. } => {
-                    return None;
-                }
-                _ => {}
-            }
-        }
-        None
+    let first_call = |at: usize| {
+        let call = ops::code(image, at, at + 0x24).into_iter().find(|insn| {
+            matches!(
+                insn.op,
+                Op::Call(ops::Target::Direct(_)) | Op::Return | Op::Jump(_) | Op::Branch(_)
+            )
+        })?;
+        callee(image, &call)
     };
     let mut hits = Vec::new();
-    for win in insns.windows(2) {
-        let [
-            (
-                _,
-                Ins::Add {
-                    rd: 31,
-                    imm: -0x12,
-                    flags: true,
-                    ..
-                },
-            ),
-            (br_pc, Ins::BCond { cond, target }),
-        ] = win
-        else {
-            continue;
-        };
-        if *cond == 0 {
-            if let Some(callee) = first_bl(*target) {
-                hits.push(callee);
-            }
-        } else if *cond == 1
-            && let Some(callee) = first_bl(br_pc + 4)
+    flow::walk::<()>(image, start, end.min(start + 0x400), |insn, state| {
+        if let Op::Branch(target) = insn.op
+            && let Some(test) = state.test(insn)
+            && test.rhs == Value::Constant(0x12)
+            && !test.and
         {
-            hits.push(callee);
+            hits.extend(match test.cond {
+                ops::Cond::Equal => first_call(target),
+                ops::Cond::NotEqual => first_call(insn.next()),
+                _ => None,
+            });
         }
-    }
+        ControlFlow::Continue(())
+    });
     hits.sort_unstable();
     hits.dedup();
     match hits[..] {
