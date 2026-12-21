@@ -62,35 +62,35 @@ fn locate(image: &Image) -> Result<Found, String> {
     if image.arm64 {
         return Err("arm64 is not supported yet".to_owned());
     }
-    let to_json = choose(
+    let type_users = functions_referencing(image, b"discord_desktop_app_api::platform::prefs::StreamerMode");
+    let (to_json, setters, common, changed) = choose(
         functions_referencing(image, b"StreamerModeSettings"),
         Survivors::One,
         |serialize| {
             let [wrapper] = caller_functions(image, serialize).into_iter().collect::<Vec<_>>()[..] else {
                 return Err("not called from one function".to_owned());
             };
-            if caller_functions(image, wrapper).len() < 4 {
+            let setters = caller_functions(image, wrapper);
+            if setters.len() < 4 {
                 return Err("its wrapper has few callers".to_owned());
             }
-            Ok(wrapper)
+            let common = common_callees(image, &setters);
+            let changed = choose(common.iter().copied(), Survivors::One, |callee| {
+                if image
+                    .callees(callee, Callees::DIRECT)
+                    .iter()
+                    .any(|target| type_users.contains(target))
+                {
+                    Ok(callee)
+                } else {
+                    Err("does not apply the pref".to_owned())
+                }
+            })
+            .named("streamer mode change handler")?;
+            Ok((wrapper, setters, common, changed))
         },
     )
     .named("StreamerModeSettings serializer")?;
-    let setters = caller_functions(image, to_json);
-    let common = common_callees(image, &setters);
-    let type_users = functions_referencing(image, b"discord_desktop_app_api::platform::prefs::StreamerMode");
-    let changed = choose(common.iter().copied(), Survivors::One, |callee| {
-        if image
-            .callees(callee, Callees::DIRECT)
-            .iter()
-            .any(|target| type_users.contains(target))
-        {
-            Ok(callee)
-        } else {
-            Err("does not apply the pref".to_owned())
-        }
-    })
-    .named("streamer mode change handler")?;
     let fields = functions_referencing(image, b"autoToggle");
     let get = choose(common.iter().copied(), Survivors::One, |callee| {
         if callee == to_json {
