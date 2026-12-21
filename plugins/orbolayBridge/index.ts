@@ -445,6 +445,9 @@ definePlugin({
                 },
             });
         },
+        "equicord:speaking"({ userId, speakingFlags }: { userId: string; speakingFlags: number; }) {
+            sendOrbolay({ cmd: "VOICE_STATE_UPDATE", state: { userId, speaking: speakingFlags === 1 } });
+        },
         "equicord:streamer-mode"({ enabled }: { enabled: boolean; }) {
             sendOrbolay({ cmd: "STREAMER_MODE", enabled });
         },

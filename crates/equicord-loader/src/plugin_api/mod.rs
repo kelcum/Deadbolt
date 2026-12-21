@@ -20,6 +20,7 @@ pub mod self_voice;
 pub mod server_list;
 pub mod settings;
 pub mod settings_sync;
+pub mod speaking;
 pub mod streamer_mode;
 pub(crate) mod surface_classes;
 pub mod user_area;

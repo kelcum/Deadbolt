@@ -29,6 +29,9 @@
 - MediaEngineStore and VoiceActions
   - self mute and deafen toggles and the equicord:self-voice-state event in a live client
 
+- SPEAKING
+  - the equicord:speaking event in a live call, for yourself and others
+
 - UserArea
   - orangeGlow
   - removeButtonTooltips on Linux and macOS
