@@ -331,6 +331,9 @@ function syncQuestButton(unclaimedCount?: number): void {
             onClick() {
                 runQuestButtonAction(settings.store.questButtonLeftClickAction);
             },
+            onAuxClick() {
+                runQuestButtonAction(settings.store.questButtonMiddleClickAction);
+            },
             onContextMenu() {
                 runQuestButtonAction(settings.store.questButtonRightClickAction);
             },
@@ -342,6 +345,7 @@ function syncQuestButton(unclaimedCount?: number): void {
 
 function runQuestButtonAction(action: unknown): void {
     if (action === "open-quests") void fetchQuestsAndRenderModal();
+    else if (action === "plugin-settings") openModal({ title: "Questify", size: "lg", body: { type: "plugin_settings", name: "Questify" } });
     else if (action === "context-menu") openServerListElementMenu("questify-button", questButtonMenu);
 }
 

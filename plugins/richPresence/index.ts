@@ -1,6 +1,6 @@
 import { connectWs } from "@api/LocalSocket";
 import { RestAPI } from "@api/RestAPI";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, Settings } from "@api/Settings";
 import { PresenceStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
@@ -1299,6 +1299,31 @@ definePlugin({
     settings,
 
     start() {
+        const target = Settings.plugins.RichPresence;
+        if (!target._migrated) {
+            const configured = Object.entries(settings.def).filter(([key, option]) => {
+                if (!key.includes("_") || target[key] == null) return false;
+                if ("default" in option) return target[key] !== option.default;
+                if ("options" in option) return target[key] !== option.options.find(item => "default" in item && item.default)?.value;
+                return false;
+            });
+            for (const [name, prefix, fields] of [
+                ["AudioBookShelfRichPresence", "abs", ["serverUrl", "username", "password"]],
+                ["StatsfmPresence", "sfm", ["username", "shareUsername", "shareSong", "hideWithSpotify", "hideWithExternalRPC", "statusName", "nameFormat", "useListeningStatus", "missingArt", "showStatsFmLogo", "alwaysHideArt"]],
+                ["JellyfinRichPresence", "jf", ["serverUrl", "apiKey", "userId", "nameDisplay", "customName", "coverType", "episodeFormat", "showEpisodeName", "overrideRichPresenceType", "showPausedState", "privacyMode"]],
+                ["GensokyoRadioRPC", "gr", ["refreshInterval"]],
+                ["TosuRPC", "tosu", []],
+            ] as const) {
+                const source = Settings.plugins[name];
+                if (!source || configured.some(([key]) => key.startsWith(prefix + "_"))) continue;
+                if (source.enabled) target[prefix + "_enabled"] = true;
+                for (const field of fields) {
+                    const key = field === "showStatsFmLogo" ? "showLogo" : field === "overrideRichPresenceType" ? "overrideType" : field;
+                    if (source[field] != null) target[prefix + "_" + key] = source[field];
+                }
+            }
+            target._migrated = true;
+        }
         running = true;
         absToken = null;
         syncServices();
