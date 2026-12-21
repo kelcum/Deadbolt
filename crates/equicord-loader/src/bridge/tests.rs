@@ -7994,7 +7994,7 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
     crate::plugin_api::audio_player::take_ops();
     rig.after(
         "MESSAGE_CREATE",
-        r#"{"id":"m1","channel_id":"c1","author":{"id":"200","bot":false},"content":"hello"}"#,
+        r#"{"id":"m1","channel_id":"c1","author":{"id":"200","bot":false},"content":"abcdefghi?"}"#,
     );
     assert_eq!(rig.send("typing test"), "typing test");
     rig.after(
@@ -8002,11 +8002,21 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
         r#"{"key":"a","keyChar":"a","ctrl":false,"alt":false,"shift":false,"meta":false,"repeat":false}"#,
     );
     let ops = crate::plugin_api::audio_player::take_ops();
-    assert!(
-        ops.iter().any(|(owner, _, op)| owner == "Animalese"
-            && matches!(op, crate::plugin_api::audio_player::Op::Load(sound) if sound.audio.contains("animalese"))),
-        "{ops:?}"
-    );
+    let mixes: Vec<_> = ops
+        .iter()
+        .filter_map(|(owner, _, op)| match op {
+            crate::plugin_api::audio_player::Op::Load(sound) if owner == "Animalese" => Some(sound),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mixes.len(), 1);
+    let mix: serde_json::Value = serde_json::from_str(mixes[0].audio.strip_prefix("pcm:").unwrap()).unwrap();
+    assert_eq!(mix["duration"], 1);
+    assert_eq!(mix["clips"].as_array().unwrap().len(), 10);
+    assert_eq!(mix["clips"][1]["offset"], 0.09);
+    assert!((2.8..2.95).contains(&mix["clips"][0]["pitch"].as_f64().unwrap()));
+    assert!((2.95..3.10).contains(&mix["clips"][9]["pitch"].as_f64().unwrap()));
+    assert!(mix["clips"][9]["audio"].as_str().unwrap().ends_with("/sound30.wav"));
     assert!(
         ops.iter()
             .any(|(owner, _, op)| owner == "KeyboardSounds" && *op == crate::plugin_api::audio_player::Op::Restart),

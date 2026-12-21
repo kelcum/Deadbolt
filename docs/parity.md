@@ -35,11 +35,11 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 
 ## Plugins
 
-362 plugins: 89 at parity, 166 partial, 104 stubs, 3 with no upstream.
+362 plugins: 90 at parity, 165 partial, 104 stubs, 3 with no upstream.
 
 ### At parity
 
-advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, anonymiseFileNames, autoDndWhilePlaying, autoJumpToMessage, autoZipper, baseDecoder, betterGifPicker, biggerStreamPreview, blockKrisp, bypassPinPrompt, bypassStatus, cleanerChannelGroups, clearURLs, clickableRoles, clientTheme, collapsibleUi, colorSighted, copyProfileColors, copyUserMention, copyUserURLs, customSounds, duplicateCategory, equissant, fixFileExtensions, fontLoader, forceOwnerCrown, friendInvites, friendshipRanks, gifPaste, gifProviderSwitcher, googleThat, husk, idleAutoRestart, ingtoninator, jumpTo, keyboardSounds, lastActive, messageLatency, messageNotifier, micLoopbackTester, moyai, musicRichPresence, neverPausePreviews, noNitroUpsell, noPushToTalk, noRPC, notificationVolume, noTypingAnimation, overrideForumDefaults, pauseInvitesForever, pendingFriendRequest, pingNotifications, plainFolderIcon, polishWording, quickMention, readAllNotificationsButton, repeatMessages, replyPingControl, saveFavoriteGIFs, secretRingTone, serverListIndicators, showMessageEmbeds, showResourceChannels, signature, silenceUsers, silentMessageToggle, songLink, spotifyShareCommands, statusWhileActive, steamStatusSync, stopAutoUnread, streamingCodecDisabler, translatePlus, triviaAI, unitConverter, unlimitedAccounts, unlockedAvatarZoom, unsuppressEmbeds, viewRaw, voiceChatUtils, voiceDownload, voiceJoinMessages, voiceStats, volumeBooster, writeUpperCase, xsOverlay.
+advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, animalese, anonymiseFileNames, autoDndWhilePlaying, autoJumpToMessage, autoZipper, baseDecoder, betterGifPicker, biggerStreamPreview, blockKrisp, bypassPinPrompt, bypassStatus, cleanerChannelGroups, clearURLs, clickableRoles, clientTheme, collapsibleUi, colorSighted, copyProfileColors, copyUserMention, copyUserURLs, customSounds, duplicateCategory, equissant, fixFileExtensions, fontLoader, forceOwnerCrown, friendInvites, friendshipRanks, gifPaste, gifProviderSwitcher, googleThat, husk, idleAutoRestart, ingtoninator, jumpTo, keyboardSounds, lastActive, messageLatency, messageNotifier, micLoopbackTester, moyai, musicRichPresence, neverPausePreviews, noNitroUpsell, noPushToTalk, noRPC, notificationVolume, noTypingAnimation, overrideForumDefaults, pauseInvitesForever, pendingFriendRequest, pingNotifications, plainFolderIcon, polishWording, quickMention, readAllNotificationsButton, repeatMessages, replyPingControl, saveFavoriteGIFs, secretRingTone, serverListIndicators, showMessageEmbeds, showResourceChannels, signature, silenceUsers, silentMessageToggle, songLink, spotifyShareCommands, statusWhileActive, steamStatusSync, stopAutoUnread, streamingCodecDisabler, translatePlus, triviaAI, unitConverter, unlimitedAccounts, unlockedAvatarZoom, unsuppressEmbeds, viewRaw, voiceChatUtils, voiceDownload, voiceJoinMessages, voiceStats, volumeBooster, writeUpperCase, xsOverlay.
 
 ### Partial
 
@@ -48,7 +48,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | accountPanelServerProfile | shows a text alert instead of the real server profile popout, left click on the account panel ignores prioritizeServerProfile, view item not disabled outside a guild |
 | addAttachments | no Add Attachments button in the edit chat bar and no upload on paste while editing |
 | alwaysTrust | confirmModal setting not read (no own delete confirm modal, noDeleteSafety only skips the name check) |
-| animalese | pitch setting does not shift the sound pitch (only changes letter timing), no per letter pitch variation |
 | atSomeone | @someone autocomplete suggestion, @someone parsed as a mention in markdown |
 | betterActivities | userPopout all activities in profile popout (carousel or list), allActivitiesStyle and hideTooltip not read, no activity tooltips on member list icons |
 | betterBlockedUsers | skip blocked profile prompt, merging of consecutive blocked or ignored message groups, Show Profile opens a text alert instead of the real profile; search lives in plugin settings, not the blocked list |

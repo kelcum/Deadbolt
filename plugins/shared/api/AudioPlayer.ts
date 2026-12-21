@@ -14,3 +14,7 @@ export type AudioErrorHandler = (error: Error) => void;
 export type PreprocessAudioData = Equicord.PreprocessAudioData;
 export type AudioPlayerInterface = Equicord.AudioPlayer;
 export type AudioPlayerOptions = Equicord.AudioPlayerOptions;
+
+export function mixPcm(clips: { audio: string; offset: number; pitch: number }[], duration: number, rate = 1): string {
+    return "pcm:" + JSON.stringify({ clips, duration, rate });
+}

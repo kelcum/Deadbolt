@@ -1,4 +1,4 @@
-import { playAudio } from "@api/AudioPlayer";
+import { mixPcm, playAudio } from "@api/AudioPlayer";
 import { definePluginSettings } from "@api/Settings";
 import { SelectedChannelStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
@@ -51,13 +51,7 @@ const settings = definePluginSettings({
     },
 });
 
-const pendingTimers = new Set<number>();
 let activeChannelId: string | null = null;
-
-function clearPendingPlayback(): void {
-    for (const id of pendingTimers) clearTimeout(id);
-    pendingTimers.clear();
-}
 
 function parseAnimaleseSounds(text: string): string[] {
     const soundIndices: string[] = [];
@@ -99,7 +93,6 @@ definePlugin({
 
     stop() {
         activeChannelId = null;
-        clearPendingPlayback();
     },
 
     onBeforeMessageSend(channelId) {
@@ -151,23 +144,16 @@ definePlugin({
             const speed = Number.isFinite(rawSpeed) && rawSpeed > 0 ? rawSpeed : 1;
             const rawPitch = Number(settings.store.pitch);
             const pitch = Number.isFinite(rawPitch) && rawPitch > 0 ? rawPitch : 1;
-            const baseStepMs = Math.max(30, Math.round(90 / (speed * (0.85 + 0.15 * pitch))));
-            const isQuestion = content.trim().endsWith("?");
-
-            clearPendingPlayback();
-            playAudio(`${BASE_URL}/${quality}/${sounds[0]}.wav`, { volume: volume * 100 });
-
-            let elapsedMs = 0;
-            for (let i = 1; i < sounds.length; i++) {
-                const sound = sounds[i];
-                const step = isQuestion && i >= sounds.length * 0.8 ? Math.max(25, Math.round(baseStepMs * 0.9)) : baseStepMs;
-                elapsedMs += step;
-                const timer = setTimeout(() => {
-                    pendingTimers.delete(timer);
-                    playAudio(`${BASE_URL}/${quality}/${sound}.wav`, { volume: volume * 100 });
-                }, elapsedMs);
-                pendingTimers.add(timer);
-            }
+            const question = content.endsWith("?");
+            const clips = sounds.map((sound, i) => {
+                let shift = 2.8 * pitch + Math.random() * 0.15;
+                if (question && i >= sounds.length * 0.8) {
+                    const progress = (i - sounds.length * 0.8) / (sounds.length * 0.2);
+                    shift += 0.1 + progress * 0.1;
+                }
+                return { audio: `${BASE_URL}/${quality}/${sound}.wav`, offset: i * 0.09 / speed, pitch: shift };
+            });
+            playAudio(mixPcm(clips, sounds.length * 0.1, pitch), { volume: volume * 100 });
         },
     },
 });

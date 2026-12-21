@@ -121,6 +121,9 @@
 - MessageEvents
   - onMessageClick on Windows x64, Linux x64 and macOS arm64, including clicks on links, text and embeds in the row and double clicks
 
+- AudioPlayer PCM mixing
+  - Animalese pitch, question endings and playback at each quality on Windows x64, Linux x64 and macOS arm64
+
 - AudioPlayer sound packs
   - customSounds' soundpack setting swapping Discord's sounds in a live client on Windows x64, Linux x64 and macOS arm64
 

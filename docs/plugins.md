@@ -109,6 +109,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Check which modifier keys were held on a click of a context menu row, chat bar button or message button | `shiftKey`, `ctrlKey`, `altKey`, `metaKey` on the click event | `plugins/repeatMessages` |
 | Add CSS to Phoenix's surfaces | `registerStyle` from `@api/Styles`, `addSurfacePropsProvider` from `@api/SurfaceClasses` | `plugins/collapsibleUi` |
 | Play a URL, a data URI or one of Discord's sounds, with pause, seek, speed and volume | `createAudioPlayer` and `playAudio` from `@api/AudioPlayer` | `plugins/keyboardSounds` |
+| Mix PCM WAV clips with per-clip pitch | `mixPcm` from `@api/AudioPlayer` | `plugins/animalese` |
 | Change or replace any sound before it plays, Discord's own too | `audioProcessor` in the manifest, or `addAudioProcessor` | `plugins/customSounds` |
 | List Discord's sound packs and the sounds each one swaps in | `equicord.audio.soundpacks()` and `equicord.audio.getSoundpackMap(pack)` | `plugins/customSounds` |
 | Read or change Discord's user settings | `getUserSetting` and `updateUserSettings` from `@api/UserSettings` | `plugins/clientTheme` |
@@ -208,6 +209,8 @@ A command with a `usage` string reads its own text instead: `execute(ctx)` gets 
 ## Audio
 
 `@api/AudioPlayer` is Equicord's AudioPlayer API. `audio` is a name from `defaultAudioNames()` such as `"message1"`, an https or localhost URL, or a data URI. Files on disk and blob URLs are not played. Volume goes from 0 to 100 and speed from 0.0625 to 16. Players stop with the plugin.
+
+`mixPcm(clips, duration, rate = 1)` returns a source for `playAudio` or `createAudioPlayer`. Each clip has `{ audio, offset, pitch }`. Offset and duration are in seconds. Pitch changes the speed and pitch of one clip, rate changes both for the whole mix. Later clips overwrite earlier samples where they overlap. The player uses the first channel of each integer PCM WAV. A mix can contain up to 512 clips from 32 sources of up to 1 MiB each and last up to 60 seconds before rate adjustment.
 
 A processor gets `{ audio, type, volume, speed }` and changes it in place. The processors of all plugins run in turn for each sound a plugin loads and for each sound Phoenix plays. For Phoenix's sounds they have the same 100 ms as other handlers that run before Phoenix goes on, and Phoenix's volume already includes the user's sound volume. A Discord sound name at speed 1 plays through Phoenix, anything else through the player of the operating system.
 

@@ -65,10 +65,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 - Full window overlay with cursor position: snowfall, cursorBuddy, partyMode
 - `chatBarButtonWrapper`: hideChatButtons
 
-### Audio
-
-- PCM mixing and pitch shift: animalese
-
 ## Not ported
 
 Web or dev only: arRPC, devCompanion, elementHighlighter, screenRecorder (Equibop), userpluginInstaller, webpackTarball.
