@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::{Decoder, DecoderOptions};
 use iced_x86::{Instruction, Mnemonic};
 
-use super::locate::{FMOV_S0_1_0, adrp_add_targets, follow_tail_branches, read_u32, x86_body};
+use super::locate::{FMOV_S0_1_0, follow_tail_branches, read_u32, x86_body};
 use crate::api::settings_model;
 use crate::components::gpui;
+use crate::utils::flow;
 use crate::utils::image::{Image, Slots};
 
 // Live-patchable `fmov s1, #2.0` (`0x1e201001`) addresses for UnlockedAvatarZoom, `movss` loads of 2.0 on x86-64.
@@ -239,7 +240,7 @@ pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTa
                     queue.push_back((target, depth + 1));
                 }
             }
-            for (_, vt) in adrp_add_targets(image, fs, fe) {
+            for (_, vt) in flow::addresses(image, fs, fe) {
                 if let Some(vf) = image.slot(vt + 0x20, Slots::InImage) {
                     let target = follow_tail_branches(image, vf);
                     if !visited.contains(&target) && image.function_bounds(target).is_some_and(|(s, e)| e - s <= 0x2000)

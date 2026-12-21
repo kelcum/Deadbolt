@@ -2,13 +2,11 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::Mnemonic;
-
 use super::locate::{OUTSIDE_CALLS, last_external_b, read_u32, x86_body, x86_entry, x86_has_immediate};
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Image, SMALL_CALLEE_MAX_BYTES, Slots};
+use crate::utils::image::{Image, SMALL_CALLEE_MAX_BYTES};
 
 static BLUR_NSFW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -18,17 +16,6 @@ pub fn locate_blur_nsfw(image: &Image) -> Result<usize, String> {
         return Err("forwarding.rs not found".to_owned());
     }
     let callees = |func: usize| image.callees(func, OUTSIDE_CALLS);
-    let tail = |func: usize| -> Option<usize> {
-        if image.arm64 {
-            return last_external_b(image, func);
-        }
-        let ((start, end), body) = x86_body(image, func)?;
-        body.iter()
-            .rev()
-            .find(|ins| ins.mnemonic() == Mnemonic::Jmp)
-            .and_then(|ins| image.branch_target(ins, Slots::InImage))
-            .filter(|&target| target < start || target >= end)
-    };
     let returns_reasons = |leaf: usize| -> bool {
         let Some((start, end)) = image.function_bounds(leaf).filter(|(s, e)| e - s <= 0x100) else {
             return false;
@@ -62,7 +49,7 @@ pub fn locate_blur_nsfw(image: &Image) -> Result<usize, String> {
                 if image
                     .function_bounds(callee)
                     .is_some_and(|(s, e)| e - s <= SMALL_CALLEE_MAX_BYTES)
-                    && tail(callee).is_some_and(returns_reasons)
+                    && last_external_b(image, callee).is_some_and(returns_reasons)
                 {
                     hits.insert(callee);
                 }
@@ -71,7 +58,7 @@ pub fn locate_blur_nsfw(image: &Image) -> Result<usize, String> {
         }
         frontier = next;
     }
-    let hits: Vec<usize> = hits.into_iter().filter_map(tail).collect();
+    let hits: Vec<usize> = hits.into_iter().filter_map(|hit| last_external_b(image, hit)).collect();
     match hits[..] {
         // Not classify itself: Linux leaves it through a GOT tail jump the argument checker refuses.
         [target] => x86_entry(image, target, 3),

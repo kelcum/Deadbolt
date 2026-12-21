@@ -39,24 +39,6 @@ pub(crate) fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<us
         .collect()
 }
 
-/// Find every `ADRP + ADD` materialized address inside `[start, end)`.
-pub(super) fn adrp_add_targets(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut pc = start;
-    while pc + 8 <= end {
-        if let (Some(w0), Some(w1)) = (read_u32(image, pc), read_u32(image, pc + 4))
-            && let (Ins::Adrp { rd, page }, Ins::Add { rn, imm, .. }) =
-                (arm64::decode(w0, pc), arm64::decode(w1, pc + 4))
-            && rd == rn
-            && imm >= 0
-        {
-            out.push((pc, page.wrapping_add(imm as usize)));
-        }
-        pc += 4;
-    }
-    out
-}
-
 pub(super) fn x86_code(image: &Image, start: usize, end: usize) -> Vec<Instruction> {
     let Some(bytes) = end.checked_sub(start).and_then(|len| image.read(start, len)) else {
         return Vec::new();

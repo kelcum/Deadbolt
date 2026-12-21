@@ -7,7 +7,7 @@ use iced_x86::MemorySize;
 #[cfg(target_arch = "x86_64")]
 use iced_x86::{Decoder, DecoderOptions};
 
-use super::locate::{adrp_add_targets, external_callees_of, functions_referencing, read_u32, x86_code};
+use super::locate::{external_callees_of, functions_referencing, read_u32, x86_code};
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::flow;
@@ -285,7 +285,7 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
             let Some((cs, ce)) = image.function_bounds(ctor) else {
                 continue;
             };
-            for (_, vt) in adrp_add_targets(image, cs, ce) {
+            for (_, vt) in flow::addresses(image, cs, ce) {
                 for off in [24usize, 32] {
                     let Some(poll_fn) = image.slot(vt + off, Slots::InImage) else {
                         continue;
