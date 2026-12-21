@@ -1,4 +1,4 @@
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -22,12 +22,14 @@ const settings = definePluginSettings({
         type: OptionType.SLIDER,
         default: 2,
         markers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        stickToMarkers: true,
     },
     columns: {
         description: "Columns of quick reactions to display",
         type: OptionType.SLIDER,
         default: 4,
         markers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        stickToMarkers: true,
     },
     compactMode: {
         description: "Scales the buttons to 75% of their original scale, whilst increasing the inner emoji to 125% scale. Emojis will be 93.75% of the original size. Recommended to have a minimum of 5 columns",
@@ -40,6 +42,8 @@ const settings = definePluginSettings({
         default: true,
     },
 });
+
+migratePluginSettings("MoreQuickReactions", "BetterQuickReact");
 
 definePlugin({
     name: "MoreQuickReactions",

@@ -4,8 +4,8 @@ import { PresenceStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
-const APP_IDS_KEY = "RPCEditor_appIds";
-const LEGACY_UPSTREAM_KEY = "ReplaceActivityType_appids";
+const APP_IDS_KEY = "ReplaceActivityType_appids";
+const LEGACY_PORT_KEY = "RPCEditor_appIds";
 
 interface AppIdSetting {
     appId: string;
@@ -274,7 +274,7 @@ definePlugin({
         if (Array.isArray(saved) && saved.length > 0) {
             rules = saved.map(normalizeRule);
         } else {
-            const legacy = await DataStore.get<any[]>(LEGACY_UPSTREAM_KEY);
+            const legacy = await DataStore.get<any[]>(LEGACY_PORT_KEY);
             if (!running) return;
             rules = Array.isArray(legacy) ? legacy.map(normalizeRule) : [];
         }

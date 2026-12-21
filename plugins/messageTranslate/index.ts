@@ -1,10 +1,7 @@
 import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
-import * as Storage from "@api/Storage";
 import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
-import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -100,7 +97,6 @@ interface CachedTranslation {
     sourceLang: string;
 }
 
-const CHANNEL_OVERRIDES = "MessageTranslate_channelOverrides";
 const MAX_CACHE = 200;
 
 const messageCache = new Map<string, CachedTranslation>();
@@ -143,14 +139,6 @@ function getIgnoredUsers(): Set<string> {
     return parseList(settings.store.ignoredUsers);
 }
 
-function isAutoTranslateEnabledForChannel(channelId: string | undefined): boolean {
-    const overrides = Storage.get<Record<string, boolean>>(CHANNEL_OVERRIDES, {});
-    if (channelId && typeof overrides[channelId] === "boolean") {
-        return overrides[channelId];
-    }
-    return settings.store.autoTranslate;
-}
-
 function shouldAutoTranslate(msg: Record<string, any>): boolean {
     if (!msg?.id || !msg?.content || typeof msg.content !== "string") return false;
     const text = msg.content.trim();
@@ -158,8 +146,8 @@ function shouldAutoTranslate(msg: Record<string, any>): boolean {
     const messageId = String(msg.id);
     if (failed.get(messageId) === text) return false;
 
+    if (!settings.store.autoTranslate) return false;
     const channelId = msg.channel_id ? String(msg.channel_id) : undefined;
-    if (!isAutoTranslateEnabledForChannel(channelId)) return false;
 
     if (settings.store.skipOwnMessages) {
         const meId = UserStore.getCurrentUser()?.id;
@@ -204,7 +192,7 @@ function attachTranslationAccessory(messageId: string, entry: CachedTranslation)
     removeMessageAccessory(messageId);
     const indicator = settings.store.showIndicator ? ` (translated from ${entry.sourceLang})` : "";
     const text = settings.store.showOriginal === "orig-in-subtext"
-        ? `${entry.translated} — Original: ${entry.original}${indicator}`
+        ? `${entry.translated} (${entry.original})${indicator}`
         : `${entry.translated}${indicator}`;
 
     const remove = addMessageAccessoryButton(
@@ -212,16 +200,7 @@ function attachTranslationAccessory(messageId: string, entry: CachedTranslation)
         {
             icon: "icons/Language.svg",
             text,
-            tooltip: `Translated from ${entry.sourceLang}`,
             color: "muted",
-            onClick() {
-                confirmAction({
-                    title: "Message Translation",
-                    body: translationBody(entry.original, entry),
-                    confirmText: "Copy Translation",
-                    onConfirm: () => { copyToClipboard?.(entry.translated); },
-                });
-            },
         },
         messageId,
     );
@@ -289,19 +268,6 @@ async function autoTranslateMessage(msg: Record<string, any>): Promise<void> {
             const oldest = failed.keys().next().value;
             if (oldest !== undefined) failed.delete(oldest);
         }
-    }
-}
-
-function translationBody(original: string, result: CachedTranslation): string {
-    const indicator = settings.store.showIndicator ? `\n\nTranslated from ${result.sourceLang}` : "";
-    switch (settings.store.showOriginal) {
-        case "orig-in-subtext":
-            return `${result.translated}\n\nOriginal:\n${original}${indicator}`;
-        case "trans-in-subtext":
-            return `${original}\n\nTranslation:\n${result.translated}${indicator}`;
-        case "no-orig":
-        default:
-            return result.translated + indicator;
     }
 }
 

@@ -2,7 +2,7 @@ import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/Co
 import { definePluginSettings } from "@api/Settings";
 import { MessageStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
-import { openExternal, showToast, spawnMpv } from "@utils/native";
+import { showToast, spawnMpv } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -34,12 +34,6 @@ function discordMediaUrl(value: unknown): string | undefined {
     }
 }
 
-function base64Url(value: string): string {
-    let binary = "";
-    for (const byte of new TextEncoder().encode(value)) binary += String.fromCharCode(byte);
-    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
 function isMediaUrl(value: unknown): boolean {
     const href = discordMediaUrl(value);
     if (!href) return false;
@@ -62,18 +56,12 @@ function extractMediaFromMessage(message: Record<string, any> | undefined): stri
     }
 }
 
-function launchInMpv(url: string): boolean {
+function launchInMpv(url: string): void {
     try {
-        if (spawnMpv?.(url)) return true;
-    } catch {
-        // Fall through to mpv-handler:// URL scheme.
+        if (!spawnMpv?.(url)) showToast?.("Failed to open mpv: Could not start mpv.", "critical");
+    } catch (error) {
+        showToast?.(`Failed to open mpv: ${error}`, "critical");
     }
-    if (!openExternal) {
-        showToast?.("Failed to open mpv: neither mpv nor external URL launching is available.", "critical");
-        return false;
-    }
-    openExternal(`mpv-handler://play/${base64Url(url)}`);
-    return true;
 }
 
 function contextMenuPatch(groupId: string): NavContextMenuPatchCallback {

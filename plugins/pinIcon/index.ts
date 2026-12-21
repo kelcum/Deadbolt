@@ -1,9 +1,7 @@
 import { addMessageDecoration } from "@api/MessageDecorations";
 import { ChannelStore, MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
-import { getContextMessage } from "../viewRaw/messageContext";
 
 const MAX_TRACKED_PINS = 200;
 const pinDecorations = new Map<string, () => void>();
@@ -32,15 +30,7 @@ function syncPinDecoration(message: Record<string, any> | undefined): void {
             channelId: typeof message.channel_id === "string" ? message.channel_id : undefined,
             icon: "icons/Pin.svg",
             iconOnly: true,
-            tooltip: "Pinned message",
             label: "Pinned",
-            async onClick(event) {
-                const live = await getContextMessage(event);
-                showToast?.(
-                    live?.pinned === false ? "This message is no longer pinned." : "This message is pinned.",
-                    "info",
-                );
-            },
         });
         pinDecorations.set(id, dispose);
     } else if (message.pinned === false) {

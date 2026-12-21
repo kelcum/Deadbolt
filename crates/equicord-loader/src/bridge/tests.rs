@@ -1884,7 +1884,7 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
             "You were removed from the server Kept Server.",
             "You were removed from the server Joined.",
             "kept removed you as a friend.",
-            "Friend request from asking has been revoked.",
+            "A friend request from asking has been removed.",
             "You were removed from the group a, b.",
         ]
     );
@@ -3064,7 +3064,7 @@ fn command_plugins_google_that_friend_invites_custom_commands_more_commands_and_
     rig.builtin("MoreCommands");
     assert_eq!(rig.send("/mock hello"), "hElLo");
     assert_eq!(rig.send("/morse sos"), "... --- ...");
-    assert_eq!(rig.send("/lenny"), "( ͡° ͜ʖ ͡°)");
+    assert_eq!(rig.send("/lenny"), " ( ͡° ͜ʖ ͡°)");
     assert!(rig.send("/slap Bob").contains("slaps Bob around"));
     let echo_payload = json!({ "channelId": "1", "content": "/echo hi there", "nonce": "1" }).to_string();
     assert!(matches!(

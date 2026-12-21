@@ -1,5 +1,4 @@
 import { definePluginSettings } from "@api/Settings";
-import * as Storage from "@api/Storage";
 import { ChannelStore, GuildStore, PermissionStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -24,10 +23,8 @@ interface TagConfig {
 
 type TagConfigMap = Record<TagName, TagConfig>;
 
-const TAG_CONFIG_KEY = "MoreUserTags_tagSettings";
-
 function getTagConfigs(): TagConfigMap {
-    const saved = Storage.get<Partial<Record<TagName, Partial<TagConfig>>>>(TAG_CONFIG_KEY, {}) ?? {};
+    const saved: Partial<Record<TagName, Partial<TagConfig>>> = settings.store.tagSettings ?? {};
     const out = {} as TagConfigMap;
     for (const def of TAG_DEFS) {
         const cur = saved[def.name];
@@ -43,7 +40,7 @@ function getTagConfigs(): TagConfigMap {
 function updateTagConfig(name: TagName, patch: Partial<TagConfig>): void {
     const current = getTagConfigs();
     current[name] = { ...current[name], ...patch };
-    Storage.set(TAG_CONFIG_KEY, current as unknown as Equicord.Json);
+    settings.store.tagSettings = current as any;
 }
 
 function getTag(user: any, channel: any, isChat: boolean, message?: any): string | null {

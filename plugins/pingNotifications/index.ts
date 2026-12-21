@@ -306,7 +306,7 @@ definePlugin({
             if (!shouldNotify) return;
 
             const authorName = msg.author?.username || "Unknown";
-            const channelName = ch?.name || (isDM ? (ch?.type === 3 ? "Group" : "DM") : "channel");
+            const channelName = ch?.name || (isDM ? "DM" : "Group");
             const body = formatContent(msg);
             const authorId = msg.author?.id ? String(msg.author.id) : "";
             const avatarHash = msg.author?.avatar ?? (authorId ? UserStore.getUser(authorId)?.avatar : undefined);

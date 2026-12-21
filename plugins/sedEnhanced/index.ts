@@ -2,7 +2,6 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const sedRegex =
@@ -158,17 +157,13 @@ definePlugin({
                         lastOwnByChannel.delete(channelId);
                     }
                 })
-                .catch(() => {
-                    showToast?.("SedEnhanced: failed to delete message.", "danger");
-                });
+                .catch(() => {});
         } else if (replaced !== toEdit.content) {
             RestAPI.patch({ url: `/channels/${channelId}/messages/${toEdit.id}`, body: { content: replaced } })
                 .then(() => {
                     toEdit.content = replaced;
                 })
-                .catch(() => {
-                    showToast?.("SedEnhanced: failed to edit message.", "danger");
-                });
+                .catch(() => {});
         }
 
         return { cancel: true };

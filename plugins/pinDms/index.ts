@@ -1,11 +1,10 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, UserStore } from "@api/Stores";
 import { registerStyle } from "@api/Styles";
-import { setUiExtensionHidden } from "@api/UI";
 import { Devs } from "@utils/constants";
-import { showToast } from "@utils/native";
+import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const PinOrder = {
@@ -33,13 +32,6 @@ interface Category {
 const cleanups: (() => void)[] = [];
 let stopped = false;
 
-function syncCustomOrderMenuVisibility(): void {
-    const hide = settings.store.pinOrder !== PinOrder.Custom;
-    for (const id of ["vc-pin-dm-move-up", "vc-pin-dm-move-down", "vc-pin-gdm-move-up", "vc-pin-gdm-move-down"]) {
-        setUiExtensionHidden("context_menu", id, hide);
-    }
-}
-
 const settings = definePluginSettings({
     pinOrder: {
         type: OptionType.SELECT,
@@ -48,7 +40,6 @@ const settings = definePluginSettings({
             { label: "Most recent message", value: PinOrder.LastMessage, default: true },
             { label: "Custom (right click channels to reorder)", value: PinOrder.Custom },
         ],
-        onChange: () => syncCustomOrderMenuVisibility(),
     },
     canCollapseDmSection: {
         displayName: "Can Collapse DM Section",
@@ -123,50 +114,6 @@ function ensureDefaultCategory(categories: Category[]): Category {
     return created;
 }
 
-function pinChannel(channelId: string, categoryName?: string): { pinned: boolean; total: number; categoryName: string; } {
-    const categories = getCategories().map(c => ({ ...c, channels: [...c.channels] }));
-    for (const c of categories) {
-        c.channels = c.channels.filter(id => id !== channelId);
-    }
-    let target: Category | undefined;
-    if (categoryName) {
-        target = categories.find(c => c.name.toLowerCase() === categoryName.toLowerCase());
-        if (!target) {
-            target = {
-                id: `cat-${Date.now()}-${categories.length + 1}`,
-                name: categoryName,
-                color: DEFAULT_COLOR,
-                collapsed: false,
-                channels: [],
-            };
-            categories.push(target);
-        }
-    } else {
-        target = ensureDefaultCategory(categories);
-    }
-    target.channels.push(channelId);
-    saveCategories(categories);
-    return { pinned: true, total: categories.reduce((sum, c) => sum + c.channels.length, 0), categoryName: target.name };
-}
-
-function unpinChannel(channelId: string): { total: number; } {
-    const categories = getCategories().map(c => ({
-        ...c,
-        channels: c.channels.filter(id => id !== channelId),
-    }));
-    saveCategories(categories);
-    return { total: categories.reduce((sum, c) => sum + c.channels.length, 0) };
-}
-
-function togglePinChannel(channelId: string): { pinned: boolean; total: number; } {
-    if (isPinned(channelId)) {
-        const { total } = unpinChannel(channelId);
-        return { pinned: false, total };
-    }
-    const { total } = pinChannel(channelId);
-    return { pinned: true, total };
-}
-
 function moveChannel(channelId: string, direction: -1 | 1): boolean {
     const categories = getCategories().map(c => ({ ...c, channels: [...c.channels] }));
     const cat = categories.find(c => c.channels.includes(channelId));
@@ -211,35 +158,83 @@ function resolveUserDmTarget(event: { channelId?: string; userId?: string; }): s
         || (event.userId ? findDmChannelForUser(event.userId) : undefined);
 }
 
-function handleGroupDmPin(event: Equicord.UiClickEvent) {
-    const targetId = event.channelId;
-    if (!targetId || Number(ChannelStore.getChannel(targetId)?.type) !== 3) {
-        showToast?.("PinDMs: select a group DM channel.", "warning");
-        return;
-    }
-    const { pinned: nowPinned, total } = togglePinChannel(targetId);
-    const name = ChannelStore.getChannel(targetId)?.name || targetId;
-    showToast?.(
-        nowPinned
-            ? `Pinned Group DM ${name} (${total} total).`
-            : `Unpinned Group DM ${name} (${total} remaining).`,
-        "success",
-    );
+function openCategoryModal(channelId: string): void {
+    let name = `Pin Category ${getCategories().length + 1}`;
+    let color = DEFAULT_COLOR;
+    const body = (): Equicord.UiNode => ({
+        type: "stack",
+        gap: 8,
+        children: [
+            { type: "heading", title: "Name" },
+            { type: "input", id: "pindms-name", value: name, action: "name" },
+            { type: "heading", title: "Color" },
+            { type: "color", id: "pindms-color", value: `#${color.toString(16).padStart(6, "0")}`, action: "color" },
+        ],
+    });
+    const footer = (): Equicord.CustomModalFooterButton[] => [{ label: "Create", variant: "primary", disabled: !name, action: "create" }];
+    const modal = openModal({
+        title: "New Category",
+        size: "sm",
+        body: body(),
+        footer: footer(),
+        onAction(action, value) {
+            if (action === "name") name = value ?? "";
+            else if (action === "color" && /^#?[0-9a-f]{6}$/i.test(value ?? "")) color = parseInt(value!.replace("#", ""), 16);
+            else if (action === "create" && name) {
+                saveCategories([...getCategories(), { id: `cat-${Date.now()}`, name, color, collapsed: false, channels: [channelId] }]);
+                modal.close();
+                return;
+            }
+            modal.update({ body: body(), footer: footer() });
+        },
+    });
 }
 
-function handleMoveDm(channelId: string | undefined, direction: -1 | 1) {
-    if (!channelId || !isPinned(channelId)) {
-        showToast?.("PinDMs: channel is not pinned.", "warning");
+function createPinMenuItem(channelId: string): Equicord.ContextMenuRow {
+    const categories = getCategories();
+    const pinned = isPinned(channelId);
+    const custom = settings.store.pinOrder === PinOrder.Custom;
+    const children: Equicord.ContextMenuChildItem[] = pinned
+        ? [
+            {
+                id: "vc-unpin-dm",
+                label: "Unpin DM",
+                danger: true,
+                onClick: () => saveCategories(getCategories().map(c => ({ ...c, channels: c.channels.filter(id => id !== channelId) }))),
+            },
+            ...custom && canMoveChannel(channelId, -1) ? [{ id: "move-up", label: "Move Up", onClick: () => moveChannel(channelId, -1) }] : [],
+            ...custom && canMoveChannel(channelId, 1) ? [{ id: "move-down", label: "Move Down", onClick: () => moveChannel(channelId, 1) }] : [],
+        ]
+        : [
+            { id: "vc-add-category", label: "Add Category", onClick: () => openCategoryModal(channelId) },
+            ...categories.length ? [{ type: "separator" as const }] : [],
+            ...categories.map(category => ({
+                id: `pin-category-${category.id}`,
+                label: category.name,
+                onClick: () => saveCategories(getCategories().map(c => c.id === category.id && !c.channels.includes(channelId) ? { ...c, channels: [...c.channels, channelId] } : c)),
+            })),
+        ];
+    return { id: "vc-pin-dm", label: "Pin DMs", children };
+}
+
+const groupDmContext: NavContextMenuPatchCallback = (children, { channelId }) => {
+    if (!channelId) return;
+    findGroupChildrenByChildId("leave", children, true)?.unshift(createPinMenuItem(channelId));
+};
+
+const userContext: NavContextMenuPatchCallback = (children, context) => {
+    const type = context.channelId ? Number(ChannelStore.getChannel(context.channelId)?.type) : undefined;
+    if (type === 3) return groupDmContext(children, context);
+    const closeDm = findGroupChildrenByChildId("close-dm", children);
+    const channelId = type === 1 ? context.channelId : resolveUserDmTarget(context);
+    if (!channelId) return;
+    if (closeDm) {
+        closeDm.splice(closeDm.findIndex(row => row?.id === "close-dm"), 0, createPinMenuItem(channelId));
         return;
     }
-    const moved = moveChannel(channelId, direction);
-    showToast?.(
-        moved
-            ? `Moved pinned DM ${direction < 0 ? "up" : "down"}.`
-            : `Cannot move pinned DM further ${direction < 0 ? "up" : "down"}.`,
-        moved ? "success" : "info",
-    );
-}
+    const messageUser = findGroupChildrenByChildId("message-user", children);
+    messageUser?.splice(messageUser.findIndex(row => row?.id === "message-user") + 1, 0, createPinMenuItem(channelId));
+};
 
 async function migratePinsForUser(userId: string): Promise<void> {
     if (stopped || !userId || userId === "default") return;
@@ -280,6 +275,12 @@ definePlugin({
     isVencord: true,
     settings,
 
+    contextMenus: {
+        "gdm-context": groupDmContext,
+        "user-context": userContext,
+        "channel-context": userContext,
+    },
+
     start() {
         stopped = false;
         cleanups.splice(0).forEach(fn => fn());
@@ -289,82 +290,7 @@ definePlugin({
             void migratePinsForUser(meId);
         }
 
-        cleanups.push(
-            registerStyle(STYLE_ID, STYLE_CSS),
-            addContextMenuItem("user-context", {
-                icon: "icons/Pin.svg",
-                id: "vc-pin-dm",
-                label: "Pin / Unpin DM",
-                render(context) {
-                    const targetId = resolveUserDmTarget(context);
-                    if (!targetId) return null;
-                    return isPinned(targetId) ? { label: "Unpin DM", danger: true } : {};
-                },
-                onClick(event) {
-                    const targetId = resolveUserDmTarget(event);
-                    if (!targetId) {
-                        showToast?.("PinDMs: no DM channel found for this user.", "warning");
-                        return;
-                    }
-                    const { pinned: nowPinned, total } = togglePinChannel(targetId);
-                    const user = event.userId ? UserStore.getUser(event.userId) : undefined;
-                    const name = user?.username || ChannelStore.getChannel(targetId)?.name || targetId;
-                    showToast?.(
-                        nowPinned
-                            ? `Pinned DM ${name} (${total} total).`
-                            : `Unpinned DM ${name} (${total} remaining).`,
-                        "success",
-                    );
-                },
-            }),
-            addContextMenuItem("user-context", {
-                icon: "icons/ArrowLargeUp.svg",
-                id: "vc-pin-dm-move-up",
-                label: "Move Pinned DM Up",
-                render: context => canMoveChannel(resolveUserDmTarget(context), -1) ? {} : null,
-                onClick: event => handleMoveDm(resolveUserDmTarget(event), -1),
-            }),
-            addContextMenuItem("user-context", {
-                icon: "icons/ArrowLargeDown.svg",
-                id: "vc-pin-dm-move-down",
-                label: "Move Pinned DM Down",
-                render: context => canMoveChannel(resolveUserDmTarget(context), 1) ? {} : null,
-                onClick: event => handleMoveDm(resolveUserDmTarget(event), 1),
-            }),
-            addContextMenuItem("gdm-context", {
-                icon: "icons/Pin.svg",
-                id: "vc-pin-gdm-context",
-                label: "Pin / Unpin Group DM",
-                render: ({ channelId }) => channelId && isPinned(channelId) ? { label: "Unpin DM", danger: true } : {},
-                onClick: handleGroupDmPin,
-            }),
-            addContextMenuItem("gdm-context", {
-                icon: "icons/ArrowLargeUp.svg",
-                id: "vc-pin-gdm-move-up",
-                label: "Move Pinned Group DM Up",
-                render: ({ channelId }) => canMoveChannel(channelId, -1) ? {} : null,
-                onClick: event => handleMoveDm(event.channelId, -1),
-            }),
-            addContextMenuItem("gdm-context", {
-                icon: "icons/ArrowLargeDown.svg",
-                id: "vc-pin-gdm-move-down",
-                label: "Move Pinned Group DM Down",
-                render: ({ channelId }) => canMoveChannel(channelId, 1) ? {} : null,
-                onClick: event => handleMoveDm(event.channelId, 1),
-            }),
-            addContextMenuItem("channel-context", {
-                icon: "icons/Pin.svg",
-                id: "vc-pin-gdm",
-                label: "Pin / Unpin Group DM",
-                render({ channelId }) {
-                    const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
-                    if (channel && Number(channel.type) !== 3) return null;
-                    return channelId && isPinned(channelId) ? { label: "Unpin DM", danger: true } : {};
-                },
-                onClick: handleGroupDmPin,
-            }),
-        );
-        syncCustomOrderMenuVisibility();
+        cleanups.push(registerStyle(STYLE_ID, STYLE_CSS));
     },
 
     stop() {

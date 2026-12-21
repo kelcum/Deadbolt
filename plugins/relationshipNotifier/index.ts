@@ -3,6 +3,7 @@ import { showNotification } from "@api/Notifications";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
+import { GuildStore } from "@api/Stores";
 import { getCachedUser } from "@api/Users";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
@@ -39,6 +40,11 @@ const settings = definePluginSettings({
         description: "Notify when removed from a group chat",
         default: true,
     },
+    roles: {
+        type: OptionType.BOOLEAN,
+        description: "Notify when a role is removed from you",
+        default: true,
+    },
 });
 
 type Lists = {
@@ -71,6 +77,8 @@ let active = false;
 let initialCheck: number | undefined;
 const selfRemoved = new Set<string>();
 const selfRemovedTimers = new Map<string, number>();
+const guildRoles = new Map<string, string[]>();
+const selfRemovedRoles = new Set<string>();
 
 function notify(text: string, userId?: string, iconUrl?: string) {
     const user = userId && getCachedUser(userId);
@@ -189,12 +197,25 @@ definePlugin({
         for (const timer of selfRemovedTimers.values()) clearTimeout(timer);
         selfRemovedTimers.clear();
         selfRemoved.clear();
+        guildRoles.clear();
+        selfRemovedRoles.clear();
         guildIcons.clear();
         groupIcons.clear();
         me = undefined;
         lists = { guilds: {}, groups: {}, friends: {}, requests: {} };
     },
     onBeforeRestRequest(request) {
+        const member = /\/guilds\/(\d+)\/members\/(\d+|@me)(?:\/roles\/(\d+))?(?:\?|$)/.exec(request.url);
+        if (member && (member[2] === "@me" || member[2] === me)) {
+            const [, guildId, , roleId] = member;
+            const removed = request.method === "DELETE" && roleId
+                ? [roleId]
+                : request.method === "PATCH" && Array.isArray(request.body?.roles)
+                    ? (guildRoles.get(guildId) ?? []).filter(id => !request.body.roles.includes(id))
+                    : [];
+            for (const id of removed) selfRemovedRoles.add(`${guildId}:${id}`);
+            return;
+        }
         if (request.method !== "DELETE") return;
         const match = /(?:^|\/api\/v\d+)\/(?:users\/@me\/(?:relationships|guilds)|channels)\/(\d+)(?:\?|$)/.exec(request.url);
         const id = match?.[1];
@@ -208,7 +229,25 @@ definePlugin({
         }, 10000));
     },
     gateway: {
-        READY: syncAndRunChecks,
+        READY(data: { user?: { id: string; }; guilds?: { id: string; }[]; merged_members?: { user_id: string; roles?: string[]; }[][]; }) {
+            data?.guilds?.forEach((guild, i) => {
+                const self = data.merged_members?.[i]?.find(m => m.user_id === data.user?.id);
+                if (self?.roles) guildRoles.set(guild.id, self.roles.map(String));
+            });
+            void syncAndRunChecks();
+        },
+        GUILD_MEMBER_UPDATE({ guild_id, user, roles }: { guild_id: string; user: { id: string; }; roles: string[]; }) {
+            if (user?.id !== me || !Array.isArray(roles)) return;
+            const previous = guildRoles.get(guild_id);
+            guildRoles.set(guild_id, roles.map(String));
+            const name = lists.guilds[guild_id];
+            if (!settings.store.roles || !previous || name == null) return;
+            const removed = previous.filter(id => !roles.includes(id) && !selfRemovedRoles.delete(`${guild_id}:${id}`));
+            if (!removed.length) return;
+            const guildRolesList: { id: string; name: string; }[] = GuildStore.getGuild(guild_id)?.roles ?? [];
+            const names = removed.map(id => `"${guildRolesList.find(r => r.id === id)?.name ?? id}"`);
+            notify(`You lost the role(s) ${names.join(", ")} in ${name}`, undefined, guildIcons.get(guild_id));
+        },
         GUILD_CREATE(guild: { id: string; name?: string; icon?: string | null; properties?: { name: string; icon?: string | null; }; unavailable?: boolean; }) {
             const name = guild.properties?.name ?? guild.name;
             if (guild.unavailable || !name) return;
@@ -268,7 +307,7 @@ definePlugin({
             save();
             if (consumeSelfRemoved(id) || name == null) return;
             if ((type === 1 || wasFriend) && settings.store.friends) notify(`${name} removed you as a friend.`, id);
-            else if ((type === 3 || wasIncoming) && settings.store.friendRequestCancels) notify(`Friend request from ${name} has been revoked.`, id);
+            else if ((type === 3 || wasIncoming) && settings.store.friendRequestCancels) notify(`A friend request from ${name} has been removed.`, id);
         },
     },
 });
