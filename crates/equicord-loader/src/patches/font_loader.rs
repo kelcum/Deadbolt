@@ -1,16 +1,16 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, Register};
-
 use super::locate::{functions_referencing, unique_caller_of};
 use crate::api::{settings_model, styles};
-use crate::components::gpui;
+use crate::utils::flow::{self, Test, Value};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Slots};
 use crate::utils::intern::{Interner, PoolFull};
+use crate::utils::ops::{Op, Target};
 
 const MOST_FONT_FAMILIES: usize = 32;
 const MOST_FONT_FAMILY_BYTES: usize = 128;
@@ -88,47 +88,35 @@ pub fn locate_font_registration(image: &Image) -> Result<FontRegistration, Strin
     let (&[register], Some(&message)) = (&functions[..], sites.iter().min()) else {
         return Err(format!("font registration not unique ({} matches)", functions.len()));
     };
-    let code = image
-        .read(register, message - register)
-        .ok_or("font registration outside image")?;
-    let code: Vec<Instruction> = Decoder::with_ip(64, code, register as u64, DecoderOptions::NONE)
-        .into_iter()
-        .collect();
-    let checked: Vec<(usize, usize)> = code
-        .windows(4)
-        .enumerate()
-        .filter_map(|(at, next)| {
-            let target = gpui::call_target(image, &next[0])?;
-            let tests = |ins: &Instruction, register: Register| {
-                ins.mnemonic() == Mnemonic::Test && ins.op0_register() == register && ins.op1_register() == register
+    let mut call = None;
+    let mut checked = Vec::new();
+    flow::walk::<()>(image, register, message, |insn, state| {
+        if let Op::Call(target) = insn.op {
+            let target = match target {
+                Target::Direct(at) => Some(at),
+                Target::Slot(slot) => image.slot(slot, Slots::InCode),
+                Target::Register(_) | Target::Memory(_) => None,
             };
-            let after: Vec<&Instruction> = next[1..].iter().filter(|ins| ins.mnemonic() != Mnemonic::Nop).collect();
-            let first = *after.first()?;
-            let kept = (first.mnemonic() == Mnemonic::Mov && first.op1_register() == Register::RAX)
-                .then(|| first.op0_register());
-            let tested = tests(first, Register::RAX)
-                || kept.is_some_and(|kept| {
-                    after
-                        .get(1)
-                        .is_some_and(|ins| tests(ins, kept) || tests(ins, Register::RAX))
-                });
-            tested.then_some((at, target))
-        })
-        .collect();
-    let [.., (alloc_at, alloc), (_, add_fonts)] = checked[..] else {
+            let sized = state.argument(0) == Value::Constant(0x18) && state.argument(1) == Value::Constant(8);
+            call = target.map(|target| (insn.at, target, sized));
+        } else if let Some(Test {
+            lhs: Value::Returned(Some(callee)),
+            rhs: Value::Constant(0),
+            and: false,
+            size: 8,
+            ..
+        }) = state.test(insn)
+            && let Some(found) = call.take_if(|&mut (_, target, _)| target == callee)
+        {
+            checked.push(found);
+        }
+        ControlFlow::Continue(())
+    });
+    let [.., (alloc_at, alloc, sized), (_, add_fonts, _)] = checked[..] else {
         return Err("TextSystem::add_fonts call not found".to_owned());
     };
-    let args = match crate::utils::arguments::abi(image) {
-        Ok(crate::utils::arguments::Abi::Win64) => [Register::ECX, Register::EDX],
-        _ => [Register::EDI, Register::ESI],
-    };
-    let sets = |value: u64, register: Register| {
-        code[alloc_at.saturating_sub(2)..alloc_at].iter().any(|ins| {
-            ins.code() == Code::Mov_r32_imm32 && ins.op0_register() == register && u64::from(ins.immediate32()) == value
-        })
-    };
-    if !sets(0x18, args[0]) || !sets(8, args[1]) {
-        return Err(format!("font list allocation at {:#x} changed", code[alloc_at].ip()));
+    if !sized {
+        return Err(format!("font list allocation at {alloc_at:#x} changed"));
     }
     Ok(FontRegistration { add_fonts, alloc })
 }
