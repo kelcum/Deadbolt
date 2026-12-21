@@ -565,9 +565,28 @@ fn visible_profile_sections() -> Vec<crate::plugin_api::extensions::ExtensionEnt
         .collect()
 }
 
-fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool) -> Option<Div> {
-    let sections = std::panic::catch_unwind(|| resolve(user_id, side_bar)).unwrap_or_default();
-    let card = build_profile_sections_div(g, &visible_profile_sections());
+#[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
+enum Placement {
+    Card,
+    Sections,
+    Collections,
+    All,
+}
+
+fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Placement) -> Option<Div> {
+    let card = if placement == Placement::Collections {
+        None
+    } else {
+        build_profile_sections_div(g, &visible_profile_sections())
+    };
+    if placement == Placement::Card {
+        return card;
+    }
+    let mut sections = std::panic::catch_unwind(|| resolve(user_id, side_bar)).unwrap_or_default();
+    sections.retain(|(_, _, _, collection)| {
+        placement == Placement::All || *collection == (placement == Placement::Collections)
+    });
     if sections.is_empty() {
         return card;
     }
@@ -617,11 +636,12 @@ extern "C" fn eq_profile_div_post(out: *mut u8, user_id: u64) {
 }
 
 extern "C" fn eq_profile_popout_post(out: *mut [u64; 4], user_id: u64) {
-    if MEMBER_SINCE_SHOWN.swap(false, Ordering::Relaxed) {
-        return;
-    }
-    let factories = MEMBER_SINCE_TRAMP.load(Ordering::Relaxed) == 0;
-    eq_profile_any_post(out, user_id, SCOPE_SIDE_BAR.load(Ordering::Relaxed), factories);
+    let placement = if MEMBER_SINCE_SHOWN.swap(false, Ordering::Relaxed) {
+        Placement::Collections
+    } else {
+        Placement::All
+    };
+    eq_profile_any_post(out, user_id, SCOPE_SIDE_BAR.load(Ordering::Relaxed), placement);
 }
 
 extern "C" fn eq_member_since_post(out: *mut [u64; 4]) {
@@ -630,10 +650,15 @@ extern "C" fn eq_member_since_post(out: *mut [u64; 4]) {
         return;
     }
     MEMBER_SINCE_SHOWN.store(true, Ordering::Relaxed);
-    eq_profile_any_post(out, user_id, SCOPE_SIDE_BAR.load(Ordering::Relaxed), true);
+    eq_profile_any_post(
+        out,
+        user_id,
+        SCOPE_SIDE_BAR.load(Ordering::Relaxed),
+        Placement::Sections,
+    );
 }
 
-extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool, factories: bool) {
+extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool, placement: Placement) {
     if crate::plugin_api::extensions::is_snowflake(user_id) {
         crate::plugin_api::extensions::record_profile_user(user_id);
     }
@@ -646,12 +671,7 @@ extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bo
         return;
     }
     let g = Gpui;
-    let section = if factories {
-        profile_sections_div(&g, user_id, side_bar)
-    } else {
-        build_profile_sections_div(&g, &visible_profile_sections())
-    };
-    let Some(section) = section else {
+    let Some(section) = profile_sections_div(&g, user_id, side_bar, placement) else {
         return;
     };
     let outer = g.style(g.flex_col(g.flex(g.div())), |style| {
