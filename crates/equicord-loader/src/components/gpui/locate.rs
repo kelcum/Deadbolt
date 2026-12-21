@@ -2736,8 +2736,12 @@ pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, sv
         .ok_or("Updates sign-in has no unwind info")?;
     let abi = arguments::abi(image).map_err(|refusal| refusal.describe("Updates sign-in button variant"))?;
     let mut buffer = Value::Unknown;
-    let button_variant = flow::walk(image, start, basics.sign_in + 0x50, |insn, state| {
-        if insn.at >= basics.sign_in && buffer == Value::Unknown && callee(image, insn) == Some(*button_new) {
+    let end = basics.sign_in + 0x50;
+    let button_variant = flow::walk_outlined(image, Returns::InRegister, start, end, |insn, state| {
+        if (basics.sign_in..end).contains(&insn.at)
+            && buffer == Value::Unknown
+            && callee(image, insn) == Some(*button_new)
+        {
             buffer = state.value(flow::output_register(abi));
         }
         if let Op::Store {

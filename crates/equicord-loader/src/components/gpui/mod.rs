@@ -1413,8 +1413,9 @@ fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize)
         });
     std::iter::once(switch_new)
         .chain(callees)
-        .find_map(|function| {
-            flow::walk_with_output(image, function, function + 0x180, |insn, state| match insn.op {
+        .find_map(|at| {
+            let returns = Returns::ThroughOutput;
+            flow::walk_outlined(image, returns, at, at + 0x180, |insn, state| match insn.op {
                 Op::Return => ControlFlow::Break(None),
                 Op::Store {
                     src: Operand::Imm(0) | Operand::Reg(ops::Reg::ZERO),
@@ -1557,6 +1558,7 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
     let switches = direct_calls(image, anchor(image, b"a11y-image-descriptions")?, 0x300, false)?;
     // On Linux the setter sits one call below a wrapper. A setter can also drop the old value through a helper
     // that gets the field's address.
+    let linux_arm64 = image.arm64 && image.read(image.base, 4) == Some(b"\x7fELF");
     let field = |setter: usize| -> Result<usize, String> {
         let (mut function, mut base) = (setter, None);
         for _ in 0..3 {
@@ -1588,7 +1590,35 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
             if let Some(found) = found {
                 return Ok(found);
             }
+            let calls = direct_calls(image, function, 0x80, true)?;
             base = None;
+            if linux_arm64 {
+                if let [copy, setter, after, last] = calls[..]
+                    && copy == after
+                    && copy == last
+                    && copy != setter
+                {
+                    function = setter;
+                    continue;
+                }
+                let next = *calls.first().ok_or("GPUI setter field missing")?;
+                let end = function + 0x80;
+                base = flow::walk_outlined(image, Returns::ThroughOutput, function, end, |insn, state| {
+                    if let Op::Call(Target::Direct(target)) = insn.op
+                        && target == next
+                        && let Value::Offset {
+                            from: Holder::Argument(0),
+                            offset,
+                        } = state.argument(0)
+                        && offset > 0
+                    {
+                        return ControlFlow::Break(offset as usize);
+                    }
+                    ControlFlow::Continue(())
+                });
+                function = next;
+                continue;
+            }
             flow::walk_with_output(image, function, function + 0x80, |insn, state| match insn.op {
                 Op::Call(_) => ControlFlow::Break(()),
                 Op::Add { src, imm, .. } if imm > 0 && state.value(src) == Value::Argument(0) => {
@@ -1597,9 +1627,7 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
                 }
                 _ => ControlFlow::Continue(()),
             });
-            function = *direct_calls(image, function, 0x80, true)?
-                .first()
-                .ok_or("GPUI setter field missing")?;
+            function = *calls.first().ok_or("GPUI setter field missing")?;
         }
         Err("GPUI setter field missing".to_owned())
     };
@@ -3462,6 +3490,7 @@ mod tests {
             let builders = &controls.builders;
             let (icon, button_disabled) =
                 prepare_button_fields(&image, builders.button_new, builders.button_size).unwrap();
+            assert_ne!(builders.button_variant, button_disabled);
             let disabled = prepare_switch_disabled(&image, builders.switch_new, builders.switch_size).unwrap();
             let names = locate::icon_names(&image, "icons/Settings.svg").unwrap();
             let mut pins = Pins::open(&image, "gpui.fields");
