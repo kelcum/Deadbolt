@@ -381,19 +381,34 @@ mod native {
         let Ins::Load { rn: base, offset, .. } = code[load] else {
             return None;
         };
-        let Ins::Add { rn: card, imm, .. } = code[..load]
-            .iter()
-            .rev()
-            .copied()
-            .find(|ins| matches!(ins, Ins::Add { rd, flags: false, .. } if *rd == base))?
+        let early = entry.iter().position(|ins| {
+            matches!(ins,
+                Ins::Load { rn, offset: field, size: 1, mode: Addressing::Offset, simd: false, .. }
+                    if *rn == base && *field == offset
+            )
+        });
+        let end = early.map_or(start + load * 4, |i| profile + i * 4);
+        let words = image.read(profile, end - profile)?.as_chunks::<4>().0;
+        let Ins::Add {
+            rn: card,
+            imm,
+            flags: false,
+            ..
+        } = words.iter().enumerate().rev().find_map(|(i, bytes)| {
+            let word = u32::from_le_bytes(*bytes);
+            arm64::writes_gpr(word, base).then(|| arm64::decode(word, profile + i * 4))
+        })?
         else {
             return None;
         };
-        entry
-            .iter()
-            .any(|ins| matches!(ins, Ins::MovReg { rd, rm: 0 | 4 } if *rd == card))
-            .then(|| usize::try_from(imm + offset).ok())
-            .flatten()
+        if !(early.is_some() && card == 0)
+            && !entry
+                .iter()
+                .any(|ins| matches!(ins, Ins::MovReg { rd, rm: 0 | 4 } if *rd == card))
+        {
+            return None;
+        }
+        usize::try_from(imm + offset).ok()
     }
 
     fn x86_mode(image: &Image, profile: usize, modal_site: usize) -> Option<(usize, bool)> {
@@ -615,6 +630,14 @@ mod native {
                     ..
                 }
                 | Ins::MovReg { rd, .. } => *rd == reg,
+                Ins::Load {
+                    rt: 2,
+                    rn: 31,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                } => reg == 2,
                 _ => false,
             }) {
                 return Err("the ARM64 profile header arguments changed".to_owned());
