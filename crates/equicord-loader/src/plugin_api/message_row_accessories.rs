@@ -225,74 +225,50 @@ pub(super) fn locate_sticker_label(
     image: &Image,
     builder: NativeAccessoryBuilder,
 ) -> Result<NativeStickerLabel, String> {
+    use crate::utils::flow::{self, Holder, Value};
+    use crate::utils::ops::{Op, Target};
+    use std::ops::ControlFlow;
+
     let (start, end) = image
         .function_bounds(builder.target)
         .ok_or("accessory builder bounds missing")?;
-    let code = instructions(image, start, end - start).ok_or("accessory builder unreadable")?;
-    let frame = code
-        .iter()
-        .position(|ins| {
-            ins.code() == Code::Lea_r64_m
-                && ins.op0_register() == Register::RBP
-                && ins.memory_base() == Register::RSP
-                && ins.memory_index() == Register::None
-        })
-        .ok_or("accessory builder has no stack frame")?;
-    let mut stack_adjustment = 0i64;
-    for ins in &code[..frame] {
-        if ins.mnemonic() == Mnemonic::Push {
-            stack_adjustment += 8;
+    let mut calls = Vec::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let Op::Call(Target::Direct(target)) = insn.op
+            && state.argument(2) == Value::Argument(4)
+        {
+            calls.push(NativeStickerLabel {
+                call_site: insn.at,
+                target,
+            });
         }
-        if ins.mnemonic() == Mnemonic::Sub && ins.op0_register() == Register::RSP {
-            stack_adjustment += ins.immediate(1) as i64;
-        }
-    }
-    // Win64's first stack argument follows the return address and the four register homes.
-    let sticker_offset = stack_adjustment - code[frame].memory_displacement64() as i64 + 0x28;
-    if sticker_offset <= 0 {
-        return Err("sticker argument lies outside the native stack frame".into());
-    }
-    choose(
-        code.windows(2)
-            .filter_map(|pair| {
-                let [load, call] = pair else { return None };
-                if load.code() != Code::Mov_r64_rm64
-                    || load.op0_register() != Register::R8
-                    || load.memory_base() != Register::RBP
-                    || load.memory_index() != Register::None
-                    || load.memory_displacement64() != sticker_offset as u64
-                    || call.code() != Code::Call_rel32_64
-                {
-                    return None;
-                }
-                Some(NativeStickerLabel {
-                    call_site: call.ip() as usize,
-                    target: call.near_branch_target() as usize,
-                })
-            })
-            .collect::<Vec<_>>(),
-        Survivors::One,
-        |candidate| {
-            let (start, end) = image
-                .function_bounds(candidate.target)
-                .ok_or("sticker label consumer bounds missing")?;
-            let consumer = instructions(image, start, end - start).ok_or("sticker label consumer unreadable")?;
-            if !consumer.iter().take(20).any(|ins| {
-                ins.mnemonic() == Mnemonic::Cmp
-                    && ins.op0_kind() == OpKind::Memory
-                    && ins.memory_base() == Register::R8
-                    && ins.memory_index() == Register::None
-                    && ins.memory_displacement64() == 0
-                    && matches!(ins.op1_kind(), OpKind::Immediate8to64 | OpKind::Immediate32to64)
-                    && ins.immediate(1) == u64::MAX
-            }) {
-                return Err("sticker label consumer does not check its optional string".into());
+        ControlFlow::Continue(())
+    });
+    choose(calls, Survivors::One, |candidate| {
+        let (start, end) = image
+            .function_bounds(candidate.target)
+            .ok_or("sticker label consumer bounds missing")?;
+        let checks = flow::walk(image, start, end, |insn, state| match insn.op {
+            Op::Compare { lhs, rhs }
+                if state.operand(lhs)
+                    == (Value::Loaded {
+                        from: Holder::Argument(2),
+                        offset: 0,
+                        size: 8,
+                    })
+                    && state.operand(rhs) == Value::Constant(u64::MAX) =>
+            {
+                ControlFlow::Break(())
             }
-            arguments::forwards(image, candidate.target, 3)
-                .map_err(|refusal| refusal.describe("sticker label consumer"))?;
-            Ok(candidate)
-        },
-    )
+            _ => ControlFlow::Continue(()),
+        });
+        if checks.is_none() {
+            return Err("sticker label consumer does not check its optional string".into());
+        }
+        arguments::forwards(image, candidate.target, 3)
+            .map_err(|refusal| refusal.describe("sticker label consumer"))?;
+        Ok(candidate)
+    })
     .named("native sticker accessibility label call")
 }
 
@@ -583,7 +559,10 @@ struct LeylineChildren {
 }
 
 fn locate_leyline_children(image: &Image) -> Result<LeylineChildren, String> {
+    use crate::utils::flow::{self, Value};
     use crate::utils::image::Callees;
+    use crate::utils::ops::{Op, Target};
+    use std::ops::ControlFlow;
 
     let attachment = functions_for_literal(image, b"clip-message-notice");
     let mosaic = functions_for_literal(image, b"mosaic");
@@ -607,9 +586,6 @@ fn locate_leyline_children(image: &Image) -> Result<LeylineChildren, String> {
         let Some((start, end)) = image.function_bounds(wrapper).filter(|&(start, _)| start == wrapper) else {
             continue;
         };
-        let Some(code) = instructions(image, start, end - start) else {
-            continue;
-        };
         let calls = image.callees(wrapper, Callees::DIRECT);
         let [make_unique, append] = calls.as_slice() else {
             continue;
@@ -617,31 +593,20 @@ fn locate_leyline_children(image: &Image) -> Result<LeylineChildren, String> {
         if !leyline_makes_box_unique(image, *make_unique) {
             continue;
         }
-        for sequence in code.windows(5) {
-            let [tag, node, _, receiver, call] = sequence else {
-                continue;
-            };
-            if tag.code() != Code::Mov_rm32_imm32
-                || tag.memory_base() != Register::RDX
-                || tag.memory_index() != Register::None
-                || tag.memory_displacement64() != 0
-                || tag.immediate32() != 0
-                || node.code() != Code::Mov_rm64_r64
-                || node.memory_base() != Register::RDX
-                || node.memory_index() != Register::None
-                || node.memory_displacement64() != 8
-                || !matches!(receiver.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
-                || receiver.op0_register() != Register::RCX
-                || receiver.op1_register() != Register::RAX
+        let appends = flow::walk(image, start, end, |insn, state| {
+            if insn.op == Op::Call(Target::Direct(*append))
+                && state.argument(0) == Value::Returned(Some(*make_unique))
+                && let Value::Stack(child) = state.argument(1)
+                && state.pointee(Value::Stack(child)) == Value::Constant(0)
             {
-                continue;
+                return ControlFlow::Break(());
             }
-            if call.code() == Code::Call_rel32_64
-                && call.near_branch_target() as usize == *append
-                && let Some(layout) = leyline_append_layout(image, *make_unique, *append)
-            {
-                candidates.push(layout);
-            }
+            ControlFlow::Continue(())
+        });
+        if appends.is_some()
+            && let Some(layout) = leyline_append_layout(image, *make_unique, *append)
+        {
+            candidates.push(layout);
         }
     }
     choose(candidates, Survivors::Agree, Ok).named("Leyline media and embed child list")
@@ -677,57 +642,57 @@ fn leyline_makes_box_unique(image: &Image, target: usize) -> bool {
 }
 
 fn leyline_append_layout(image: &Image, make_unique: usize, append: usize) -> Option<LeylineChildren> {
+    use crate::utils::flow::{self, Holder, Value};
+    use crate::utils::ops::Op;
+    use std::ops::ControlFlow;
+
     let (start, end) = image.function_bounds(append).filter(|&(start, _)| start == append)?;
-    let code = instructions(image, start, end - start)?;
-    let fields = code.windows(5).find_map(|parts| {
-        let [parent, len_addr, len_or_cap, cutoff, heap_len] = parts else {
-            return None;
-        };
-        let node = parent.op0_register();
-        let field = |ins: &Instruction, base| ins.memory_base() == base && ins.memory_index() == Register::None;
-        (matches!(parent.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
-            && parent.op1_register() == Register::RCX
-            && parent.op0_kind() == OpKind::Register
-            && len_addr.code() == Code::Lea_r64_m
-            && field(len_addr, Register::RCX)
-            && len_or_cap.code() == Code::Mov_r64_rm64
-            && field(len_or_cap, Register::RCX)
-            && len_or_cap.memory_displacement64() == len_addr.memory_displacement64()
-            && cutoff.mnemonic() == Mnemonic::Cmp
-            && cutoff.op0_register() == len_or_cap.op0_register()
-            && cutoff.op1_kind() == OpKind::Immediate8to64
-            && cutoff.immediate8to64() == 2
-            && heap_len.code() == Code::Mov_r64_rm64
-            && field(heap_len, Register::RCX))
-        .then_some((node, len_addr.memory_displacement64(), heap_len.memory_displacement64()))
-    })?;
-    let (node, inline_len_or_capacity, heap_len) = fields;
-    let inline_child = heap_len.checked_sub(8)?;
-    if inline_len_or_capacity.checked_sub(inline_child)? != 32 {
-        return None;
-    }
+    let (mut cutoffs, mut fields, mut addresses, mut copies, mut stride) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), false);
+    flow::walk::<()>(image, start, end, |insn, state| {
+        match insn.op {
+            Op::Compare { lhs, rhs } if state.operand(rhs) == Value::Constant(2) => {
+                if let Value::Loaded {
+                    from: Holder::Argument(0),
+                    offset,
+                    size: 8,
+                } = state.operand(lhs)
+                {
+                    cutoffs.push(offset);
+                }
+            }
+            Op::Load { mem, size, .. } => match state.load(mem, 0, size) {
+                Value::Loaded {
+                    from: Holder::Argument(0),
+                    offset,
+                    size: 8,
+                } => fields.push(offset),
+                Value::Loaded {
+                    from: Holder::Argument(1),
+                    offset,
+                    size: 16,
+                } => copies.push(offset),
+                _ => {}
+            },
+            Op::Add { src, imm, .. } if state.value(src) == Value::Argument(0) => addresses.push(imm),
+            Op::ShiftLeft { by: 5, .. } => stride = true,
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
 
     // A spilled child is stored at heap_ptr + len * 32. A fresh inline
     // child occupies the same 32 bytes that hold the heap pointer and length.
-    let inline_base = code.iter().any(|ins| {
-        ins.code() == Code::Lea_r64_m
-            && ins.memory_base() == node
-            && ins.memory_index() == Register::None
-            && ins.memory_displacement64() == inline_child
-    });
-    let stride = code
-        .iter()
-        .any(|ins| ins.code() == Code::Shl_rm64_imm8 && ins.op0_kind() == OpKind::Register && ins.immediate8() == 5);
-    let copies_child = code.windows(2).any(|parts| {
-        parts.iter().zip([0, 16]).all(|(ins, offset)| {
-            ins.mnemonic() == Mnemonic::Movups
-                && ins.op1_kind() == OpKind::Memory
-                && ins.memory_base() == Register::RDX
-                && ins.memory_index() == Register::None
-                && ins.memory_displacement64() == offset
-        })
-    });
-    (inline_base && stride && copies_child).then_some(LeylineChildren {
+    let inline_len_or_capacity = cutoffs.into_iter().find(|offset| addresses.contains(offset))?;
+    let inline_child = inline_len_or_capacity.checked_sub(32)?;
+    let heap_len = inline_child + 8;
+    (fields.contains(&inline_len_or_capacity)
+        && fields.contains(&heap_len)
+        && addresses.contains(&inline_child)
+        && stride
+        && copies.contains(&0)
+        && copies.contains(&16))
+    .then_some(LeylineChildren {
         make_unique,
         append,
         inline_child: inline_child as usize,
