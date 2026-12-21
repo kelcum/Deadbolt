@@ -2,11 +2,14 @@ use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ab_glyph::{Font, FontVec, ScaleFont, point};
+#[cfg(feature = "quickjs")]
+use image::Delay;
 use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
 use image::{
-    AnimationDecoder, Delay, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, Pixel, Rgba,
-    RgbaImage, imageops,
+    AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, Pixel, Rgba, RgbaImage,
+    imageops,
 };
+#[cfg(feature = "quickjs")]
 use rquickjs::{Array, Ctx, Exception, Object, TypedArray};
 
 const PIXELS: usize = 4096 * 4096;
@@ -60,6 +63,7 @@ fn size(width: u32, height: u32) -> Result<usize, &'static str> {
     Ok(width as usize * height as usize)
 }
 
+#[cfg(feature = "quickjs")]
 fn copy(ctx: &Ctx<'_>, bytes: TypedArray<'_, u8>, limit: usize) -> rquickjs::Result<Vec<u8>> {
     // SAFETY: copy the buffer before calling back into QuickJS.
     let data = unsafe { bytes.as_bytes() }.unwrap_or_default();
@@ -70,6 +74,7 @@ fn copy(ctx: &Ctx<'_>, bytes: TypedArray<'_, u8>, limit: usize) -> rquickjs::Res
 }
 
 impl Job {
+    #[cfg(feature = "quickjs")]
     pub fn read<'js>(
         ctx: &Ctx<'js>,
         op: &str,

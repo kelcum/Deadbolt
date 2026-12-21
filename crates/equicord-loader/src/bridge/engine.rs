@@ -12,7 +12,7 @@ use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runti
 use serde_json::{Value, json};
 
 use super::prelude_bytecode::PreludeBytecode;
-use super::{MetaEntry, Source, Task};
+use super::{MetaEntry, Source, Task, b64_decode};
 use crate::api::gateway::{self, Verdict};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
 use crate::api::{rest, settings_model};
@@ -275,30 +275,6 @@ fn b64_encode(bytes: &[u8]) -> String {
         } else {
             '='
         });
-    }
-    out
-}
-
-pub(crate) fn b64_decode(s: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity((s.len() / 4) * 3);
-    let mut buf = 0u32;
-    let mut bits = 0u8;
-    for b in s.bytes() {
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' => break,
-            _ => continue,
-        };
-        buf = (buf << 6) | (val as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-        }
     }
     out
 }

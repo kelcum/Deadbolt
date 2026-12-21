@@ -1,4 +1,9 @@
+#[cfg(feature = "quickjs")]
 mod engine;
+#[cfg(not(feature = "quickjs"))]
+#[path = "stardust.rs"]
+mod engine;
+#[cfg(feature = "quickjs")]
 mod prelude_bytecode;
 
 use std::borrow::Cow;
@@ -12,8 +17,6 @@ use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
-
-pub(crate) use engine::b64_decode;
 
 use crate::api::gateway::Verdict;
 use crate::api::settings_model;
@@ -29,6 +32,30 @@ include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 // headroom for JSON parse/stringify across plugins than hot-path message events.
 const BEFORE_LIMIT: Duration = Duration::from_millis(100);
 const READY_BEFORE_LIMIT: Duration = Duration::from_millis(1500);
+
+pub(crate) fn b64_decode(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity((s.len() / 4) * 3);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in s.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            _ => continue,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    out
+}
 
 fn before_limit(event: &str) -> Duration {
     match event {
@@ -779,8 +806,11 @@ pub fn start() {
             let list = sources();
             let has_userplugins = list.iter().any(|s| s.userplugin && !s.patches.is_empty());
             let host = has_userplugins.then(Image::host).flatten();
+            #[cfg(feature = "quickjs")]
             let cache_path = meta_cache_path();
+            #[cfg(feature = "quickjs")]
             let mut meta_cache = load_meta_cache(&cache_path);
+            #[cfg(feature = "quickjs")]
             let mut cache_dirty = prune_meta_cache(&mut meta_cache, &list);
             for source in list {
                 if let (true, Some(host)) = (source.userplugin, &host)
@@ -788,12 +818,17 @@ pub fn start() {
                 {
                     log(&status);
                 }
+                #[cfg(feature = "quickjs")]
                 engine.load_with_cache(source, &mut meta_cache, &mut cache_dirty);
+                #[cfg(not(feature = "quickjs"))]
+                engine.load(source);
             }
             drop(host);
+            #[cfg(feature = "quickjs")]
             if cache_dirty {
                 save_meta_cache(&cache_path, &meta_cache);
             }
+            #[cfg(feature = "quickjs")]
             engine.trim_memory();
             log(&format!(
                 "plugins: {} loaded ({} active)",
@@ -810,7 +845,7 @@ pub fn start() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 mod simulator;
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 mod tests;
