@@ -1,3 +1,4 @@
+import * as DataStore from "@api/DataStore";
 import { showNotice } from "@api/Notices";
 import { showNotification } from "@api/Notifications";
 import { RestAPI } from "@api/RestAPI";
@@ -88,7 +89,14 @@ function notify(text: string, userId?: string, iconUrl?: string) {
 }
 
 function save() {
-    if (me) Storage.set(me, lists);
+    if (!me) return;
+    void DataStore.setMany([
+        [`relationship-notifier-guilds-${me}`, new Map(Object.entries(lists.guilds).map(([id, name]) =>
+            [id, { id, name, iconURL: guildIcons.get(id), roles: guildRoles.get(id) }]))],
+        [`relationship-notifier-groups-${me}`, new Map(Object.entries(lists.groups).map(([id, name]) =>
+            [id, { id, name, iconURL: groupIcons.get(id) }]))],
+        [`relationship-notifier-friends-${me}`, { friends: Object.keys(lists.friends), requests: Object.keys(lists.requests) }],
+    ]).catch(error => log.warn("Could not save relationships", error));
 }
 
 function groupName(group: Group) {
@@ -130,8 +138,15 @@ async function syncAndRunChecks() {
             ["/users/@me", "/users/@me/guilds", "/users/@me/channels", "/users/@me/relationships"].map(url => RestAPI.get(url)),
         );
         if (!active) return;
-        me = user.body.id as string;
-        const old = Storage.get<Lists | undefined>(me);
+        const userId = user.body.id as string;
+        const [oldGuilds, oldGroups, oldFriends] = await DataStore.getMany([
+            `relationship-notifier-guilds-${userId}`,
+            `relationship-notifier-groups-${userId}`,
+            `relationship-notifier-friends-${userId}`,
+        ]);
+        if (!active) return;
+        me = userId;
+        const legacy = oldGuilds && oldGroups && oldFriends ? undefined : Storage.get<Lists | undefined>(me);
         guildIcons.clear();
         groupIcons.clear();
         for (const g of guilds.body as Array<{ id: string; icon?: string | null; }>) {
@@ -148,26 +163,30 @@ async function syncAndRunChecks() {
         };
         relationships.body.forEach(track);
         save();
-        if (!old || !settings.store.offlineRemovals) return;
+        if (!settings.store.offlineRemovals) return;
 
         if (settings.store.groups) {
-            for (const [id, name] of Object.entries(old.groups)) {
-                if (!(id in lists.groups)) notify(`You are no longer in the group ${name}.`);
+            const previous = oldGroups ?? Object.entries(legacy?.groups ?? {}).map(([id, name]) => [id, { name }]);
+            for (const [id, group] of previous) {
+                if (!(id in lists.groups)) notify(`You are no longer in the group ${group.name}.`, undefined, group.iconURL);
             }
         }
         if (settings.store.servers) {
-            for (const [id, name] of Object.entries(old.guilds)) {
-                if (!(id in lists.guilds)) notify(`You are no longer in the server ${name}.`);
+            const previous = oldGuilds ?? Object.entries(legacy?.guilds ?? {}).map(([id, name]) => [id, { name }]);
+            for (const [id, guild] of previous) {
+                if (!(id in lists.guilds)) notify(`You are no longer in the server ${guild.name}.`, undefined, guild.iconURL);
             }
         }
         if (settings.store.friends) {
-            for (const [id, name] of Object.entries(old.friends)) {
+            for (const id of oldFriends?.friends ?? Object.keys(legacy?.friends ?? {})) {
+                const name = getCachedUser(id)?.username ?? legacy?.friends[id] ?? id;
                 if (!(id in lists.friends)) notify(`You are no longer friends with ${name}.`, id);
             }
         }
         if (settings.store.friendRequestCancels) {
             const kept = new Set(relationships.body.filter((r: Relationship) => [1, 2, 3, 4].includes(r.type)).map((r: Relationship) => r.id));
-            for (const [id, name] of Object.entries(old.requests)) {
+            for (const id of oldFriends?.requests ?? Object.keys(legacy?.requests ?? {})) {
+                const name = getCachedUser(id)?.username ?? legacy?.requests[id] ?? id;
                 if (!kept.has(id)) notify(`Friend request from ${name} has been revoked.`, id);
             }
         }
@@ -240,6 +259,7 @@ definePlugin({
             if (user?.id !== me || !Array.isArray(roles)) return;
             const previous = guildRoles.get(guild_id);
             guildRoles.set(guild_id, roles.map(String));
+            save();
             const name = lists.guilds[guild_id];
             if (!settings.store.roles || !previous || name == null) return;
             const removed = previous.filter(id => !roles.includes(id) && !selfRemovedRoles.delete(`${guild_id}:${id}`));

@@ -2246,15 +2246,21 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
             "Friend request from revoked has been revoked.",
         ]
     );
-    assert_eq!(
-        rig.storage("RelationshipNotifier")["5"],
-        json!({
-            "guilds": { "11": "Kept Server", "12": "New Server" },
-            "groups": { "21": "a, b" },
-            "friends": { "31": "kept", "41": "accepted" },
-            "requests": { "42": "asking" },
-        })
-    );
+    let stored = |key: &str| crate::api::datastore::get(None, &format!("relationship-notifier-{key}-5")).unwrap();
+    let names = |key| {
+        stored(key)["equicord:Map"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| {
+                assert_eq!(pair[0], pair[1]["id"]);
+                (pair[0].as_str().unwrap().to_owned(), pair[1]["name"].clone())
+            })
+            .collect::<Value>()
+    };
+    assert_eq!(names("guilds"), json!({"11":"Kept Server","12":"New Server"}));
+    assert_eq!(names("groups"), json!({"21":"a, b"}));
+    assert_eq!(stored("friends"), json!({"friends":["31","41"],"requests":["42"]}));
 
     rig.after("GUILD_DELETE", r#"{"id":"12","unavailable":true}"#);
     rig.after("GUILD_DELETE", r#"{"id":"11"}"#);
@@ -2278,10 +2284,9 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
             "You were removed from the group a, b.",
         ]
     );
-    assert_eq!(
-        rig.storage("RelationshipNotifier")["5"],
-        json!({ "guilds": { "12": "New Server" }, "groups": {}, "friends": {}, "requests": {} })
-    );
+    assert_eq!(names("guilds"), json!({"12":"New Server"}));
+    assert_eq!(names("groups"), json!({}));
+    assert_eq!(stored("friends"), json!({"friends":[],"requests":[]}));
     plugins::unregister("RelationshipNotifier");
 }
 
