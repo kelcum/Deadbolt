@@ -3509,7 +3509,7 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
     );
     plugins::unregister("ExitSounds");
 
-    // HopOn: matching message in active channel calls openExternal; other channels & self ignored
+    // HopOn: matching messages in the active channel call openExternal, own messages too; other channels ignored
     settings_model::put("plugins.HopOn.regex", json!("hop on (?:val|fn)"));
     settings_model::put("plugins.HopOn.url", json!("https://example.com/launch"));
     rig.builtin("HopOn");
@@ -3527,7 +3527,10 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
         "MESSAGE_CREATE",
         r#"{"channel_id":"c1","author":{"id":"200"},"content":"yo hop on fn!"}"#,
     );
-    assert_eq!(OPENED.lock().unwrap().as_slice(), ["https://example.com/launch"]);
+    assert_eq!(
+        OPENED.lock().unwrap().as_slice(),
+        ["https://example.com/launch", "https://example.com/launch"]
+    );
     settings_model::put("plugins.HopOn.regex", json!("hop on (?:fortnite|fn)"));
     plugins::unregister("HopOn");
 }
