@@ -66,6 +66,36 @@ const loggedDeletedIds = new Set<string>();
 let didClearOnStartup = false;
 let currentChannelId: string | null = null;
 
+type GuildMuteState = {
+    muted: boolean;
+    channels: Map<string, boolean>;
+};
+
+const mutedGuilds = new Map<string, GuildMuteState>();
+
+function isMutedEntry(entry: Record<string, any> | undefined): boolean {
+    if (!entry?.muted) return false;
+    const endTime = entry.mute_config?.end_time;
+    if (typeof endTime === "string" && endTime) {
+        const parsed = Date.parse(endTime);
+        if (Number.isFinite(parsed) && parsed <= Date.now()) return false;
+    }
+    return true;
+}
+
+function recordGuildMuteState(entry: Record<string, any>): void {
+    if (!entry || entry.guild_id == null) return;
+    const channels = new Map<string, boolean>();
+    if (Array.isArray(entry.channel_overrides)) {
+        for (const override of entry.channel_overrides) {
+            if (typeof override?.channel_id === "string") {
+                channels.set(override.channel_id, isMutedEntry(override));
+            }
+        }
+    }
+    mutedGuilds.set(String(entry.guild_id), { muted: isMutedEntry(entry), channels });
+}
+
 function getActiveChannelId(): string | null {
     return SelectedChannelStore.getChannelId() || currentChannelId;
 }
@@ -239,6 +269,15 @@ function shouldIgnore(msg: CachedMsg, isGhostPing: boolean): boolean {
     }
     if (isGuildW) return false;
     if (isGuildB) return true;
+
+    if (guildId != null) {
+        const muteState = mutedGuilds.get(guildId);
+        if (muteState) {
+            if (settings.store.ignoreMutedGuilds && muteState.muted) return true;
+            if (settings.store.ignoreMutedChannels && muteState.channels.get(msg.channelId)) return true;
+            if (settings.store.ignoreMutedCategories && typeof ch?.parent_id === "string" && muteState.channels.get(ch.parent_id)) return true;
+        }
+    }
 
     if (!settings.store.cacheMessagesFromServers && guildId != null && !isGuildW) {
         return true;
@@ -1216,6 +1255,7 @@ definePlugin({
     stop() {
         recentCache.clear();
         loggedDeletedIds.clear();
+        mutedGuilds.clear();
         currentChannelId = null;
     },
 
@@ -1259,6 +1299,16 @@ definePlugin({
     },
 
     gateway: {
+        READY(data: { user_guild_settings?: { entries?: Record<string, any>[]; } | Record<string, any>[]; }) {
+            mutedGuilds.clear();
+            const entries = Array.isArray(data?.user_guild_settings)
+                ? data.user_guild_settings
+                : data?.user_guild_settings?.entries ?? [];
+            for (const entry of entries) recordGuildMuteState(entry);
+        },
+        USER_GUILD_SETTINGS_UPDATE(entry: Record<string, any>) {
+            recordGuildMuteState(entry);
+        },
         MESSAGE_CREATE(data: Record<string, any>) {
             const id = data?.id ? String(data.id) : "";
             if (!id) return;
