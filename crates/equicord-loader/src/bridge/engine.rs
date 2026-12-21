@@ -1236,6 +1236,8 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         "audioNames",
         Function::new(ctx.clone(), audio_player::default_audio_names)?,
     )?;
+    host.set("soundpacks", Function::new(ctx.clone(), audio_player::soundpacks)?)?;
+    host.set("soundpackMap", Function::new(ctx.clone(), audio_player::soundpack_map)?)?;
     let owner = name.to_owned();
     host.set(
         "localSocketOp",

@@ -11,7 +11,6 @@ import { soundTypes } from "./sounds";
 const AUDIO_STORE_KEY = "ScattrdCustomSounds";
 const AUDIO_EXTENSIONS = ["mp3", "wav", "ogg", "m4a", "aac", "flac", "webm", "wma", "mp4"];
 const AUDIO_MIME: Record<string, string> = { ogg: "audio/ogg", mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", mp4: "audio/mp4", flac: "audio/flac", aac: "audio/aac", webm: "audio/webm", wma: "audio/x-ms-wma" };
-const names = new Map(soundTypes.flatMap(sound => [sound.id, ...(sound.seasonal ?? [])].map(name => [name, sound] as const)));
 
 interface Override {
     enabled: boolean;
@@ -224,18 +223,12 @@ const settings = definePluginSettings({
     soundpack: {
         type: OptionType.SELECT,
         description: "Soundpack to use instead of the one set in Discord.",
-        options: [
-            { label: "Discord Default", value: "", default: true },
-            { label: "Classic", value: "classic" },
-            { label: "Retro (8-Bit)", value: "retro" },
-            { label: "Bop", value: "bop" },
-            { label: "Ducky", value: "ducky" },
-            { label: "LoFi", value: "lofi" },
-            { label: "ASMR", value: "asmr" },
-            { label: "Halloween", value: "halloween" },
-            { label: "Winter Holiday", value: "winter_holiday" },
-            { label: "Discodo", value: "discodo" },
-        ],
+        get options() {
+            return [
+                { label: "Discord Default", value: "", default: true },
+                ...equicord.audio.soundpacks().map(value => ({ label: capitalizeWords(value), value })),
+            ];
+        },
     },
     overrides: {
         type: OptionType.COMPONENT,
@@ -334,17 +327,13 @@ definePlugin({
     settings,
 
     audioProcessor(data) {
-        const sound = names.get(data.audio);
-        if (!sound) return;
-        const pack = String(settings.store.soundpack || "");
-        if (pack === "classic") data.audio = sound.id;
-        else if (pack === "halloween") data.audio = sound.seasonal?.find(name => name.startsWith("halloween_")) ?? sound.id;
-        else if (pack === "winter_holiday") data.audio = sound.seasonal?.find(name => name.startsWith("winter_")) ?? sound.id;
-        else if (sound.id === "message1" && pack) {
-            const packMessage: Record<string, string> = { retro: "bit_message1", bop: "bop_message1", ducky: "ducky_message1", lofi: "lofi_message1", asmr: "asmr_message1", discodo: "discodo" };
-            data.audio = packMessage[pack] ?? data.audio;
+        if (settings.store.soundpack) {
+            const name = equicord.audio.soundpacks()
+                .flatMap(pack => Object.entries(equicord.audio.getSoundpackMap(pack)))
+                .find(([, variant]) => variant === data.audio)?.[0] ?? data.audio;
+            data.audio = equicord.audio.getSoundpackMap(String(settings.store.soundpack))[name] ?? name;
         }
-        const override = getOverride(sound.id);
+        const override = getOverride(soundTypes.find(sound => sound.seasonal?.includes(data.audio))?.id || data.audio);
         if (!override?.enabled) return;
         if (override.selectedSound === "custom") {
             const dataUri = override.selectedFileId ? audioFiles[override.selectedFileId]?.dataUri : undefined;

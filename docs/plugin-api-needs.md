@@ -69,7 +69,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 ### Audio
 
 - PCM mixing and pitch shift: animalese
-- Discord's soundpack list: customSounds
 
 ## Not ported
 

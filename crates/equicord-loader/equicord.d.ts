@@ -1667,6 +1667,10 @@ declare const equicord: {
         addAudioProcessor(key: string, processor: Equicord.AudioProcessor): void;
         removeAudioProcessor(key: string): void;
         defaultAudioNames(): string[];
+        /** Discord's sound pack ids, "classic" first. */
+        soundpacks(): string[];
+        /** The sounds a pack replaces, by name, such as { message1: "bit_message1" } for "retro". */
+        getSoundpackMap(pack: string): Record<string, string>;
         readonly audioProcessorFunctions: Record<string, Equicord.AudioProcessor>;
     };
     /** Strict localhost-only UDP & RFC 6455 WebSocket client for desktop companion apps (XSOverlay, Orbolay, Tidal). */

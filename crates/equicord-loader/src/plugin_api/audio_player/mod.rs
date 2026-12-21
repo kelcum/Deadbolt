@@ -3,7 +3,7 @@
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod os;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -24,6 +24,7 @@ const PHOENIX: &str = "";
 const EXTENSIONS: [&str; 6] = ["mp3", "ogg", "wav", "m4a", "flac", "webm"];
 
 static BUNDLED: OnceLock<Vec<(String, &'static [u8])>> = OnceLock::new();
+static SOUNDPACKS: OnceLock<Vec<(String, BTreeMap<String, String>)>> = OnceLock::new();
 
 pub type AudioProcessor = fn(&mut Sound);
 
@@ -127,6 +128,24 @@ pub fn default_audio_names() -> Vec<&'static str> {
     BUNDLED.get().map_or_else(Vec::new, |sounds| {
         sounds.iter().map(|(name, _)| name.as_str()).collect()
     })
+}
+
+pub fn set_soundpacks(packs: Vec<(String, BTreeMap<String, String>)>) {
+    let _ = SOUNDPACKS.set(packs);
+}
+
+pub fn soundpacks() -> Vec<&'static str> {
+    SOUNDPACKS
+        .get()
+        .map_or_else(Vec::new, |packs| packs.iter().map(|(pack, _)| pack.as_str()).collect())
+}
+
+pub fn soundpack_map(pack: String) -> BTreeMap<String, String> {
+    SOUNDPACKS
+        .get()
+        .and_then(|packs| packs.iter().find(|(other, _)| *other == pack))
+        .map(|(_, variants)| variants.clone())
+        .unwrap_or_default()
 }
 
 pub fn kind(audio: &str) -> &'static str {

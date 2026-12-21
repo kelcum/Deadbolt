@@ -3038,6 +3038,8 @@
                 identifyAudioType: audio => host.audioType(String(audio)),
                 audioProcessorFunctions,
                 defaultAudioNames: () => host.audioNames(),
+                soundpacks: () => host.soundpacks(),
+                getSoundpackMap: pack => host.soundpackMap(String(pack)),
                 addAudioProcessor(key, processor) {
                     if (typeof processor !== "function") throw new TypeError("expected a function");
                     audioProcessorFunctions[String(key)] = processor;

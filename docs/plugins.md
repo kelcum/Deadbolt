@@ -110,6 +110,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Add CSS to Phoenix's surfaces | `registerStyle` from `@api/Styles`, `addSurfacePropsProvider` from `@api/SurfaceClasses` | `plugins/collapsibleUi` |
 | Play a URL, a data URI or one of Discord's sounds, with pause, seek, speed and volume | `createAudioPlayer` and `playAudio` from `@api/AudioPlayer` | `plugins/keyboardSounds` |
 | Change or replace any sound before it plays, Discord's own too | `audioProcessor` in the manifest, or `addAudioProcessor` | `plugins/customSounds` |
+| List Discord's sound packs and the sounds each one swaps in | `equicord.audio.soundpacks()` and `equicord.audio.getSoundpackMap(pack)` | `plugins/customSounds` |
 | Read or change Discord's user settings | `getUserSetting` and `updateUserSettings` from `@api/UserSettings` | `plugins/clientTheme` |
 | Let the user pick or save a JSON file | `pickJson` and `saveJson` from `@api/Files` | `plugins/gifCollections` |
 | Let the user pick files and read their bytes | `pickFiles` from `@api/Files` | `plugins/customSounds` |
@@ -207,6 +208,8 @@ A command with a `usage` string reads its own text instead: `execute(ctx)` gets 
 `@api/AudioPlayer` is Equicord's AudioPlayer API. `audio` is a name from `defaultAudioNames()` such as `"message1"`, an https or localhost URL, or a data URI. Files on disk and blob URLs are not played. Volume goes from 0 to 100 and speed from 0.0625 to 16. Players stop with the plugin.
 
 A processor gets `{ audio, type, volume, speed }` and changes it in place. The processors of all plugins run in turn for each sound a plugin loads and for each sound Phoenix plays. For Phoenix's sounds they have the same 100 ms as other handlers that run before Phoenix goes on, and Phoenix's volume already includes the user's sound volume. A Discord sound name at speed 1 plays through Phoenix, anything else through the player of the operating system.
+
+`soundpacks()` returns Phoenix's pack ids, `"classic"` first, and `getSoundpackMap(pack)` the sounds that pack plays instead, such as `{ message1: "bit_message1" }` for `"retro"`. Both are read from Phoenix at startup and are empty if the locator fails.
 
 The player is Media Foundation on Windows (Ogg needs the Web Media Extensions), AVFoundation on macOS and GStreamer with its good plugins on Linux.
 

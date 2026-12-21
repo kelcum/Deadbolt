@@ -118,5 +118,8 @@
 - MessageEvents
   - onMessageClick on Windows x64, Linux x64 and macOS arm64, including clicks on links, text and embeds in the row and double clicks
 
+- AudioPlayer sound packs
+  - customSounds' soundpack setting swapping Discord's sounds in a live client on Windows x64, Linux x64 and macOS arm64
+
 - EquicordToolbox
   - toolboxActions as a function: labels read again on open and after a click, the menu redraws once they arrive
