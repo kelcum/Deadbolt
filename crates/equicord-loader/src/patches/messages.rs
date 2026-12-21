@@ -18,7 +18,7 @@ use crate::log;
 use crate::utils::arm64;
 use crate::utils::flow::{self, Holder};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Image, Survivors, choose};
+use crate::utils::image::{Callees, Image, Slots, Survivors, choose};
 use crate::utils::intern::Interner;
 use crate::utils::ops::{Addressing, Mem, Op, Operand, Target};
 
@@ -142,25 +142,18 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
 
 // On AArch64, both `send::poll` and `CreateMessage::new` receive `out` (`sret`) in x8.
 #[cfg(target_arch = "aarch64")]
-core::arch::global_asm!(
-    ".globl _eq_messages_poll_entry",
-    "_eq_messages_poll_entry:",
-    "mov x2, x8",
-    "b _eq_messages_poll_detour",
-    ".globl _eq_messages_create_entry",
-    "_eq_messages_create_entry:",
-    "mov x3, x8",
-    "b _eq_messages_create_detour",
-);
-
-#[cfg(target_arch = "aarch64")]
-unsafe extern "C-unwind" {
-    fn eq_messages_poll_entry();
-    fn eq_messages_create_entry();
+#[unsafe(naked)]
+unsafe extern "C-unwind" fn eq_messages_poll_entry() {
+    core::arch::naked_asm!("mov x2, x8", "b {}", sym eq_messages_poll_detour);
 }
 
 #[cfg(target_arch = "aarch64")]
-#[unsafe(no_mangle)]
+#[unsafe(naked)]
+unsafe extern "C-unwind" fn eq_messages_create_entry() {
+    core::arch::naked_asm!("mov x3, x8", "b {}", sym eq_messages_create_detour);
+}
+
+#[cfg(target_arch = "aarch64")]
 extern "C-unwind" fn eq_messages_poll_detour(future: usize, cx: usize, out: *mut u8) -> arm64::Pair {
     let tramp = POLL.load(Ordering::Acquire);
     let _restore = Restore(&FUTURE, FUTURE.replace(future));
@@ -169,7 +162,6 @@ extern "C-unwind" fn eq_messages_poll_detour(future: usize, cx: usize, out: *mut
 }
 
 #[cfg(target_arch = "aarch64")]
-#[unsafe(no_mangle)]
 extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonce: u64, out: *mut u8) -> arm64::Pair {
     let tramp = CREATE.load(Ordering::Acquire);
     let call = |text: *const u8, len: usize| {
@@ -405,13 +397,14 @@ fn cancelled_post() -> bool {
     false
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 unsafe extern "C" {
     fn eq_send_bytes();
 }
 
 // send_bytes returns a fat pointer in rax:rdx and takes stack arguments, so the
 // detour is a shim: it returns the cancelled future or tail jumps to the original.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(windows, target_arch = "x86_64"))]
 core::arch::global_asm!(
     ".globl eq_send_bytes",
     ".p2align 4",
@@ -446,35 +439,61 @@ core::arch::global_asm!(
     original = sym SEND_BYTES,
 );
 
-// On AArch64, send_bytes takes 6 args in x0..x5 and returns a fat pointer in x0:x1.
 #[cfg(target_arch = "aarch64")]
-core::arch::global_asm!(
-    ".globl _eq_send_bytes",
-    ".p2align 2",
-    "_eq_send_bytes:",
-    "    stp x29, x30, [sp, #-80]!",
-    "    mov x29, sp",
-    "    stp x0, x1, [sp, #16]",
-    "    stp x2, x3, [sp, #32]",
-    "    stp x4, x5, [sp, #48]",
-    "    add x6, sp, #64",
-    "    add x7, sp, #32",
-    "    bl {edit}",
-    "    cbnz w0, 2f",
-    "    ldp x0, x1, [sp, #16]",
-    "    ldp x2, x3, [sp, #32]",
-    "    ldp x4, x5, [sp, #48]",
-    "    ldp x29, x30, [sp], #80",
-    "    adrp x16, {original}@PAGE",
-    "    ldr x16, [x16, {original}@PAGEOFF]",
-    "    br x16",
-    "2:",
-    "    ldp x0, x1, [sp, #64]",
-    "    ldp x29, x30, [sp], #80",
-    "    ret",
-    edit = sym edit,
-    original = sym SEND_BYTES,
-);
+use arm64::Pair;
+#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+use rest::Pair;
+
+#[cfg(any(target_arch = "aarch64", target_os = "macos"))]
+unsafe extern "C-unwind" fn eq_send_bytes(
+    client: usize,
+    method: *const u8,
+    route: *const u8,
+    len: usize,
+    body: *const u64,
+    options: *mut u64,
+) -> Pair {
+    let mut path = [route as usize, len];
+    let mut refused = [0; 2];
+    if edit(client, method, route, len, body, options, &mut refused, &mut path) {
+        return Pair(refused[0], refused[1]);
+    }
+    let send: extern "C-unwind" fn(usize, *const u8, usize, usize, *const u64, *mut u64) -> Pair =
+        unsafe { std::mem::transmute(SEND_BYTES.load(Ordering::Acquire)) };
+    send(client, method, path[0], path[1], body, options)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe extern "C-unwind" fn eq_send_bytes(
+    out: *mut [usize; 3],
+    client: usize,
+    method: *const u8,
+    route: *const u8,
+    len: usize,
+    body: *const u64,
+    options: *mut u64,
+) -> *mut [usize; 3] {
+    let mut path = [route as usize, len];
+    let mut refused = [0; 2];
+    let cancel = edit(client, method, route, len, body, options, &mut refused, &mut path);
+    let send: extern "C-unwind" fn(
+        *mut [usize; 3],
+        usize,
+        *const u8,
+        usize,
+        usize,
+        *const u64,
+        *mut u64,
+    ) -> *mut [usize; 3] = unsafe { std::mem::transmute(SEND_BYTES.load(Ordering::Acquire)) };
+    send(out, client, method, path[0], path[1], body, options);
+    if cancel {
+        unsafe {
+            rest::drop_future(&mut Some([(*out)[0], (*out)[1]]));
+            [(*out)[0], (*out)[1]] = refused;
+        }
+    }
+    out
+}
 
 #[repr(C)]
 struct RefusedPoll([u64; 4]);
@@ -705,7 +724,7 @@ extern "C" fn edit(
 // Of the poll's callees only CreateMessage::new loads "unknown", its default mobile_network_type.
 fn create_fn(image: &Image, (start, end): (usize, usize)) -> Result<usize, String> {
     let mut found: Vec<usize> = image
-        .calls_in(start, end)
+        .branches(start, end, Callees::DIRECT_AND_SLOT_CALLS)
         .into_iter()
         .filter_map(|(_, target)| image.function_bounds(target).filter(|&(from, _)| from == target))
         .filter(|&(from, to)| {
@@ -766,6 +785,7 @@ fn field_offsets(image: &Image, (start, end): (usize, usize), channel: usize) ->
     let mut last_byte = None;
     let mut loaded = Vec::new();
     let mut dropped = Vec::new();
+    let mut lengths = Vec::new();
     let field = |value: flow::Value, size| match value {
         flow::Value::Loaded {
             from: Holder::Argument(0),
@@ -780,6 +800,7 @@ fn field_offsets(image: &Image, (start, end): (usize, usize), channel: usize) ->
         }
         if let Some(test) = state.test(insn) {
             last_byte = field(test.lhs, 1).or(last_byte);
+            lengths.extend(field(test.lhs, 8));
         }
         let Op::Call(_) = insn.op else {
             return ControlFlow::Continue(());
@@ -816,6 +837,9 @@ fn field_offsets(image: &Image, (start, end): (usize, usize), channel: usize) ->
         .collect();
     stickers.sort_unstable();
     stickers.dedup();
+    if stickers.len() > 1 {
+        stickers.retain(|at| lengths.contains(&(at + 8)));
+    }
     found.2 = match stickers[..] {
         [at] => Some(at),
         _ => None,
@@ -880,7 +904,7 @@ fn outbox(image: &Image) -> Result<(usize, usize, FlagKey, usize, usize), String
     lookups.dedup();
     let mut callers: Vec<(usize, usize)> = lookups
         .into_iter()
-        .flat_map(|lookup| image.call_refs(lookup))
+        .flat_map(|lookup| image.callers(lookup))
         .filter_map(|site| image.function_bounds(site))
         .collect();
     callers.sort_unstable();
@@ -907,8 +931,15 @@ fn post_poll(
         {
             return ControlFlow::Break((lookup, FlagKey::Name(key), Holder::Argument(0), client));
         }
-        let Op::Call(Target::Direct(lookup)) = insn.op else {
-            return ControlFlow::Continue(());
+        let lookup = match insn.op {
+            Op::Call(Target::Direct(at)) => at,
+            Op::Call(Target::Slot(slot)) => {
+                let Some(at) = image.slot(slot, Slots::InCode) else {
+                    return ControlFlow::Continue(());
+                };
+                at
+            }
+            _ => return ControlFlow::Continue(()),
         };
         named = None;
         if let (flow::Value::Address(key), flow::Value::Constant(13)) = (state.argument(1), state.argument(2))
@@ -922,7 +953,7 @@ fn post_poll(
             from: Holder::Argument(0),
             offset: client @ 0..,
             size: 8,
-        } = state.argument(2)
+        } = state.argument(if image.arm64 { 1 } else { 2 })
         {
             source = Some((insn.at, client));
         }
@@ -953,12 +984,8 @@ fn post_poll(
     .ok_or("messages: send_fail_100 lookup not found")?;
     let (channel, nonce) = flow::walk(image, start, end, |insn, state| {
         if let Op::Call(_) = insn.op
-            && state.argument(0)
-                == (flow::Value::Loaded {
-                    from: future,
-                    offset: client,
-                    size: 8,
-                })
+            && let flow::Value::Loaded { from, offset, size: 8 } = state.argument(0)
+            && offset == client
             && let (
                 flow::Value::Loaded {
                     from: channel_from,
@@ -971,8 +998,10 @@ fn post_poll(
                     size: 8,
                 },
             ) = (state.argument(1), state.argument(2))
-            && channel_from == future
-            && nonce_from == future
+            && channel_from == from
+            && nonce_from == from
+            && (from == future
+                || (image.arm64 && matches!(index, FlagKey::Name(_)) && channel == client + 8 && nonce == channel + 8))
         {
             return ControlFlow::Break((channel as usize, nonce as usize));
         }
@@ -1007,8 +1036,7 @@ extern "C-unwind" fn local_delete_detour(client: usize, channel_id: u64, message
 // Zero hex byte patterns: anchors on the `/channels/.../messages/` route string, finds the
 // enclosing op function that passes a pointer to `DELETE_METHOD` (4) as argument 1, and resolves its
 // repeated local-delete callee.
-#[cfg(any(target_arch = "aarch64", test))]
-pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<usize, String> {
+pub(crate) fn locate_local_delete(image: &Image) -> Result<usize, String> {
     let mut route_addrs = Vec::new();
     for at in image.find(b"/messages/") {
         // Check if `/channels/` immediately precedes `/messages/` (e.g. `\x0a/channels/\x0a/messages/`).
@@ -1066,7 +1094,7 @@ pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<u
     // Older builds call it twice from one op, 978c6be8 once from each of several delete ops.
     let mut counts = std::collections::HashMap::<usize, usize>::new();
     for (from, to) in delete_polls {
-        for (_, target) in image.calls_in(from, to) {
+        for (_, target) in image.branches(from, to, Callees::DIRECT_AND_SLOT_CALLS) {
             *counts.entry(target).or_insert(0) += 1;
         }
     }
@@ -1089,7 +1117,10 @@ pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<u
             }
             ControlFlow::Continue(())
         });
-        if stored.contains(&0xb) && stored.contains(&9) && image.calls_in(cs, ce).len() >= 4 {
+        if stored.contains(&0xb)
+            && stored.contains(&9)
+            && image.branches(cs, ce, Callees::DIRECT_AND_SLOT_CALLS).len() >= 4
+        {
             candidates.push(callee);
         }
     }
@@ -1107,7 +1138,11 @@ pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<u
         })
         .collect();
     match plain[..] {
-        [target] => Ok(target),
+        [target] => {
+            crate::utils::arguments::forwards(image, target, 3)
+                .map_err(|error| error.describe("delete_message_locally"))?;
+            Ok(target)
+        }
         _ => Err(format!(
             "messages: delete_message_locally not unique ({} matches)",
             candidates.len()
@@ -1171,10 +1206,7 @@ pub fn install(image: &Image) -> String {
         let _ = LAYOUT.set(layout);
         hooks.push((native.send_bytes, eq_send_bytes as *const () as usize, &SEND_BYTES));
     }
-    #[cfg(target_arch = "aarch64")]
-    let local_delete = locate_local_delete(image, native.send_bytes).ok();
-    #[cfg(not(target_arch = "aarch64"))]
-    let local_delete: Option<usize> = None;
+    let local_delete = locate_local_delete(image).ok();
     if let Some(addr) = local_delete {
         hooks.push((addr, local_delete_detour as *const () as usize, &LOCAL_DELETE));
     }
@@ -1251,7 +1283,7 @@ mod tests {
 
     #[test]
     fn locates_the_send_hooks() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_MACHO"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_MACHO", "EQUICORD_TEST_ELF"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
@@ -1270,7 +1302,7 @@ mod tests {
 
     #[test]
     fn locates_the_cancel_hooks() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_MACHO"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_MACHO", "EQUICORD_TEST_ELF"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
@@ -1385,16 +1417,17 @@ mod tests {
     }
 
     #[test]
-    fn locates_local_delete_hook_macho() {
-        let Some((_memory, image)) = load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let native = crate::api::rest::resolved(&image).expect("rest resolved");
-        let addr = super::locate_local_delete(&image, native.send_bytes).expect("locate_local_delete");
-        assert!(addr > image.base);
-        let (from, to) = image.function_bounds(addr).expect("local_delete bounds");
-        assert_eq!(from, addr);
-        assert!(to - from >= 0x80 && to - from <= 0x240);
-        Pins::open(&image, "messages.local_delete").address("delete_message_locally", addr);
+    fn locates_local_delete_hook() {
+        for fixture in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(fixture) else {
+                continue;
+            };
+            let addr = super::locate_local_delete(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+            assert!(addr > image.base);
+            let (from, to) = image.function_bounds(addr).expect("local_delete bounds");
+            assert_eq!(from, addr);
+            assert!(to - from >= 0x80 && to - from <= 0x240);
+            Pins::open(&image, "messages.local_delete").address("delete_message_locally", addr);
+        }
     }
 }

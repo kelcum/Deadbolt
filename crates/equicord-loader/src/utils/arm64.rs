@@ -156,22 +156,18 @@ pub const NOP: u32 = 0xD503_201F;
 pub struct Pair(pub usize, pub usize);
 
 #[cfg(target_arch = "aarch64")]
-core::arch::global_asm!(
-    ".globl _eq_call_sret",
-    "_eq_call_sret:",
-    "mov x16, x0",
-    "mov x8, x1",
-    "mov x9, x2",
-    "ldp x0, x1, [x9, #0]",
-    "ldp x2, x3, [x9, #16]",
-    "ldp x4, x5, [x9, #32]",
-    "ldp x6, x7, [x9, #48]",
-    "br x16",
-);
-
-#[cfg(target_arch = "aarch64")]
-unsafe extern "C-unwind" {
-    fn eq_call_sret(target: usize, out: *mut u8, args: *const [usize; 8]) -> Pair;
+#[unsafe(naked)]
+unsafe extern "C-unwind" fn eq_call_sret(target: usize, out: *mut u8, args: *const [usize; 8]) -> Pair {
+    core::arch::naked_asm!(
+        "mov x16, x0",
+        "mov x8, x1",
+        "mov x9, x2",
+        "ldp x0, x1, [x9, #0]",
+        "ldp x2, x3, [x9, #16]",
+        "ldp x4, x5, [x9, #32]",
+        "ldp x6, x7, [x9, #48]",
+        "br x16",
+    );
 }
 
 /// Call an AArch64 target with `x8 = out` (indirect struct return) and `x0..x7 = args`,

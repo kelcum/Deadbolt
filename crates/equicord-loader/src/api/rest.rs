@@ -17,10 +17,16 @@ pub struct Response {
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) use native::install;
 #[cfg(any(windows, target_os = "macos"))]
-pub use native::{Layout, StaticBytesVtable, core, defaults, install, put_body, resolved, take_bytes};
+pub use native::core;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use native::drop_future;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub use native::{Layout, StaticBytesVtable, defaults, install, put_body, resolved, take_bytes};
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+#[repr(C)]
+pub(crate) struct Pair(pub usize, pub usize);
 
 // request is {"method", "path", "body"?, "headers"?}.
 #[cfg(test)]
@@ -56,16 +62,13 @@ pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 
             return done(result);
         }
     }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     native::send(&request, false, Box::new(done));
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     done(Err("RestAPI is not available on this platform yet".to_owned()));
 }
 
-#[cfg(all(
-    not(test),
-    any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))
-))]
+#[cfg(all(not(test), any(windows, target_os = "macos", target_os = "linux")))]
 pub(crate) fn send_history(channel: u64, message: u64, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
     let request = serde_json::json!({
         "method": "GET",
@@ -139,9 +142,9 @@ fn fetch(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
             native::external(request, body, done);
         }
     }
-    #[cfg(target_os = "macos")]
-    macos_http::external(request, body, done);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    curl_http::external(request, body, done);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     done(Err("RestAPI is not available on this platform yet".to_owned()));
 }
 
@@ -238,7 +241,7 @@ pub fn download(url: &str) -> Option<Vec<u8>> {
     }
     #[cfg(target_os = "macos")]
     {
-        macos_http::download(url)
+        curl_http::download(url)
     }
     #[cfg(windows)]
     {
@@ -272,8 +275,8 @@ pub fn download(url: &str) -> Option<Vec<u8>> {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos_http {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod curl_http {
     use std::collections::BTreeMap;
     use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
     use std::sync::Once;
@@ -287,7 +290,8 @@ mod macos_http {
         _private: [u8; 0],
     }
 
-    #[link(name = "curl")]
+    #[cfg_attr(target_os = "macos", link(name = "curl"))]
+    #[cfg_attr(target_os = "linux", link(name = "libcurl.so.4", modifiers = "+verbatim"))]
     unsafe extern "C" {
         fn curl_global_init(flags: c_long) -> c_int;
         fn curl_easy_init() -> *mut c_void;
@@ -514,13 +518,14 @@ mod macos_http {
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub fn download(url: &str) -> Option<Vec<u8>> {
         let resp = perform("GET", url, &[], None).ok()?;
         (200..300).contains(&resp.status).then_some(resp.bytes)
     }
 }
 
-#[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[cfg_attr(all(test, target_os = "linux"), allow(dead_code))]
 mod native {
     use std::collections::BTreeMap;
@@ -534,7 +539,6 @@ mod native {
     use super::{Done, Response};
     use crate::log;
     use crate::utils::arguments;
-    #[cfg(target_arch = "aarch64")]
     use crate::utils::arm64;
     use crate::utils::flow;
     use crate::utils::hook::Hook;
@@ -899,7 +903,6 @@ mod native {
             }
         }
 
-        #[cfg(any(windows, target_os = "macos", test))]
         fn into_bytes(self) -> RawBytes {
             let lent = self.lent();
             RawBytes {
@@ -961,7 +964,6 @@ mod native {
         CORE.load(Ordering::Acquire)
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
     pub fn resolved(image: &Image) -> Result<&'static Native, String> {
         NATIVE.get_or_init(|| resolve(image)).as_ref().map_err(Clone::clone)
     }
@@ -1038,13 +1040,13 @@ mod native {
         done: Option<Done>,
     }
 
-    #[cfg(all(target_arch = "x86_64", not(target_os = "linux")))]
+    #[cfg(all(target_arch = "x86_64", windows))]
     unsafe extern "C" {
         fn eq_call_fat(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, target: usize, out: *mut [usize; 2]);
     }
 
     // Calls a six argument function that returns a fat pointer in rax:rdx.
-    #[cfg(all(target_arch = "x86_64", not(target_os = "linux")))]
+    #[cfg(all(target_arch = "x86_64", windows))]
     core::arch::global_asm!(
         ".globl eq_call_fat",
         ".p2align 4",
@@ -1063,6 +1065,24 @@ mod native {
         "    pop rbx",
         "    ret",
     );
+
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn eq_call_fat(
+        a: usize,
+        b: usize,
+        c: usize,
+        d: usize,
+        e: usize,
+        f: usize,
+        target: usize,
+        out: *mut [usize; 2],
+    ) {
+        let send: extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> super::Pair =
+            std::mem::transmute(target);
+        let pair = send(a, b, c, d, e, f);
+        *out = [pair.0, pair.1];
+    }
 
     #[cfg(target_arch = "aarch64")]
     #[allow(clippy::too_many_arguments)]
@@ -1298,7 +1318,7 @@ mod native {
             .into_iter()
             .map(|options| {
                 let mut found = Vec::new();
-                flow::walk_with_output(image, start, end.min(start + 0x100), |insn, state| {
+                flow::walk_with_output(image, start, end.min(start + 0x180), |insn, state| {
                     if let ops::Flags::Compared(ops::Compared {
                         lhs,
                         rhs: Operand::Imm(-1),
@@ -1810,17 +1830,25 @@ mod native {
             offset: 8,
             size: 8,
         };
+        let mut saved = None;
         let (mut destructor, mut called, mut read) = (None, false, Vec::new());
         flow::walk::<()>(image, start, end.min(start + 0x60), |insn, state| {
             match insn.op {
-                Op::Load { pair, mem, size: 8, .. } if mem.base.is_some_and(|base| state.value(base) == vtable) => {
+                Op::Load {
+                    dst,
+                    pair,
+                    mem,
+                    size: 8,
+                } if mem.base.is_some_and(|base| state.value(base) == vtable) => {
                     if mem.accessed() == 0 {
                         destructor = Some(state.load(mem, 0, 8));
+                        saved = Some(dst);
                     }
                     read.push(mem.accessed());
                     read.extend(pair.map(|_| mem.accessed() + 8));
                 }
-                Op::Call(Target::Register(reg)) => called |= destructor == Some(state.value(reg)),
+                Op::Call(Target::Register(reg)) => called |= destructor == Some(state.value(reg)) || saved == Some(reg),
+                _ if saved.is_some_and(|reg| insn.writes & reg.bit() != 0) => saved = None,
                 _ => {}
             }
             ControlFlow::Continue(())
@@ -1978,6 +2006,15 @@ mod native {
             let mut found: Vec<usize> = image
                 .callees(word(vtable).unwrap_or_default(), CALLEES)
                 .into_iter()
+                .map(|target| {
+                    let Some(bytes) = image.read(target, 12) else {
+                        return target;
+                    };
+                    let [first, second, third] = [0, 4, 8].map(|at| {
+                        arm64::decode(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), target + at)
+                    });
+                    arm64::veneer(first, second, third).unwrap_or(target)
+                })
                 .filter(|&target| drops_box(image, target))
                 .collect();
             found.sort_unstable();
@@ -2326,7 +2363,6 @@ mod native {
         options[at / 8..at / 8 + words.len()].copy_from_slice(words);
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
     pub fn put_body(
         options: &mut [u64],
         layout: &Layout,
@@ -2431,7 +2467,7 @@ mod native {
         }
     }
 
-    unsafe fn drop_future(future: &mut Option<[usize; 2]>) {
+    pub(crate) unsafe fn drop_future(future: &mut Option<[usize; 2]>) {
         if let Some(future) = future.take() {
             let native = NATIVE.get().and_then(|native| native.as_ref().ok()).unwrap();
             let drop: extern "C-unwind" fn(*const [usize; 2]) = std::mem::transmute(native.box_drop);
@@ -2465,9 +2501,9 @@ mod native {
                 let route = request.route.as_ptr() as usize;
                 let len = request.route.len();
                 let options = request.options.as_ptr() as usize;
-                #[cfg(target_os = "linux")]
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                 {
-                    // SAFETY: the Linux locator verifies the indirect return and
+                    // SAFETY: the SysV locator verifies the indirect return and
                     // the six request inputs. The third output word is a typed
                     // response projection, which the raw response poll does not use.
                     let send: extern "C-unwind" fn(*mut [usize; 3], usize, usize, usize, usize, usize, usize) =
@@ -2476,7 +2512,7 @@ mod native {
                     send(&mut returned, client, method, route, len, 0, options);
                     future.copy_from_slice(&returned[..2]);
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(any(windows, target_os = "macos", target_arch = "aarch64"))]
                 {
                     eq_call_fat(client, method, route, len, 0, options, native.send_bytes, &mut future);
                     if let Some(vtable) = native.send_vtable {
@@ -3151,7 +3187,7 @@ mod external_url_tests {
     }
 }
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod tests {
     #[test]
     fn a_reply_handler_that_panics_does_not_unwind_into_its_caller() {

@@ -35,7 +35,7 @@ pub(crate) mod locate;
 #[cfg(target_os = "macos")]
 pub mod macos_appkit;
 pub mod message_alerts;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod messages;
 pub mod mic_loopback_tester;
 pub mod middle_click_tweaks;

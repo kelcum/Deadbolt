@@ -50,9 +50,9 @@ pub(crate) mod surface_hooks;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod surface_hover;
-#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod surface_identity;
-#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) mod surface_layers;
 #[cfg(any(
     all(test, windows, target_arch = "x86_64"),
@@ -100,7 +100,7 @@ mod surface_pointer;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod surface_refs;
-#[cfg(any(test, windows, all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+#[cfg(any(test, windows, target_os = "linux", target_os = "macos"))]
 mod surface_resolver;
 #[cfg(any(
     all(any(windows, target_os = "linux"), target_arch = "x86_64"),

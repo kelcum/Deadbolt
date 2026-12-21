@@ -154,7 +154,6 @@ pub(crate) fn update_entity() -> Option<usize> {
     Some(UPDATE.load(Ordering::Relaxed)).filter(|&update| update != 0)
 }
 
-#[cfg(any(target_arch = "x86_64", windows, target_os = "macos"))]
 pub(crate) fn workspace_accessory_id() -> u64 {
     HANDLE.lock().unwrap_or_else(|error| error.into_inner())[0]
 }

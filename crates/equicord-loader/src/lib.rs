@@ -159,7 +159,7 @@ fn on_attach() {
         host.as_ref()
             .map_or_else(|| "gateway: host image not found".to_owned(), patches::gateway::install),
     );
-    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     status.push(
         host.as_ref()
             .map_or_else(|| "rest: host image not found".to_owned(), api::rest::install),
@@ -304,7 +304,7 @@ fn on_attach() {
     } else {
         status.push("native_plugins: host image not found".to_owned());
     }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     status.push(host.as_ref().map_or_else(
         || "messages: host image not found".to_owned(),
         patches::messages::install,
