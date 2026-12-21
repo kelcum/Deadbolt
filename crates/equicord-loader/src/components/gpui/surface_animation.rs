@@ -232,11 +232,17 @@ fn arm64_view_count(image: &Image, entry: usize) -> Option<usize> {
     if views + 8 != count {
         return None;
     }
-    let tails = rest.windows(2).any(|pair| {
-        matches!(pair, [
-        Ins::LoadPair { rn, rt: 1, rt2: 2, offset: -8, size: 4, mode: Addressing::Offset, simd: false },
-        Ins::B(target),
-    ] if *rn == end_ptr && image.function_start(*target) == Some(*target) && *target != entry)
+    let tails = rest.iter().enumerate().any(|(i, ins)| {
+        if !matches!(ins, Ins::LoadPair { rn, rt: 1, rt2: 2, offset: -8, size: 4, mode: Addressing::Offset, simd: false } if *rn == end_ptr) {
+            return false;
+        }
+        let target = match &rest[i + 1..] {
+            [Ins::B(target), ..] => target,
+            [Ins::LoadPair { rn: 31, rt: 29, rt2: 30, offset: 16, size: 8, mode: Addressing::PostIndex, simd: false }, Ins::B(target), ..]
+                if image.read(image.base, 2) == Some(b"MZ") => target,
+            _ => return false,
+        };
+        *target != entry && image.function_start(*target) == Some(*target)
     });
     tails.then_some(count as usize)
 }

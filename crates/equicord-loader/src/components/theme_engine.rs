@@ -1736,6 +1736,15 @@ mod tests {
     }
 
     #[test]
+    fn locates_overlay_root_windows_arm64() {
+        if let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE")
+            && image.arm64
+        {
+            locate_view_render(&image, &ROOT_NAMES).expect("root view render");
+        }
+    }
+
+    #[test]
     fn locates_overlay_root_macho() {
         let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;

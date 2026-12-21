@@ -1088,12 +1088,13 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
     let (start, end) = image
         .function_bounds(paint)
         .ok_or("Interactivity::paint bounds missing")?;
-    let linux_arm64 = image.arm64 && image.read(image.base, 4) == Some(b"\x7fELF");
+    let windows_arm64 = image.arm64 && image.read(image.base, 2) == Some(b"MZ");
+    let arm64_drains = windows_arm64 || image.arm64 && image.read(image.base, 4) == Some(b"\x7fELF");
     let mut drains = Vec::new();
     let mut listeners = Vec::new();
     let mut vec = None;
     flow::walk::<()>(image, start, end, |insn, state| {
-        if linux_arm64
+        if arm64_drains
             && let Some((base, field)) = vec
             && let Op::Call(Target::Direct(target)) = insn.op
             && let Value::Loaded {
@@ -1107,7 +1108,7 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
         {
             drains.push((target, location, base, field as usize));
         }
-        if !linux_arm64
+        if !arm64_drains
             && let Some((base, offset)) = vec
             && let Op::Load {
                 mem:
@@ -1130,13 +1131,13 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
             {
                 Some((src, imm))
             }
-            Op::Move { .. } if linux_arm64 => vec,
+            Op::Move { .. } if arm64_drains => vec,
             _ => None,
         };
         ControlFlow::Continue(())
     });
     let mut listeners = listeners.into_iter();
-    let (_base, mouse_down) = if linux_arm64 {
+    let (_base, mouse_down) = if arm64_drains {
         let mut matches = drains.windows(9).filter(|fields| {
             let (target, location, base, down) = fields[0];
             fields
@@ -1148,7 +1149,13 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
             .next()
             .filter(|_| matches.next().is_none())
             .ok_or("Div mouse listener vectors missing or ambiguous")?;
-        (fields[0].2, fields[0].3)
+        if windows_arm64 {
+            #[cfg(windows)]
+            let _ = MENU_MOVEMENT.set(fields[3].3);
+            (fields[1].2, fields[1].3)
+        } else {
+            (fields[0].2, fields[0].3)
+        }
     } else {
         listeners.next().ok_or("mouse_down_listeners missing")?
     };
@@ -3382,6 +3389,13 @@ mod tests {
             let (mouse_down, element_id, views, notify) = prepare_dismiss(&image, basics.into_any).unwrap();
             assert!(views[0] < views[1], "{variable}");
             let mut pins = Pins::open(&image, "gpui.dismiss");
+            #[cfg(windows)]
+            if image.arm64 && variable == "EQUICORD_TEST_PE" {
+                assert_eq!(
+                    super::MENU_MOVEMENT.get(),
+                    Some(&(mouse_down + 2 * size_of::<Vec<usize>>()))
+                );
+            }
             pins.pin("mouse_down_offset", Offset(mouse_down));
             pins.pin("element_id_offset", Offset(element_id));
             pins.address("app_notify", notify);
