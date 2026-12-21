@@ -898,29 +898,38 @@ fn attach_row_click(g: &Gpui, div: gpui::Div, click: RowClick, handler: fn([u64;
 
 const MESSAGE_CLICK: &str = "equicord:message-click";
 
-fn on_message_click(words: [u64; 2], _app: *mut c_void) {
+pub(crate) fn on_message_click(words: [u64; 2]) -> u8 {
     let ([x, y], detail, modifiers) = gpui::LAST_PRESS
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .unwrap_or_default();
-    crate::bridge::dispatch_event(
-        MESSAGE_CLICK,
-        json!({
-            "messageId": words[0].to_string(),
-            "channelId": words[1].to_string(),
-            "event": {
-                "type": "click",
-                "clientX": x,
-                "clientY": y,
-                "button": 0,
-                "detail": detail,
-                "ctrlKey": modifiers & 1 != 0,
-                "altKey": modifiers & 2 != 0,
-                "shiftKey": modifiers & 4 != 0,
-                "metaKey": modifiers & 8 != 0,
-            },
-        }),
-    );
+    let data = json!({
+        "messageId": words[0].to_string(),
+        "channelId": words[1].to_string(),
+        "event": {
+            "type": "click",
+            "clientX": x,
+            "clientY": y,
+            "button": 0,
+            "detail": detail,
+            "ctrlKey": modifiers & 1 != 0,
+            "altKey": modifiers & 2 != 0,
+            "shiftKey": modifiers & 4 != 0,
+            "metaKey": modifiers & 8 != 0,
+        },
+    });
+    let data = data.to_string();
+    if crate::api::gateway::has_after(MESSAGE_CLICK) {
+        crate::api::gateway::emit(MESSAGE_CLICK, &data);
+    }
+    match crate::api::gateway::local(MESSAGE_CLICK, data) {
+        Some(crate::api::gateway::Verdict::Replace(data)) => serde_json::from_str::<serde_json::Value>(&data)
+            .ok()
+            .and_then(|data| data["flags"].as_u64())
+            .unwrap_or(0) as u8,
+        Some(crate::api::gateway::Verdict::Drop) => 3,
+        _ => 0,
+    }
 }
 
 fn on_toggle_collapsed_deleted(words: [u64; 2], app: *mut c_void) {
@@ -1480,7 +1489,9 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
             || (ov.deleted && !ov.highlight_hidden && ov.delete_style == "overlay")
     });
 
-    let clicks = row_msg_id != 0 && row_ch_id != 0 && crate::api::gateway::has_after(MESSAGE_CLICK);
+    let clicks = row_msg_id != 0
+        && row_ch_id != 0
+        && (crate::api::gateway::has_before(MESSAGE_CLICK) || crate::api::gateway::has_after(MESSAGE_CLICK));
     if !has_visual_override
         && !clicks
         && !ROW_SLOTS
@@ -1579,12 +1590,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
         outer = g.attach_hover_id(outer, row_msg_id, &HOVERED_ROW_MSG_ID, on_row_hover_change);
     }
     if clicks {
-        outer = attach_row_click(
-            &g,
-            outer,
-            RowClick::of_row(MessageId(row_msg_id), row_ch_id),
-            on_message_click,
-        );
+        outer = g.attach_message_click(outer, [row_msg_id, row_ch_id]);
     }
 
     if !nickname_icons.is_empty() || !decorations.is_empty() {

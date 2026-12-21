@@ -1407,10 +1407,10 @@ fn message_listeners_await_changes_and_cancellation() {
     let mut rig = Rig::new();
     rig.load("TestAsyncMessages", r#"equicord.definePlugin({
         async onBeforeMessageSend(_, message, options, props) {
-            await Promise.resolve();
+            await new Promise(resolve => setTimeout(resolve, 1));
             message.content = [message.validNonShortcutEmojis[0].id, message.tts, options.messageReference.message_id, options.stickerIds[0], props.hasStickers].join(":");
         },
-        async onBeforeMessageEdit() { return { cancel: true }; },
+        async onBeforeMessageEdit(_, __, message) { return { cancel: message.validNonShortcutEmojis[0].animated && !message.invalidEmojis.length }; },
     })"#);
     let send = json!({"channelId":"1","content":"<:test:42>","tts":true,"messageReference":{"message_id":"2"},"stickerIds":["3"]});
     let Some(Verdict::Replace(data)) = rig.before("equicord:send", &send.to_string()) else {
@@ -1420,7 +1420,10 @@ fn message_listeners_await_changes_and_cancellation() {
         serde_json::from_str::<serde_json::Value>(&data).unwrap()["content"],
         "42:true:2:3:true"
     );
-    assert!(matches!(rig.before("equicord:edit", "{}"), Some(Verdict::Drop)));
+    assert!(matches!(
+        rig.before("equicord:edit", r#"{"content":"<a:test:42>"}"#),
+        Some(Verdict::Drop)
+    ));
 }
 
 #[test]
@@ -1434,6 +1437,8 @@ fn message_events_pass_options_and_clicks() {
                 equicord.storage.set("send", `${options.channelId}:${options.content}:${props.channel.id}:${props.content}`);
             },
             onMessageClick(message, channel, event) {
+                event.preventDefault();
+                if (event.defaultPrevented && event.target.messageId === message.id) event.stopPropagation();
                 equicord.storage.set("click", `${message.id}:${message.channel_id}:${channel.id}:${event.detail}:${event.shiftKey}`);
             },
             start() {
@@ -1450,20 +1455,23 @@ fn message_events_pass_options_and_clicks() {
         &json!({ "channelId": "1", "content": "hi", "nonce": "3" }).to_string(),
     );
     assert_eq!(rig.storage("TestMessageEvents")["send"], json!("1:hi:1:hi"));
-    assert!(crate::api::gateway::has_after("equicord:message-click"));
+    assert!(crate::api::gateway::has_before("equicord:message-click"));
     let click = json!({
         "messageId": "2",
         "channelId": "1",
         "event": { "type": "click", "button": 0, "detail": 2, "shiftKey": true }
     })
     .to_string();
-    rig.after("equicord:message-click", &click);
+    let Some(Verdict::Replace(data)) = rig.before("equicord:message-click", &click) else {
+        panic!()
+    };
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&data).unwrap()["flags"], 3);
     assert_eq!(rig.storage("TestMessageEvents")["click"], json!("2:1:1:2:true"));
-    rig.after("equicord:message-click", &click);
+    rig.before("equicord:message-click", &click);
     assert_eq!(rig.storage("TestMessageEvents")["extra"], json!(1));
     assert_eq!(rig.storage("TestMessageEvents")["removed"], json!(1));
     rig.disable("TestMessageEvents");
-    assert!(!crate::api::gateway::has_after("equicord:message-click"));
+    assert!(!crate::api::gateway::has_before("equicord:message-click"));
 }
 
 #[test]

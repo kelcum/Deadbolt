@@ -1601,6 +1601,29 @@
         getSurfaceData: surface => Object.freeze(JSON.parse(host.surfaceData(surface))),
     });
 
+    function messageEmojis(message) {
+        const matches = [...String(message.content ?? "").matchAll(/<(a?):(\w+):(\d+)>/g)];
+        const known = new Map();
+        if (matches.length) {
+            const ids = new Set(matches.map(match => match[3]));
+            for (const guild of stores.guilds()) {
+                for (const emoji of guild.emojis ?? []) {
+                    if (ids.has(emoji.id)) known.set(emoji.id, { ...emoji, guildId: guild.id });
+                }
+            }
+        }
+        const valid = [], invalid = [];
+        for (const [, animated, name, id] of matches) {
+            const emoji = known.get(id);
+            const list = emoji?.available === false ? invalid : valid;
+            list.push({ ...emoji, id, name: emoji?.name ?? name, originalName: name, animated: animated === "a" });
+        }
+        Object.defineProperties(message, {
+            validNonShortcutEmojis: { value: valid, configurable: true },
+            invalidEmojis: { value: invalid, configurable: true },
+        });
+    }
+
     const equicord = Object.freeze({
         name: manifest.name,
         manifest: Object.freeze(manifest),
@@ -1665,27 +1688,29 @@
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {
                 const { channelId, content } = message;
-                const emojis = [...content.matchAll(/<(a?):(\w+):(\d+)>/g)];
-                const guilds = emojis.length ? stores.guilds() : [];
-                const parsed = emojis.map(([, animated, name, id]) => {
-                    const guild = guilds.find(guild => guild.emojis?.some(emoji => emoji.id === id));
-                    const known = guild?.emojis.find(emoji => emoji.id === id);
-                    return { ...known, id, name: known?.name ?? name, originalName: name, animated: animated === "a", guildId: guild?.id };
-                });
-                Object.defineProperty(message, "validNonShortcutEmojis", { value: parsed, configurable: true });
+                messageEmojis(message);
                 const stickerIds = message.stickerIds ?? [];
-                const options = { channelId, content, stickerIds, stickers: stickerIds, messageReference: message.messageReference };
+                const options = { channelId, content, command: null, location: "chat_input", stickerIds, stickers: stickerIds, messageReference: message.messageReference };
                 const props = { content, channel: stores.channel(channelId) ?? { id: channelId }, hasStickers: stickerIds.length > 0 };
                 const result = handler(channelId, message, options, props);
                 return result instanceof Promise ? result.then(res => res?.cancel ? false : message) : result?.cancel ? false : message;
             }),
             onBeforeEdit: handler => listen("before")("equicord:edit", message => {
+                messageEmojis(message);
                 const result = handler(message.channelId, message.messageId, message);
                 return result instanceof Promise ? result.then(res => res?.cancel ? false : message) : result?.cancel ? false : message;
             }),
-            onClick: handler => listen("after")("equicord:message-click", ({ channelId, messageId, event }) => {
+            onClick: handler => listen("before")("equicord:message-click", payload => {
+                const { channelId, messageId, event } = payload;
                 const message = { id: messageId, channel_id: channelId, ...stores.message(channelId, messageId) };
-                handler(message, stores.channel(channelId) ?? { id: channelId }, { ...event, preventDefault() {}, stopPropagation() {} });
+                handler(message, stores.channel(channelId) ?? { id: channelId }, {
+                    ...event,
+                    target: { messageId, channelId },
+                    get defaultPrevented() { return Boolean(payload.flags & 1); },
+                    preventDefault() { payload.flags |= 1; },
+                    stopPropagation() { payload.flags |= 2; },
+                });
+                return payload;
             }),
             sendBotMessage,
             updateMessage(channelId, messageId, patch = {}) {

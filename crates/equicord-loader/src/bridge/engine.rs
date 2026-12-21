@@ -2038,10 +2038,44 @@ impl Engine {
             if left.is_zero() {
                 break;
             }
+            let shared = Rc::clone(&self.shared);
+            let owner = self.loaded[index].plugin.name;
             let result = self.call(index, left, |_, bridge| {
+                let started = Instant::now();
+                let existing = (started < deadline && matches!(event, "equicord:send" | "equicord:edit")).then(|| {
+                    shared
+                        .timers
+                        .borrow()
+                        .range((started, 0)..(deadline, 0))
+                        .filter_map(|(&key, name)| (name == owner).then_some(key))
+                        .collect::<std::collections::BTreeSet<_>>()
+                });
                 let value: JsValue = bridge.get::<_, Function>("before")?.call((event, data.as_str()))?;
                 let value = match value.as_promise() {
-                    Some(promise) => promise.finish::<JsValue>()?,
+                    Some(promise) => loop {
+                        match promise.finish::<JsValue>() {
+                            Err(rquickjs::Error::WouldBlock) if let Some(existing) = &existing => {
+                                let timer = shared
+                                    .timers
+                                    .borrow()
+                                    .range((started, 0)..)
+                                    .take_while(|((at, _), _)| *at < deadline)
+                                    .find_map(|(&key, name)| {
+                                        (name == owner && !existing.contains(&key)).then_some(key)
+                                    });
+                                let Some((at, id)) = timer else {
+                                    return Ok(Verdict::Pass);
+                                };
+                                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                                if Instant::now() >= deadline {
+                                    return Ok(Verdict::Pass);
+                                }
+                                shared.timers.borrow_mut().remove(&(at, id));
+                                bridge.get::<_, Function>("timer")?.call::<_, ()>((id,))?;
+                            }
+                            result => break result?,
+                        }
+                    },
                     None => value,
                 };
                 if value.as_bool() == Some(false) {

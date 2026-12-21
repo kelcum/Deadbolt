@@ -496,22 +496,24 @@ declare namespace Equicord {
         body: any;
     }
 
-    interface OutgoingMessage {
-        readonly validNonShortcutEmojis: { id: string; name: string; originalName: string; animated: boolean; guildId?: string }[];
+    interface OutgoingMessage extends EditedMessage {
         readonly tts?: boolean;
         readonly stickerIds?: string[];
         readonly messageReference?: { channel_id: string; message_id: string };
-        content: string;
         nonce: string;
         /** Added to the flags Discord gets, such as 4096 for a silent message or 4 to hide embeds. */
         flags: number;
     }
 
     interface EditedMessage {
+        readonly validNonShortcutEmojis: { id: string; name: string; originalName: string; animated: boolean; guildId?: string }[];
+        readonly invalidEmojis: EditedMessage["validNonShortcutEmojis"];
         content: string;
     }
 
     interface SendMessageOptions {
+        readonly command: unknown | null;
+        readonly location: string;
         readonly stickerIds: string[];
         readonly stickers: string[];
         readonly messageReference?: OutgoingMessage["messageReference"];
@@ -526,6 +528,8 @@ declare namespace Equicord {
     }
 
     interface MessageClickEvent {
+        readonly target: { messageId: string; channelId: string };
+        readonly defaultPrevented: boolean;
         readonly type: "click";
         readonly clientX: number;
         readonly clientY: number;

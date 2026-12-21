@@ -119,7 +119,8 @@ static OWNED_LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable {
     drop: drop_owned_arg,
     ..LEFT_CLICK_CALLBACK
 };
-static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event as *const c_void);
+static MESSAGE_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event::<true> as *const c_void);
+static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event::<false> as *const c_void);
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
 static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
@@ -368,7 +369,7 @@ unsafe extern "C-unwind" fn on_left_click_event(
     handler(arg, app);
 }
 
-unsafe extern "C-unwind" fn on_id_click_event(
+unsafe extern "C-unwind" fn on_id_click_event<const MESSAGE: bool>(
     listener: *const [usize; 3],
     event: *const [f32; 2],
     phase: u8,
@@ -385,6 +386,28 @@ unsafe extern "C-unwind" fn on_id_click_event(
     }
     // SAFETY: `listener` holds `[handler_fn, first_id, second_id]`.
     let [handler, first, second] = unsafe { *listener };
+    if MESSAGE {
+        let flags = crate::plugin_api::message_decorations::on_message_click([first as u64, second as u64]);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let layout = super::surface_hooks::surface_input::POINTER
+            .get()
+            .map(|sites| &sites.event);
+        #[cfg(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
+        let layout = super::surface_native_input::INPUT.get().map(|(sites, _)| &sites.event);
+        #[cfg(any(
+            all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
+        if flags != 0
+            && let Some(layout) = layout
+        {
+            unsafe { layout.control.apply(_window as usize, app as usize, flags) };
+        }
+        return;
+    }
     // SAFETY: `attach_left_click_ids` stores a `fn([u64; 2], *mut c_void)` in the first word.
     let handler = unsafe { transmute::<usize, fn([u64; 2], *mut c_void)>(handler) };
     handler([first as u64, second as u64], app);
@@ -1421,6 +1444,10 @@ impl Gpui {
             },
             &OWNED_LEFT_CLICK_CALLBACK,
         )
+    }
+
+    pub fn attach_message_click(&self, div: Div, ids: [u64; 2]) -> Div {
+        self.attach_mouse_up(div, || [0, ids[0] as usize, ids[1] as usize], &MESSAGE_CLICK_CALLBACK)
     }
 
     /// Attach a left-click listener that hands `handler` two ids.
