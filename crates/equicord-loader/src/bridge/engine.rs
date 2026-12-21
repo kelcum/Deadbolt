@@ -16,7 +16,6 @@ use super::{MetaEntry, Source, Task, b64_decode};
 use crate::api::gateway::{self, Verdict};
 #[path = "plugin_settings.rs"]
 mod plugin_settings;
-use plugin_settings::{leak, settings};
 use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugin_api::audio_player;
@@ -27,6 +26,7 @@ use crate::plugins::{self, Plugin};
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::Image;
 use crate::{home, log};
+use plugin_settings::{leak, settings};
 
 const PRELUDE: &str = include_str!(concat!(env!("OUT_DIR"), "/prelude.min.js"));
 static PRELUDE_HASH: LazyLock<u64> = LazyLock::new(|| fnv1a_64(FNV1A_64_OFFSET, PRELUDE.as_bytes()));
