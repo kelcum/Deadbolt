@@ -2767,71 +2767,31 @@ pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, sv
     if button_size > button {
         return Err("Updates sign-in button exceeds its buffer".to_owned());
     }
-    let button_variant = if image.arm64 {
-        // The variant store may go through a frame register, so follow stack offsets from the function start.
-        let start = image
-            .function_start(basics.sign_in)
-            .ok_or("Updates sign-in has no unwind info")?;
-        let mut frame = HashMap::from([(31u8, 0i64)]);
-        let mut sret = None;
-        decode_arm64(image, start, basics.sign_in + 0x50 - start)?
-            .into_iter()
-            .find_map(|(pc, ins)| {
-                match ins {
-                    Ins::Add {
-                        rd,
-                        rn,
-                        imm,
-                        flags: false,
-                    } if rd != 31 => match frame.get(&rn).copied() {
-                        Some(base) => {
-                            frame.insert(rd, base + imm);
-                        }
-                        None => {
-                            frame.remove(&rd);
-                        }
-                    },
-                    Ins::MovReg { rd, .. } | Ins::Load { rt: rd, .. } if rd != 31 => {
-                        frame.remove(&rd);
-                    }
-                    Ins::Bl(target) => {
-                        if pc >= basics.sign_in
-                            && sret.is_none()
-                            && unwrap_arm64_call(image, pc, target) == Some(*button_new)
-                        {
-                            sret = frame.get(&8).copied();
-                        }
-                        frame.retain(|&reg, _| reg > 18);
-                    }
-                    Ins::Store {
-                        rt: 31,
-                        rn,
-                        offset,
-                        size: 1,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    } => {
-                        let variant = frame.get(&rn)? + offset - sret?;
-                        return usize::try_from(variant).ok();
-                    }
-                    _ => {}
-                }
-                None
-            })
-            .ok_or("Updates sign-in button variant missing")?
-    } else {
-        decode(image, basics.sign_in, 0x50)?
-            .into_iter()
-            .find(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && ins.memory_size() == MemorySize::UInt8
-                    && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
-                    && ins.op1_kind() == OpKind::Immediate8
-                    && ins.immediate8() == 0
-            })
-            .ok_or("Updates sign-in button variant missing")?
-            .memory_displacement64() as usize
-    };
+    // The variant store may go through a frame register, so follow stack offsets from the function start.
+    let start = image
+        .function_start(basics.sign_in)
+        .ok_or("Updates sign-in has no unwind info")?;
+    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("Updates sign-in button variant"))?;
+    let mut buffer = Value::Unknown;
+    let button_variant = flow::walk(image, start, basics.sign_in + 0x50, |insn, state| {
+        if insn.at >= basics.sign_in && buffer == Value::Unknown && callee(image, insn) == Some(*button_new) {
+            buffer = state.value(flow::output_register(abi));
+        }
+        if let Op::Store {
+            src,
+            pair: None,
+            mem,
+            size: 1,
+        } = insn.op
+            && state.operand(src) == Value::Constant(0)
+            && let Some(variant) = super::offset_into(state.address(mem, 0), buffer, *button_new)
+            && let Ok(variant) = usize::try_from(variant)
+        {
+            return ControlFlow::Break(variant);
+        }
+        ControlFlow::Continue(())
+    })
+    .ok_or("Updates sign-in button variant missing")?;
     if button_variant >= button_size {
         return Err("Updates sign-in button variant outside its buffer".to_owned());
     }
