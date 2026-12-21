@@ -2525,6 +2525,20 @@ mod native {
         })
     }
 
+    fn copied(insn: &ops::Insn, state: &flow::State) -> u64 {
+        match insn.op {
+            Op::Copy { count, size, .. } => match state.value(count) {
+                flow::Value::Constant(count) => count.saturating_mul(u64::from(size)),
+                _ => 0,
+            },
+            Op::Call(_) => match state.argument(2) {
+                flow::Value::Constant(size) => size,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
     pub(super) fn request_options(
         image: &Image,
         routes: &[usize],
@@ -2535,17 +2549,7 @@ mod native {
             .flat_map(|(start, end)| {
                 let mut out = Vec::new();
                 flow::walk_outlined(image, flow::Returns::InRegister, start, end, |insn, state| {
-                    let size = match insn.op {
-                        Op::Copy { count, size, .. } => match state.value(count) {
-                            flow::Value::Constant(count) => count.saturating_mul(u64::from(size)),
-                            _ => 0,
-                        },
-                        Op::Call(_) => match state.argument(2) {
-                            flow::Value::Constant(size) => size,
-                            _ => 0,
-                        },
-                        _ => 0,
-                    };
+                    let size = copied(insn, state);
                     if (0x180..=0x400).contains(&size) && size.is_multiple_of(8) {
                         out.push(size as usize);
                     }
@@ -2617,13 +2621,17 @@ mod native {
         let mut messages: Vec<usize> = image
             .find(b"a host file body needs the host's transport")
             .into_iter()
-            .flat_map(|at| image.lea_refs(at))
-            .filter(|&site| {
-                decoded(image, site, site + 7)
-                    .first()
-                    .is_some_and(|lea| lea.op0_register() == Register::RDX)
+            .flat_map(|at| image.lea_refs(at).into_iter().map(move |site| (at, site)))
+            .filter_map(|(message, site)| {
+                let (start, end) = image.function_bounds(site)?;
+                flow::walk(image, site, end, |insn, state| match insn.op {
+                    Op::Call(Target::Direct(target)) if !(start..end).contains(&target) => {
+                        ControlFlow::Break((state.argument(1) == flow::Value::Address(message)).then_some(target))
+                    }
+                    _ => ControlFlow::Continue(()),
+                })
+                .flatten()
             })
-            .filter_map(first_call)
             .collect();
         messages.sort_unstable();
         messages.dedup();
@@ -2652,18 +2660,16 @@ mod native {
         let (start, end) = image
             .function_bounds(streaming)
             .ok_or("external streaming poll has no unwind info")?;
-        let code = decoded(image, start, end);
-        let call = code
-            .iter()
-            .position(|ins| ins.code() == Code::Call_rel32_64 && ins.near_branch_target() as usize == execute)
-            .ok_or("Client::execute call not found")?;
-        let size = code[call.saturating_sub(6)..call]
-            .iter()
-            .find(|ins| {
-                ins.code() == Code::Mov_r32_imm32 && matches!(ins.op0_register(), Register::ECX | Register::R8D)
-            })
-            .map(|ins| ins.immediate32() as usize);
-        if size != Some(HTTP_REQUEST * 8) {
+        let mut size = None;
+        flow::walk(image, start, end, |insn, state| {
+            if insn.op == Op::Call(Target::Direct(execute)) {
+                return ControlFlow::Break(());
+            }
+            size = Some(copied(insn, state)).filter(|&size| size > 0).or(size);
+            ControlFlow::Continue(())
+        })
+        .ok_or("Client::execute call not found")?;
+        if size != Some(HTTP_REQUEST as u64 * 8) {
             return Err(format!(
                 "HttpRequest is {size:x?} bytes, expected {:#x}",
                 HTTP_REQUEST * 8
