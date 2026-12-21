@@ -1201,6 +1201,52 @@ pub struct Sidebar {
     pub icons: Vec<u16>,
 }
 
+// The gear menu ids each row `settings-{page:?}`, and that Debug impl indexes its name tables unchecked.
+fn page_names(image: &Image) -> Result<Vec<(usize, usize)>, String> {
+    let code = image.code().ok_or("executable code range missing")?;
+    let mut page_names = Vec::new();
+    for site in image
+        .find(b"settings-logout")
+        .into_iter()
+        .flat_map(|logout| image.lea_refs(logout))
+    {
+        let (start, end) = image
+            .function_bounds(site)
+            .ok_or("settings gear menu outside a function")?;
+        for (_, function) in flow::addresses(image, start, end) {
+            if !(code.base..code.base + code.size).contains(&function) {
+                continue;
+            }
+            let (mut reads_page, mut tables) = (false, 0);
+            let write_str = flow::walk(image, function, function + 0x40, |insn, state| {
+                match insn.op {
+                    Op::Jump(Target::Direct(at)) => return ControlFlow::Break(Some(at)),
+                    Op::Jump(Target::Slot(slot)) => return ControlFlow::Break(image.slot(slot, Slots::InCode)),
+                    Op::Jump(_) | Op::Return => return ControlFlow::Break(None),
+                    Op::Load { mem, size: 1, .. } => {
+                        reads_page |= matches!(
+                            state.load(mem, 0, 1),
+                            Value::Loaded {
+                                from: Holder::Argument(0),
+                                ..
+                            }
+                        );
+                    }
+                    Op::Address { .. } => tables += 1,
+                    Op::Add { src, .. } if matches!(state.value(src), Value::Address(_)) => tables += 1,
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            })
+            .flatten();
+            if let (true, 2, Some(write_str)) = (reads_page, tables, write_str) {
+                page_names.push((function, write_str));
+            }
+        }
+    }
+    Ok(page_names)
+}
+
 fn page_read(image: &Image, function: usize, arg: Reg) -> Option<usize> {
     let mut copies = arg.bit();
     flow::walk_outlined(image, Returns::InRegister, function, function + 0x200, |insn, _| {
@@ -1774,45 +1820,7 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
         ));
     };
 
-    // The gear menu ids each row `settings-{page:?}`, and that Debug impl indexes its name tables unchecked.
-    let mut page_names = Vec::new();
-    for site in image
-        .find(b"settings-logout")
-        .into_iter()
-        .flat_map(|logout| image.lea_refs(logout))
-    {
-        let (start, end) = image
-            .function_bounds(site)
-            .ok_or("settings gear menu outside a function")?;
-        for ins in decode(image, start, end - start)? {
-            if ins.mnemonic() != Mnemonic::Lea || !ins.is_ip_rel_memory_operand() {
-                continue;
-            }
-            let function = ins.ip_rel_memory_address() as usize;
-            let code: Vec<_> = decode(image, function, 0x40)
-                .map(|code| code.into_iter().take(12).collect())
-                .unwrap_or_default();
-            let Some(tail) = code
-                .iter()
-                .position(|ins| matches!(ins.mnemonic(), Mnemonic::Jmp | Mnemonic::Ret))
-            else {
-                continue;
-            };
-            let reads_page = code[..tail].iter().any(|ins| {
-                ins.mnemonic() == Mnemonic::Movzx
-                    && ins.memory_size() == MemorySize::UInt8
-                    && ins.memory_base() == args[0]
-                    && ins.memory_index() == Register::None
-            });
-            let tables = code[..tail]
-                .iter()
-                .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
-                .count();
-            if let (true, 2, Some(write_str)) = (reads_page, tables, branch_target(image, &code[tail])) {
-                page_names.push((function, write_str));
-            }
-        }
-    }
+    let mut page_names = page_names(image)?;
     page_names.sort_unstable();
     page_names.dedup();
     let [(page_name, write_str)] = page_names[..] else {
@@ -2300,68 +2308,7 @@ fn sidebar_arm64(image: &Image, render: usize, page_at: usize, nav: usize, icons
         ));
     };
 
-    // Gear menu `settings-{page:?}` Debug formatter.
-    let mut page_names = Vec::new();
-    for site in image
-        .find(b"settings-logout")
-        .into_iter()
-        .flat_map(|logout| image.lea_refs(logout))
-    {
-        let (start, end) = image
-            .function_bounds(site)
-            .ok_or("settings gear menu outside a function")?;
-        let insns = decode_arm64(image, start, end - start)?;
-        for pair in insns.windows(2) {
-            let [
-                (_, Ins::Adrp { rd, page }),
-                (
-                    _,
-                    Ins::Add {
-                        rn, imm, flags: false, ..
-                    },
-                ),
-            ] = pair
-            else {
-                continue;
-            };
-            if rn != rd || *imm < 0 {
-                continue;
-            }
-            let function = page.wrapping_add(*imm as usize);
-            if !(code.base..code.base + code.size).contains(&function) {
-                continue;
-            }
-            let Ok(fn_code) = decode_arm64(image, function, 0x40) else {
-                continue;
-            };
-            let Some(tail_idx) = fn_code.iter().position(|&(_, ins)| matches!(ins, Ins::B(_) | Ins::Ret)) else {
-                continue;
-            };
-            let Ins::B(write_str) = fn_code[tail_idx].1 else {
-                continue;
-            };
-            let reads_page = fn_code[..tail_idx].iter().any(|&(_, ins)| {
-                matches!(
-                    ins,
-                    Ins::Load {
-                        rn: 0,
-                        offset: 0,
-                        size: 1,
-                        mode: Addressing::Offset,
-                        simd: false,
-                        ..
-                    }
-                )
-            });
-            let tables_count = fn_code[..tail_idx]
-                .iter()
-                .filter(|&&(_, ins)| matches!(ins, Ins::Adrp { .. }))
-                .count();
-            if reads_page && tables_count == 2 {
-                page_names.push((function, write_str));
-            }
-        }
-    }
+    let mut page_names = page_names(image)?;
     page_names.sort_unstable();
     page_names.dedup();
     let [(page_name, write_str)] = page_names[..] else {
