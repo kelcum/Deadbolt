@@ -35,7 +35,7 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 
 ## Plugins
 
-362 plugins: 86 at parity, 168 partial, 105 stubs, 3 with no upstream.
+362 plugins: 86 at parity, 169 partial, 104 stubs, 3 with no upstream.
 
 ### At parity
 
