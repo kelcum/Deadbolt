@@ -1,8 +1,9 @@
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { saveBytes, zipSync } from "@api/Files";
 import { RestAPI } from "@api/RestAPI";
 import { GuildStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { downloadToDownloads } from "@utils/native";
+import { log } from "@utils/Logger";
 import definePlugin from "@utils/types";
 
 const STICKER_EXT: Record<number, string> = {
@@ -103,7 +104,23 @@ async function resolveGuildAssets(guildId: string, kind: "emojis" | "stickers" |
 
 async function dumpGuildAssets(guildId: string, kind: "emojis" | "stickers"): Promise<void> {
     const assets = await resolveGuildAssets(guildId, kind, true);
-    for (const asset of assets) downloadToDownloads?.(asset.url, asset.filename);
+    try {
+        const results = await Promise.all(assets.map(async asset => {
+            let { filename } = asset;
+            let response = await fetch(asset.url);
+            if (asset.ext === "apng" && (!response.ok || response.headers.get("content-type")?.includes("text"))) {
+                const gifResponse = await fetch(`https://media.discordapp.net/stickers/${asset.id}.gif?size=4096&lossless=true`);
+                if (gifResponse.ok && !gifResponse.headers.get("content-type")?.includes("text")) {
+                    response = gifResponse;
+                    filename = `${asset.name}_${asset.id}.gif`;
+                }
+            }
+            return [filename, await response.bytes()] as const;
+        }));
+        await saveBytes(`${sanitizeName(GuildStore.getGuild(guildId)?.name, guildId)}-${kind}.zip`, zipSync(Object.fromEntries(results)));
+    } catch (err) {
+        log.error(err);
+    }
 }
 
 const Patch: NavContextMenuPatchCallback = (children, { guildId }) => {

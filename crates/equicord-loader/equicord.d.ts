@@ -1534,6 +1534,10 @@ declare const equicord: {
         /** accept is a comma list like ".mp3,.wav", anything else allows every file. Null when cancelled, rejects past 32 MiB in total. */
         pickFiles(options?: { accept?: string; multiple?: boolean }): Promise<{ name: string; bytes: Uint8Array }[] | null>;
         saveJson(defaultName: string, content: string): Promise<boolean>;
+        /** False when cancelled. */
+        saveBytes(defaultName: string, bytes: Uint8Array): Promise<boolean>;
+        /** level 0 stores, 1 to 9 deflate, defaults to 6. */
+        zipSync(files: Record<string, Uint8Array>, options?: { level?: number }): Uint8Array;
     };
     /** Cached Discord user settings from Gateway READY / USER_SETTINGS_UPDATE + REST PATCH helper. */
     readonly userSettings: {

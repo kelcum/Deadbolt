@@ -1684,6 +1684,17 @@
                     host.saveFile(id, String(defaultName), String(content));
                 });
             },
+            saveBytes(defaultName, bytes) {
+                return new Promise((resolve, reject) => {
+                    const id = host.requestId();
+                    requests.set(id, { resolve, reject, file: "save" });
+                    host.saveBytes(id, String(defaultName), bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+                });
+            },
+            zipSync(files, { level = 6 } = {}) {
+                const entries = Object.entries(files);
+                return host.zip(entries.map(([name]) => name), entries.map(([, bytes]) => bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)), Number(level));
+            },
         }),
         dataStore: (() => {
             // IndexedDB keeps these, JSON does not.

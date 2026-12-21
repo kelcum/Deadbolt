@@ -9346,6 +9346,26 @@ fn data_store_behaves_like_indexed_db() {
 }
 
 #[test]
+fn zip_sync_builds_a_zip_from_named_bytes() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestZip",
+        r#"
+        equicord.definePlugin({ start() {
+            const zip = equicord.files.zipSync({ "a.txt": new Uint8Array([104, 105]), "b.bin": new Uint8Array(0) }, { level: 0 });
+            equicord.storage.set("out", [...zip]);
+        } });
+        "#,
+    );
+    rig.pump();
+    let zip: Vec<u8> = serde_json::from_value(rig.storage("TestZip")["out"].clone()).unwrap();
+    assert!(zip.starts_with(b"PK\x03\x04"));
+    assert_eq!(&zip[zip.len() - 22..zip.len() - 18], b"PK\x05\x06");
+    assert_eq!(u16::from_le_bytes([zip[zip.len() - 12], zip[zip.len() - 11]]), 2);
+    assert!(zip.windows(5).any(|name| name == b"a.txt"));
+}
+
+#[test]
 fn settings_imports_and_exports_carry_what_equicord_would() {
     let mut rig = Rig::new();
     crate::api::styles::set_quick_css("a {}").unwrap();

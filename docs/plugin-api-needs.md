@@ -46,7 +46,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 - Add an attachment to the composer: petpet, quoter, sekaiStickers, remix, gifMaker
 - Replace files on upload, drop or paste: autoZipper
-- Save binary files and zips: downloadAllAttachments, guildPickerDumper, gifMaker
 - Canvas, image decode, GIF encode: petpet, quoter, sekaiStickers, remix, gifMaker
 
 ### Voice

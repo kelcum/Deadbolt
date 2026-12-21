@@ -701,6 +701,47 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             });
         })?,
     )?;
+    let owner = name.to_owned();
+    host.set(
+        "saveBytes",
+        Function::new(
+            ctx.clone(),
+            move |id: u32, default_name: String, bytes: rquickjs::TypedArray<'js, u8>| {
+                let plugin = owner.clone();
+                // SAFETY: the bytes are copied out before any JS runs again.
+                let bytes = unsafe { bytes.as_bytes() }.unwrap_or_default().to_vec();
+                std::thread::spawn(move || {
+                    let payload = match crate::components::settings::tabs::backup_restore::save_path(&default_name) {
+                        None => json!({ "file": true, "saved": false }),
+                        Some(path) => match std::fs::write(&path, bytes) {
+                            Ok(()) => json!({ "file": true, "saved": true }),
+                            Err(err) => json!({ "file": true, "error": err.to_string() }),
+                        },
+                    };
+                    super::send(Task::Settled {
+                        plugin,
+                        id,
+                        json: payload.to_string(),
+                    });
+                });
+            },
+        )?,
+    )?;
+    host.set(
+        "zip",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, names: Vec<String>, files: Vec<rquickjs::TypedArray<'js, u8>>, level: u8| {
+                let entries: Vec<(String, Vec<u8>)> = names
+                    .into_iter()
+                    .zip(&files)
+                    // SAFETY: every entry is copied out before any JS runs again.
+                    .map(|(name, file)| (name, unsafe { file.as_bytes() }.unwrap_or_default().to_vec()))
+                    .collect();
+                rquickjs::TypedArray::<u8>::new(ctx, crate::patches::auto_zipper::zip(&entries, level.min(10)))
+            },
+        )?,
+    )?;
     host.set(
         "storeQuery",
         Function::new(ctx.clone(), |op: String, arg1: String, arg2: String| {

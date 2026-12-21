@@ -271,6 +271,71 @@ pub(crate) fn pick_paths(extensions: &[String], multiple: bool) -> Vec<PathBuf> 
 }
 
 #[cfg(windows)]
+pub(crate) fn save_path(default_name: &str) -> Option<PathBuf> {
+    let extension = std::path::Path::new(default_name)
+        .extension()
+        .map_or_else(String::new, |ext| ext.to_string_lossy().into_owned());
+    let filter: Vec<u16> = if extension.is_empty() {
+        "Files\0*.*\0\0".to_owned()
+    } else {
+        format!("Files\0*.{extension}\0\0")
+    }
+    .encode_utf16()
+    .collect();
+    let default_ext: Vec<u16> = extension.encode_utf16().chain([0]).collect();
+    let mut file = [0u16; 1024];
+    for (slot, unit) in file[..1023].iter_mut().zip(default_name.encode_utf16()) {
+        *slot = unit;
+    }
+    // SAFETY: all-zero is a valid OPENFILENAMEW (null pointers, no flags).
+    let mut dialog: OpenFileName = unsafe { std::mem::zeroed() };
+    dialog.size = size_of::<OpenFileName>() as u32;
+    dialog.filter = filter.as_ptr();
+    dialog.file = file.as_mut_ptr();
+    dialog.max_file = file.len() as u32;
+    dialog.default_ext = if extension.is_empty() {
+        std::ptr::null()
+    } else {
+        default_ext.as_ptr()
+    };
+    dialog.flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT;
+    // SAFETY: every buffer the dialog points at outlives the modal call.
+    let picked = unsafe {
+        CoInitializeEx(std::ptr::null_mut(), 0x2);
+        GetSaveFileNameW(&mut dialog)
+    };
+    let len = file.iter().position(|&unit| unit == 0).unwrap_or(file.len());
+    (picked != 0).then(|| PathBuf::from(OsString::from_wide(&file[..len])))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn save_path(default_name: &str) -> Option<PathBuf> {
+    let output = std::process::Command::new("zenity")
+        .env_remove("LD_PRELOAD")
+        .args(["--file-selection", "--save", "--confirm-overwrite"])
+        .arg(format!("--filename={default_name}"))
+        .output()
+        .ok()?;
+    let path = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    (output.status.success() && !path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn save_path(default_name: &str) -> Option<PathBuf> {
+    let escaped = default_name.replace('\\', "\\\\").replace('"', "\\\"");
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .env_remove("DYLD_INSERT_LIBRARIES")
+        .args([
+            "-e",
+            &format!("POSIX path of (choose file name default name \"{escaped}\")"),
+        ])
+        .output()
+        .ok()?;
+    let path = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    (output.status.success() && !path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
+}
+
+#[cfg(windows)]
 fn pick(save: Option<&str>) -> Option<PathBuf> {
     let filter: Vec<u16> = "JSON\0*.json\0\0".encode_utf16().collect();
     let extension: Vec<u16> = "json\0".encode_utf16().collect();
