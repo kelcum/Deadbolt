@@ -9,8 +9,9 @@ import { ChannelStore, RelationshipStore, SelectedChannelStore, UserStore, Voice
 import { getLegacyUserSetting, getUserSettingLazy, updateUserSettings } from "@api/UserSettings";
 import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { insertTextIntoChatInputBox } from "@utils/discord";
 import { openModal } from "@utils/modal";
-import { getDebugInfo, openChannel, showToast } from "@utils/native";
+import { getDebugInfo, openChannel, openExternal, relaunch, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 import { calculate } from "./calculator";
@@ -20,6 +21,14 @@ let usage: Usage = {};
 let pins: string[] = [];
 let aliases: Record<string, string> = {};
 let hotkeys: Record<string, string[]> = {};
+interface CustomCommand {
+    id: string;
+    name: string;
+    kind: "url" | "message" | "settings";
+    value: string;
+}
+
+let customCommands: CustomCommand[] = [];
 
 function fuzzyScore(query: string, text: string) {
     const target = text.toLowerCase();
@@ -60,6 +69,7 @@ interface Item {
     sublabel?: string;
     answer?: string;
     recipient?: string;
+    custom?: CustomCommand;
     label: string;
     keywords?: string;
     run?: () => unknown;
@@ -218,22 +228,49 @@ function onKeyDown(event: KeyboardEvent) {
         dmCommand(true),
     );
 
+    if (relaunch) items.push({
+        id: "equicord.restart", section: "Equicord", label: "Restart Discord",
+        keywords: "restart reload refresh", run: relaunch,
+    });
+    items.push({
+        id: "custom.create", section: "Custom", label: "Create Custom Command", keywords: "custom create new command",
+    });
+    function refreshCustomCommands() {
+        items.splice(items.findIndex(item => item.id === "custom.create") + 1);
+        for (const custom of customCommands) {
+            if (custom.kind !== "message" && custom.kind !== "url") continue;
+            items.push({
+                custom, id: "custom." + custom.id, label: custom.name, section: "Custom",
+                sublabel: custom.kind === "url" ? "Open URL" : "Insert Text in Chat",
+                run() {
+                    if (custom.kind === "message") insertTextIntoChatInputBox(custom.value);
+                    else if (/^https?:\/\//i.test(custom.value)) openExternal?.(custom.value);
+                },
+            });
+        }
+    }
+    refreshCustomCommands();
+
     const home = { placeholder: "Search for commands...", items };
     let page = home;
     let title = "Equicord";
+    let draft: CustomCommand | undefined;
     if (shortcut) {
         const item = items.find(entry => entry.id === shortcut);
         if (!item) return;
         event.preventDefault();
         usage[shortcut] = { count: (usage[shortcut]?.count ?? 0) + 1, last: Date.now() };
         void DataStore.set("CommandPalette_frecency", usage);
-        if (!item.page) {
+        if (item.id === "custom.create") {
+            draft = { id: "", name: "", kind: "url", value: "" };
+        } else if (!item.page) {
             void Promise.resolve(item.run?.()).catch(() => {});
             return;
+        } else {
+            page = item.page();
         }
         closePalette();
         title = item.label;
-        page = item.page();
     }
     let selected = 0;
     let expanded = page !== home;
@@ -247,6 +284,26 @@ function onKeyDown(event: KeyboardEvent) {
     let submitting = false;
     const files: { name: string; bytes: Uint8Array; }[] = [];
     function render(): Equicord.UiNode {
+        if (draft) {
+            const url = draft.kind === "url";
+            return {
+                type: "stack", gap: 6, children: [
+                    { type: "text", text: "Name" },
+                    { type: "input", id: "name", action: "name", placeholder: "Command name", value: draft.name },
+                    { type: "text", text: "Action" },
+                    {
+                        type: "select", id: "kind", action: "kind", value: draft.kind,
+                        options: [{ value: "url", label: "Open URL" }, { value: "message", label: "Insert Text in Chat" }],
+                    },
+                    { type: "text", text: url ? "URL" : "Text" },
+                    {
+                        type: "input", id: draft.kind, action: "value", multiline: !url, value: draft.value,
+                        placeholder: url ? "https://example.com" : "Text to insert into the chat box",
+                    },
+                    { type: "button", id: "save", action: "save", label: draft.id ? "Save Command" : "Create Command" },
+                ],
+            };
+        }
         const command = results[selected];
         if (command?.id && alias !== undefined) {
             return {
@@ -326,6 +383,10 @@ function onKeyDown(event: KeyboardEvent) {
         const footer: Equicord.UiNode[] = [];
         if (id && page === home) {
             footer.push({ type: "button", id: "actions", action: "actions", label: "Actions", variant: "secondary" });
+            if (actions && results[selected].custom) footer.push(
+                { type: "button", id: "edit", action: "edit", label: "Edit Command" },
+                { type: "button", id: "delete", action: "delete", label: "Delete Command" },
+            );
             if (actions) footer.push(
                 { type: "button", id: "pin", action: "pin", label: pins.includes(id) ? "Unpin Command" : "Pin Command" },
                 { type: "button", id: "set-alias", action: "set-alias", label: "Set Alias" },
@@ -376,7 +437,59 @@ function onKeyDown(event: KeyboardEvent) {
     }
 
     async function onAction(action: string, value?: string) {
+        if (draft) {
+            if (action === "name" || action === "value") {
+                draft[action] = value ?? "";
+                return;
+            }
+            if (action === "kind" && (value === "message" || value === "url")) {
+                if (draft.kind !== value) draft.value = "";
+                draft.kind = value;
+                palette?.update({ body: render() });
+                return;
+            }
+            if (action === "save") {
+                draft.name = draft.name.trim();
+                if (!draft.name) return void showToast?.("Name is required.", "danger");
+                if (draft.kind === "url") {
+                    draft.value = draft.value.trim();
+                    try {
+                        if (!/^https?:$/.test(new URL(draft.value).protocol)) throw new Error();
+                    } catch {
+                        return void showToast?.("Enter a valid URL.", "danger");
+                    }
+                } else if (!draft.value.trim()) return void showToast?.("Text is required.", "danger");
+                const index = customCommands.findIndex(command => command.id === draft?.id);
+                if (index < 0) {
+                    draft.id = Date.now().toString(36);
+                    customCommands.push(draft);
+                } else customCommands[index] = draft;
+                void DataStore.set("CommandPalette_customCommands", customCommands);
+                refreshCustomCommands();
+                showToast?.(index < 0 ? "Command created." : "Command saved.", "success");
+            } else if (action !== "cancel") return;
+            draft = undefined;
+            selected = 0;
+            palette?.update({ title: "Equicord", body: render() });
+            return;
+        }
         const id = results[selected]?.id;
+        const custom = results[selected]?.custom;
+        if (custom && (action === "edit" || action === "delete")) {
+            actions = false;
+            if (action === "edit") {
+                draft = { ...custom };
+                palette?.update({ title: "Edit Custom Command", body: render() });
+            } else {
+                customCommands = customCommands.filter(entry => entry.id !== custom.id);
+                void DataStore.set("CommandPalette_customCommands", customCommands);
+                refreshCustomCommands();
+                selected = 0;
+                palette?.update({ body: render() });
+                showToast?.("Command deleted.", "success");
+            }
+            return;
+        }
         if (id && page === home && ["actions", "pin", "set-alias", "alias", "save-alias", "hotkey", "cancel"].includes(action)) {
             if (action === "alias") {
                 alias = value ?? "";
@@ -499,7 +612,10 @@ function onKeyDown(event: KeyboardEvent) {
             }
             return;
         }
-        if (item?.plugin) {
+        if (item?.id === "custom.create") {
+            draft = { id: "", name: "", kind: "url", value: "" };
+            palette?.update({ title: item.label, body: render() });
+        } else if (item?.plugin) {
             const { name, requiresRestart } = item.plugin;
             if (action.startsWith("settings:")) {
                 openModal({ title: name, size: "lg", body: { type: "plugin_settings", name } });
@@ -539,6 +655,11 @@ function onKeyDown(event: KeyboardEvent) {
         return;
     }
     handlePaletteKey = (key, combo) => {
+        if (draft) {
+            if (key !== "Escape") return false;
+            void onAction("cancel");
+            return true;
+        }
         if (recipient) return false;
         const id = results[selected]?.id;
         if (id && recording) {
@@ -595,6 +716,7 @@ definePlugin({
     authors: [EquicordDevs.justjxke],
     settings,
     start() {
+        void DataStore.get<CustomCommand[]>("CommandPalette_customCommands").then(saved => customCommands = saved ?? []);
         void DataStore.get<string[]>("CommandPalette_pins").then(saved => pins = saved ?? []);
         void DataStore.get<Record<string, string>>("CommandPalette_aliases").then(saved => aliases = saved ?? {});
         void DataStore.get<Record<string, string[]>>("CommandPalette_hotkeys").then(saved => hotkeys = saved ?? {});
