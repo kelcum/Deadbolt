@@ -25,7 +25,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 ### Context menus
 
 - Verify LastActive label color (`#aa6746`) on channel, thread and user menus, including hover.
-- Activity targets, role settings, expressions without a dynamic Copy ID row and images without a Copy Attachment ID row: showRolesInChat, betterRoleContext, expressionManager, copyEmojiMarkdown
+- Verify activity and role settings targets, expressions without a dynamic Copy ID row and images without a Copy Attachment ID row: showRolesInChat, betterRoleContext, expressionManager, copyEmojiMarkdown
 
 ### Input
 

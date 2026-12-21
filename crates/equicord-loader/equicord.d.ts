@@ -226,6 +226,8 @@ declare namespace Equicord {
     interface ContextMenuContext {
         navId: string;
         selectedText?: string;
+        activityId?: string;
+        applicationId?: string;
         roleId?: string;
         emojiId?: string;
         stickerId?: string;

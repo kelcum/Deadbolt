@@ -1508,6 +1508,24 @@ fn message_events_classify_unavailable_restricted_and_external_emojis() {
     let saved = rig.storage("TestMessageEmojis");
     assert_eq!(saved["invalid"], json!(["95", "96", "98"]));
     assert_eq!(saved["valid"], json!(["94"]));
+    crate::api::state::ingest(
+        "GUILD_EMOJIS_UPDATE",
+        r#"{"guild_id":"92","emojis":[{"id":"94","available":false},{"id":"95","available":true}]}"#,
+    );
+    rig.before(
+        "equicord:send",
+        r#"{"channelId":"93","content":"<:yes:94> <:no:95> <:missing:99> `<:code:95>` \\<:escaped:95>"}"#,
+    );
+    let saved = rig.storage("TestMessageEmojis");
+    assert_eq!(saved["invalid"], json!(["94", "99"]));
+    assert_eq!(saved["valid"], json!(["95"]));
+    rig.before(
+        "equicord:send",
+        r#"{"channelId":"93","content":"<:yes:94>","invalidEmojis":[],"validNonShortcutEmojis":[{"id":"94"}]}"#,
+    );
+    let saved = rig.storage("TestMessageEmojis");
+    assert_eq!(saved["invalid"], json!([]));
+    assert_eq!(saved["valid"], json!(["94"]));
 }
 
 #[test]

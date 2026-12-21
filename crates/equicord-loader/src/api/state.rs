@@ -328,6 +328,7 @@ pub fn interested(event: &str) -> bool {
             | "GUILD_CREATE"
             | "GUILD_UPDATE"
             | "GUILD_DELETE"
+            | "GUILD_EMOJIS_UPDATE"
             | "GUILD_ROLE_CREATE"
             | "GUILD_ROLE_UPDATE"
             | "GUILD_ROLE_DELETE"
@@ -811,6 +812,16 @@ pub fn ingest(event: &str, data_json: &str) {
                         }
                     }
                 }
+            }
+        }
+        "GUILD_EMOJIS_UPDATE" => {
+            if let Some(gid) = data["guild_id"].as_str()
+                && data["emojis"].is_array()
+                && let Some(raw) = state.guilds.get_mut(gid)
+                && let Ok(mut guild) = serde_json::from_str::<Value>(raw)
+            {
+                guild["emojis"] = data["emojis"].clone();
+                *raw = compact(&guild);
             }
         }
         "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {

@@ -125,7 +125,7 @@ static GUILD_MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CHANNEL_MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static GDM_MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static USER_MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static LAST_MENU_CONTEXT: Mutex<Option<extensions::LiveUiContext>> = Mutex::new(None);
+static LAST_MENU_CONTEXT: Mutex<Option<(extensions::LiveUiContext, MenuDetails)>> = Mutex::new(None);
 static CHAT_MSG_AUTHOR_FOR_MSG: AtomicU64 = AtomicU64::new(0);
 static CHAT_MSG_AUTHOR: AtomicU64 = AtomicU64::new(0);
 static LAST_GDM_CHANNEL_ID: AtomicU64 = AtomicU64::new(0);
@@ -415,9 +415,9 @@ fn js_patch_menu(
                     _ => None,
                 };
                 if let Some(item) = item
-                    && let Some(text) = row["label"]
-                        .as_str()
-                        .filter(|text| !text.is_empty() && Some(*text) != children[at].label.as_deref())
+                    && let Some(text) = row["label"].as_str().filter(|text| {
+                        !text.is_empty() && (Some(*text) != children[at].label.as_deref() || row["color"].is_string())
+                    })
                 {
                     // SAFETY: the label is a SharedString the row owns. Phoenix frees the new one with the row. The
                     // old one gives up its count unless it is the last, which is leaked as there is no free here.
@@ -431,7 +431,8 @@ fn js_patch_menu(
                                 |count| (count > 1).then(|| count - 1),
                             );
                         }
-                        at.cast::<SharedString>().write_unaligned(SharedString::owned(text));
+                        at.cast::<SharedString>()
+                            .write_unaligned(gpui::menu_label::label(text, row));
                     }
                 }
                 rows.push(entry);
@@ -561,11 +562,12 @@ extern "C" fn eq_submenu_call_x86(
     out
 }
 
-fn snapshotted_menu_context() -> extensions::LiveUiContext {
+fn snapshotted_menu_context() -> (extensions::LiveUiContext, MenuDetails) {
     LAST_MENU_CONTEXT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .unwrap_or_else(extensions::live_context)
+        .clone()
+        .unwrap_or_else(|| (extensions::live_context(), MenuDetails::default()))
 }
 
 unsafe extern "C-unwind" fn on_menu_click(action: *const MenuAction, _window: *mut c_void, _app: *mut c_void) {
@@ -574,7 +576,7 @@ unsafe extern "C-unwind" fn on_menu_click(action: *const MenuAction, _window: *m
     }
     // SAFETY: action points inside a leaked RcMenuCallback.
     let act = unsafe { &*action };
-    let ctx = snapshotted_menu_context();
+    let (ctx, details) = snapshotted_menu_context();
     if act.owner.is_empty() {
         let run = PATCH_ACTIONS
             .lock()
@@ -597,6 +599,12 @@ unsafe extern "C-unwind" fn on_menu_click(action: *const MenuAction, _window: *m
         "id": act.id,
         "label": act.label,
     });
+    details.add_to(&mut payload);
+    if act.value.is_none()
+        && let Some((_, id)) = details.subject
+    {
+        payload["value"] = json!(id.to_string());
+    }
     if let Some(value) = &act.value {
         payload["value"] = json!(value);
     }
@@ -729,7 +737,16 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
     {
         return Some("message");
     }
-    if has("Copy Image")
+    if has("Copy Game ID")
+        || has("Copy Activity ID")
+        || has("Join Activity")
+        || has("Launch Activity")
+        || has("Leave Activity")
+    {
+        return Some("activity-context");
+    }
+    if has("Copy Attachment ID")
+        || has("Copy Image")
         || has("Save Image")
         || has("Save Image As")
         || has("Save Image As...")
@@ -740,7 +757,10 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
     {
         return Some("image-context");
     }
-    if has("Copy Role ID") || has("Edit Role") || has("Delete Role") || has("View Server as Role") {
+    if has("Edit Role") || has("Delete Role") || has("View Server as Role") || has("Duplicate Role") {
+        return Some("guild-settings-role-context");
+    }
+    if has("Copy Role ID") {
         return Some("dev-context");
     }
     if has("Copy Category ID")
@@ -878,7 +898,9 @@ fn nav_ids(menu_target: &str) -> &'static [&'static str] {
         "gdm-context" => &["channel-context"],
         "guild-context" => &["guild-header-popout", "folder-context"],
         "image-context" => &["attachment-context", "attachment-link-context"],
-        "dev-context" => &["role-context", "guild-settings-role-context"],
+        "dev-context" => &["role-context"],
+        "guild-settings-role-context" => &["role-context", "dev-context"],
+        "activity-context" => &["activity-menu", "activity-context-menu"],
         "expression-picker" => &["forum-tag"],
         _ => &[],
     }
@@ -1200,7 +1222,7 @@ unsafe fn build_menu_item(item_new: usize, label: &str, meta: &serde_json::Value
     } else {
         (0, 0)
     };
-    let shared = SharedString::owned(label);
+    let shared = gpui::menu_label::label(label, meta);
     // SAFETY: item_new initializes a MenuItem of `ENTRY_STRIDE - SUBMENU_ITEM_OFFSET` bytes at `item_buf`.
     #[cfg(target_arch = "aarch64")]
     unsafe {
@@ -1368,7 +1390,7 @@ struct SubmenuRow<'a> {
 }
 
 fn submenu_rows(act: &SubmenuAction, mut push: impl FnMut(Option<SubmenuRow>)) {
-    let ctx = snapshotted_menu_context();
+    let (ctx, _) = snapshotted_menu_context();
     let msg_ov = crate::api::state::message_override(ctx.message_id);
     let meta = match extensions::all_entries().into_iter().find(|e| {
         e.slot == "context_menu"
@@ -1710,10 +1732,6 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
             return None;
         }
 
-        // Snapshot live context at menu-build time so pointer movement while the menu is open
-        // cannot drift `messageId`/`channelId`/`userId` before click or submenu expansion.
-        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
-
         let mut buf: Vec<MenuEntry> = Vec::with_capacity(entries_len + 8);
         for i in 0..entries_len {
             let mut raw = MenuEntry([0u8; ENTRY_LIMIT]);
@@ -1737,6 +1755,7 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
             selection: take_selection(target, &ctx, &buf),
             subject: menu_subject(target, &buf, ROLE_CALLBACKS.get().map_or(&[], Vec::as_slice)),
         };
+        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some((ctx, details.clone()));
         let items = rendered_entries(target, &ctx, items, &details);
         // The server list menu already got these as leyline rows.
         #[cfg(target_arch = "x86_64")]
@@ -1890,7 +1909,7 @@ extern "C" fn eq_transform_menu_vec(vec: *mut RawVecMenuEntry) {
 extern "C" fn eq_transform_menu_extend(dst: *mut RawVecMenuEntry, src: *mut RawVecMenuEntry) {
     let target = transform_menu_vec_inner(src);
     if target == Some("message") {
-        let ctx = snapshotted_menu_context();
+        let (ctx, _) = snapshotted_menu_context();
         if crate::api::state::message_override(ctx.message_id).is_some_and(|ov| ov.deleted) {
             strip_custom_header_from_vec(dst);
         }
@@ -1914,42 +1933,70 @@ unsafe fn read_string(field: *const usize, limit: usize) -> Option<String> {
 }
 
 fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -> Option<(&'static str, u64)> {
-    if !matches!(
-        target,
-        "expression-picker" | "image-context" | "message" | "dev-context"
-    ) {
-        return None;
-    }
+    let target = match target {
+        "guild-settings-role-context" => "dev-context",
+        "registered-game-overflow-menu" => "activity-context",
+        _ => target,
+    };
+    let typed = match target {
+        "expression-picker" => &[("emoji", "emojiId"), ("sticker", "stickerId")][..],
+        "image-context" | "message" => &[
+            ("attachment", "attachmentId"),
+            ("attachment-link-context", "attachmentId"),
+        ][..],
+        "dev-context" => &[("role", "roleId")][..],
+        "activity-context" => &[
+            ("activity", "activityId"),
+            ("application", "applicationId"),
+            ("game", "activityId"),
+            ("activity-card-menu", "activityId"),
+            ("activity-play-menu", "activityId"),
+            ("activity-menu", "activityId"),
+        ][..],
+        _ => return None,
+    };
     let mut subject = None;
     for &entry in entries {
         let child = MenuChild::read(entry);
-        let (field, raw) = match (target, child.label.as_deref()) {
-            ("dev-context", Some("Copy Role ID")) if entry.0[..8] == 2u64.to_ne_bytes() => {
+        let row_id = child.id.as_deref().unwrap_or_default();
+        let typed_id = typed.iter().find_map(|&(kind, field)| {
+            let (prefix, id) = row_id.rsplit_once('-')?;
+            ((prefix == kind || prefix.rsplit('-').next()? == kind) && id.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| (field, id.to_owned()))
+        });
+        let (field, raw) = if let Some(pair) = typed_id {
+            pair
+        } else {
+            let field = match (target, child.label.as_deref()) {
+                ("activity-context", Some("Copy Activity ID" | "Copy Game ID")) => "activityId",
+                ("activity-context", Some("Copy Application ID")) => "applicationId",
+                ("dev-context", Some("Copy Role ID")) => "roleId",
+                ("expression-picker", Some("Copy Emoji ID")) => "emojiId",
+                ("expression-picker", Some("Copy Sticker ID")) => "stickerId",
+                ("image-context" | "message", Some("Copy Attachment ID")) => "attachmentId",
+                _ => continue,
+            };
+            if let Some(id) = row_id.strip_prefix("devmode-copy-id-") {
+                (field, id.to_owned())
+            } else {
                 let vt = usize::from_ne_bytes(entry.0[24..32].try_into().ok()?);
-                if !role_callbacks.contains(&vt) {
-                    return None;
+                if entry.0[..8] != 2u64.to_ne_bytes() || !role_callbacks.contains(&vt) {
+                    continue;
                 }
                 let rc = usize::from_ne_bytes(entry.0[16..24].try_into().ok()?);
-                if !crate::utils::sys::is_plausible_ptr(rc) || rc % 8 != 0 {
+                if !crate::utils::sys::is_plausible_ptr(rc) {
                     return None;
                 }
                 // SAFETY: the matched Copy Role ID callback owns a String after its two Rc counts.
                 let id = unsafe { read_string((rc + 24) as *const usize, 20) }?;
-                ("roleId", id)
+                (field, id)
             }
-            ("expression-picker", Some("Copy Emoji ID")) => {
-                ("emojiId", child.id?.strip_prefix("devmode-copy-id-")?.to_owned())
-            }
-            ("expression-picker", Some("Copy Sticker ID")) => {
-                ("stickerId", child.id?.strip_prefix("devmode-copy-id-")?.to_owned())
-            }
-            ("image-context" | "message", Some("Copy Attachment ID")) => {
-                ("attachmentId", child.id?.strip_prefix("devmode-copy-id-")?.to_owned())
-            }
-            _ => continue,
         };
         let id = raw.parse().ok()?;
-        if !extensions::is_snowflake(id) || raw != id.to_string() || subject.is_some() {
+        if !extensions::is_snowflake(id)
+            || raw != id.to_string()
+            || subject.is_some_and(|previous| previous != (field, id))
+        {
             return None;
         }
         subject = Some((field, id));
@@ -3677,7 +3724,8 @@ fn click_leyline_row(id: &str, guild: u64) -> bool {
     };
     if let LeylineAction::Click(action) = action {
         record_guild_menu_id(guild);
-        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(extensions::live_context());
+        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((extensions::live_context(), MenuDetails::default()));
         // SAFETY: action is a leaked RcMenuCallback from callback_for.
         unsafe {
             on_menu_click(
@@ -3717,7 +3765,31 @@ fn push_leyline_row(leyline: &Leyline, out: usize, row: Option<(LeylineAction, &
         unsafe { core::mem::transmute(leyline.row_new) };
     let id = leyline_id(action);
     let mut row = LeylineRow([0; LEYLINE_ROW_LIMIT]);
-    row_new(row.0.as_mut_ptr(), id.as_ptr(), id.len(), label.as_ptr(), label.len());
+    static LABEL_OFFSET: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let colored = gpui::menu_label::colored(label, meta).and_then(|text| {
+        let offset = LABEL_OFFSET.get_or_init(|| {
+            let mut probe = LeylineRow([0; LEYLINE_ROW_LIMIT]);
+            let sample = b"equicord-menu-label";
+            row_new(probe.0.as_mut_ptr(), b"id".as_ptr(), 2, sample.as_ptr(), sample.len());
+            let mut offsets = (0..=leyline.size.checked_sub(size_of::<SharedString>())?)
+                .step_by(8)
+                .filter(|&i| probe.0[i] as usize == sample.len() && &probe.0[i + 1..][..sample.len()] == sample);
+            let at = offsets.next()?;
+            offsets.next().is_none().then_some(at)
+        });
+        offset.map(|at| (at, text))
+    });
+    let initial = if colored.is_some() { "" } else { label };
+    row_new(
+        row.0.as_mut_ptr(),
+        id.as_ptr(),
+        id.len(),
+        initial.as_ptr(),
+        initial.len(),
+    );
+    if let Some((at, text)) = colored {
+        unsafe { row.0.as_mut_ptr().add(at).cast::<SharedString>().write_unaligned(text) };
+    }
     if meta["danger"].as_bool() == Some(true) || meta["color"].as_str() == Some("danger") {
         row.0[leyline.danger] = 2;
     }
@@ -3753,7 +3825,7 @@ extern "C-unwind" fn eq_guild_menu_x86(out: usize, a1: usize, guild_id: u64, a3:
         if items.is_empty() {
             return;
         }
-        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some((ctx, MenuDetails::default()));
         push_leyline_row(leyline, out, None);
         for (i, ext) in items.into_iter().enumerate() {
             if i > 0 && ext.meta["separatorBefore"].as_bool() == Some(true) {
@@ -3895,7 +3967,7 @@ extern "C" fn guild_header_rows(out: Rows, guild: u64) {
         if entries.is_empty() {
             return;
         }
-        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some((ctx, MenuDetails::default()));
         // SAFETY: reserve is `Vec<row>::reserve(&mut rows, additional)` and row_new is the row constructor
         // `(sret, id ptr, id len, &label)` the rows are collected with. Both were read from the rows collector. The
         // constructor copies the id and moves the label out, so each owned label is handed over once.
@@ -3921,7 +3993,12 @@ extern "C" fn guild_header_rows(out: Rows, guild: u64) {
             unsafe {
                 let row_new: extern "C-unwind" fn(*mut u8, *const u8, usize, *const SharedString) =
                     core::mem::transmute(header.row_new);
-                row_new(row.0.as_mut_ptr(), id.as_ptr(), id.len(), &SharedString::owned(label));
+                row_new(
+                    row.0.as_mut_ptr(),
+                    id.as_ptr(),
+                    id.len(),
+                    &gpui::menu_label::label(label, &ext.meta),
+                );
             }
             // SAFETY: as above.
             #[cfg(target_arch = "aarch64")]
@@ -3931,7 +4008,7 @@ extern "C" fn guild_header_rows(out: Rows, guild: u64) {
                     row.0.as_mut_ptr(),
                     id.as_ptr(),
                     id.len(),
-                    &SharedString::owned(label),
+                    &gpui::menu_label::label(label, &ext.meta),
                 )
             };
             if let Some(icon) = icon_id(&ext.meta) {
@@ -4268,7 +4345,29 @@ mod tests {
             entry.0[at + 16..at + 24].copy_from_slice(&id.len().to_ne_bytes());
             entry
         };
-        let text = "444444444444444444";
+        for (target, key, field) in [
+            ("expression-picker", "open-emoji-444444444444444444", "emojiId"),
+            ("expression-picker", "sticker-444444444444444444", "stickerId"),
+            ("image-context", "save-attachment-444444444444444444", "attachmentId"),
+            (
+                "activity-context",
+                "activity-card-menu-444444444444444444",
+                "activityId",
+            ),
+            (
+                "image-context",
+                "attachment-link-context-444444444444444444",
+                "attachmentId",
+            ),
+            ("guild-settings-role-context", "role-444444444444444444", "roleId"),
+        ] {
+            let entry = action("Open", key);
+            assert_eq!(
+                menu_subject(target, &[entry, entry], &[]),
+                Some((field, 444444444444444444))
+            );
+        }
+        let text = String::from("444444444444444444");
         let callback = [1, 1, text.len(), text.as_ptr() as usize, text.len()];
         let mut role = action("Copy Role ID", "");
         role.0[16..24].copy_from_slice(&(callback.as_ptr() as usize).to_ne_bytes());
@@ -4278,6 +4377,13 @@ mod tests {
             Some(("roleId", 444444444444444444))
         );
         assert_eq!(menu_subject("dev-context", &[role], &[456]), None);
+        let mut picker = action("Copy Emoji ID", "copy-emoji-id");
+        picker.0[16..32].copy_from_slice(&role.0[16..32]);
+        assert_eq!(
+            menu_subject("expression-picker", &[picker], &[123]),
+            Some(("emojiId", 444444444444444444))
+        );
+        assert_eq!(menu_subject("expression-picker", &[picker], &[456]), None);
         let emoji = action("Copy Emoji ID", "devmode-copy-id-111111111111111111");
         let sticker = action("Copy Sticker ID", "devmode-copy-id-222222222222222222");
         let image = action("Copy Attachment ID", "devmode-copy-id-333333333333333333");
@@ -4423,6 +4529,11 @@ mod tests {
             classify_menu(&s(&["Copy Image", "Save Image", "Copy Image Link"])),
             Some("image-context")
         );
+        assert_eq!(classify_menu(&s(&["Join Activity"])), Some("activity-context"));
+        assert_eq!(
+            classify_menu(&s(&["Edit Role", "Copy Role ID"])),
+            Some("guild-settings-role-context")
+        );
         assert_eq!(classify_menu(&s(&["Copy Role ID"])), Some("dev-context"));
         assert_eq!(
             classify_menu(&s(&["Watch Stream", "Stream Volume"])),
@@ -4503,9 +4614,14 @@ mod tests {
                 "image-context",
                 &["image-context", "attachment-context", "attachment-link-context"][..],
             ),
+            ("dev-context", &["dev-context", "role-context"][..]),
             (
-                "dev-context",
-                &["dev-context", "role-context", "guild-settings-role-context"][..],
+                "activity-context",
+                &["activity-context", "activity-menu", "activity-context-menu"][..],
+            ),
+            (
+                "guild-settings-role-context",
+                &["guild-settings-role-context", "role-context", "dev-context"][..],
             ),
             ("stream-context", &["stream-context"][..]),
             ("channel-attach", &["channel-attach"][..]),

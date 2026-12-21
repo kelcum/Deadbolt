@@ -5,6 +5,7 @@
 mod badge_directory;
 mod intern;
 pub(crate) mod locate;
+pub(crate) mod menu_label;
 pub(crate) mod menu_navigation;
 mod modal;
 #[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), target_os = "macos"))]
@@ -1384,6 +1385,9 @@ fn prepare_controls(image: &Image) -> Result<(), String> {
     let basics = BASICS.get().ok_or("GPUI builders not located")?;
     let controls = controls(image, basics)?;
     artwork::ready(controls.builders.allocate);
+    if let Err(err) = menu_label::install(basics.div_child_text) {
+        crate::log(&format!("menu label colors off: {err}"));
+    }
     match prepare_hover(image, basics.text_block, basics.div_new) {
         Ok((default, offset, behaviour, scroll, size, group, insertion)) => {
             let _ = HOVER.set((default, offset, behaviour, scroll, size));

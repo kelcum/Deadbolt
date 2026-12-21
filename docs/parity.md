@@ -8,21 +8,21 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-26 at parity, 2 partial. APIs that only need live testing count as parity. Gaps that need React, JSX, a DOM or Electron are left out. Testing notes are also in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md).
+27 at parity, 1 partial. APIs that only need live testing count as parity. Gaps that need React, JSX, a DOM or Electron are left out. Testing notes are also in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md).
 
-At parity: AudioPlayer, Badges, ChatButtons, Commands, DataStore, HeaderBar, MemberListDecorators, MessageAccessories, MessageDecorations, MessagePopover, MessageUpdater, NicknameIcons, Notices, Notifications, PluginManager, ProfileCollections, ProfileSections, ServerList, Settings, SettingsSync, Styles, SurfaceClasses, Themes, UserArea, UserSettingDefinitions, UserSettings.
+At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, HeaderBar, MemberListDecorators, MessageAccessories, MessageDecorations, MessagePopover, MessageUpdater, NicknameIcons, Notices, Notifications, PluginManager, ProfileCollections, ProfileSections, ServerList, Settings, SettingsSync, Styles, SurfaceClasses, Themes, UserArea, UserSettingDefinitions, UserSettings.
 
-Partial: ContextMenu, MessageEvents.
+Partial: MessageEvents.
 
 | API | Gaps and testing notes |
 | --- | --- |
 | Badges | Needs Tested: round icons, directory placement and clicks on Windows and macOS (x64 and arm64) and Linux x64, signed-in badges without a profile id, name, rarity, detail and obtainedAt on the profile tooltip |
 | ChatButtons | README Needs Tested: hiding and restoring native and plugin buttons on all platforms, action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | ATTACHMENT options and native option values not checked live |
-| ContextMenu | Custom label colors need live testing. No activity or role settings target. Picker and attachment targets require dynamic Copy ID rows. Target IDs, native row IDs and relabeling need live testing |
+| ContextMenu | Needs Tested: custom label colors, activity and role settings menus, picker and attachment IDs without Copy ID rows, target IDs, native row IDs and relabeling |
 | MessageAccessories | Needs Tested: native accessories on Windows arm64 and Intel macOS, Intel macOS row fallback and Linux arm64 when an image is available |
 | MessageDecorations | README Needs Tested: Linux x64 and macOS arm64 |
-| MessageEvents | Emoji validation uses cached roles, permissions and Nitro status. Upload metadata requires a JSON send after attachment reservation. Needs Tested: upload timing, async edits, native click cancellation and clicks on Windows x64, Linux x64 and both Mac architectures |
+| MessageEvents | Without client validation results, emoji lists use gateway data. Upload metadata comes from the JSON message. Native upload sends still need an earlier attachment reservation. Needs Tested: upload timing, async edits, native click cancellation and clicks on Windows x64, Linux x64 and both Mac architectures |
 | MessagePopover | README Needs Tested: Linux x64 and macOS arm64 |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
 | Notifications | README Needs Tested: desktop icon and image side by side; timeout and log limit sliders; toast corners, opacity, stacking, icon and hover pause; bottom right and card appearing while Phoenix is idle on Linux and macOS; macOS arm64 desktop notifications; the Linux desktop notification on screen |

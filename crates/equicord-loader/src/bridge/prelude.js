@@ -1607,14 +1607,16 @@
 
     function messageEmojis(message) {
         if (Array.isArray(message.validNonShortcutEmojis) && Array.isArray(message.invalidEmojis)) return;
-        const matches = [...String(message.content ?? "").matchAll(/<(a?):(\w+):(\d+)>/g)];
+        const matches = [...String(message.content ?? "").matchAll(/\\[\s\S]|(`+)[\s\S]*?\1|<(a?):(\w+):(\d+)>/g)].filter(match => match[4]);
         const known = new Map();
+        let resolved = false;
         if (matches.length) {
-            const ids = new Set(matches.map(match => match[3]));
+            const ids = new Set(matches.map(match => match[4]));
             const me = stores.me();
             const channel = stores.channel(message.channelId);
             const guilds = stores.guilds();
             const destination = guilds.find(guild => guild.id === channel?.guild_id);
+            resolved = Boolean(me && channel && (!channel.guild_id || destination));
             const self = me && destination?.members?.find(member => (member.user?.id ?? member.user_id) === me.id);
             let external = true;
             if (self && destination.owner_id !== me.id && destination.roles?.some(role => role.id === destination.id)) {
@@ -1650,9 +1652,9 @@
             }
         }
         const valid = [], invalid = [];
-        for (const [, animated, name, id] of matches) {
+        for (const [, , animated, name, id] of matches) {
             const { emoji, unavailable } = known.get(id) ?? {};
-            const list = unavailable ? invalid : valid;
+            const list = unavailable || (!emoji && resolved) ? invalid : valid;
             list.push({ ...emoji, id, name: emoji?.name ?? name, originalName: name, animated: animated === "a" });
         }
         Object.defineProperties(message, {
@@ -2003,9 +2005,13 @@
                     const ch = stores.channel(ev.channelId);
                     if (ch && ch.guild_id) ev.guildId = ch.guild_id;
                 }
-                if (ev.channelId && ev.messageId && !ev.userId) {
+                if (ev.channelId && ev.messageId && (!ev.userId || !ev.attachmentId)) {
                     const msg = stores.message(ev.channelId, ev.messageId);
-                    if (msg && msg.author && msg.author.id) ev.userId = msg.author.id;
+                    if (!ev.userId && msg?.author?.id) ev.userId = msg.author.id;
+                    if (!ev.attachmentId && msg?.attachments?.length === 1 &&
+                        ["image-context", "attachment-context", "attachment-link-context"].includes(ev.navId ?? ev.target)) {
+                        ev.attachmentId = msg.attachments[0].id;
+                    }
                 }
                 return ev;
             };
@@ -2503,6 +2509,8 @@
                 const context = enrichClick({
                     navId: data.navId,
                     selectedText: data.selectedText,
+                    activityId: data.activityId,
+                    applicationId: data.applicationId,
                     roleId: data.roleId,
                     emojiId: data.emojiId,
                     stickerId: data.stickerId,
@@ -2537,6 +2545,8 @@
                 const context = enrichClick({
                     navId: data.navId,
                     selectedText: data.selectedText,
+                    activityId: data.activityId,
+                    applicationId: data.applicationId,
                     roleId: data.roleId,
                     emojiId: data.emojiId,
                     stickerId: data.stickerId,

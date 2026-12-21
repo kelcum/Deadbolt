@@ -30,6 +30,7 @@ static TTS: AtomicUsize = AtomicUsize::new(0);
 static STICKERS: AtomicUsize = AtomicUsize::new(0);
 static OUTBOX: AtomicUsize = AtomicUsize::new(0);
 static FLAG: AtomicUsize = AtomicUsize::new(0);
+static FLAG_NAME: AtomicUsize = AtomicUsize::new(0);
 static SEND_FAIL: AtomicU8 = AtomicU8::new(0);
 static POST_CHANNEL: AtomicUsize = AtomicUsize::new(0);
 static POST_NONCE: AtomicUsize = AtomicUsize::new(0);
@@ -40,7 +41,7 @@ static STATIC_BYTES: OnceLock<rest::StaticBytesVtable> = OnceLock::new();
 static LAYOUT: OnceLock<&'static rest::Layout> = OnceLock::new();
 static CANCELLED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 static UPLOADING: Mutex<Vec<(u64, std::time::Instant)>> = Mutex::new(Vec::new());
-static UPLOAD_SENDS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+static NATIVE_SENDS: Mutex<Vec<(u64, u64, bool)>> = Mutex::new(Vec::new());
 static FLAGGED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 const MOST_ROUTES: usize = 4096;
 const MOST_ROUTE_BYTES: usize = 1 << 20;
@@ -216,21 +217,43 @@ extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonc
 }
 
 fn defer_upload(channel: u64, nonce: u64) -> bool {
-    let Ok(mut channels) = UPLOADING.lock() else {
+    let Ok(mut recent) = NATIVE_SENDS.lock() else {
         return false;
     };
-    channels.retain(|(_, at)| at.elapsed().as_secs() < 900);
-    let Some(index) = channels.iter().position(|&(id, _)| id == channel) else {
-        return false;
-    };
-    channels.remove(index);
-    let Ok(mut pending) = UPLOAD_SENDS.lock() else {
-        return false;
-    };
-    if pending.len() == 64 {
-        pending.remove(0);
+    if let Some(&(_, _, deferred)) = recent.iter().find(|&&(c, n, _)| (c, n) == (channel, nonce)) {
+        return deferred;
     }
-    pending.push((channel, nonce));
+    let deferred = UPLOADING.lock().is_ok_and(|mut channels| {
+        channels.retain(|(_, at)| at.elapsed().as_secs() < 900);
+        channels.iter().any(|&(id, _)| id == channel)
+    });
+    if recent.len() == 256 {
+        recent.remove(0);
+    }
+    recent.push((channel, nonce, deferred));
+    deferred
+}
+
+fn upload_event(channel: u64, nonce: u64, attachments: &Value) -> bool {
+    let Ok(mut recent) = NATIVE_SENDS.lock() else {
+        return false;
+    };
+    let has_files = attachments.as_array().is_some_and(|files| !files.is_empty());
+    if let Some((_, _, pending)) = recent.iter_mut().find(|(c, n, _)| (*c, *n) == (channel, nonce)) {
+        if !std::mem::take(pending) {
+            return false;
+        }
+    } else if !has_files {
+        return false;
+    } else {
+        if recent.len() == 256 {
+            recent.remove(0);
+        }
+        recent.push((channel, nonce, false));
+    }
+    if has_files && let Ok(mut channels) = UPLOADING.lock() {
+        channels.retain(|&(id, _)| id != channel);
+    }
     true
 }
 
@@ -271,9 +294,26 @@ extern "C-unwind" fn post(future: usize, cx: usize) -> usize {
 // Answering "send_fail_100" makes the outbox fail the POST with Phoenix's own error.
 extern "C-unwind" fn flag(client: usize, index: usize) -> usize {
     let original: Lookup = unsafe { std::mem::transmute(FLAG.load(Ordering::Acquire)) };
+    if index as u8 == SEND_FAIL.load(Ordering::Relaxed) && cancelled_post() {
+        return 1;
+    }
+    original(client, index)
+}
+
+extern "C-unwind" fn named_flag(map: usize, key: usize, len: usize) -> usize {
+    static ENABLED: u8 = 1;
+    if key == FLAG_NAME.load(Ordering::Relaxed) && len == b"send_fail_100".len() && cancelled_post() {
+        return &raw const ENABLED as usize;
+    }
+    let original: extern "C-unwind" fn(usize, usize, usize) -> usize =
+        unsafe { std::mem::transmute(FLAG.load(Ordering::Acquire)) };
+    original(map, key, len)
+}
+
+fn cancelled_post() -> bool {
     let future = POST.get();
-    if future == 0 || index as u8 != SEND_FAIL.load(Ordering::Relaxed) {
-        return original(client, index);
+    if future == 0 {
+        return false;
     }
     // SAFETY: the outbox future outlives its poll.
     let target = unsafe {
@@ -282,9 +322,9 @@ extern "C-unwind" fn flag(client: usize, index: usize) -> usize {
     };
     if CANCELLED.lock().is_ok_and(|cancelled| cancelled.contains(&target)) {
         log("messages: blocked a cancelled send");
-        return 1;
+        return true;
     }
-    original(client, index)
+    false
 }
 
 unsafe extern "C" {
@@ -440,19 +480,11 @@ extern "C" fn edit(
         }
 
         let route = std::str::from_utf8(std::slice::from_raw_parts(route, len)).unwrap_or_default();
-        if has_send_hook
-            && let Some(channel) = route
-                .strip_prefix("/channels/")
-                .and_then(|path| path.strip_suffix("/attachments"))
-                .and_then(|id| id.parse::<u64>().ok())
-            && let Ok(mut channels) = UPLOADING.lock()
-        {
-            channels.retain(|&(id, _)| id != channel);
-            if channels.len() == 64 {
-                channels.remove(0);
-            }
-            channels.push((channel, std::time::Instant::now()));
-        }
+        let reservation = route
+            .strip_prefix("/channels/")
+            .and_then(|path| path.strip_suffix("/attachments"))
+            .filter(|_| has_send_hook)
+            .and_then(|id| id.parse::<u64>().ok());
         let message_route = route.strip_prefix("/channels/").and_then(|ids| match method_code {
             POST_METHOD => Some((ids.strip_suffix("/messages")?, None)),
             PATCH => ids
@@ -466,7 +498,7 @@ extern "C" fn edit(
                 .flatten()
                 .any(|id| id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()))
         });
-        if !has_rest_hook && valid_message_route.is_none() {
+        if !has_rest_hook && valid_message_route.is_none() && reservation.is_none() {
             return false;
         }
 
@@ -500,12 +532,10 @@ extern "C" fn edit(
                 .as_u64()
                 .or_else(|| payload["nonce"].as_str()?.parse().ok());
             let ch_u64 = ch_str.parse::<u64>().ok();
-            let deferred = ch_u64.zip(nonce).and_then(|key| {
-                let mut pending = UPLOAD_SENDS.lock().ok()?;
-                let index = pending.iter().position(|&entry| entry == key)?;
-                Some(pending.remove(index).1)
-            });
-            if let Some(nonce) = deferred {
+            if has_send_hook
+                && let Some((channel, nonce)) = ch_u64.zip(nonce)
+                && upload_event(channel, nonce, &payload["attachments"])
+            {
                 let data = json!({
                     "channelId": ch_str, "nonce": nonce.to_string(),
                     "content": payload["content"].as_str().unwrap_or_default(),
@@ -516,6 +546,12 @@ extern "C" fn edit(
                 });
                 match gateway::local("equicord:send", data.to_string()) {
                     Some(Verdict::Drop) => {
+                        if let Ok(mut cancelled) = CANCELLED.lock() {
+                            if cancelled.len() == 64 {
+                                cancelled.remove(0);
+                            }
+                            cancelled.push((channel, nonce));
+                        }
                         out.write([&REFUSED as *const FutureVtable as usize; 2]);
                         return true;
                     }
@@ -534,16 +570,10 @@ extern "C" fn edit(
                     _ => {}
                 }
             }
-            let is_cancelled = CANCELLED.lock().ok().is_some_and(|mut cancelled| {
-                if let Some(at) = cancelled
+            let is_cancelled = CANCELLED.lock().is_ok_and(|cancelled| {
+                cancelled
                     .iter()
-                    .position(|&(c, n)| Some(n) == nonce && (ch_u64.is_none() || Some(c) == ch_u64))
-                {
-                    cancelled.remove(at);
-                    true
-                } else {
-                    false
-                }
+                    .any(|&(c, n)| Some(n) == nonce && (ch_u64.is_none() || Some(c) == ch_u64))
             });
             if is_cancelled {
                 log("messages: refused cancelled send at HTTP layer");
@@ -590,6 +620,18 @@ extern "C" fn edit(
                 }
                 _ => {}
             }
+        }
+
+        if let Some(channel) = reservation
+            && let Some(files) = json.as_ref().and_then(|body| body["files"].as_array())
+            && !files.is_empty()
+            && let Ok(mut channels) = UPLOADING.lock()
+        {
+            channels.retain(|&(id, _)| id != channel);
+            if channels.len() == 64 {
+                channels.remove(0);
+            }
+            channels.push((channel, std::time::Instant::now()));
         }
 
         // Run message edit interceptors for PATCH /channels/<id>/messages/<msg_id>.
@@ -762,14 +804,33 @@ fn locate(image: &Image) -> Result<(usize, usize, usize), String> {
         .named("messages: send poll")
 }
 
+#[derive(Debug, PartialEq)]
+enum FlagKey {
+    Index(u8),
+    Name(usize),
+}
+
 // The fault flag lookups load a name table with "send_fail_100" at some index, the nearest table start
 // below the name's slot that code loads. The POST poll is the caller that passes that index as
 // `mov rcx, [fut+client]; mov dl, index`. It later passes the client, channel id and nonce in rcx,
 // rdx and r8, loaded from the future in that order.
-fn outbox(image: &Image) -> Result<(usize, usize, u8, usize, usize), String> {
+fn outbox(image: &Image) -> Result<(usize, usize, FlagKey, usize, usize), String> {
     let names = image.find(b"send_fail_100");
     if names.is_empty() {
         return Err("messages: send_fail_100 not found".to_owned());
+    }
+    let mut direct: Vec<_> = names
+        .iter()
+        .flat_map(|&name| image.lea_refs(name))
+        .filter_map(|site| image.function_bounds(site))
+        .collect();
+    direct.sort_unstable();
+    direct.dedup();
+    if !direct.is_empty()
+        && let Ok(found) = choose(direct, Survivors::One, |bounds| post_poll(image, bounds, &names))
+            .named("messages: named outbox poll")
+    {
+        return Ok(found);
     }
     let mut lookups: Vec<usize> = names
         .iter()
@@ -799,11 +860,40 @@ fn post_poll(
     image: &Image,
     (start, end): (usize, usize),
     names: &[usize],
-) -> Result<(usize, usize, u8, usize, usize), String> {
+) -> Result<(usize, usize, FlagKey, usize, usize), String> {
+    let mut source = None;
+    let mut named = None;
     let (lookup, index, future, client) = flow::walk(image, start, end, |insn, state| {
+        if let Some((lookup, key, client)) = named
+            && let Op::Load { mem, size: 1, .. } = insn.op
+            && state.load(mem, 0, 1)
+                == (flow::Value::Loaded {
+                    from: Holder::Returned(Some(lookup)),
+                    offset: 0,
+                    size: 1,
+                })
+        {
+            return ControlFlow::Break((lookup, FlagKey::Name(key), Holder::Argument(0), client));
+        }
         let Op::Call(Target::Direct(lookup)) = insn.op else {
             return ControlFlow::Continue(());
         };
+        named = None;
+        if let (flow::Value::Address(key), flow::Value::Constant(13)) = (state.argument(1), state.argument(2))
+            && names.contains(&key)
+            && let Some((at, client)) = source
+            && insn.at.saturating_sub(at) < 128
+        {
+            named = Some((lookup, key, client));
+        }
+        if let flow::Value::Loaded {
+            from: Holder::Argument(0),
+            offset: client @ 0..,
+            size: 8,
+        } = state.argument(2)
+        {
+            source = Some((insn.at, client));
+        }
         let (
             flow::Value::Constant(index @ 0..=0xff),
             flow::Value::Loaded {
@@ -824,7 +914,7 @@ fn post_poll(
                 })
         });
         if names_it {
-            return ControlFlow::Break((lookup, index as u8, from, client));
+            return ControlFlow::Break((lookup, FlagKey::Index(index as u8), from, client));
         }
         ControlFlow::Continue(())
     })
@@ -1026,10 +1116,19 @@ pub fn install(image: &Image) -> String {
     let edits = native.layout();
     let cancellation = match outbox(image) {
         Ok((post_at, flag_at, send_fail, post_channel, post_nonce)) => {
-            SEND_FAIL.store(send_fail, Ordering::Relaxed);
+            let detour = match send_fail {
+                FlagKey::Index(index) => {
+                    SEND_FAIL.store(index, Ordering::Relaxed);
+                    flag as *const () as usize
+                }
+                FlagKey::Name(name) => {
+                    FLAG_NAME.store(name, Ordering::Relaxed);
+                    named_flag as *const () as usize
+                }
+            };
             POST_CHANNEL.store(post_channel, Ordering::Relaxed);
             POST_NONCE.store(post_nonce, Ordering::Relaxed);
-            hooks.push((flag_at, flag as *const () as usize, &FLAG));
+            hooks.push((flag_at, detour, &FLAG));
             hooks.push((post_at, post as *const () as usize, &OUTBOX));
             format!("outbox at {post_at:#x} and {flag_at:#x}")
         }
@@ -1073,18 +1172,23 @@ mod tests {
     use crate::utils::pins::{Index, Offset, Pins};
 
     #[test]
-    fn upload_send_is_deferred_once_for_its_channel() {
+    fn upload_events_follow_the_message_nonce_and_actual_attachments() {
         let channel = 88888777666555444;
+        let files = serde_json::json!([{"id":"0","filename":"one.png"},{"id":"1","filename":"two.png"}]);
         super::UPLOADING
             .lock()
             .unwrap()
             .push((channel, std::time::Instant::now()));
-        assert!(!super::defer_upload(channel + 1, 27));
+        assert!(!super::defer_upload(channel + 1, 28));
         assert!(super::defer_upload(channel, 28));
-        assert!(!super::defer_upload(channel, 29));
-        let mut pending = super::UPLOAD_SENDS.lock().unwrap();
-        assert!(pending.contains(&(channel, 28)));
-        pending.retain(|&(id, _)| id != channel);
+        assert!(super::upload_event(channel, 28, &serde_json::json!([])));
+        assert!(super::defer_upload(channel, 29));
+        assert!(super::upload_event(channel, 29, &files));
+        assert!(!super::upload_event(channel, 29, &files));
+        assert!(!super::defer_upload(channel, 30));
+        assert!(!super::upload_event(channel, 30, &files));
+        assert!(super::upload_event(channel, 31, &files));
+        assert!(!super::upload_event(channel, 31, &files));
     }
 
     #[test]
@@ -1118,7 +1222,10 @@ mod tests {
             let mut pins = Pins::open(&image, "messages.outbox");
             pins.address("post", post);
             pins.address("flag_lookup", flag);
-            pins.pin("index", Index(usize::from(index)));
+            match index {
+                super::FlagKey::Index(index) => pins.pin("index", Index(usize::from(index))),
+                super::FlagKey::Name(key) => pins.address("flag_name", key),
+            }
             pins.pin("channel_offset", Offset(channel));
             pins.pin("nonce_offset", Offset(nonce));
         }
@@ -1154,6 +1261,24 @@ mod tests {
         let code: Vec<_> = Decoder::with_ip(64, bytes, from as u64, DecoderOptions::NONE)
             .into_iter()
             .collect();
+        let index = match index {
+            super::FlagKey::Index(index) => index,
+            super::FlagKey::Name(key) => {
+                let [site] = &code
+                    .iter()
+                    .filter(|ins| ins.is_ip_rel_memory_operand() && ins.ip_rel_memory_address() as usize == key)
+                    .collect::<Vec<_>>()[..]
+                else {
+                    panic!("expected one flag name");
+                };
+                let end = site.next_ip() as usize - memory.as_ptr() as usize;
+                let bytes =
+                    unsafe { std::slice::from_raw_parts_mut(memory.as_mut_ptr().cast::<u8>(), memory.len() * 8) };
+                bytes[end - 4] ^= 1;
+                assert!(super::outbox(&image).is_err());
+                return;
+            }
+        };
         let sites: Vec<usize> = code
             .windows(2)
             .filter(|ins| {

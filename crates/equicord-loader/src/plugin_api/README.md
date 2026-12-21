@@ -11,10 +11,6 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 
 ### Not Parity
 
-- ContextMenu
-  - Check LastActive label colors on hover and at rest.
-  - No activity or role settings target. Expression and attachment IDs require a dynamic Copy ID row.
-
 - Images
   - no font downloads, complex text shaping, arbitrary rotation, paths or video decoding
 
@@ -25,7 +21,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 
 - MessageEvents
   - when the outbox hook is missing, only JSON sends can be cancelled at the HTTP layer
-  - send listeners receive upload metadata from the JSON message after an attachment reservation in that channel
+  - upload metadata comes from the message attachments. Native sends defer to the JSON body after an attachment reservation. JSON uploads without a native send event also reach listeners
   - emoji lists use cached guild, role, channel and Nitro data when the client supplies no validation results
   - clicks are left clicks only. The target identifies the row
 
@@ -61,6 +57,8 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - Windows and Linux x64 window dispatch and text focus located offline on 2.0.101605, 2.0.101700 and 2.0.102044. Check keydown cancellation, keyup, modifiers and switching focus between a text field and a tab in Phoenix. RandomVoice and ChannelTabs skip unmodified binds when the last frame had text focus or focus is unknown.
 
 - ContextMenu
+  - Check LastActive label colors on hover and at rest.
+  - Check activity and role settings menus, picker and attachment IDs without a dynamic Copy ID row, and the IDs passed to nested clicks.
   - Check `roleId` on profile roles, `emojiId` and `stickerId` in the picker and `attachmentId` in the media viewer. Switch items, then open a menu without Copy ID and check that the old ID is absent.
   - Check `context.selectedText` in message menu patches and row renders. Reselect text in the same message and check that ReplaceGoogleSearch replaces only the native Google row and searches the new selection on click.
 
