@@ -1424,6 +1424,7 @@ declare const equicord: {
                 label: string;
                 subtext?: string;
                 icon?: string;
+                color?: "danger" | `#${string}`;
                 danger?: boolean;
                 disabled?: boolean;
                 checked?: boolean;

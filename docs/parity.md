@@ -19,7 +19,7 @@ Partial: ContextMenu, MessageEvents.
 | Badges | Needs Tested: round icons, directory placement and clicks on Windows and macOS (x64 and arm64) and Linux x64, signed-in badges without a profile id, name, rarity, detail and obtainedAt on the profile tooltip |
 | ChatButtons | README Needs Tested: hiding and restoring native and plugin buttons on all platforms, action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | ATTACHMENT options and native option values not checked live |
-| ContextMenu | No custom label colors. No activity or role settings target. Picker and attachment targets require dynamic Copy ID rows. Target IDs, native row IDs and relabeling need live testing |
+| ContextMenu | Custom label colors need live testing. No activity or role settings target. Picker and attachment targets require dynamic Copy ID rows. Target IDs, native row IDs and relabeling need live testing |
 | MessageAccessories | Needs Tested: native accessories on Windows arm64 and Intel macOS, Intel macOS row fallback and Linux arm64 when an image is available |
 | MessageDecorations | README Needs Tested: Linux x64 and macOS arm64 |
 | MessageEvents | Emoji validation uses cached roles, permissions and Nitro status. Upload metadata requires a JSON send after attachment reservation. Needs Tested: upload timing, async edits, native click cancellation and clicks on Windows x64, Linux x64 and both Mac architectures |
@@ -121,7 +121,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | jumpToTop | jumps by opening a discord:// link through the OS handler, which on Windows and Linux may open normal Discord instead of navigating Phoenix (unclear); button still shows on forum posts and only errors when clicked |
 | keepCurrentChannel | does not navigate back automatically, only shows a notice whose Jump button opens a discord:// link through the OS handler (unclear if it reaches Phoenix); current channel is guessed from REST requests instead of channel selection; account switch still goes home |
 | keywordNotify | no Keywords tab in the inbox popout, the match log is a text list in plugin settings instead of rendered messages; jump from the log goes through a link (unclear) |
-| lastActive | Channel, thread and user menu labels lack the upstream color `#aa6746` |
+| lastActive | Check channel, thread and user menu labels on hover and at rest for `#aa6746` |
 | limitlessScreenshare | only unlocks the stream quality check; no resolution or FPS slider and no custom presets in the stream option or stream settings menus, so maxFPS, maxResolution, roundResolution and the preset lists are edited but never used |
 | loginWithQR | no QR image decoding, cannot drop, choose or paste an image of the code, only a typed or pasted login link is accepted; no Scan QR Code entry in the settings sidebar |
 | memberCount | no count on the server tooltip, toolTip setting not read; member list shows the guild wide online count instead of the current channel or thread member list count |

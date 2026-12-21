@@ -24,7 +24,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 ### Context menus
 
-- Custom row label color for lastActive (`#aa6746`). Phoenix on Windows 2.0.101700 uses a row variant to select theme colors or built-in colors. No label-only color override verified.
+- Verify LastActive label color (`#aa6746`) on channel, thread and user menus, including hover.
 - Activity targets, role settings, expressions without a dynamic Copy ID row and images without a Copy Attachment ID row: showRolesInChat, betterRoleContext, expressionManager, copyEmojiMarkdown
 
 ### Input
