@@ -4,6 +4,13 @@ declare namespace Equicord {
         message_id: string;
     };
 
+    type FrecencySettings = {
+        favoriteGifs: {
+            gifs: Record<string, { format: number; src: string; width: number; height: number; order: number; }>;
+            hideTooltip: boolean;
+        };
+    };
+
     interface Manifest {
         name: string;
         description: string;
@@ -1490,6 +1497,10 @@ declare const equicord: {
         presence(userId: string): Record<string, any> | undefined;
         messages(channelId: string, limit?: number): Record<string, any>[];
         message(channelId: string, messageId: string): Record<string, any> | undefined;
+        /** Frecency settings proto (type 2), kept current by USER_SETTINGS_PROTO_UPDATE. Undefined until loaded. */
+        frecency(): Equicord.FrecencySettings | undefined;
+        /** Fetches the frecency settings proto unless it is already loaded. */
+        loadFrecency(): Promise<Equicord.FrecencySettings>;
     };
     /** Slash commands. They show in Phoenix's command picker, and a command name is taken by the first plugin to register it. */
     readonly commands: {

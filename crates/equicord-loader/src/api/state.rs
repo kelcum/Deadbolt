@@ -370,6 +370,7 @@ pub fn reset() {
     *HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     PENDING_HYDRATE.store(0, Ordering::Relaxed);
     crate::plugin_api::user_settings::reset();
+    crate::plugin_api::frecency::reset();
 }
 
 fn record_user(state: &mut ClientState, user: &Value) {
@@ -715,6 +716,7 @@ pub fn ingest(event: &str, data_json: &str) {
         return;
     };
     crate::plugin_api::user_settings::ingest(event, &data);
+    crate::plugin_api::frecency::ingest(event, &data);
     if event == "READY"
         && let Some(map) = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
     {

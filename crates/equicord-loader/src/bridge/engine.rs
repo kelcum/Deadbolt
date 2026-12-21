@@ -758,6 +758,15 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             crate::api::state::query_json(&op, &arg1, &arg2)
         })?,
     )?;
+    host.set(
+        "frecencyOp",
+        Function::new(ctx.clone(), |op: String, proto: String| {
+            if op == "set" {
+                crate::plugin_api::frecency::set(&proto);
+            }
+            crate::plugin_api::frecency::current()
+        })?,
+    )?;
     let owner = name.to_owned();
     host.set(
         "registerCommand",

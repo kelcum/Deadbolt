@@ -3810,15 +3810,47 @@ fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
     plugins::unregister("InRole");
 
     // SaveFavoriteGIFs
+    let fetched = std::sync::Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = fetched.clone();
+    crate::api::rest::set_test_mock(Some(move |req: &Value| {
+        sink.lock().unwrap().push(req.clone());
+        let text = json!({ "settings": "EiYKJAoPaHR0cHM6Ly9hLmdpZi9iEhEIAhILaHR0cHM6Ly9hLmIoAQ==" }).to_string();
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
     rig.builtin("SaveFavoriteGIFs");
-    rig.after(
+    rig.load(
+        "TestFrecency",
+        r#"equicord.definePlugin({
+            async start() {
+                equicord.storage.set("before", equicord.stores.frecency() ?? null);
+                await equicord.stores.loadFrecency();
+                const value = await equicord.stores.loadFrecency();
+                equicord.storage.set("gifs", value.favoriteGifs.gifs);
+            },
+        })"#,
+    );
+    rig.pump();
+    assert_eq!(rig.storage("TestFrecency")["before"], Value::Null);
+    assert_eq!(
+        rig.storage("TestFrecency")["gifs"],
+        json!({ "https://a.gif/b": { "format": 2, "src": "https://a.b", "width": 0, "height": 0, "order": 1 } })
+    );
+    assert_eq!(fetched.lock().unwrap().len(), 1);
+    assert_eq!(fetched.lock().unwrap()[0]["path"], "/users/@me/settings-proto/2");
+    crate::api::state::ingest(
         "USER_SETTINGS_PROTO_UPDATE",
-        r#"{"settings":{"proto":"Eh9odHRwczovL2Nkbi5leGFtcGxlLmNvbS9jYXQuZ2lm"}}"#,
+        &json!({ "settings": { "type": 2, "proto": "EgA=" }, "partial": true }).to_string(),
     );
     assert_eq!(
-        rig.storage("SaveFavoriteGIFs")["favoriteGifs"],
-        json!(["https://cdn.example.com/cat.gif"])
+        crate::plugin_api::frecency::current(),
+        r#"{"favoriteGifs":{"gifs":{},"hideTooltip":false}}"#
     );
+    plugins::unregister("TestFrecency");
     plugins::unregister("SaveFavoriteGIFs");
 
     // SongLink (mocked api.song.link -> /songlink REST post + UI toggle + incoming embed)

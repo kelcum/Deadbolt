@@ -1087,6 +1087,9 @@
         presence: userId => queryStore("presence", String(userId)),
         messages: (channelId, limit = 50) => queryStore("messages", String(channelId), String(limit)) ?? [],
         message: (channelId, messageId) => queryStore("message", String(channelId), String(messageId)),
+        frecency: () => JSON.parse(host.frecencyOp("get", "")) ?? undefined,
+        loadFrecency: async () => stores.frecency()
+            ?? JSON.parse(host.frecencyOp("set", String((await request("GET")("/users/@me/settings-proto/2")).body?.settings ?? ""))),
     });
 
     const generateId = () => host.generateId();
