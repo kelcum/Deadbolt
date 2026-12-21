@@ -1014,7 +1014,6 @@ pub fn install(image: &Image) -> Result<(), String> {
 }
 
 pub(super) fn basics(image: &Image) -> Result<Basics, String> {
-    let (args, _) = abi(image);
     let sign_in = anchor(image, b"phoenix-updates-sign-in")?;
     let token = anchor(image, b"External token")?;
     let divs: Vec<usize> = image
@@ -1057,106 +1056,52 @@ pub(super) fn basics(image: &Image) -> Result<Basics, String> {
         .into_iter()
         .flat_map(|at| image.lea_refs(at))
         .collect();
-    let (location, flex_col) = if image.arm64 {
-        parties
-            .iter()
-            .flat_map(|&party| {
-                (party.saturating_sub(0x100)..party)
-                    .step_by(4)
-                    .rev()
-                    .map(move |site| (site, party))
-            })
-            .find_map(|(site, party)| {
-                let pair = decode_arm64(image, site, 8).ok()?;
-                let [
-                    (_, Ins::Adrp { rd: 0, page }),
-                    (
-                        _,
-                        Ins::Add {
-                            rd: 0,
-                            rn: 0,
-                            imm,
-                            flags: false,
-                        },
-                    ),
-                ] = pair[..]
-                else {
-                    return None;
+    let formed = argument_after_output(image, 0)?;
+    let (location, flex_col) = parties
+        .iter()
+        .find_map(|&party| {
+            let mut addresses = Vec::new();
+            flow::walk::<()>(image, image.function_start(party)?, party, |insn, state| {
+                let address = match insn.op {
+                    Op::Address { dst, target } => Some((dst, target)),
+                    Op::Add { dst, src, imm } if imm >= 0 => match state.value(src) {
+                        Value::Address(page) => Some((dst, page.wrapping_add(imm as usize))),
+                        _ => None,
+                    },
+                    _ => None,
                 };
-                if imm < 0 {
-                    return None;
+                if let Some((dst, at)) = address
+                    && dst == formed
+                    && insn.at + 0x100 >= party
+                {
+                    addresses.push((insn.at, at));
                 }
-                let calls = direct_calls(image, site, party - site, false).ok()?;
-                match calls.as_slice() {
-                    [new, flex, flex_col, ..] if new == div_new && flex == div_flex => {
-                        Some((page.wrapping_add(imm as usize), *flex_col))
-                    }
+                ControlFlow::Continue(())
+            });
+            addresses.into_iter().rev().find_map(|(site, at)| {
+                match direct_calls(image, site, party - site, false).ok()?.as_slice() {
+                    [new, flex, flex_col, ..] if new == div_new && flex == div_flex => Some((at, *flex_col)),
                     _ => None,
                 }
             })
-            .ok_or("Party Mode row builders missing")?
-    } else {
-        parties
-            .iter()
-            .flat_map(|&party| {
-                (party.saturating_sub(0x100)..party)
-                    .rev()
-                    .map(move |site| (site, party))
-            })
-            .find_map(|(site, party)| {
-                let lea = decode(image, site, 0x10).ok()?.decode();
-                if lea.mnemonic() != Mnemonic::Lea || lea.op0_register() != args[1] || !lea.is_ip_rel_memory_operand() {
-                    return None;
-                }
-                let calls = direct_calls(image, site, party - site, false).ok()?;
-                match calls.as_slice() {
-                    [new, flex, flex_col, ..] if new == div_new && flex == div_flex => {
-                        Some((lea.ip_rel_memory_address() as usize, *flex_col))
-                    }
-                    _ => None,
-                }
-            })
-            .ok_or("Party Mode row builders missing")?
-    };
+        })
+        .ok_or("Party Mode row builders missing")?;
 
     let calls = direct_calls(image, *div_child, 0x80, true)?;
     let [into_any, push, ..] = calls.as_slice() else {
         return Err("native Div child storage missing".to_owned());
     };
-    let mut children = None;
-    if image.arm64 {
-        for (pc, ins) in decode_arm64(image, *div_child, 0x80)? {
-            if let Ins::Bl(target) = ins
-                && unwrap_arm64_call(image, pc, target) == Some(*push)
-            {
-                break;
-            }
-            if let Ins::Add {
-                rd: 0,
-                rn,
-                imm,
-                flags: false,
-            } = ins
-                && rn < 29
-                && imm >= 0
-            {
-                children = Some(imm as usize);
-            }
+    let children = flow::walk(image, *div_child, *div_child + 0x80, |insn, state| {
+        if callee(image, insn) != Some(*push) {
+            return ControlFlow::Continue(());
         }
-    } else {
-        for ins in decode(image, *div_child, 0x80)? {
-            if call_target(image, &ins) == Some(*push) {
-                break;
-            }
-            if ins.mnemonic() == Mnemonic::Lea
-                && ins.op0_register() == args[0]
-                && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
-            {
-                children = Some(ins.memory_displacement64() as usize);
-            }
-        }
-    }
-    let children = children.ok_or("Div child storage field missing")?;
+        ControlFlow::Break(match state.argument(0) {
+            Value::Offset { offset, .. } if offset >= 0 => Some(offset as usize),
+            _ => None,
+        })
+    })
+    .flatten()
+    .ok_or("Div child storage field missing")?;
     let mut texts: Vec<usize> = super::modal::callers(image, *push)
         .into_iter()
         .filter_map(|site| image.function_start(site))
@@ -1174,39 +1119,19 @@ pub(super) fn basics(image: &Image) -> Result<Basics, String> {
         if sibling != push || convert == into_any {
             return false;
         }
-        if image.arm64 {
-            let Ok(insns) = decode_arm64(image, *convert, 0xe0) else {
-                return false;
-            };
-            let mut compares = Vec::new();
-            for &(_, ins) in &insns {
-                match ins {
-                    Ins::Ret | Ins::B(_) => break,
-                    Ins::Add {
-                        rd: 31,
-                        imm,
-                        flags: true,
-                        ..
-                    } if imm < 0 => compares.push((-imm) as u64),
-                    _ => {}
-                }
-            }
-            compares.contains(&0xFF) && compares.contains(&0x19)
-        } else {
-            let Ok(convert) = decode(image, *convert, 0xe0) else {
-                return false;
-            };
-            let compares: Vec<u8> = convert
-                .into_iter()
-                .filter(|ins| {
-                    ins.mnemonic() == Mnemonic::Cmp
-                        && ins.op0_register() == Register::CL
-                        && ins.op1_kind() == OpKind::Immediate8
-                })
-                .map(|ins| ins.immediate8())
-                .collect();
-            compares.contains(&0xFF) && compares.contains(&0x19)
-        }
+        let compares: Vec<i64> = ops::code(image, *convert, *convert + 0xe0)
+            .into_iter()
+            .take_while(|insn| !matches!(insn.op, Op::Return | Op::Jump(Target::Direct(_))))
+            .filter_map(|insn| match insn.flags {
+                Flags::Compared(Compared {
+                    rhs: Operand::Imm(imm),
+                    and: false,
+                    ..
+                }) => Some(imm),
+                _ => None,
+            })
+            .collect();
+        compares.contains(&0xff) && compares.contains(&0x19)
     });
     let [div_child_text] = texts[..] else {
         return Err(format!(
