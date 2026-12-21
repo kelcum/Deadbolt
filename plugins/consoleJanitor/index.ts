@@ -46,12 +46,9 @@ const settings = definePluginSettings({
         multiline: true,
     },
     allowLevel: {
-        type: OptionType.CUSTOM,
-        default: DEFAULT_LEVELS as Partial<AllowLevels>,
-    },
-    allowLevelEditor: {
-        displayName: "Filter List",
         type: OptionType.COMPONENT,
+        default: DEFAULT_LEVELS as Partial<AllowLevels>,
+        displayName: "Filter List",
         render(): Equicord.UiNode {
             const levels = loadAllowLevels();
             return {

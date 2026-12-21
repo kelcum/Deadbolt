@@ -28,13 +28,10 @@ function saveReasons(next: BanReason[]): void {
 
 const settings = definePluginSettings({
     reasons: {
-        type: OptionType.CUSTOM,
+        type: OptionType.COMPONENT,
         default: [] as (BanReason | string)[],
-    },
-    reasonsEditor: {
         displayName: "Reasons",
         description: "Your custom reasons",
-        type: OptionType.COMPONENT,
         render(): Equicord.UiNode {
             const customReasons = getStoredReasons();
             return {

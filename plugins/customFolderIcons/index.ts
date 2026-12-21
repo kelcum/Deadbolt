@@ -17,10 +17,11 @@ const settings = definePluginSettings({
         description: "Use a solid background on the background of the image",
     },
     folderIcons: {
-        type: OptionType.CUSTOM,
+        type: OptionType.COMPONENT,
         hidden: true,
         description: "folder icon settings",
         default: {} as Record<string, FolderIcon | null>,
+        render: () => null,
     },
 });
 

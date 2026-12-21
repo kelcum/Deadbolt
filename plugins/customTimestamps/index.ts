@@ -209,11 +209,8 @@ function renderTimestamp(date: Date, mode: "cozy" | "compact" | "tooltip" | "ari
 
 const settings = definePluginSettings({
     formats: {
-        type: OptionType.CUSTOM,
-        default: {} as Partial<TimestampFormats>,
-    },
-    formatsEditor: {
         type: OptionType.COMPONENT,
+        default: {} as Partial<TimestampFormats>,
         description: "Customize the timestamp formats",
         render(): Equicord.UiNode {
             const saved = settings.store.formats ?? {};

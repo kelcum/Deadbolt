@@ -82,12 +82,9 @@ function applyThemeColor(hex: string): void {
 
 const settings = definePluginSettings({
     color: {
-        type: OptionType.CUSTOM,
-        default: DEFAULT_COLOR as string,
-    },
-    themeColor: {
-        displayName: "Theme Color",
         type: OptionType.COMPONENT,
+        default: DEFAULT_COLOR as string,
+        displayName: "Theme Color",
         render(): Equicord.UiNode {
             const currentHex = getStoredColor();
             const currentTheme = String(getLegacyUserSetting<string>("theme", "dark") || "dark");

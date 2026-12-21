@@ -70,12 +70,9 @@ const settingVariables = [
 
 const settings = definePluginSettings({
     format: {
-        type: OptionType.CUSTOM,
+        type: OptionType.COMPONENT,
         default: DEFAULT_FMT as string,
         restartNeeded: true,
-    },
-    formatEditor: {
-        type: OptionType.COMPONENT,
         render(): Equicord.UiNode {
             const current = settings.store.format;
             return {

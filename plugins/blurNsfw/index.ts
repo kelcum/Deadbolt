@@ -1,19 +1,13 @@
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore } from "@api/Stores";
-import { registerStyle, unregisterStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
-
-const STYLE_ID = "blur-nsfw";
 
 const settings = definePluginSettings({
     blurAmount: {
         type: OptionType.NUMBER,
         description: "Blur Amount (in pixels)",
         default: 10,
-        onChange() {
-            applyStyle();
-        },
         min: 0,
     },
     blurAllChannels: {
@@ -53,32 +47,6 @@ function shouldBlur(channel?: Record<string, any>): boolean {
     return (!id || !ignored.has(id)) && (!parentId || !ignored.has(parentId));
 }
 
-function applyStyle(): void {
-    const px = getBlurPx();
-    registerStyle(
-        STYLE_ID,
-        `
-        .vc-nsfw-img img,
-        .vc-nsfw-img video,
-        .vc-nsfw-img [class*=imageContainer] img,
-        .vc-nsfw-img [class*=imageContainer] video,
-        .vc-nsfw-img [class*=wrapperPaused] img,
-        .vc-nsfw-img [class*=wrapperPaused] video {
-            filter: blur(${px}px);
-            transition: filter 0.2s;
-        }
-        .vc-nsfw-img:hover img,
-        .vc-nsfw-img:hover video,
-        .vc-nsfw-img [class*=imageContainer]:hover img,
-        .vc-nsfw-img [class*=imageContainer]:hover video,
-        .vc-nsfw-img [class*=wrapperPaused]:hover img,
-        .vc-nsfw-img [class*=wrapperPaused]:hover video {
-            filter: blur(0);
-        }
-        `.trim(),
-    );
-}
-
 function spoilerAttachments(msg: Record<string, any>) {
     if (getBlurPx() <= 0 || !msg || !Array.isArray(msg.attachments) || msg.attachments.length === 0) return;
     const channelId = typeof msg.channel_id === "string" ? msg.channel_id : "";
@@ -109,14 +77,6 @@ definePlugin({
     isVencord: true,
     isModified: true,
     settings,
-
-    start() {
-        applyStyle();
-    },
-
-    stop() {
-        unregisterStyle(STYLE_ID);
-    },
 
     gatewayBefore: {
         MESSAGE_CREATE(data: Record<string, any>) {
