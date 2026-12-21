@@ -51,6 +51,22 @@ pub fn locate_font_loader(image: &Image) -> Result<usize, String> {
         .min_by_key(|&(sz, _)| sz)
         .map(|(_, f)| f)
         .ok_or_else(|| "gpui::text_system missing bounds".to_owned())?;
+    if image.arm64 {
+        let mut seen = BTreeSet::new();
+        let mut repeated = BTreeSet::new();
+        for caller in image
+            .call_refs(slow)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+        {
+            if !seen.insert(caller) {
+                repeated.insert(caller);
+            }
+        }
+        if let [caller] = repeated.into_iter().collect::<Vec<_>>()[..] {
+            return Ok(caller);
+        }
+    }
     match unique_caller_of(image, slow, "TextSystem::resolve_font") {
         Err(_)
             if ts_fns.iter().filter(|&&f| f != slow).any(|&f| {
