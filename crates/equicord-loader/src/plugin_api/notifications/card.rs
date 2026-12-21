@@ -506,6 +506,7 @@ pub fn overlay() -> Vec<[u64; 4]> {
         settings_model::value("notifications.position").is_none_or(|position| position.as_str() != Some("top-right"));
     let queued = if bottom { Corner::BottomRight } else { Corner::TopRight };
     let mut columns = Vec::new();
+    columns.extend(crate::plugin_api::notices::banner::overlay());
     for corner in [
         Corner::TopLeft,
         Corner::TopRight,

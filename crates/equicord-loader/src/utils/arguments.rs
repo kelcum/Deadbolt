@@ -891,8 +891,13 @@ impl Reader<'_> {
             Register::None => Values::one(0),
             index => match constants.get(index) {
                 Some(values) => values,
-                // An unknown index from rsp into the frame walks a local array.
-                None if ins.memory_base() == Register::RSP && (ins.memory_displacement64() as i64) < below => {
+                None if (ins.memory_displacement64() as i64) < below
+                    && (ins.memory_base() == Register::RSP
+                        || (ins.memory_displacement64() as i64 >= 0
+                            && ins.memory_size().size() == 1
+                            && ins.memory_index_scale() == 1
+                            && below <= self.frame.depth)) =>
+                {
                     return Ok(());
                 }
                 None => return Err(Refusal::IndexedStackRead(at)),
@@ -2731,6 +2736,19 @@ mod tests {
         assert_eq!(
             read(&above, 0x1000, Abi::SysV, no_probe),
             Err(Refusal::IndexedStackRead(0x1004))
+        );
+    }
+
+    #[test]
+    fn an_indexed_byte_read_must_start_inside_the_rbp_frame() {
+        let mut code = [
+            0x55, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xe5, 0x8a, 0x44, 0x0d, 0x10, 0x48, 0x83, 0xc4, 0x20, 0x5d, 0xc3,
+        ];
+        assert_eq!(read(&code, 0x1000, Abi::Win64, no_probe), Ok(4));
+        code[11] = 0x30;
+        assert_eq!(
+            read(&code, 0x1000, Abi::Win64, no_probe),
+            Err(Refusal::IndexedStackRead(0x1008))
         );
     }
 

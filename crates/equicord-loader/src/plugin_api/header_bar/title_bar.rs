@@ -261,7 +261,7 @@ core::arch::global_asm!(
     eq_title_bar_entry = sym eq_title_bar_entry,
 );
 
-fn entry(image: &Image) -> Result<usize, String> {
+pub(crate) fn entry(image: &Image) -> Result<usize, String> {
     let at = locate(image)?;
     if !image.arm64 {
         arguments::forwards(image, at, ARGUMENTS).map_err(|refusal| refusal.describe("title bar"))?;
