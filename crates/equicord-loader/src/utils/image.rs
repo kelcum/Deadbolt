@@ -290,10 +290,7 @@ impl fmt::Display for Uncached {
             Uncached::NotLoaded => write!(f, "the image was not read from a loaded module"),
             Uncached::UnknownFormat => write!(f, "the image is not PE, ELF or Mach-O"),
             Uncached::PeHeaderUnreadable => write!(f, "the PE header has no readable timestamp, size and checksum"),
-            Uncached::PeMachine(machine) => write!(
-                f,
-                "PE machine {machine:#06x} is not x86-64, and only x86-64 code is read on Windows"
-            ),
+            Uncached::PeMachine(machine) => write!(f, "PE machine {machine:#06x} is neither x86-64 nor arm64"),
             Uncached::Elf(error) => write!(f, "the ELF image has no build id, {error}"),
             Uncached::NoMachoUuid => write!(f, "the Mach-O image has no readable LC_UUID"),
         }
@@ -579,9 +576,11 @@ impl Image {
                 .map(|(start, len)| (start, start + len))
                 .filter(|&(_, end)| end <= size);
             unwind = int(pe + 0xa0, 4).zip(int(pe + 0xa4, 4));
+            const MACHINE_ARM64: usize = 0xaa64;
+            arm64 = int(pe + 4, 2) == Some(MACHINE_ARM64);
             const MACHINE_AMD64: usize = 0x8664;
             build = match int(pe + 4, 2) {
-                Some(MACHINE_AMD64) => int(pe + 8, 4)
+                Some(MACHINE_AMD64 | MACHINE_ARM64) => int(pe + 8, 4)
                     .zip(int(pe + 0x50, 4))
                     .zip(int(pe + 0x58, 4))
                     .map(|((stamp, size), checksum)| Build {
@@ -2329,7 +2328,8 @@ impl Image {
         let (table, stride, count) = if elf {
             (at + 12, 8, int(at + 8, 4)?)
         } else {
-            (at, 12, len / 12)
+            let stride = if self.arm64 { 8 } else { 12 };
+            (at, stride, len / stride)
         };
         let begin = |i: usize| {
             let value = int(table + i * stride, 4)?;
@@ -2354,6 +2354,14 @@ impl Image {
             let fde = at.wrapping_add(int(table + index * 8 + 4, 4)? as u32 as i32 as usize);
             let pc = (fde + 8).wrapping_add(int(fde + 8, 4)? as u32 as i32 as usize);
             (pc == function).then_some(function + int(fde + 12, 4)?)?
+        } else if self.arm64 {
+            let unwind = int(table + index * 8 + 4, 4)?;
+            let words = match unwind & 3 {
+                0 => int(self.base + unwind, 4)? & 0x3ffff,
+                1 | 2 => (unwind >> 2) & 0x7ff,
+                _ => return None,
+            };
+            function.checked_add(words * 4)?
         } else {
             self.base + int(table + index * 12 + 4, 4)?
         };
@@ -3200,17 +3208,43 @@ mod tests {
     }
 
     #[test]
-    fn arm64_pe_images_are_refused_a_build_and_save_nothing() {
+    fn arm64_pe_bounds_use_packed_lengths_and_unwind_records() {
+        let mut memory = amd64_image(0x2100);
+        memory[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
+        for (at, value) in [
+            (0x120, 0x2200u32),
+            (0x124, 16),
+            (0x2200, 0x1000),
+            (0x2204, 0x41),
+            (0x2208, 0x1100),
+            (0x220c, 0x2300),
+            (0x2300, 0x8000_0008),
+        ] {
+            memory[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let base = memory.as_ptr() as usize;
+        let image = super::Image::loaded(base, memory.len());
+        assert!(image.arm64);
+        assert_eq!(
+            image.function_bounds(base + 0x103c),
+            Some((base + 0x1000, base + 0x1040))
+        );
+        assert_eq!(image.function_bounds(base + 0x1040), None);
+        assert_eq!(
+            image.function_bounds(base + 0x1104),
+            Some((base + 0x1100, base + 0x1120))
+        );
+    }
+
+    #[test]
+    fn i386_pe_images_are_refused_a_build_and_save_nothing() {
         let mut memory = amd64_image(0x2100);
         memory[..2].copy_from_slice(b"MZ");
-        memory[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
+        memory[0x84..0x86].copy_from_slice(&0x014cu16.to_le_bytes());
         let image = loaded(&mut memory);
         let uncached = image.build().unwrap_err();
-        assert_eq!(uncached, super::Uncached::PeMachine(0xaa64));
-        assert_eq!(
-            uncached.to_string(),
-            "PE machine 0xaa64 is not x86-64, and only x86-64 code is read on Windows"
-        );
+        assert_eq!(uncached, super::Uncached::PeMachine(0x014c));
+        assert_eq!(uncached.to_string(), "PE machine 0x014c is neither x86-64 nor arm64");
         assert_eq!(image.find(b"anchor"), [image.base + 0x2100]);
         assert_eq!(image.snapshot(), None);
         assert_eq!(
