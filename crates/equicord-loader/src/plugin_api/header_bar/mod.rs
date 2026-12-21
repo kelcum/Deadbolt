@@ -11,6 +11,7 @@ pub mod registry;
 pub mod title_bar;
 
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ use crate::plugin_api::collapsible_menu;
 use crate::plugin_api::extensions::ExtensionEntry;
 use crate::plugin_api::header_bar::registry::{HeaderBarButton, Placement};
 use crate::utils::arguments;
-use crate::utils::flow;
+use crate::utils::flow::{self, Value};
 use crate::utils::image::{Callees, Image};
 use crate::utils::ops::{self, Op, Operand, Reg};
 
@@ -109,32 +110,21 @@ struct Toolbar {
 fn on_click_field(image: &Image, target: usize) -> Option<(usize, usize)> {
     let (start, end) = image.function_bounds(target).filter(|&(start, _)| start == target)?;
     let code = ops::code(image, start, end);
-    let mut fields: Vec<usize> = flow::addresses(image, start, end)
-        .into_iter()
-        .filter(|&(_, vtable)| {
-            image.read_uint(vtable + 8, 8).is_some_and(|size| size < 0x100)
-                && image
-                    .read_uint(vtable + 16, 8)
-                    .is_some_and(|align| align.is_power_of_two() && align <= 16)
-        })
-        .filter_map(|(at, _)| {
-            let index = code.iter().position(|insn| insn.at == at)?;
-            let (Op::Address { dst, .. } | Op::Add { dst, .. }) = code[index].op else {
-                return None;
-            };
-            code[index + 1..].iter().find_map(|insn| match insn.op {
-                Op::Store {
-                    src: Operand::Reg(src),
-                    mem,
-                    size: 8,
-                    ..
-                } if src == dst && mem.base.is_some_and(|base| base != Reg::SP) && mem.offset >= 8 => {
-                    Some(mem.offset as usize - 8)
-                }
-                _ => None,
-            })
-        })
-        .collect();
+    let mut fields = Vec::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let Op::Store { src, mem, size: 8, .. } = insn.op
+            && mem.base.is_some_and(|base| base != Reg::SP)
+            && mem.offset >= 8
+            && let Value::Address(vtable) = state.operand(src)
+            && image.read_uint(vtable + 8, 8).is_some_and(|size| size < 0x100)
+            && image
+                .read_uint(vtable + 16, 8)
+                .is_some_and(|align| align.is_power_of_two() && align <= 16)
+        {
+            fields.push(mem.offset as usize - 8);
+        }
+        ControlFlow::Continue(())
+    });
     fields.sort_unstable();
     fields.dedup();
     let [click] = fields[..] else {
