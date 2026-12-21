@@ -1015,8 +1015,7 @@ pub fn install(image: &Image) -> Result<(), String> {
         .map_err(|_| "GPUI builders already located".to_owned())
 }
 
-pub(crate) fn basics(image: &Image) -> Result<Basics, String> {
-    let sign_in = anchor(image, b"phoenix-updates-sign-in")?;
+pub(crate) fn settings_row_calls(image: &Image) -> Result<(usize, Vec<usize>), String> {
     let token = anchor(image, b"External token")?;
     let divs: Vec<usize> = image
         .locations_in_file(b"settings/user/phoenix.rs")
@@ -1031,7 +1030,12 @@ pub(crate) fn basics(image: &Image) -> Result<Basics, String> {
                 .is_some_and(|(start, end)| divs.iter().any(|site| (start..end).contains(site)))
         })
         .ok_or("External token row builders missing")?;
-    let calls = direct_calls(image, row, 0x300, true)?;
+    Ok((row, direct_calls(image, row, 0x300, true)?))
+}
+
+pub(crate) fn basics(image: &Image) -> Result<Basics, String> {
+    let sign_in = anchor(image, b"phoenix-updates-sign-in")?;
+    let (row, calls) = settings_row_calls(image)?;
     let [
         div_new,
         _,

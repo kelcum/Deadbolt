@@ -352,6 +352,7 @@ pub fn toggle(owner: &str) {
 
 mod native {
     use super::{Abi, Image, Ins, Row, arguments, arm64_code};
+    use crate::components::gpui::locate;
     use crate::utils::image::{Callees, Slots};
     use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, Register};
 
@@ -516,7 +517,31 @@ mod native {
             .ok_or("Send click guard not unique")?;
         arguments::forwards(image, send, if image.arm64 { 4 } else { 5 })
             .map_err(|err| err.describe("Send renderer"))?;
-        let into_any = crate::components::gpui::locate::basics(image)?.into_any;
+        let (_, calls) = locate::settings_row_calls(image)?;
+        let mut child = *calls.last().ok_or("Settings row builders missing")?;
+        if image.arm64
+            && let Some(code) = arm64_code(image, child, child + 12)
+            && let [
+                (_, _, Ins::Adrp { rd: 16, page }),
+                (
+                    _,
+                    _,
+                    Ins::Add {
+                        rd: 16,
+                        rn: 16,
+                        imm,
+                        flags: false,
+                    },
+                ),
+                (_, _, Ins::Br(16)),
+            ] = code[..]
+        {
+            child = page.wrapping_add_signed(imm as isize);
+        }
+        let conversion = locate::direct_calls(image, child, 0x80, true)?;
+        let [into_any, _, ..] = conversion[..] else {
+            return Err("native Div child storage missing".to_owned());
+        };
         let mut dividers =
             image
                 .branches(row.render, row.site, Callees::CALLS)
@@ -819,6 +844,15 @@ fn arm64_append(
 ) -> Result<(usize, usize), String> {
     const SP: u8 = 31;
     let code = arm64_code(image, render, end).ok_or("composer code unavailable")?;
+    let frame = code.iter().take(20).find_map(|&(_, _, ins)| match ins {
+        Ins::Add {
+            rd: rd @ 19..=28,
+            rn: SP,
+            imm: 0,
+            flags: false,
+        } => Some(rd),
+        _ => None,
+    });
     let mut candidates = code.iter().enumerate().filter_map(|(index, &(site, _, call))| {
         let Ins::Bl(target) = call else {
             return None;
@@ -827,29 +861,29 @@ fn arm64_append(
             return None;
         }
         // x1 points at a stack copy of the stock action list's Vec<AnyElement> header.
-        let window = &code[index.checked_sub(12)?..index];
+        let window = &code[index.checked_sub(16)?..index];
         let mut header = None;
         for &(_, word, ins) in window {
             header = match ins {
                 Ins::Add {
                     rd: 1,
-                    rn: SP,
+                    rn,
                     imm,
                     flags: false,
-                } => Some(imm),
+                } if rn == SP || Some(rn) == frame => Some((rn, imm)),
                 Ins::Add {
                     rd: 1,
                     rn: 1,
                     imm,
                     flags: false,
-                } => header.map(|base| base + imm),
+                } => header.map(|(rn, base)| (rn, base + imm)),
                 _ if arm64::writes_gpr(word, 1) => None,
                 _ => header,
             };
         }
-        let header = header?;
+        let (base, header) = header?;
         let at = window.iter().position(|&(_, _, ins)| {
-            matches!(ins, Ins::Store { rn: SP, offset, simd: false, .. } if offset == header + 16)
+            matches!(ins, Ins::Store { rn, offset, simd: false, .. } if rn == base && offset == header + 16)
         })?;
         let Ins::Store { rt, .. } = window[at].2 else {
             return None;
@@ -859,7 +893,7 @@ fn arm64_append(
             .rev()
             .find(|&&(_, word, _)| arm64::writes_gpr(word, rt))?;
         let Ins::Load {
-            rn: SP,
+            rn,
             offset,
             simd: false,
             ..
@@ -867,11 +901,14 @@ fn arm64_append(
         else {
             return None;
         };
+        if rn != base {
+            return None;
+        }
         let list = offset - 16;
         // The renderer fills that list with 32-byte erased children after the send control.
         let seeded = code.iter().enumerate().any(|(i, &(at, _, load))| {
             filled.contains(&at)
-                && matches!(load, Ins::Load { rn: SP, offset, simd: false, .. } if offset == list + 8)
+                && matches!(load, Ins::Load { rn, offset, simd: false, .. } if rn == base && offset == list + 8)
                 && code[i + 1..].iter().take(5).any(|&(_, word, _)| arm64_element_stride(word))
         });
         if !seeded {
@@ -886,6 +923,10 @@ fn arm64_append(
         let consumes_vec = body.windows(2).any(|ops| {
             matches!(ops[0].2, Ins::Load { rn: 1, offset: 16, simd: false, .. }) && arm64_element_stride(ops[1].1)
         });
+        let consumes_pair = body.windows(3).any(|ops| {
+            let Ins::LoadPair { rn: 1, rt, rt2, offset: 8, size: 8, simd: false, .. } = ops[0].2 else { return false };
+            arm64_element_stride(ops[2].1) && matches!(ops[2].2, Ins::AddReg { rn, rm, .. } if rn == rt && rm == rt2)
+        });
         let returns_div = body.iter().any(|&(_, _, out)| {
             let Ins::MovReg { rd, rm: 8 } = out else {
                 return false;
@@ -894,7 +935,7 @@ fn arm64_append(
                 matches!(store, Ins::Store { rn, offset, simd: false, .. } if rn == rd && offset as usize == size_of::<Div>() - 8)
             })
         });
-        (consumes_vec && returns_div).then_some((site, target))
+        ((consumes_vec || consumes_pair) && returns_div).then_some((site, target))
     });
     candidates
         .next()
@@ -907,7 +948,21 @@ unsafe extern "C" {
     fn eq_composer_entry();
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", not(target_os = "macos")))]
+core::arch::global_asm!(
+    ".globl eq_composer_entry",
+    ".p2align 2",
+    "eq_composer_entry:",
+    "    adrp x16, {channel}",
+    "    str x1, [x16, :lo12:{channel}]",
+    "    adrp x16, {tramp}",
+    "    ldr x16, [x16, :lo12:{tramp}]",
+    "    br x16",
+    channel = sym COMPOSER_CHANNEL,
+    tramp = sym COMPOSER_TRAMP,
+);
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 core::arch::global_asm!(
     ".globl _eq_composer_entry",
     ".p2align 2",
