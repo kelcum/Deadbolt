@@ -1,6 +1,6 @@
 import { addMessageDecoration } from "@api/MessageDecorations";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
-import { UserStore } from "@api/Stores";
+import { UserProfileStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -95,8 +95,8 @@ definePlugin({
                 cache.set(uid, authorPronouns);
             }
 
-            const guildScoped = memberPronouns || (guildId ? guildPronouns.get(`${guildId}:${uid}`) : undefined);
-            const raw = guildScoped || cache.get(uid);
+            const guildScoped = UserProfileStore.getGuildMemberProfile(uid, guildId)?.pronouns || memberPronouns || (guildId ? guildPronouns.get(`${guildId}:${uid}`) : undefined);
+            const raw = guildScoped || UserProfileStore.getUserProfile(uid)?.pronouns || cache.get(uid);
             if (!raw) return;
             const formatted = formatPronouns(raw);
             if (!formatted) return;

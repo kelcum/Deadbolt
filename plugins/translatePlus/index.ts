@@ -11,82 +11,8 @@ const EXTRA_LANGUAGES: Record<string, string> = {
     sh: "Shavian",
 };
 
-const TOKI_OFFLINE_GLOSS: Record<string, string> = {
-    mi: "I/me",
-    sina: "you",
-    ona: "they/it",
-    li: "(verb)",
-    e: "(obj)",
-    la: "(context)",
-    pi: "of",
-    en: "and",
-    anu: "or",
-    ala: "no/not",
-    pona: "good/simple",
-    ike: "bad",
-    suli: "big/important",
-    lili: "small",
-    toki: "speak/language/hello",
-    olin: "love",
-    sona: "know",
-    wile: "want/need",
-    ken: "can/possible",
-    lon: "at/in/exist",
-    tawa: "to/go/for",
-    tan: "from/because",
-    kama: "come/become",
-    pali: "do/make/work",
-    lukin: "see/look",
-    kute: "hear/listen",
-    moku: "eat/food",
-    telo: "water/liquid",
-    jan: "person",
-    soweli: "animal",
-    tomo: "house/room",
-    ma: "land/world",
-    tenpo: "time",
-    suno: "sun/light",
-    mun: "moon/star",
-    mute: "many/very",
-    ale: "all/everything",
-    ali: "all/everything",
-    ni: "this/that",
-    seme: "what/which",
-    ilo: "tool/device",
-    lipu: "document/page",
-    nimi: "word/name",
-    pilin: "feel/heart",
-    musi: "fun/play",
-    lape: "sleep",
-    awen: "stay/keep",
-    pana: "give/send",
-    jo: "have",
-    kepeken: "using",
-    sama: "same/like",
-    ante: "different/change",
-    sin: "new",
-    pini: "end/finish",
-    open: "open/start",
-    taso: "but/only",
-    kin: "also/too",
-    a: "!",
-    o: "(hey/please)",
-    mu: "(animal sound)",
-};
-
 function formatLangName(code: string): string {
     return EXTRA_LANGUAGES[code] ?? (GoogleLanguages as Record<string, string>)[code] ?? code;
-}
-
-function glossTokiPona(text: string): string {
-    return text
-        .trim()
-        .split(/\s+/)
-        .map(raw => {
-            const clean = raw.toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, "");
-            return TOKI_OFFLINE_GLOSS[clean] ?? raw;
-        })
-        .join(" ");
 }
 
 const settings = definePluginSettings({
@@ -208,28 +134,16 @@ async function translateText(text: string): Promise<{ label: string; output: str
     const isSitelen = settings.store.sitelen && SITELEN_RE.test(text);
     if (isSitelen || (settings.store.toki && isTokiPona(text.toLowerCase()))) {
         const source = isSitelen ? await translateSitelen(text) : text;
-        let english = "";
-        try {
-            const response = await fetch("https://aiapi.serversmp.xyz/toki", {
-                method: "POST",
-                headers: { Accept: "application/json", "Content-Type": "application/json" },
-                body: JSON.stringify({ text: source, src: "tl", target: "en" }),
-            });
-            if (response.ok) {
-                const { translation } = await response.json<{ translation?: string[]; }>();
-                english = translation?.[0] ?? "";
-            }
-        } catch {
-            // Fall back to offline Toki Pona word gloss when API is unreachable
-        }
-        if (!english) {
-            english = glossTokiPona(source);
-        }
+        const response = await fetch("https://aiapi.serversmp.xyz/toki", {
+            method: "POST",
+            headers: { Accept: "application/json", "Content-Type": "application/json" },
+            body: JSON.stringify({ text: source, src: "tl", target: "en" }),
+        });
+        const { translation } = await response.json<{ translation: string[]; }>();
+        const english = translation[0];
         return {
-            label: isSitelen ? "Sitelen Pona" : formatLangName("tp"),
-            output: english && target !== "en"
-                ? (await googleTranslate(target, english).catch(() => ({ src: "en", text: english }))).text
-                : english,
+            label: formatLangName("tp"),
+            output: target === "en" ? english : (await googleTranslate(target, english)).text,
         };
     }
     if (settings.store.shavian && SHAVIAN_RE.test(text)) {

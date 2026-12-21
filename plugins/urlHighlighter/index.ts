@@ -16,15 +16,11 @@ let draftPattern = "";
 let draftColor = DEFAULT_COLOR;
 
 function loadPatterns(): PatternEntry[] {
-    const raw = Storage.get<unknown>(STORAGE_KEY, []);
+    const raw = settings.store.patterns;
     if (!Array.isArray(raw)) return [];
     return raw.filter(
         (x): x is PatternEntry => Boolean(x && typeof x.pattern === "string" && x.pattern.trim().length > 0),
     );
-}
-
-function savePatterns(list: PatternEntry[]): void {
-    Storage.set(STORAGE_KEY, list as unknown as Equicord.Json);
 }
 
 function globToRegex(glob: string): RegExp {
@@ -95,6 +91,7 @@ function processMessage(msg: Record<string, any>): Record<string, any> | void {
 const settings = definePluginSettings({
     patterns: {
         type: OptionType.COMPONENT,
+        default: [] as PatternEntry[],
         description: "URL patterns to highlight using glob patterns.",
         render: (): Equicord.UiNode => {
             const list = loadPatterns();
@@ -131,7 +128,7 @@ const settings = definePluginSettings({
             else if (action === "draftColor") draftColor = (value ?? "").trim() || DEFAULT_COLOR;
             else if (action === "add" && draftPattern) {
                 const color = /^#[0-9a-fA-F]{6}$/.test(draftColor) ? draftColor : DEFAULT_COLOR;
-                savePatterns([...loadPatterns(), { pattern: draftPattern, color }]);
+                settings.store.patterns = [...loadPatterns(), { pattern: draftPattern, color }];
                 draftPattern = "";
                 draftColor = DEFAULT_COLOR;
             } else if (action.startsWith("delete:")) {
@@ -139,7 +136,7 @@ const settings = definePluginSettings({
                 if (Number.isInteger(idx) && idx >= 0) {
                     const list = loadPatterns();
                     list.splice(idx, 1);
-                    savePatterns(list);
+                    settings.store.patterns = list;
                 }
             }
         },
@@ -162,6 +159,14 @@ definePlugin({
     authors: [Devs.prism],
     tags: ["Appearance", "Customisation"],
     settings,
+
+    start() {
+        const saved = Storage.get<PatternEntry[]>(STORAGE_KEY, []);
+        if (saved.length && !settings.store.patterns.length) {
+            settings.store.patterns = saved;
+            Storage.delete(STORAGE_KEY);
+        }
+    },
 
     stop() {
         draftPattern = "";

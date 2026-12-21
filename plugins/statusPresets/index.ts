@@ -1,7 +1,7 @@
-import { RestAPI } from "@api/RestAPI";
+import { getUserSettingLazy } from "@api/UserSettings";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { UserStore } from "@api/Stores";
 import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
@@ -50,15 +50,6 @@ function parseEmojiInput(raw: string): DiscordStatus["emojiInfo"] {
     return { animated: false, id: null, name: trimmed };
 }
 
-function loadPresets(): Record<string, DiscordStatus> {
-    const raw = Storage.get<unknown>("StatusPresets", {});
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, DiscordStatus>) : {};
-}
-
-function savePresets(map: Record<string, DiscordStatus>) {
-    Storage.set("StatusPresets", map as unknown as Equicord.Json);
-}
-
 function getExpirationMs(expiration: "TODAY" | number) {
     if (expiration !== "TODAY") return Date.now() + expiration;
     const now = new Date();
@@ -71,11 +62,13 @@ function hasNitro() {
 
 function setStatus(status: DiscordStatus): void {
     if (status.emojiInfo?.id != null && !hasNitro()) return;
-    const customStatus: Record<string, Equicord.Json> = { text: status.text.trim() };
-    if (status.emojiInfo?.name) customStatus.emoji_name = status.emojiInfo.name;
-    if (status.emojiInfo?.id) customStatus.emoji_id = status.emojiInfo.id;
-    if (status.clearAfter != null) customStatus.expires_at = new Date(getExpirationMs(status.clearAfter)).toISOString();
-    RestAPI.patch({ url: "/users/@me/settings", body: { custom_status: customStatus } }).catch(() => { });
+    void getUserSettingLazy("status", "customStatus").updateSetting({
+        text: status.text.trim(),
+        expiresAtMs: status.clearAfter == null ? "0" : String(getExpirationMs(status.clearAfter)),
+        emojiId: status.emojiInfo?.id ?? "0",
+        emojiName: status.emojiInfo?.name ?? "",
+        createdAtMs: String(Date.now()),
+    });
 }
 
 const AccountContext: NavContextMenuPatchCallback = children => {
@@ -84,7 +77,7 @@ const AccountContext: NavContextMenuPatchCallback = children => {
     if (!group) return;
     const idx = group.findIndex(isStatusRow);
     const isEdit = group[idx].label === "Edit Custom Status";
-    const presets = Object.entries(loadPresets()).filter(([, status]) => status != null);
+    const presets = Object.entries(settings.store.StatusPresets).filter(([, status]) => status != null);
     const row = {
         id: isEdit ? "sp-edit/presets-status" : "sp-custom/presets-status",
         label: isEdit ? "Edit Custom Status" : "Set Custom Status",
@@ -97,9 +90,9 @@ const AccountContext: NavContextMenuPatchCallback = children => {
                 id: "status-presets-delete-" + index,
                 label: "Delete Preset",
                 onClick() {
-                    const next = { ...loadPresets() };
+                    const next = { ...settings.store.StatusPresets };
                     delete next[status.text];
-                    savePresets(next);
+                    settings.store.StatusPresets = next;
                 },
             }],
         })),
@@ -111,8 +104,9 @@ const settings = definePluginSettings({
     StatusPresets: {
         type: OptionType.COMPONENT,
         description: "Status Presets",
+        default: {} as Record<string, DiscordStatus>,
         render: (): Equicord.UiNode => {
-            const map = loadPresets();
+            const map = settings.store.StatusPresets;
             const entries = Object.entries(map);
             const children: Equicord.UiNode[] = [
                 { type: "heading", title: "Saved Status Presets", description: "Save custom statuses and apply them here." },
@@ -178,18 +172,18 @@ const settings = definePluginSettings({
                     text: draftText.trim(),
                     clearAfter: draftClearAfter === "NEVER" ? null : draftClearAfter === "TODAY" ? "TODAY" : Number(draftClearAfter),
                 };
-                savePresets({ ...loadPresets(), [status.text]: status });
+                settings.store.StatusPresets = { ...settings.store.StatusPresets, [status.text]: status };
                 draftText = "";
                 draftEmoji = "";
                 draftClearAfter = "NEVER";
                 showToast?.("Successfully Saved Status", "success");
             } else if (action.startsWith("apply:")) {
-                const preset = loadPresets()[action.slice("apply:".length)];
+                const preset = settings.store.StatusPresets[action.slice("apply:".length)];
                 if (preset) setStatus(preset);
             } else if (action.startsWith("delete:")) {
-                const next = { ...loadPresets() };
+                const next = { ...settings.store.StatusPresets };
                 delete next[action.slice("delete:".length)];
-                savePresets(next);
+                settings.store.StatusPresets = next;
             }
         },
     },
@@ -207,6 +201,11 @@ definePlugin({
     },
 
     start() {
+        const saved = Storage.get<Record<string, DiscordStatus>>("StatusPresets", {});
+        if (Object.keys(saved).length && !Object.keys(settings.store.StatusPresets).length) {
+            settings.store.StatusPresets = saved;
+            Storage.delete("StatusPresets");
+        }
         disposeStyle = registerStyle("status-presets", STATUS_PRESETS_CSS);
     },
 

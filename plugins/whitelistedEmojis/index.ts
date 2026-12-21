@@ -216,6 +216,29 @@ definePlugin({
 
     contextMenus: {
         "guild-context": guildContextPatch,
+        "expression-picker"(children, { emojiId }) {
+            if (!emojiId) return;
+            for (const guild of GuildStore.getGuilds()) {
+                if (!guild.emojis?.some((emoji: any) => emoji.id === emojiId)) continue;
+                const item = guildEmojis(guild.id).find(emoji => emoji.id === emojiId);
+                if (!item) return;
+                const listed = allowedList.some(emoji => emoji.name === item.name);
+                children.push([{
+                    id: "white-list-emoji",
+                    label: listed ? "Remove from Whitelist" : "Add to Whitelist",
+                    onClick() {
+                        if (listed) {
+                            saveWhitelist(allowedList.filter(emoji => emoji.name !== item.name));
+                            notifyToast(`Removed "${item.name}" from the list`);
+                        } else {
+                            saveWhitelist([...allowedList, item]);
+                            notifyToast(`Added "${item.name}" to the list`);
+                        }
+                    },
+                }]);
+                return;
+            }
+        },
     },
 
     async start() {

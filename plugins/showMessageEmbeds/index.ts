@@ -117,14 +117,11 @@ async function loadMessage(channelId: string, messageId: string): Promise<Record
     return Array.isArray(body) ? body.find(message => message.id === messageId) : undefined;
 }
 
-async function updateEmbeds(channelId: string, messageId: string, mode: "show" | "remove", selectedUrl?: string) {
+async function updateEmbeds(channelId: string, messageId: string, mode: "show" | "remove", url: string) {
     const message = await loadMessage(channelId, messageId);
     if (!message) return;
     const embeds: Record<string, any>[] = Array.isArray(message.embeds) ? message.embeds : [];
     const existingUrls = getExistingEmbedUrls(message);
-    const links = getMessageLinks(message);
-    const url = selectedUrl ? normalizeUrl(selectedUrl) : links.find(link => existingUrls.has(link) === (mode === "remove"));
-    if (!url) return;
 
     if (mode === "remove") {
         if (!isUrlInMessage(message, url) || !existingUrls.has(url)) return;
@@ -161,31 +158,35 @@ async function updateEmbeds(channelId: string, messageId: string, mode: "show" |
     updateMessage(channelId, messageId, patch);
 }
 
-function onEmbedAction(mode: "show" | "remove") {
+function onEmbedAction(mode: "show" | "remove", url: string) {
     return (event: Equicord.UiClickEvent) => {
         if (!event.channelId || !event.messageId) return;
-        updateEmbeds(event.channelId, event.messageId, mode, event.value)
+        updateEmbeds(event.channelId, event.messageId, mode, url)
             .catch(() => showToast?.("Failed to get embed", "critical"));
     };
 }
 
-const addShowEmbedButton: NavContextMenuPatchCallback = (children, { channelId, messageId }) => {
+const addShowEmbedButton: NavContextMenuPatchCallback = (children, { channelId, messageId, attachmentId, navId }) => {
     const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
     if (!message) return;
     const existingUrls = getExistingEmbedUrls(message);
-    const links = getMessageLinks(message);
+    const attachment = attachmentId && message.attachments?.find((item: any) => item.id === attachmentId);
+    if (!attachment && (attachmentId || navId === "attachment-link-context")) return;
+    const links = attachment ? [normalizeUrl(attachment.url)] : getMessageLinks(message);
+    const show = links.find(link => link && !existingUrls.has(link));
+    const remove = links.find(link => existingUrls.has(link) && isUrlInMessage(message, link));
     const group = findGroupChildrenByChildId("copy-native-link", children) ?? children;
-    if (links.some(link => !existingUrls.has(link))) {
+    if (show) {
         group.splice(0, 0, {
             id: "vc-sme-show",
             label: "Show Embed",
-            onClick: onEmbedAction("show"),
+            onClick: onEmbedAction("show", show),
         });
-    } else if (links.some(link => existingUrls.has(link) && isUrlInMessage(message, link))) {
+    } else if (remove) {
         group.splice(0, 0, {
             id: "vc-sme-remove",
             label: "Remove Embed",
-            onClick: onEmbedAction("remove"),
+            onClick: onEmbedAction("remove", remove),
         });
     }
 };

@@ -2,7 +2,7 @@ import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/Co
 import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
-import { MessageStore } from "@api/Stores";
+import { GuildStore, MessageStore, SelectedChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -184,24 +184,27 @@ function scrubStickers(msg: Record<string, any>, channelId: string = msg?.channe
     return changed;
 }
 
-const messageContextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, messageId }) => {
-    if (!channelId || !messageId) return;
-    const msg = MessageStore.getMessage(channelId, messageId);
-    const items: any[] = Array.isArray(msg?.sticker_items) ? msg.sticker_items : [];
-    const target = items.find(s => s?.id && s.format_type !== 3) ?? removedByMessage.get(messageId)?.stickers.find(s => s.format_type !== 3);
-    if (!target) return;
-    const id = String(target.id);
-    findGroupChildrenByChildId("copy-link", children)?.push({
+function stickerMenuItem(id: string, channelId?: string | null) {
+    return {
         id: "add-sticker-block",
         label: parseBlockedIds().has(id) ? "Unblock Sticker" : "Block Sticker",
         onClick() {
             if (parseBlockedIds().has(id)) unblock(id);
             else {
                 toggleBlock(id);
-                scrubChannel(channelId);
+                if (channelId) scrubChannel(channelId);
             }
         },
-    });
+    };
+}
+
+const messageContextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, messageId }) => {
+    if (!channelId || !messageId) return;
+    const msg = MessageStore.getMessage(channelId, messageId);
+    const items: any[] = Array.isArray(msg?.sticker_items) ? msg.sticker_items : [];
+    const target = items.find(s => s?.id && s.format_type !== 3) ?? removedByMessage.get(messageId)?.stickers.find(s => s.format_type !== 3);
+    if (!target) return;
+    findGroupChildrenByChildId("copy-link", children)?.push(stickerMenuItem(String(target.id), channelId));
 };
 
 definePlugin({
@@ -213,6 +216,15 @@ definePlugin({
 
     contextMenus: {
         "message": messageContextMenuPatch,
+        "expression-picker"(children, { stickerId }) {
+            if (!stickerId) return;
+            for (const guild of GuildStore.getGuilds()) {
+                const sticker = guild.stickers?.find((item: any) => item.id === stickerId);
+                if (!sticker) continue;
+                if (sticker.format_type !== 3) children.push(stickerMenuItem(stickerId, SelectedChannelStore.getChannelId()));
+                return;
+            }
+        },
     },
 
     stop() {
