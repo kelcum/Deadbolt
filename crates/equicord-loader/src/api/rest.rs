@@ -2256,35 +2256,39 @@ mod native {
         wrappers
     }
 
+    fn drops_box(image: &Image, function: usize) -> bool {
+        let Some((start, end)) = image.function_bounds(function).filter(|&(start, _)| start == function) else {
+            return false;
+        };
+        let vtable = flow::Value::Loaded {
+            from: flow::Holder::Argument(0),
+            offset: 8,
+            size: 8,
+        };
+        let (mut destructor, mut called, mut read) = (None, false, Vec::new());
+        flow::walk::<()>(image, start, end.min(start + 0x60), |insn, state| {
+            match insn.op {
+                Op::Load { pair, mem, size: 8, .. } if mem.base.is_some_and(|base| state.value(base) == vtable) => {
+                    if mem.accessed() == 0 {
+                        destructor = Some(state.load(mem, 0, 8));
+                    }
+                    read.push(mem.accessed());
+                    read.extend(pair.map(|_| mem.accessed() + 8));
+                }
+                Op::Call(Target::Register(reg)) => called |= destructor == Some(state.value(reg)),
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        called && read.contains(&8) && read.contains(&16)
+    }
+
     fn sysv_box_drop(image: &Image, routes: &[usize]) -> Result<usize, String> {
         let mut candidates: Vec<_> = routes.iter().flat_map(|&route| image.callees(route, CALLEES)).collect();
         candidates.sort_unstable();
         candidates.dedup();
         choose(candidates, Survivors::One, |candidate| {
-            let (start, end) = image.function_bounds(candidate).ok_or("Box drop outside image")?;
-            let code = decoded(image, start, end.min(start + 0x50));
-            let load = |ins: &Instruction, base: Register, offset| {
-                ins.code() == Code::Mov_r64_rm64
-                    && ins.memory_base() == base
-                    && ins.memory_index() == Register::None
-                    && ins.memory_displacement64() == offset
-            };
-            let vtable = code
-                .iter()
-                .find(|ins| load(ins, Register::RDI, 8))
-                .ok_or("Box drop does not load its vtable")?
-                .op0_register();
-            let destructor = code
-                .iter()
-                .find(|ins| load(ins, vtable, 0))
-                .ok_or("Box drop does not load its destructor")?
-                .op0_register();
-            if code
-                .iter()
-                .any(|ins| ins.mnemonic() == Mnemonic::Call && ins.op0_register() == destructor)
-                && code.iter().any(|ins| load(ins, vtable, 8))
-                && code.iter().any(|ins| load(ins, vtable, 16))
-            {
+            if drops_box(image, candidate) {
                 Ok(candidate)
             } else {
                 Err("Box drop does not invoke the destructor and load the allocation layout".to_owned())
@@ -2429,27 +2433,7 @@ mod native {
             let mut found: Vec<usize> = image
                 .callees(word(vtable).unwrap_or_default(), CALLEES)
                 .into_iter()
-                .filter(|&target| {
-                    let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target) else {
-                        return false;
-                    };
-                    let insns = decoded_arm64(image, from, to.min(from + 0x60));
-                    let loads_vtable = insns.iter().any(|&(_, _, ins)| {
-                        matches!(
-                            ins,
-                            Ins::Load {
-                                rn: 0,
-                                offset: 8,
-                                size: 8,
-                                mode: Addressing::Offset,
-                                simd: false,
-                                ..
-                            }
-                        )
-                    });
-                    let indirect_call = insns.iter().any(|&(_, _, ins)| matches!(ins, Ins::Blr(_)));
-                    loads_vtable && indirect_call
-                })
+                .filter(|&target| drops_box(image, target))
                 .collect();
             found.sort_unstable();
             found.dedup();
