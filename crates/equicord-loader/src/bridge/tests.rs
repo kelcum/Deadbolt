@@ -1149,6 +1149,8 @@ fn signature_is_appended_while_enabled() {
 fn talk_in_reverse_reverses_messages() {
     let mut rig = Rig::new();
     rig.builtin("TalkInReverse");
+    assert_eq!(rig.send("hello there"), "hello there");
+    rig.click("chat_button", "TalkInReverse", "talk-in-reverse-toggle", json!({}));
     assert_eq!(rig.send("hello there"), "ereht olleh");
     plugins::unregister("TalkInReverse");
 }
