@@ -43,7 +43,7 @@ function openSetAvatarFlow(targetId: string): void {
 
     if (hasClipUrl) {
         confirmAction({
-            title: `Set Avatar — ${displayName}`,
+            title: `Set Avatar - ${displayName}`,
             body: `Set clipboard image as local custom avatar for ${displayName}?\n${clip}\n\nNote: local avatars are only visible to you.`,
             confirmText: "Save Avatar",
             onConfirm() {
@@ -57,7 +57,7 @@ function openSetAvatarFlow(targetId: string): void {
 
     if (customAvatars[targetId]) {
         confirmAction({
-            title: `Custom Avatar — ${displayName}`,
+            title: `Custom Avatar - ${displayName}`,
             body: `Current custom avatar:\n${customAvatars[targetId]}\n\nCopy a new image URL to your clipboard to replace it, or click Delete to remove.`,
             confirmText: "Delete Custom Avatar",
             onConfirm() {

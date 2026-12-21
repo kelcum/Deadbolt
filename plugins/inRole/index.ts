@@ -1,10 +1,10 @@
+import { ApplicationCommandInputType, ApplicationCommandOptionType, sendBotMessage } from "@api/Commands";
 import { addContextMenuItem, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
 import { registerStyle } from "@api/Styles";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const INROLE_CSS = `.vc-inrole-member-list {
@@ -112,81 +112,69 @@ function getMembersInRole(guildId: string, roleId: string): Array<{ id: string; 
     return found;
 }
 
-function showRoleMembers(guildId: string, roleId: string, useModal: boolean): void {
+function showRoleMembers(guildId: string, roleId: string): void {
     const roles = getRolesMap(guildId);
     const roleName = roles.get(roleId) ?? roleId;
     const found = getMembersInRole(guildId, roleId);
 
-    if (useModal) {
-        const listChildren: Equicord.UiNode[] = found.length > 0
-            ? found.map(m => ({
-                type: "row",
-                align: "center",
-                gap: 10,
-                paddingX: 10,
-                paddingY: 6,
-                radius: 6,
-                hover: true,
-                action: `copy:${m.id}`,
-                children: [
-                    { type: "avatar", userId: m.id, name: m.name, size: 32 },
-                    {
-                        type: "stack",
-                        gap: 1,
-                        flexGrow: 1,
-                        children: [
-                            { type: "text", text: m.name, size: 14, weight: 600, color: "text" },
-                            { type: "text", text: m.id, size: 12, color: "muted" },
-                        ],
-                    },
-                ],
-            }))
-            : [{
-                type: "stack",
-                align: "center",
-                paddingY: 32,
-                children: [{
-                    type: "text",
-                    text: "Looks like no online cached members with that role were found. Try scrolling down on your member list to cache more users!",
-                    size: 14,
-                    color: "muted",
-                }],
-            }];
+    const listChildren: Equicord.UiNode[] = found.length > 0
+        ? found.map(m => ({
+            type: "row",
+            align: "center",
+            gap: 10,
+            paddingX: 10,
+            paddingY: 6,
+            radius: 6,
+            hover: true,
+            action: `copy:${m.id}`,
+            children: [
+                { type: "avatar", userId: m.id, name: m.name, size: 32 },
+                {
+                    type: "stack",
+                    gap: 1,
+                    flexGrow: 1,
+                    children: [
+                        { type: "text", text: m.name, size: 14, weight: 600, color: "text" },
+                        { type: "text", text: m.id, size: 12, color: "muted" },
+                    ],
+                },
+            ],
+        }))
+        : [{
+            type: "stack",
+            align: "center",
+            paddingY: 32,
+            children: [{
+                type: "text",
+                text: "Looks like no online cached members with that role were found. Try scrolling down on your member list to cache more users!",
+                size: 14,
+                color: "muted",
+            }],
+        }];
 
-        openModal({
-            title: `Members of @${roleName} (${found.length})`,
-            size: "md",
-            body: {
-                type: "scroll",
-                id: "inrole-members",
-                maxHeight: 400,
-                gap: 4,
-                paddingY: 4,
-                children: listChildren,
-            },
-            onAction(action) {
-                if (action.startsWith("copy:")) {
-                    const uid = action.slice(5);
-                    copyToClipboard?.(uid);
-                    showToast?.(`Copied user ID ${uid}`, "success");
-                }
-            },
-        });
-        return;
-    }
-
-    const preview = found.length > 0
-        ? found.slice(0, 12).map(m => m.name).join(", ") + (found.length > 12 ? ` (+${found.length - 12} more)` : "")
-        : "none cached";
-    showToast?.(`Members in @${roleName} (${found.length}): ${preview}`);
+    openModal({
+        title: `Members of @${roleName} (${found.length})`,
+        size: "md",
+        body: {
+            type: "scroll",
+            id: "inrole-members",
+            maxHeight: 400,
+            gap: 4,
+            paddingY: 4,
+            children: listChildren,
+        },
+        onAction(action) {
+            if (action.startsWith("copy:")) {
+                const uid = action.slice(5);
+                copyToClipboard?.(uid);
+            }
+        },
+    });
 }
 
 function openRolePickerModal(guildId: string): void {
     const roles = Array.from(getRolesMap(guildId).entries());
-    if (roles.length === 0) {
-        showToast?.("InRole: no cached roles found for this server.", "warning");
-        return;
-    }
+    if (roles.length === 0) return;
     const roleRows: Equicord.UiNode[] = roles.map(([roleId, roleName]) => ({
         type: "row",
         align: "center",
@@ -217,7 +205,7 @@ function openRolePickerModal(guildId: string): void {
             if (!action.startsWith("role:")) return;
             const roleId = action.slice(5);
             modal.close();
-            showRoleMembers(guildId, roleId, true);
+            showRoleMembers(guildId, roleId);
         },
     });
 }
@@ -233,7 +221,7 @@ const messageContextMenuPatch: NavContextMenuPatchCallback = (children, { channe
     children.push({
         id: "vc-view-inrole",
         label: "View Members in Role",
-        onClick: () => showRoleMembers(resolvedGuildId, matchedRoleId, true),
+        onClick: () => showRoleMembers(resolvedGuildId, matchedRoleId),
     });
 };
 
@@ -257,13 +245,10 @@ definePlugin({
                 icon: "icons/CircleInformation.svg",
                 onClick(event) {
                     const guildId = resolveGuildId(event.channelId, event.guildId);
-                    if (!guildId) {
-                        showToast?.("InRole: select a role inside a server.", "warning");
-                        return;
-                    }
+                    if (!guildId) return;
                     const rawRoleId = typeof event.value === "string" ? event.value.trim() : "";
                     if (/^\d{17,20}$/.test(rawRoleId)) {
-                        showRoleMembers(guildId, rawRoleId, true);
+                        showRoleMembers(guildId, rawRoleId);
                         return;
                     }
                     openRolePickerModal(guildId);
@@ -357,38 +342,21 @@ definePlugin({
         {
             name: "inrole",
             description: "Know who is in a role",
-            usage: "/inrole <role name, ID, or @role>",
-            execute(ctx) {
-                const raw = ctx.rawArgs.trim();
-                if (!raw) {
-                    showToast?.("InRole: usage: /inrole <role name, ID, or @role>", "info");
-                    return { cancel: true };
+            inputType: ApplicationCommandInputType.BUILT_IN,
+            options: [
+                {
+                    name: "role",
+                    description: "The role",
+                    type: ApplicationCommandOptionType.ROLE,
+                    required: true,
+                },
+            ],
+            execute(args, ctx) {
+                if (!ctx.guild) {
+                    sendBotMessage(ctx.channel.id, { content: "Make sure that you are in a server." });
+                    return;
                 }
-                const query = raw.replace(/^<@&(\d+)>$/, "$1");
-                const guildId = resolveGuildId(ctx.channelId);
-                if (!guildId) {
-                    showToast?.("Make sure that you are in a server.");
-                    return { cancel: true };
-                }
-
-                const roles = getRolesMap(guildId);
-                let targetId: string | null = roles.has(query) ? query : null;
-                if (!targetId) {
-                    const lower = query.toLowerCase();
-                    for (const [id, name] of roles) {
-                        if (name.toLowerCase() === lower) {
-                            targetId = id;
-                            break;
-                        }
-                    }
-                }
-                if (!targetId) {
-                    showToast?.(`InRole: role "${query}" not found.`);
-                    return { cancel: true };
-                }
-
-                showRoleMembers(guildId, targetId, false);
-                return { cancel: true };
+                showRoleMembers(ctx.guild.id, String(args[0].value));
             },
         },
     ],

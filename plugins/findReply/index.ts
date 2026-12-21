@@ -1,9 +1,7 @@
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore } from "@api/Stores";
-import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
 import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -99,10 +97,7 @@ definePlugin({
                 label: "Jump to Reply",
                 icon: "icons/ChatArrowRight.svg",
                 async onClick(event) {
-                    if (!event.channelId || !event.messageId) {
-                        showToast?.("FindReply: hover a message first", "info");
-                        return;
-                    }
+                    if (!event.channelId || !event.messageId) return;
                     const target = await getContextMessage(event);
                     let replies = findReplies(event.channelId, event.messageId, target);
                     if (!replies.length) {
@@ -123,26 +118,7 @@ definePlugin({
                         return;
                     }
                     const guildId = event.guildId || ChannelStore.getChannel(event.channelId)?.guild_id || "@me";
-                    const urls = replies.map(r => `https://discord.com/channels/${r.guild_id || guildId}/${r.channel_id || event.channelId}/${r.id}`);
                     openChannel?.(replies[0].channel_id || event.channelId, guildId === "@me" ? null : guildId, replies[0].id);
-
-                    const bodyLines = replies.slice(0, 8).map((reply, idx) => {
-                        const author = reply.author?.global_name || reply.author?.username || "User";
-                        const snippet = (reply.content || "(attachment)").slice(0, 120);
-                        return `${idx + 1}. ${author}: ${snippet}\n   ${urls[idx]}`;
-                    });
-
-                    if (replies.length > 1) {
-                        confirmAction({
-                            title: `Replies Found (${replies.length})`,
-                            body: bodyLines.join("\n\n"),
-                            confirmText: "Copy All Links",
-                            onConfirm() {
-                                copyToClipboard?.(urls.join("\n"));
-                                showToast?.(`Copied ${urls.length} reply links to clipboard.`, "success");
-                            },
-                        });
-                    }
                 },
             };
         },

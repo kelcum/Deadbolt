@@ -5,7 +5,7 @@ import { ChannelStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
 import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { getDebugInfo, showToast } from "@utils/native";
+import { getDebugInfo } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const EPHEMERAL = 64;
@@ -496,16 +496,19 @@ const settings = definePluginSettings({
         type: OptionType.STRING,
         description: "Comma-separated list of user IDs to ignore",
         default: "",
+        multiline: true,
     },
     ignoreChannels: {
         type: OptionType.STRING,
         description: "Comma-separated list of channel IDs to ignore",
         default: "",
+        multiline: true,
     },
     ignoreGuilds: {
         type: OptionType.STRING,
         description: "Comma-separated list of guild IDs to ignore",
         default: "",
+        multiline: true,
     },
     showEditDiffs: {
         type: OptionType.BOOLEAN,
@@ -815,10 +818,7 @@ function formatShortTime(ms: number): string {
 }
 
 function openHistoryModal(entry: CachedMessage): void {
-    if (entry.history.length === 0) {
-        showToast?.("This message has no logged edit history.", "info");
-        return;
-    }
+    if (entry.history.length === 0) return;
 
     const timestamps = [entry.firstEditTimestamp, ...entry.history.map(h => h.timestamp)];
     const contents = [...entry.history.map(h => h.content), entry.content];
@@ -987,34 +987,18 @@ definePlugin({
                         dmChannelIds.add(String(ch.id));
                     }
                 }
-                let cleared = 0;
                 for (const entry of [...cache.values()]) {
                     const matchesUser = entry.authorId === event.userId || dmChannelIds.has(entry.channelId);
-                    if (matchesUser && doesHaveHistory(entry)) {
-                        clearMessageHistory(entry);
-                        cleared++;
-                    }
+                    if (matchesUser && doesHaveHistory(entry)) clearMessageHistory(entry);
                 }
-                showToast?.(
-                    cleared > 0 ? `Cleared message log for ${cleared} message(s).` : "No logged message history for this user.",
-                    "info",
-                );
                 return;
             }
             if (!event.channelId && !event.userId) return;
-            let cleared = 0;
             for (const entry of [...cache.values()]) {
                 const matchesChannel = Boolean(event.channelId && entry.channelId === event.channelId);
                 const matchesUser = Boolean(!event.channelId && event.userId && entry.authorId === event.userId);
-                if ((matchesChannel || matchesUser) && doesHaveHistory(entry)) {
-                    clearMessageHistory(entry);
-                    cleared++;
-                }
+                if ((matchesChannel || matchesUser) && doesHaveHistory(entry)) clearMessageHistory(entry);
             }
-            showToast?.(
-                cleared > 0 ? `Cleared message log for ${cleared} message(s).` : "No logged message history in this channel.",
-                "info",
-            );
         };
 
         const renderClearChannel = ({ channelId }: Equicord.ContextMenuContext) =>
@@ -1064,17 +1048,6 @@ definePlugin({
                     const entry = event.messageId ? cache.get(event.messageId) : undefined;
                     if (!entry || !doesHaveHistory(entry)) return;
                     clearMessageHistory(entry);
-                },
-            }),
-            addContextMenuItem("message", {
-                id: "ml-view-history",
-                label: "View Edit History",
-                requires: "message-edits",
-                after: [removeLabel, "Remove Message (Temporary)", "Clear Message History", "Copy Message ID"],
-                onClick(event) {
-                    const entry = event.messageId ? cache.get(event.messageId) : undefined;
-                    if (!entry) return;
-                    openHistoryModal(entry);
                 },
             }),
             addContextMenuItem("channel-context", {

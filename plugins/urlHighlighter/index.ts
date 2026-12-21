@@ -5,7 +5,7 @@ import definePlugin, { OptionType } from "@utils/types";
 
 interface PatternEntry {
     pattern: string;
-    color?: string;
+    color: string;
 }
 
 const DEFAULT_COLOR = "#eb7396";
@@ -104,7 +104,7 @@ const settings = definePluginSettings({
                 padding: 10,
                 bordered: true,
                 children: [
-                    { type: "heading", title: "URL Patterns", description: "Glob patterns like *.example.com or *github.com*." },
+                    { type: "heading", title: "URL Patterns" },
                     {
                         type: "row",
                         gap: 8,
@@ -119,7 +119,7 @@ const settings = definePluginSettings({
                         gap: 8,
                         justify: "between",
                         children: [
-                            { type: "text", text: `${entry.pattern}${entry.color ? ` (${entry.color})` : ""}`, size: 13 },
+                            { type: "text", text: `${entry.pattern} (${entry.color})`, size: 13 },
                             { type: "button", id: `uh-del-${idx}`, label: "Remove", icon: "icons/Trash.svg", variant: "danger_secondary", size: "small", action: `delete:${idx}` },
                         ],
                     })),

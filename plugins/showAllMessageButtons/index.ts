@@ -51,10 +51,7 @@ definePlugin({
                         ? RestAPI.del(`/channels/${event.channelId}/pins/${event.messageId}`)
                         : RestAPI.put(`/channels/${event.channelId}/pins/${event.messageId}`);
                     void req
-                        .then(() => {
-                            updateMessage(event.channelId!, event.messageId!, { pinned: !isPinned });
-                            showToast?.(isPinned ? "Message unpinned." : "Message pinned.", "success");
-                        })
+                        .then(() => updateMessage(event.channelId!, event.messageId!, { pinned: !isPinned }))
                         .catch(() => showToast?.("ShowAllMessageButtons: failed to update pin status.", "danger"));
                 },
             };

@@ -1,13 +1,10 @@
-import { addContextMenuItem } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { addMessageAccessoryButton } from "@api/MessageAccessories";
-import { addMessagePopoverButton } from "@api/MessagePopover";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { MessageStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { GoogleLanguages } from "../translate/languages";
-import { getContextMessage } from "../viewRaw/messageContext";
 
 const EXTRA_LANGUAGES: Record<string, string> = {
     tp: "Toki Pona",
@@ -263,10 +260,20 @@ function attachTranslationAccessory(messageId: string, label: string, output: st
         `translate-plus-${messageId}`,
         {
             icon: "icons/Language.svg",
-            label: `Translated from ${label}`,
-            text: output,
-            tooltip: "Click to dismiss translation",
-            onClick() {
+            node: {
+                type: "row",
+                gap: 4,
+                wrap: true,
+                align: "center",
+                children: [
+                    { type: "icon", icon: "icons/Language.svg", size: 16 },
+                    { type: "text", text: `${output} (translated from ${label} - ` },
+                    { type: "button", id: "translate-plus-dismiss", label: "Dismiss", variant: "secondary", size: "small", action: "dismiss" },
+                    { type: "text", text: ")" },
+                ],
+            },
+            onClick(event) {
+                if (event.action !== "dismiss") return;
                 dispose();
                 accessoryDisposers.delete(messageId);
             },
@@ -276,31 +283,25 @@ function attachTranslationAccessory(messageId: string, label: string, output: st
     accessoryDisposers.set(messageId, dispose);
 }
 
-async function handleTranslateClick(event: Equicord.UiClickEvent): Promise<void> {
-    const msg = await getContextMessage(event);
-    const text = String(msg?.content || "").trim();
-    if (!text) {
-        showToast?.("Translate+: no message text to translate.", "warning");
-        return;
-    }
-    void translateText(text)
+function handleTranslate(messageId: string, content: string): void {
+    void translateText(content)
+        .catch(() => ({ label: formatLangName("en"), output: "Translation failed due to an error." }))
         .then(({ label, output }) => {
-            if (!running) return;
-            if (!output) {
-                showToast?.("Translate+: empty translation response.", "warning");
-                return;
-            }
-            if (event.messageId) {
-                attachTranslationAccessory(event.messageId, label, output);
-            }
-        })
-        .catch(() => {
-            if (!running) return;
-            showToast?.("Translate+: translation request failed.", "danger");
+            if (running) attachTranslationAccessory(messageId, label, output);
         });
 }
 
-const cleanups: (() => void)[] = [];
+const messageCtxPatch: NavContextMenuPatchCallback = (children, { channelId, messageId }) => {
+    const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+    if (!message?.content || !messageId) return;
+    const group = findGroupChildrenByChildId("copy-text", children);
+    if (!group) return;
+    group.splice(group.findIndex(c => c?.id === "copy-text") + 1, 0, {
+        id: "ec-trans",
+        label: "Translate",
+        onClick: () => handleTranslate(messageId, String(message.content)),
+    });
+};
 
 migratePluginSettings("TranslatePlus", "Translate+");
 definePlugin({
@@ -310,27 +311,30 @@ definePlugin({
     authors: [Devs.Ven, EquicordDevs.Prince527],
     settings,
 
+    contextMenus: {
+        "message": messageCtxPatch,
+    },
+
+    messagePopoverButton: {
+        icon: "icons/Language.svg",
+        render(message) {
+            if (!message.content) return null;
+            return {
+                label: "Translate",
+                icon: "icons/Language.svg",
+                onClick(event) {
+                    if (event.messageId) handleTranslate(event.messageId, String(message.content));
+                },
+            };
+        },
+    },
+
     start() {
         running = true;
-        cleanups.push(
-            addContextMenuItem("message", {
-                icon: "icons/Language.svg",
-                id: "ec-trans",
-                label: "Translate",
-                after: "Copy Text",
-                render({ channelId, messageId }) {
-                    const msg = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
-                    return !msg || msg.content ? {} : null;
-                },
-                onClick: handleTranslateClick,
-            }),
-            addMessagePopoverButton("translate-plus", { icon: "icons/Language.svg", tooltip: "Translate+", label: "Translate+", onClick: handleTranslateClick }),
-        );
     },
 
     stop() {
         running = false;
-        while (cleanups.length) cleanups.pop()?.();
         for (const dispose of accessoryDisposers.values()) {
             dispose();
         }

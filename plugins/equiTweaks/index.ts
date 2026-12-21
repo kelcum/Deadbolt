@@ -1,4 +1,4 @@
-import { listCommands, sendBotMessage } from "@api/Commands";
+import { ApplicationCommandInputType, sendBotMessage } from "@api/Commands";
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
@@ -288,14 +288,10 @@ definePlugin({
         {
             name: "refresh-commands",
             description: "Refresh Slash Commands",
-            usage: "/refresh-commands",
-            execute(ctx) {
-                if (!settings.store.refreshSlashCommands) {
-                    sendBotMessage(ctx.channelId, "Enable \"refreshSlashCommands\" in EquiTweaks settings to use /refresh-commands.");
-                    return { cancel: true };
-                }
-                sendBotMessage(ctx.channelId, `Slash Commands refreshed successfully (${listCommands().length} registered).`);
-                return { cancel: true };
+            inputType: ApplicationCommandInputType.BUILT_IN,
+            predicate: () => settings.store.refreshSlashCommands,
+            execute(_args, ctx) {
+                sendBotMessage(ctx.channel.id, { content: "Slash Commands refreshed successfully." });
             },
         },
     ],

@@ -2,6 +2,7 @@ import { isPluginEnabled, plugins } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
 import { Settings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
+import { getUserSettingLazy } from "@api/UserSettings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { showAlert } from "@utils/modal";
@@ -9,6 +10,8 @@ import { getDebugInfo } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const GUILD_ID = "1173279886065029291";
+const ShowCurrentGame = getUserSettingLazy<boolean>("status", "showCurrentGame")!;
+const ShowEmbeds = getUserSettingLazy<boolean>("textAndImages", "renderEmbeds")!;
 const PLATFORM_NAMES: Record<string, string> = { windows: "Windows", linux: "Linux", macos: "MacOS" };
 
 function isAnyPluginDev(id: string | undefined) {
@@ -42,6 +45,8 @@ function generateDebugInfoMessage() {
     const potentiallyProblematicPluginsNote = "-# Note: These plugins might not be the cause of your problem. They are simply plugins that cause common issues.";
 
     const commonIssues = {
+        "Activity Sharing Disabled": ShowCurrentGame.getSetting() === false,
+        "Link Embeds Disabled": ShowEmbeds.getSetting() === false,
         "Has UserPlugins": !!debug?.userplugins.length,
         [`Potentially Problematic Plugins: ${potentiallyProblematicPlugins.join(", ")}\n${potentiallyProblematicPluginsNote}`]: potentiallyProblematicPlugins.length,
     };

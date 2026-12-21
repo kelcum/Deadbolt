@@ -3,7 +3,6 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, MessageStore, PermissionStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const MESSAGE_LINK_RE = /(?<!<)https?:\/\/(?:\w+\.)?discord(?:app)?\.com\/channels\/(\d{17,20}|@me)\/(\d{17,20})\/(\d{17,20})/g;
@@ -199,6 +198,7 @@ const settings = definePluginSettings({
         description: "Guild/channel/user IDs to blacklist or whitelist (separate with comma)",
         type: OptionType.STRING,
         default: "",
+        multiline: true,
     },
     clearMessageCache: {
         type: OptionType.COMPONENT,
@@ -221,7 +221,6 @@ const settings = definePluginSettings({
         onAction: action => {
             if (action === "clear") {
                 messageCache.clear();
-                showToast?.("Cleared linked message cache.", "success");
             }
         },
     },

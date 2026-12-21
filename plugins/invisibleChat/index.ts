@@ -4,7 +4,6 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import { openModal, showAlert } from "@utils/modal";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -182,8 +181,7 @@ function openEncryptModal(channelId: string): void {
                 const hidden = encodeStego(secret, password || "password");
                 const content = noCover ? hidden : `${words[0]}${hidden} ${words.slice(1).join(" ")}`;
                 modal.close();
-                void RestAPI.post({ url: `/channels/${channelId}/messages`, body: { content } })
-                    .catch(() => showToast?.("InvisibleChat: could not send the message.", "danger"));
+                void RestAPI.post({ url: `/channels/${channelId}/messages`, body: { content } });
                 return;
             }
             if (action === "secret") secret = value ?? "";
@@ -212,10 +210,7 @@ definePlugin({
                 async onClick(event) {
                     const msg = await getContextMessage(event);
                     const content = typeof msg?.content === "string" ? msg.content : "";
-                    if (!STEGO_RE.test(content)) {
-                        showToast?.("InvisibleChat: no hidden message detected.", "info");
-                        return;
-                    }
+                    if (!STEGO_RE.test(content)) return;
                     const revealed = tryDecrypt(content);
                     if (revealed === null) {
                         let password = "password";

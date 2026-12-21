@@ -211,8 +211,7 @@ function openActivityPickerModal(): void {
             const targetId = action.slice("toggle:".length);
             const found = collectActivityCandidates().find(a => a.id === targetId);
             if (!found) return;
-            const ignored = toggleIgnoredActivity(found);
-            showToast?.(ignored ? `Ignored activity ${found.name}.` : `Enabled activity ${found.name}.`, "info");
+            toggleIgnoredActivity(found);
             modal.update({ body: buildBody() });
         },
     });
@@ -256,15 +255,10 @@ const settings = definePluginSettings({
             if (action === "import") {
                 const id = findCustomRpcCandidateId();
                 if (!id) {
-                    showToast?.("CustomRPC application ID is not active or copied to clipboard.", "critical");
+                    showToast?.("CustomRPC application ID is not set.", "critical");
                     return;
                 }
-                const isAlreadyAdded = pushIdToList(id);
-                if (isAlreadyAdded) {
-                    showToast?.("CustomRPC application ID is already added.", "critical");
-                } else {
-                    showToast?.(`Imported activity ID ${id} to filter list.`, "success");
-                }
+                if (pushIdToList(id)) showToast?.("CustomRPC application ID is already added.", "critical");
             }
         },
     },
@@ -382,19 +376,13 @@ definePlugin({
                     const candidates = collectActivityCandidates();
                     const match = candidates.find(a => a.id === rawVal || a.name === rawVal);
                     const target: IgnoredActivity = match ?? { id: rawVal, name: rawVal, type: ActivitiesTypes.Game };
-                    const ignored = toggleIgnoredActivity(target);
-                    showToast?.(ignored ? `Ignored activity ${target.name}.` : `Enabled activity ${target.name}.`, "info");
+                    toggleIgnoredActivity(target);
                     return;
                 }
                 const candidates = collectActivityCandidates();
-                if (candidates.length === 0) {
-                    showToast?.("No active or ignored activities found.", "warning");
-                    return;
-                }
+                if (candidates.length === 0) return;
                 if (candidates.length === 1) {
-                    const only = candidates[0];
-                    const ignored = toggleIgnoredActivity(only);
-                    showToast?.(ignored ? `Ignored activity ${only.name}.` : `Enabled activity ${only.name}.`, "info");
+                    toggleIgnoredActivity(candidates[0]);
                     return;
                 }
                 openActivityPickerModal();

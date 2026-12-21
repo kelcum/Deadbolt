@@ -3,7 +3,7 @@ import { updateMessage } from "@api/MessageUpdater";
 import { isPluginEnabled, isPluginRequired, pluginRequiresRestart, plugins } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, Settings } from "@api/Settings";
-import { ChannelStore, GuildStore } from "@api/Stores";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
 import { openChannel, relaunch, showToast } from "@utils/native";
@@ -12,14 +12,14 @@ import definePlugin from "@utils/types";
 const GUILD_ID = "1173279886065029291";
 const SUPPORT_CHANNEL_ID = "1297590739911573585";
 const EQUIBOT_USER_ID = "1243063117852835941";
-const VC_SUPPORT_CHANNEL_IDS = new Set(["1026515880080842772", "1345457031426871417"]);
+const VC_SUPPORT_CHANNEL_ID = "1026515880080842772";
 const UNOFFICIAL_GUILD_ID = "1547592274576285768";
 
 const settings = definePluginSettings({}).withPrivateSettings<{
     dismissedUnofficialGuildWarning?: boolean;
 }>();
 
-let dismissedVcWarning = false;
+let clicked = false;
 let warnedUnofficial = false;
 
 function extractPluginLinks(msg: Record<string, any>): { name: string; url: string; description?: string; }[] {
@@ -148,11 +148,30 @@ definePlugin({
     },
 
     stop() {
-        dismissedVcWarning = false;
+        clicked = false;
         removeMessageAccessory("EquicordHelper");
     },
 
     gateway: {
+        "equicord:channel-select"({ channelId }: { channelId: string; }) {
+            if (channelId !== VC_SUPPORT_CHANNEL_ID || clicked) return;
+            const selfId = UserStore.getCurrentUser()?.id;
+            if (!selfId || [...Object.values(Devs), ...Object.values(EquicordDevs)].some(dev => dev.id === selfId)) return;
+            const modal = openModal({
+                title: "Vencord Support Channel Warning",
+                size: "sm",
+                body: { type: "text", text: "Before asking for help. Check updates and if this issue is actually caused by Equicord!" },
+                footer: [
+                    { label: "Okay continue", variant: "secondary", action: "cancel" },
+                    { label: "Equicord Support", variant: "primary", action: "confirm" },
+                ],
+                onAction(action) {
+                    if (action === "cancel") clicked = true;
+                    else openChannel?.(SUPPORT_CHANNEL_ID, GUILD_ID);
+                    modal.close();
+                },
+            });
+        },
         READY(data: { guilds?: { id?: string; }[]; }) {
             if (warnedUnofficial || settings.store.dismissedUnofficialGuildWarning) return;
             if (!GuildStore.getGuild(UNOFFICIAL_GUILD_ID) && !data?.guilds?.some(g => g?.id === UNOFFICIAL_GUILD_ID)) return;
@@ -188,19 +207,5 @@ definePlugin({
                 },
             });
         },
-    },
-
-    onBeforeMessageSend(channelId) {
-        if (!dismissedVcWarning && VC_SUPPORT_CHANNEL_IDS.has(channelId)) {
-            dismissedVcWarning = true;
-            confirmAction({
-                title: "Vencord Support Channel Warning",
-                body: "Before asking for help. Check updates and if this issue is actually caused by Equicord!",
-                confirmText: "Equicord Support",
-                onConfirm() {
-                    openChannel?.(SUPPORT_CHANNEL_ID, GUILD_ID);
-                },
-            });
-        }
     },
 });

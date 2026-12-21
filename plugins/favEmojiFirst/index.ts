@@ -114,12 +114,12 @@ function handleSetAliasClick(event: Equicord.UiClickEvent): void {
         const lines = entries.map(([a, e]) => `:${a}: -> ${e}`).join("\n");
         copyToClipboard?.(lines);
         showAlert(
-            `FavoriteEmojiFirst — ${entries.length} Alias(es)`,
+            `FavoriteEmojiFirst: ${entries.length} Alias(es)`,
             `${lines}\n\nCopied list to clipboard.`,
         );
     } else {
         showAlert(
-            "FavoriteEmojiFirst — Emoji Aliases",
+            "FavoriteEmojiFirst: Emoji Aliases",
             "No aliases set yet.\nSelect a custom emoji (<:name:id>) first.",
         );
     }

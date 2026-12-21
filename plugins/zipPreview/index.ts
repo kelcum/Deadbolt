@@ -73,7 +73,7 @@ function openZipModal(archives: Record<string, any>[]): void {
         const size = formatBytes(bytes);
         const type = a?.content_type ? ` (${a.content_type})` : "";
         const sizeNote = bytes > MAX_ZIP_BYTES ? " [ZIP is too large to preview (>50 MB)]" : "";
-        return `• ${name} — ${size}${type}${sizeNote}`;
+        return `• ${name} - ${size}${type}${sizeNote}`;
     });
     const firstUrl = String(archives[0]?.url || archives[0]?.proxy_url || "");
     const safeUrl = isSafeHttpsUrl(firstUrl) ? firstUrl : "";

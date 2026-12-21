@@ -168,28 +168,16 @@ function extractEntries(rawMsg: Record<string, any> | undefined): FavoriteEntry[
 async function toggleMessageFavorites(event: Equicord.UiClickEvent): Promise<void> {
     const msg = await getContextMessage(event);
     const items = extractEntries(msg);
-    if (items.length > 0) {
-        const ids = new Set(items.map(entryKey));
-        const allSaved = [...ids].every(id => favorites.some(f => entryKey(f) === id));
-        if (allSaved) {
-            favorites = favorites.filter(f => !ids.has(entryKey(f)));
-            persistFavorites();
-            showToast?.(`Removed ${ids.size} favourite(s).`, "info");
-        } else {
-            let added = 0;
-            for (const item of items) {
-                if (!favorites.some(f => entryKey(f) === entryKey(item))) {
-                    favorites.push(item);
-                    added++;
-                }
-            }
-            persistFavorites();
-            showToast?.(`Saved ${added} favourite(s).`, "success");
+    if (!items.length) return;
+    const ids = new Set(items.map(entryKey));
+    if ([...ids].every(id => favorites.some(f => entryKey(f) === id))) {
+        favorites = favorites.filter(f => !ids.has(entryKey(f)));
+    } else {
+        for (const item of items) {
+            if (!favorites.some(f => entryKey(f) === entryKey(item))) favorites.push(item);
         }
-        return;
     }
-
-    showToast?.("No saveable expressions or media in this message.", "info");
+    persistFavorites();
 }
 
 function entryKey(entry: FavoriteEntry): string {
@@ -253,7 +241,7 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
         try {
             await sendFavorite(event.channelId, target);
         } catch {
-            showToast?.(`Could not send ${target.filename}.`, "critical");
+            showToast?.(`Couldn't upload ${target.filename}`, "critical");
         }
     }
 }
@@ -272,7 +260,7 @@ async function sendFavorite(channelId: string, target: FavoriteEntry): Promise<v
 
 definePlugin({
     name: "FavoriteAnything",
-    description: "Save expressions and media in the expression picker.",
+    description: "Favorite any image, video, or file attachment",
     tags: ["Chat", "Media", "Utility"],
     authors: [Devs.Davri, Devs.nin0dev],
     settings,

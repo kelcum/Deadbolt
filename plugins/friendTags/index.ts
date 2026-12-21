@@ -5,7 +5,7 @@ import { Devs } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
-const STORE_KEY = "FriendTags_tags";
+const STORE_KEY = "vc-friendtags-tags";
 let tagsMap: Record<string, string[]> = {};
 let draftTag = "";
 const draftUsersByTag: Record<string, string> = {};
@@ -19,6 +19,10 @@ function normalizeTag(raw: string): string {
     return tag;
 }
 
+function saveTags(): void {
+    void DataStore.set(STORE_KEY, JSON.stringify(Object.entries(tagsMap).map(([tagName, userIds]) => ({ tagName, userIds }))));
+}
+
 function toggleUserInTag(tag: string, userId: string): boolean {
     if (!Object.hasOwn(tagsMap, tag)) return false;
     const members = new Set(tagsMap[tag]);
@@ -26,7 +30,7 @@ function toggleUserInTag(tag: string, userId: string): boolean {
     if (removing) members.delete(userId);
     else members.add(userId);
     tagsMap[tag] = [...members];
-    void DataStore.set(STORE_KEY, tagsMap);
+    saveTags();
     return !removing;
 }
 
@@ -147,7 +151,7 @@ const settings = definePluginSettings({
                 if (!tag || Object.hasOwn(tagsMap, tag)) return;
                 tagsMap[tag] = [];
                 draftTag = "";
-                void DataStore.set(STORE_KEY, tagsMap);
+                saveTags();
             } else if (action.startsWith("draft-rename:")) {
                 const tag = action.slice("draft-rename:".length);
                 draftRenameByTag[tag] = value ?? "";
@@ -162,7 +166,7 @@ const settings = definePluginSettings({
                     draftUsersByTag[newTag] = draftUsersByTag[oldTag];
                     delete draftUsersByTag[oldTag];
                 }
-                void DataStore.set(STORE_KEY, tagsMap);
+                saveTags();
             } else if (action.startsWith("draft-users:")) {
                 const tag = action.slice("draft-users:".length);
                 draftUsersByTag[tag] = value ?? "";
@@ -176,7 +180,7 @@ const settings = definePluginSettings({
                 for (const id of ids) members.add(id);
                 tagsMap[tag] = [...members];
                 draftUsersByTag[tag] = "";
-                void DataStore.set(STORE_KEY, tagsMap);
+                saveTags();
             } else if (action.startsWith("remove-user:")) {
                 const rest = action.slice("remove-user:".length);
                 const sep = rest.indexOf(":");
@@ -185,7 +189,7 @@ const settings = definePluginSettings({
                 const uid = rest.slice(sep + 1);
                 if (!Object.hasOwn(tagsMap, tag)) return;
                 tagsMap[tag] = tagsMap[tag].filter(id => id !== uid);
-                void DataStore.set(STORE_KEY, tagsMap);
+                saveTags();
             } else if (action.startsWith("remove:")) {
                 const tag = action.slice(7);
                 if (!Object.hasOwn(tagsMap, tag)) return;
@@ -197,7 +201,7 @@ const settings = definePluginSettings({
                         delete tagsMap[tag];
                         delete draftUsersByTag[tag];
                         delete draftRenameByTag[tag];
-                        void DataStore.set(STORE_KEY, tagsMap);
+                        saveTags();
                     },
                 });
             }
@@ -228,9 +232,12 @@ definePlugin({
 
     async start() {
         started = true;
-        const saved = await DataStore.get<Record<string, string[]>>(STORE_KEY);
-        if (!started) return;
-        if (saved && typeof saved === "object") tagsMap = { ...saved };
+        const saved = await DataStore.get<string>(STORE_KEY);
+        if (!started || typeof saved !== "string") return;
+        try {
+            const parsed: { tagName: string; userIds: string[]; }[] = JSON.parse(saved);
+            tagsMap = Object.fromEntries(parsed.filter(tag => normalizeTag(tag.tagName) && Array.isArray(tag.userIds)).map(tag => [normalizeTag(tag.tagName), tag.userIds]));
+        } catch {}
     },
 
     stop() {

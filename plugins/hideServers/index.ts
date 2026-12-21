@@ -73,10 +73,7 @@ function updateIndicator() {
                 ...indicatorMeta(),
                 onClick() {
                     const hidden = hiddenGuildOnlyIds(loadHidden());
-                    if (!hidden.length) {
-                        showToast?.("No hidden servers.", "info");
-                        return;
-                    }
+                    if (!hidden.length) return;
                     const lines = hidden.map(id => {
                         const name = knownGuildNames.get(id) || GuildStore.getGuild(id)?.name;
                         const folder = getFolderForGuild(id);
@@ -89,7 +86,6 @@ function updateIndicator() {
                         confirmText: "Reset Hidden Servers",
                         onConfirm() {
                             saveHidden([]);
-                            showToast?.("Cleared all hidden servers.", "success");
                         },
                     });
                 },
@@ -120,7 +116,6 @@ function toggleGuildHidden(guildId: string) {
     const name = knownGuildNames.get(guildId) || GuildStore.getGuild(guildId)?.name || guildId;
     if (hidden.includes(guildId)) {
         restoreGuild(guildId);
-        showToast?.(`Unhid server ${name}.`, "info");
     } else {
         saveHidden([...hidden, guildId]);
         showToast?.(`Hid server ${name}. Takes effect on next READY/session refresh.`, "info");
@@ -134,7 +129,6 @@ function toggleFolderHidden(folder: GuildFolder) {
         hidden.delete(`folder-${folder.id}`);
         for (const gid of folder.guildIds) hidden.delete(gid);
         saveHidden([...hidden]);
-        showToast?.(`Unhid folder ${folder.name} (${folder.guildIds.length} servers).`, "info");
     } else {
         hidden.add(`folder-${folder.id}`);
         for (const gid of folder.guildIds) hidden.add(gid);
@@ -254,7 +248,6 @@ const settings = definePluginSettings({
         onAction: action => {
             if (action === "reset") {
                 saveHidden([]);
-                showToast?.("Cleared all hidden servers.");
             }
         },
     },

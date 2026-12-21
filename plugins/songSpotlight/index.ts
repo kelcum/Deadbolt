@@ -186,7 +186,7 @@ function showProfileSongsModal(displayName: string, ownProfile: boolean, songs: 
 
     const lines: string[] = [];
     if (spotify) {
-        const track = [spotify.details, spotify.state].filter(Boolean).join(" — ");
+        const track = [spotify.details, spotify.state].filter(Boolean).join(" - ");
         lines.push(`Now Playing (${spotify.name || "Listening"}): ${track || "Active track"}`);
         if (songs.length) lines.push("");
     }
@@ -203,7 +203,7 @@ function showProfileSongsModal(displayName: string, ownProfile: boolean, songs: 
 
     const firstUrl = songs[0];
     confirmAction({
-        title: `Song Spotlight — ${displayName}`,
+        title: `Song Spotlight - ${displayName}`,
         body: lines.join("\n"),
         confirmText: firstUrl ? "Open First Song" : "Copy Track Info",
         onConfirm() {
@@ -212,7 +212,7 @@ function showProfileSongsModal(displayName: string, ownProfile: boolean, songs: 
                 if (isValidSongUrl(firstUrl)) openExternal?.(firstUrl);
                 showToast?.("SongSpotlight: opened & copied spotlight song.", "success");
             } else if (spotify) {
-                const track = [spotify.details, spotify.state].filter(Boolean).join(" — ");
+                const track = [spotify.details, spotify.state].filter(Boolean).join(" - ");
                 copyToClipboard?.(track || spotify.name || "Spotify");
                 showToast?.("SongSpotlight: copied currently playing track.", "success");
             }

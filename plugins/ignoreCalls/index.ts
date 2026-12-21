@@ -7,7 +7,8 @@ import definePlugin, { OptionType } from "@utils/types";
 const settings = definePluginSettings({
     permanentlyIgnoredUsers: {
         type: OptionType.STRING,
-        description: "User or DM channel IDs (comma + space) who should be permanently ignored",
+        description: "User IDs (comma + space) who should be permanetly ignored",
+        restartNeeded: true,
         default: "",
     },
 });

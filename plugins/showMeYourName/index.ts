@@ -1,6 +1,6 @@
 import { findGroupChildrenByChildId } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSetting } from "@api/Settings";
 import { RelationshipStore, UserStore } from "@api/Stores";
 import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs, EquicordDevs } from "@utils/constants";
@@ -148,6 +148,7 @@ const settings = definePluginSettings({
     alwaysAnimateEffects: {
         type: OptionType.BOOLEAN,
         default: false,
+        displayName: "Always Animate Effects",
         description: "Force display name effects to animate when they would already be visible, even without hover.",
     },
     gradientGlow: {
@@ -436,6 +437,10 @@ async function saveCustomNickname(userId: string, nickname: string): Promise<voi
     settings.store.triggerNameRerender = !settings.store.triggerNameRerender;
 }
 
+migratePluginSetting("ShowMeYourName", "ignoreEffects", "ignoreGradients");
+migratePluginSetting("ShowMeYourName", "animateEffects", "animateGradients");
+migratePluginSetting("ShowMeYourName", "alwaysAnimateEffects", "alwaysShowEffects");
+
 definePlugin({
     name: "ShowMeYourName",
     description: "Display any permutation of custom nicknames, friend nicknames, server nicknames, display names, and usernames in chat.",
@@ -458,23 +463,32 @@ definePlugin({
                     const label = user?.global_name || user?.username || userId;
                     let draft = existing ?? "";
                     const buildBody = (): Equicord.UiNode => ({
-                        type: "input",
-                        id: "smyn-nickname",
-                        value: draft,
-                        placeholder: label,
-                        action: "set-nickname",
+                        type: "stack",
+                        gap: 8,
+                        children: [
+                            { type: "text", text: "Set a custom SMYN nickname for this user. Make use of it by specifying {custom} in the SMYN template settings.", color: "muted" },
+                            { type: "text", text: "SMYN Nickname", weight: 600 },
+                            { type: "input", id: "smyn-nickname", value: draft, placeholder: label, action: "set-nickname" },
+                            { type: "row", children: [{ type: "button", id: "smyn-reset", label: "Reset SMYN Nickname", variant: "secondary", size: "small", action: "reset" }] },
+                        ],
                     });
                     const modal = openModal({
                         title: existing ? "Change SMYN Nickname" : "Add SMYN Nickname",
                         size: "sm",
                         body: buildBody(),
                         footer: [
-                            { id: "smyn-cancel", label: "Cancel", variant: "secondary", action: "cancel" },
                             { id: "smyn-save", label: "Save", variant: "primary", action: "save" },
+                            { id: "smyn-cancel", label: "Cancel", variant: "secondary", action: "cancel" },
                         ],
                         onAction(action, value) {
                             if (action === "set-nickname") {
                                 draft = (value ?? "").slice(0, 32);
+                                modal.update({ body: buildBody() });
+                                return;
+                            }
+                            if (action === "reset") {
+                                draft = "";
+                                void saveCustomNickname(userId, "");
                                 modal.update({ body: buildBody() });
                                 return;
                             }

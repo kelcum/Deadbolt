@@ -3,7 +3,6 @@ import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { updateMessage } from "@api/MessageUpdater";
 import { ChannelStore, MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage, getRestMessage } from "../viewRaw/messageContext";
 
@@ -85,9 +84,7 @@ function attachHiddenAccessory(channelId: string, messageId: string) {
             color: "muted",
             onClick() {
                 if (!active) return;
-                void toggleMedia(channelId, messageId).then(result => {
-                    if (active) showToast?.(result, "info");
-                });
+                void toggleMedia(channelId, messageId);
             },
         }, messageId),
     );
@@ -101,18 +98,17 @@ function detachHiddenAccessory(messageId: string) {
     }
 }
 
-async function toggleMedia(channelId: string, messageId: string): Promise<string> {
-    if (pending.has(messageId)) return "A media update is already in progress for this message.";
+async function toggleMedia(channelId: string, messageId: string): Promise<void> {
+    if (pending.has(messageId)) return;
     pending.add(messageId);
     try {
         const message = await getContextMessage({ channelId, messageId });
-        if (!active) return "HideMedia is disabled.";
-        if (!message) return "Could not find the selected message.";
+        if (!active || !message) return;
 
         if (hiddenIds.has(messageId)) {
             const saved = snapshots.get(messageId);
             const original = saved?.media ?? await getRestMessage(channelId, messageId);
-            if (!active) return "HideMedia is disabled.";
+            if (!active) return;
             updateMessage(channelId, messageId, {
                 ...(original ? mediaFields(original) : {}),
                 __equicordHideMedia: false,
@@ -121,12 +117,10 @@ async function toggleMedia(channelId: string, messageId: string): Promise<string
             snapshots.delete(messageId);
             detachHiddenAccessory(messageId);
             await persist();
-            return "Showed message media.";
+            return;
         }
 
-        if (!hasAnyMedia(message)) {
-            return "The selected message has no media.";
-        }
+        if (!hasAnyMedia(message)) return;
 
         rememberMedia(channelId, messageId, message);
         hiddenIds.add(messageId);
@@ -136,7 +130,6 @@ async function toggleMedia(channelId: string, messageId: string): Promise<string
         });
         attachHiddenAccessory(channelId, messageId);
         await persist();
-        return "Media Hidden.";
     } finally {
         pending.delete(messageId);
     }
@@ -193,16 +186,8 @@ definePlugin({
             return {
                 label: isHidden ? "Show Media" : "Hide Media",
                 icon: isHidden ? "icons/Eye.svg" : "icons/EyeSlash.svg",
-                async onClick({ channelId, messageId }) {
-                    if (!channelId || !messageId) {
-                        showToast?.("Select a message first.", "info");
-                        return;
-                    }
-                    try {
-                        showToast?.(await toggleMedia(channelId, messageId), "info");
-                    } catch {
-                        if (active) showToast?.("Could not save the media preference.", "danger");
-                    }
+                onClick({ channelId, messageId }) {
+                    if (channelId && messageId) void toggleMedia(channelId, messageId);
                 },
             };
         },

@@ -231,7 +231,7 @@ function syncProfileSlot(): void {
             if (!zone) {
                 const sysTz = getSystemTimezone();
                 confirmAction({
-                    title: `Local Time — ${displayName}`,
+                    title: `Local Time - ${displayName}`,
                     body: `No timezone stored for ${displayName}.\nSet to ${sysTz}?`,
                     confirmText: `Set ${sysTz}`,
                     onConfirm() {
@@ -247,7 +247,7 @@ function syncProfileSlot(): void {
             const isLocal = zone === getSystemTimezone() && !settings.store.showLocalTimezone;
             const detailLine = longDate ? `\nFull date: ${longDate}${isLocal ? " (Your local timezone)" : ""}` : "";
             confirmAction({
-                title: `Local Time — ${displayName}`,
+                title: `Local Time - ${displayName}`,
                 body: `Current time: ${formatted}${detailLine}\nTimezone: ${zone}\nFormat: ${settings.store.twentyFourHourFormat ? "24-hour" : "12-hour"}`,
                 confirmText: "Copy Local Time",
                 onConfirm() {

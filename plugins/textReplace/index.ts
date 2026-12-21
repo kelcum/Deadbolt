@@ -394,11 +394,9 @@ async function exportRules() {
     const regexRules = readRules("regexRules");
     const json = JSON.stringify({ stringRules, regexRules }, (key, value) => key === "id" ? undefined : value, 4);
     try {
-        const saved = await saveJson("textreplace-rules.json", json);
-        if (saved) showToast?.("Rules exported successfully.", "success");
+        await saveJson("textreplace-rules.json", json);
     } catch (err) {
         log.error("Failed to export rules:", err);
-        showToast?.("Could not export rules.", "critical");
     }
 }
 

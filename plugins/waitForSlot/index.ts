@@ -5,7 +5,6 @@ import { dismissNotice, showNotice } from "@api/Notices";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, PermissionStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const NOTIFICATION_AUDIO_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/waitForSlot/notification.mp3";
@@ -63,7 +62,6 @@ function checkWaitingChannel(): void {
     }
     if (settings.store.autoJoin) {
         joinVoice(ch);
-        showToast?.(`WaitForSlot: slot opened in #${ch.name || targetId}, joining!`, "success");
     } else {
         if (activeNoticeId) {
             dismissNotice(activeNoticeId);
@@ -76,11 +74,9 @@ function checkWaitingChannel(): void {
                 dismissNotice(noticeId);
                 if (activeNoticeId === noticeId) activeNoticeId = null;
                 joinVoice(ch);
-                showToast?.(`WaitForSlot: joining #${ch.name || targetId}!`, "success");
             },
         });
         activeNoticeId = noticeId;
-        showToast?.(`WaitForSlot: a slot opened in #${ch.name || targetId}!`, "info");
     }
 }
 
@@ -107,7 +103,6 @@ function promptIfFull(channelId: string): void {
             dismissNotice(noticeId);
             if (activeNoticeId === noticeId) activeNoticeId = null;
             setWaitingChannel(channelId);
-            showToast?.(`WaitForSlot: queued for #${ch.name || channelId}.`, "success");
         },
     });
     activeNoticeId = noticeId;

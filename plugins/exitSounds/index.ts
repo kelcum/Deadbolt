@@ -266,14 +266,10 @@ function openExitSoundModal(initialGuildId: string): void {
             }
             if (action === "save") {
                 const id = draftSoundId.trim();
-                if (!id) {
-                    showToast?.("ExitSounds: enter a soundboard sound ID to save.", "warning");
-                    return;
-                }
+                if (!id) return;
                 Storage.set(SOUND_KEY, id);
                 Storage.set(GUILD_KEY, draftGuildId.trim());
                 modal.close();
-                showToast?.(`ExitSounds: set global exit sound to ${id}.`, "success");
             }
         },
     });
@@ -299,7 +295,6 @@ definePlugin({
                     }
                     Storage.set(SOUND_KEY, soundId);
                     if (guildId) Storage.set(GUILD_KEY, guildId);
-                    showToast?.(`ExitSounds: set global exit sound to ${soundId}.`, "success");
                 },
             }]);
         },

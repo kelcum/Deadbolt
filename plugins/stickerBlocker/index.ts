@@ -1,9 +1,8 @@
-import { addContextMenuItem, findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
 import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const BLOCKED_GIF_URL = "https://equicord.org/assets/plugins/stickerBlocker/blocked.gif";
@@ -37,7 +36,6 @@ const settings = definePluginSettings({
 
 const MAX_REMOVED_TRACKED = 200;
 
-const disposers: (() => void)[] = [];
 const accessoryDisposers = new Map<string, () => void>();
 const removedByMessage = new Map<string, { id: string; name?: string }[]>();
 
@@ -60,7 +58,7 @@ function toggleBlock(id: string): boolean {
 }
 
 function attachUnblockButtons(messageId: string, removed: { id: string; name?: string }[]) {
-    if (!settings.store.showButton || !messageId || !removed.length) return;
+    if ((!settings.store.showButton && !settings.store.showMessage) || !messageId || !removed.length) return;
     const prev = accessoryDisposers.get(messageId);
     if (prev) {
         prev();
@@ -73,15 +71,18 @@ function attachUnblockButtons(messageId: string, removed: { id: string; name?: s
         accessoryDisposers.delete(oldest);
     }
 
-    const buttons: Equicord.UiNode[] = removed.map(s => ({
-        type: "button",
-        id: `unblock-${s.id}`,
-        label: settings.store.showMessage ? "Unblock" : `Unblock ${s.name ?? s.id}`,
-        icon: "icons/StickerPlus.svg",
-        variant: "danger",
-        size: "small",
-        action: `unblock:${s.id}`,
-    }));
+    const children: Equicord.UiNode[] = removed.flatMap((s): Equicord.UiNode[] => [
+        ...(settings.store.showMessage ? [{ type: "text" as const, text: `Blocked Sticker. ID: ${s.id}, NAME: ${s.name ?? "Unknown"}` }] : []),
+        ...(settings.store.showButton ? [{
+            type: "button" as const,
+            id: `unblock-${s.id}`,
+            label: settings.store.showMessage ? "Unblock" : `Unblock ${s.name ?? s.id}`,
+            icon: "icons/StickerPlus.svg",
+            variant: "danger" as const,
+            size: "small" as const,
+            action: `unblock:${s.id}`,
+        }] : []),
+    ]);
 
     const dispose = addMessageAccessoryButton(`sticker-blocker-${messageId}`, {
         icon: "icons/StickerMinus.svg",
@@ -91,13 +92,12 @@ function attachUnblockButtons(messageId: string, removed: { id: string; name?: s
             type: "row",
             gap: 6,
             wrap: true,
-            children: buttons,
+            children,
         },
         onClick(ev) {
             const id = ev.action?.startsWith("unblock:") ? ev.action.slice("unblock:".length) : removed[0]?.id;
             if (!id) return;
             toggleBlock(id);
-            showToast?.(`Unblocked sticker ${id}.`, "success");
             dispose();
             accessoryDisposers.delete(messageId);
         },
@@ -157,11 +157,6 @@ function scrubStickers(msg: Record<string, any>): boolean {
             }
             removedByMessage.set(msg.id, removed);
         }
-        if (settings.store.showMessage) {
-            const notices = removed.map(s => `Blocked Sticker. ID: ${s.id}, NAME: ${s.name ?? "Unknown"}`);
-            const prefix = typeof msg.content === "string" && msg.content.length > 0 ? `${msg.content}\n` : "";
-            msg.content = `${prefix}${notices.join("\n")}`;
-        }
         if (settings.store.showGif) {
             if (!Array.isArray(msg.embeds)) msg.embeds = [];
             msg.embeds.push({
@@ -203,33 +198,7 @@ definePlugin({
         "message": messageContextMenuPatch,
     },
 
-    start() {
-        disposers.push(
-            addContextMenuItem("expression-picker", {
-                id: "add-sticker-block",
-                icon: "icons/StickerMinus.svg",
-                label: "Block / Unblock Sticker",
-                onClick(ev) {
-                    const id = typeof ev.value === "string" ? ev.value.trim() : "";
-                    if (!/^\d+$/.test(id)) {
-                        showToast?.(
-                            "StickerBlocker: no sticker ID supplied. Right-click a message with a sticker or edit Blocked Stickers in settings.",
-                            "info",
-                        );
-                        return;
-                    }
-                    const nowBlocked = toggleBlock(id);
-                    showToast?.(
-                        `${nowBlocked ? "Blocked" : "Unblocked"} sticker ${id}.`,
-                        nowBlocked ? "warning" : "success",
-                    );
-                },
-            }),
-        );
-    },
-
     stop() {
-        while (disposers.length) disposers.pop()?.();
         for (const dispose of accessoryDisposers.values()) dispose();
         accessoryDisposers.clear();
         removedByMessage.clear();

@@ -3,7 +3,6 @@ import * as Storage from "@api/Storage";
 import { ChannelStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface RememberedUser {
@@ -151,7 +150,7 @@ const settings = definePluginSettings({
                         children: [
                             {
                                 type: "text" as const,
-                                text: `${u.globalName ? `${u.globalName} (@${u.username})` : u.username}${u.isOwner ? " (owner)" : ""} — ${u.guildName || "DM"} (${u.id})${seen ? ` · ${seen}` : ""}`,
+                                text: `${u.globalName ? `${u.globalName} (@${u.username})` : u.username}${u.isOwner ? " (owner)" : ""}, ${u.guildName || "DM"} (${u.id})${seen ? ` · ${seen}` : ""}`,
                             },
                             {
                                 type: "row" as const,
@@ -213,16 +212,13 @@ const settings = definePluginSettings({
             } else if (action.startsWith("copy:")) {
                 const id = action.slice(5);
                 copyToClipboard?.(id);
-                showToast?.("User ID copied to clipboard", "success");
             } else if (action.startsWith("copyGuild:")) {
                 const id = action.slice(10);
                 copyToClipboard?.(id);
-                showToast?.("Server ID copied to clipboard", "success");
             } else if (action === "clear") {
                 usersMap.clear();
                 dirty = true;
                 flush();
-                showToast?.("Cleared remembered users list", "info");
             }
         },
     },

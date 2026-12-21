@@ -3,7 +3,6 @@ import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -11,39 +10,25 @@ const hiddenMessages = new Map<string, { channelId: string; original: Record<str
 const hiddenChannels = new Set<string>();
 let active = false;
 
-async function hideMessage(event: { channelId?: string; messageId?: string; }): Promise<string> {
+async function hideMessage(event: { channelId?: string; messageId?: string; }): Promise<void> {
     const { channelId, messageId } = event;
-    if (!channelId || !messageId) return "Select a message first.";
-    if (hiddenMessages.has(messageId)) return "This message is already hidden.";
+    if (!channelId || !messageId || hiddenMessages.has(messageId)) return;
     const original = (await getContextMessage(event)) ?? { id: messageId, channel_id: channelId };
-    if (!active) return "HideMessages is disabled.";
-    if (hiddenMessages.has(messageId)) return "This message is already hidden.";
+    if (!active || hiddenMessages.has(messageId)) return;
     hiddenMessages.set(messageId, { channelId, original });
     updateMessage(channelId, messageId, {
         __equicordHidden: true,
-        content: "[Hidden Message]",
+        content: "",
         attachments: [],
         embeds: [],
         components: [],
         sticker_items: [],
         message_snapshots: [],
     });
-    return "Temporarily hid message until restart.";
 }
 
 function handleHideClick(event: Equicord.UiClickEvent) {
-    void hideMessage(event).then(result => {
-        if (active) showToast?.(result, "info");
-    });
-}
-
-function toggleDmChannel(channelId: string): boolean {
-    if (hiddenChannels.has(channelId)) {
-        hiddenChannels.delete(channelId);
-        return false;
-    }
-    hiddenChannels.add(channelId);
-    return true;
+    void hideMessage(event);
 }
 
 function findDm(channelId: string | undefined, userId: string | undefined): Record<string, any> | undefined {
@@ -84,8 +69,7 @@ const userCtxPatch: NavContextMenuPatchCallback = (children, { channelId, userId
         label: hiddenChannels.has(dmId) ? "Unhide DM" : "Hide DM",
         icon: "icons/Eye.svg",
         onClick() {
-            const isHidden = toggleDmChannel(dmId);
-            showToast?.(isHidden ? "Temporarily hid DM until restart." : "Unhid DM.", "info");
+            if (!hiddenChannels.delete(dmId)) hiddenChannels.add(dmId);
         },
     } as Equicord.ContextMenuRow);
 };

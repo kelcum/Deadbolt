@@ -77,7 +77,6 @@ function togglePopoutChannel(channelId: string): void {
     if (openPopoutChannelIds.has(channelId)) {
         openPopoutChannelIds.delete(channelId);
         syncPersistedPopoutWindows();
-        showToast?.(`Closed popout chat for ${getChannelTitle(channelId)}.`, "info");
         renderPanel();
         return;
     }
@@ -85,7 +84,6 @@ function togglePopoutChannel(channelId: string): void {
     syncPersistedPopoutWindows();
     const guild = ChannelStore.getChannel(channelId)?.guild_id ?? "@me";
     openExternal?.(`discord://-/channels/${guild}/${channelId}`);
-    showToast?.(`Opened popout chat for ${getChannelTitle(channelId)}.`, "info");
     renderPanel();
 }
 

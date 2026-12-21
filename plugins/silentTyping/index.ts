@@ -1,5 +1,5 @@
 import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
-import { sendBotMessage } from "@api/Commands";
+import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import { findGroupChildrenByChildId } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore, UserStore, VoiceStateStore } from "@api/Stores";
@@ -8,13 +8,6 @@ import { setSilentTyping, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
-    isEnabled: {
-        type: OptionType.BOOLEAN,
-        description: "Hide that you are typing",
-        default: true,
-        hidden: true,
-        onChange: refresh,
-    },
     enabledGlobally: {
         type: OptionType.BOOLEAN,
         description: "Toggle functionality of your own typing indicator globally.",
@@ -80,7 +73,7 @@ const settings = definePluginSettings({
     },
     defaultHidden: {
         type: OptionType.BOOLEAN,
-        description: "Hide your typing by default. Use the location lists to choose where others can or cannot see you typing.",
+        description: "If enabled, the plugin will hide your typing from others in any DMs/channels/guilds not listed in \"Disabled Locations\" below. If disabled, the plugin will show your typing to others for any DMs/channels/guilds not listed in \"Enabled Locations\" below.",
         default: true,
         onChange: refresh,
     },
@@ -104,13 +97,13 @@ const settings = definePluginSettings({
     },
     enabledLocations: {
         type: OptionType.STRING,
-        description: "Hide your typing in these DMs, channels, or servers when Default Hidden is off. Enter comma-separated IDs.",
+        description: "Enable functionality for these IDs. Accepts a comma separated list of DM IDs, channel IDs, and guild IDs. Only used if \"Default Hidden\" is disabled.",
         default: "",
         onChange: refresh,
     },
     disabledLocations: {
         type: OptionType.STRING,
-        description: "Allow others to see you typing in these DMs, channels, or servers when Default Hidden is on. Enter comma-separated IDs.",
+        description: "Disable functionality for these IDs. Accepts a comma separated list of DM IDs, channel IDs, and guild IDs. Only used if \"Default Hidden\" is enabled.",
         default: "",
         onChange: refresh,
     },
@@ -127,7 +120,7 @@ function getEffectiveList(): string[] {
 }
 
 function isGloballyEnabled(): boolean {
-    return settings.store.isEnabled && settings.store.enabledGlobally;
+    return settings.store.enabledGlobally;
 }
 
 function isImplicitlyAllowed(channelId?: string): 0 | 1 | 2 {
@@ -280,14 +273,6 @@ function syncSlots() {
     }
 }
 
-function parseBoolArg(val: string | undefined): boolean | undefined {
-    if (!val) return undefined;
-    const lower = val.toLowerCase();
-    if (lower === "true" || lower === "on" || lower === "1") return true;
-    if (lower === "false" || lower === "off" || lower === "0") return false;
-    return undefined;
-}
-
 definePlugin({
     name: "SilentTyping",
     description: "Hide that you are typing",
@@ -333,96 +318,87 @@ definePlugin({
         {
             name: "silent-typing",
             description: "Hide your typing indicator from chat.",
-            usage: "[global|channel|guild] [key=true|false]",
-            execute(ctx) {
+            inputType: ApplicationCommandInputType.BUILT_IN,
+            options: [
+                {
+                    name: "toggle",
+                    description: "Toggle functionality globally, for the channel, or for the guild.",
+                    required: false,
+                    type: ApplicationCommandOptionType.STRING,
+                    choices: [
+                        { name: "Global", label: "Global", value: "global" },
+                        { name: "Channel", label: "Channel", value: "channel" },
+                        { name: "Guild", label: "Guild", value: "guild" },
+                    ],
+                },
+                {
+                    name: "chat-bar-indicators",
+                    description: "Hide other users' typing indicators from above the chat bar.",
+                    required: false,
+                    type: ApplicationCommandOptionType.BOOLEAN,
+                },
+                {
+                    name: "members-list-indicators",
+                    description: "Hide other users' typing indicators from the members list.",
+                    required: false,
+                    type: ApplicationCommandOptionType.BOOLEAN,
+                },
+                {
+                    name: "dm-list-indicators",
+                    description: "Hide typing indicators on conversations in the Direct Messages list.",
+                    required: false,
+                    type: ApplicationCommandOptionType.BOOLEAN,
+                },
+                {
+                    name: "chat-icon",
+                    description: "Show an icon in the chat bar for toggling the plugin on the go.",
+                    required: false,
+                    type: ApplicationCommandOptionType.BOOLEAN,
+                },
+                {
+                    name: "chat-context-menu",
+                    description: "Show a dropdown in the chat context menu to toggle plugin settings on the go.",
+                    required: false,
+                    type: ApplicationCommandOptionType.BOOLEAN,
+                },
+                {
+                    name: "default-hidden",
+                    description: "Whether to hide typing in DMs/channels/guilds by default or not.",
+                    required: false,
+                    type: ApplicationCommandOptionType.BOOLEAN,
+                },
+            ],
+            execute(args, ctx) {
                 let updated = false;
-                const channel = ChannelStore.getChannel(ctx.channelId);
-
-                for (let i = 0; i < ctx.args.length; i++) {
-                    const token = ctx.args[i];
-                    const lower = token.toLowerCase();
-                    if (lower === "global" || lower === "toggle=global") {
-                        toggleGlobal();
-                        updated = true;
-                        continue;
-                    }
-                    if (lower === "channel" || lower === "toggle=channel") {
-                        toggleLocation(ctx.channelId);
-                        updated = true;
-                        continue;
-                    }
-                    if (lower === "guild" || lower === "toggle=guild") {
-                        if (channel?.guild_id) {
-                            toggleLocation(channel.guild_id);
-                            updated = true;
-                        }
-                        continue;
-                    }
-                    if (lower === "toggle" && i + 1 < ctx.args.length) {
-                        const target = ctx.args[++i].toLowerCase();
-                        if (target === "global") {
-                            toggleGlobal();
-                            updated = true;
-                        } else if (target === "channel") {
-                            toggleLocation(ctx.channelId);
-                            updated = true;
-                        } else if (target === "guild" && channel?.guild_id) {
-                            toggleLocation(channel.guild_id);
-                            updated = true;
-                        }
-                        continue;
-                    }
-                    let key: string;
-                    let rawVal: string | undefined;
-                    const eq = token.indexOf("=");
-                    if (eq > 0) {
-                        key = token.slice(0, eq).toLowerCase();
-                        rawVal = token.slice(eq + 1);
-                    } else if (i + 1 < ctx.args.length && parseBoolArg(ctx.args[i + 1]) !== undefined) {
-                        key = lower;
-                        rawVal = ctx.args[++i];
-                    } else {
-                        continue;
-                    }
-                    const bool = parseBoolArg(rawVal);
-                    if (bool === undefined) continue;
-                    switch (key) {
-                        case "chat-bar-indicators":
-                            settings.store.hideChatBoxTypingIndicators = bool;
-                            updated = true;
-                            break;
-                        case "members-list-indicators":
-                            settings.store.hideMembersListTypingIndicators = bool;
-                            updated = true;
-                            break;
-                        case "dm-list-indicators":
-                            settings.store.hideDmListTypingIndicators = bool;
-                            updated = true;
-                            break;
-                        case "chat-icon":
-                            settings.store.chatIcon = bool;
-                            syncSlots();
-                            updated = true;
-                            break;
-                        case "chat-context-menu":
-                            settings.store.chatContextMenu = bool;
-                            syncSlots();
-                            updated = true;
-                            break;
-                        case "default-hidden":
-                            settings.store.defaultHidden = bool;
-                            refresh();
-                            updated = true;
-                            break;
+                const location = findOption<string>(args, "toggle");
+                if (typeof location === "string") {
+                    updated = true;
+                    if (location === "global") toggleGlobal();
+                    else {
+                        const locationId = location === "guild" ? ctx.channel.guild_id : ctx.channel.id;
+                        if (locationId) toggleLocation(locationId);
                     }
                 }
 
-                sendBotMessage(ctx.channelId, {
-                    content: updated
-                        ? "Silent typing settings updated."
-                        : "No changes made to silent typing settings.",
+                const booleans: [string, "hideMembersListTypingIndicators" | "hideDmListTypingIndicators" | "chatIcon" | "chatContextMenu" | "defaultHidden"][] = [
+                    ["members-list-indicators", "hideMembersListTypingIndicators"],
+                    ["dm-list-indicators", "hideDmListTypingIndicators"],
+                    ["chat-icon", "chatIcon"],
+                    ["chat-context-menu", "chatContextMenu"],
+                    ["default-hidden", "defaultHidden"],
+                ];
+                for (const [option, key] of booleans) {
+                    const value = findOption<boolean>(args, option);
+                    if (typeof value !== "boolean") continue;
+                    updated = true;
+                    settings.store[key] = value;
+                }
+                syncSlots();
+                refresh();
+
+                sendBotMessage(ctx.channel.id, {
+                    content: updated ? "Silent typing settings updated." : "No changes made to silent typing settings.",
                 });
-                return { cancel: true };
             },
         },
     ],

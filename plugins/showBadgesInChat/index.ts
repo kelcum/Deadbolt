@@ -49,12 +49,12 @@ interface BadgeGroupMeta {
 }
 
 const BADGE_GROUPS: readonly BadgeGroupMeta[] = [
-    { key: "EquicordDonor", label: "Equicord Donor badges", showKey: "showEquicordDonor", posKey: "EquicordDonorPosition" },
-    { key: "EquicordContributor", label: "Equicord Contributor badge", showKey: "showEquicordContributor", posKey: "EquicordContributorPosition" },
-    { key: "VencordDonor", label: "Vencord Donor badges", showKey: "showVencordDonor", posKey: "VencordDonorPosition" },
-    { key: "VencordContributor", label: "Vencord Contributor badge", showKey: "showVencordContributor", posKey: "VencordContributorPosition" },
-    { key: "DiscordProfile", label: "Discord Profile badges", showKey: "showDiscordProfile", posKey: "DiscordProfilePosition" },
-    { key: "DiscordNitro", label: "Discord Nitro badge", showKey: "showDiscordNitro", posKey: "DiscordNitroPosition" },
+    { key: "EquicordDonor", label: "Equicord donor badges", showKey: "showEquicordDonor", posKey: "EquicordDonorPosition" },
+    { key: "EquicordContributor", label: "Equicord contributor badge", showKey: "showEquicordContributor", posKey: "EquicordContributorPosition" },
+    { key: "VencordDonor", label: "Vencord donor badges", showKey: "showVencordDonor", posKey: "VencordDonorPosition" },
+    { key: "VencordContributor", label: "Vencord contributor badge", showKey: "showVencordContributor", posKey: "VencordContributorPosition" },
+    { key: "DiscordProfile", label: "Discord profile badges (HypeSquad, Discord Staff, Early Supporter, etc.)", showKey: "showDiscordProfile", posKey: "DiscordProfilePosition" },
+    { key: "DiscordNitro", label: "Nitro badge", showKey: "showDiscordNitro", posKey: "DiscordNitroPosition" },
 ];
 
 function getSortedBadgeGroups(): BadgeGroupMeta[] {

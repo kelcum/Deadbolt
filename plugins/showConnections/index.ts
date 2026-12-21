@@ -114,7 +114,7 @@ const settings = definePluginSettings({
         },
         options: [
             { label: "Compact", value: Spacing.COMPACT },
-            { label: "Cozy", value: Spacing.COZY, default: true },
+            { label: "Cozy", value: Spacing.COZY },
             { label: "Roomy", value: Spacing.ROOMY },
         ],
     },
@@ -179,7 +179,7 @@ definePlugin({
                         const lines = await formatConnections(list);
                         if (!running) return;
                         confirmAction({
-                            title: `Connected Accounts — ${displayName}`,
+                            title: `Connected Accounts - ${displayName}`,
                             body: lines.join("\n"),
                             confirmText: "Copy List",
                             onConfirm() {

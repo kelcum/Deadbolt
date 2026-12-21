@@ -1105,12 +1105,12 @@ fn silent_typing_follows_its_setting_and_the_plugin_switch() {
         .unwrap();
     settings_model::set("plugins.SilentTyping.enabled", true);
     rig.engine.load(parse(code, false).unwrap());
-    settings_model::set("plugins.SilentTyping.isEnabled", false);
+    settings_model::set("plugins.SilentTyping.enabledGlobally", false);
     rig.engine
-        .handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));
-    settings_model::set("plugins.SilentTyping.isEnabled", true);
+        .handle(Task::Setting("plugins.SilentTyping.enabledGlobally".to_owned()));
+    settings_model::set("plugins.SilentTyping.enabledGlobally", true);
     rig.engine
-        .handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));
+        .handle(Task::Setting("plugins.SilentTyping.enabledGlobally".to_owned()));
     settings_model::put("plugins.SilentTyping.disabledLocations", json!("42"));
     rig.engine
         .handle(Task::Setting("plugins.SilentTyping.disabledLocations".to_owned()));
@@ -2595,6 +2595,8 @@ fn sticker_blocker_at_someone_sed_enhanced_and_message_burst() {
     settings_model::set("plugins.StickerBlocker.showMessage", true);
     rig.builtin("StickerBlocker");
     let st = json!({
+        "id": "m_sticker",
+        "channel_id": "c1",
         "content": "",
         "sticker_items": [{ "id": "777", "name": "Annoying" }, { "id": "888", "name": "Ok" }]
     })
@@ -2605,7 +2607,9 @@ fn sticker_blocker_at_someone_sed_enhanced_and_message_burst() {
     let parsed: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(parsed["sticker_items"].as_array().unwrap().len(), 1);
     assert_eq!(parsed["sticker_items"][0]["id"], "888");
-    assert!(parsed["content"].as_str().unwrap().contains("Blocked Sticker. ID: 777"));
+    assert_eq!(parsed["content"], "");
+    let accessories = crate::plugin_api::extensions::list(None, None).to_string();
+    assert!(accessories.contains("Blocked Sticker. ID: 777, NAME: Annoying"));
     settings_model::put("plugins.StickerBlocker.blockedStickers", json!(""));
     settings_model::set("plugins.StickerBlocker.showMessage", false);
     plugins::unregister("StickerBlocker");
@@ -3736,30 +3740,35 @@ fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
     // InRole
     TOASTS.lock().unwrap().clear();
     rig.builtin("InRole");
-    rig.after(
-        "READY",
-        &json!({
-            "guilds": [{
-                "id": "g1",
-                "channels": [{ "id": "1", "name": "general" }],
-                "roles": [{ "id": "r1", "name": "Moderators" }],
-                "members": [
-                    { "user": { "id": "200", "username": "Alice" }, "roles": ["r1"] },
-                    { "user": { "id": "300", "username": "Bob" }, "roles": [] }
-                ]
-            }]
-        })
-        .to_string(),
-    );
-    let cmd = json!({ "channelId": "1", "content": "/inrole Moderators", "nonce": "1" }).to_string();
+    let in_role_guild = json!({
+        "id": "g_inrole",
+        "name": "InRole",
+        "channels": [{ "id": "c_inrole", "guild_id": "g_inrole", "name": "general", "type": 0 }],
+        "roles": [{ "id": "500", "name": "Moderators" }],
+        "members": [
+            { "user": { "id": "200", "username": "Alice" }, "roles": ["500"] },
+            { "user": { "id": "300", "username": "Bob" }, "roles": [] }
+        ]
+    });
+    crate::api::state::ingest("GUILD_CREATE", &in_role_guild.to_string());
+    rig.after("READY", &json!({ "guilds": [in_role_guild] }).to_string());
+    let cmd = json!({ "channelId": "c_inrole", "content": "/inrole <@&500>", "nonce": "1" }).to_string();
     assert!(matches!(rig.before("equicord:send", &cmd), Some(Verdict::Drop)));
-    assert!(
-        TOASTS
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|t| t.contains("Moderators (1)") && t.contains("Alice"))
-    );
+    let (sender, tasks) = channel::<Task>();
+    let close = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        drop(sender);
+    });
+    rig.engine.run(&tasks);
+    close.join().unwrap();
+    let body = crate::components::plugin_modal::OPENED
+        .lock()
+        .unwrap()
+        .iter()
+        .map(Value::to_string)
+        .find(|body| body.contains("inrole-members"))
+        .expect("InRole should open the members modal");
+    assert!(body.contains("Alice") && !body.contains("Bob"), "{body}");
     plugins::unregister("InRole");
 
     // SaveFavoriteGIFs
@@ -4078,19 +4087,21 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
         &rig.render_ui("WhitelistedEmojis", "resetEmojis").unwrap(),
         "WhitelistedEmojis.reset",
     );
-    let em = json!({ "content": "ok <:keep:111> <:drop:222> 🔥" }).to_string();
-    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &em) else {
-        panic!("expected WhitelistedEmojis filter");
-    };
-    let text = serde_json::from_str::<Value>(&out).unwrap()["content"]
-        .as_str()
-        .unwrap()
-        .to_owned();
     assert!(
-        text.contains("<:keep:111>") && !text.contains("<:drop:222>") && !text.contains('🔥'),
-        "{text}"
+        rig.render_ui("WhitelistedEmojis", "whiteListedEmojis")
+            .unwrap()
+            .to_string()
+            .contains("we-del-111")
     );
+    let em = json!({ "content": "ok <:keep:111> <:drop:222> 🔥" }).to_string();
+    assert!(!matches!(rig.before("MESSAGE_CREATE", &em), Some(Verdict::Replace(_))));
     rig.ui_action("WhitelistedEmojis", "resetEmojis", "reset", None);
+    assert!(
+        !rig.render_ui("WhitelistedEmojis", "whiteListedEmojis")
+            .unwrap()
+            .to_string()
+            .contains("we-del-111")
+    );
     plugins::unregister("WhitelistedEmojis");
 
     rig.builtin("NoMaskedUrlPaste");
@@ -6248,7 +6259,9 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     let _ = crate::api::gateway::drain_queued_sends();
     rig.disable("CustomIdle");
 
-    // 4. GameActivityToggle: registers user_area extension and strips game activity when toggled off
+    // 4. GameActivityToggle: registers user_area extension and turns off the showCurrentGame user setting
+    let rest = rig.record_rest();
+    crate::plugin_api::user_settings::ingest("READY", &json!({ "user_settings_proto": "WgoKCAoGb25saW5l" }));
     rig.builtin("GameActivityToggle");
     let slots = crate::plugin_api::extensions::list(Some("user_area"), None);
     assert!(
@@ -6259,16 +6272,15 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
             .any(|e| e["id"] == "game-activity-toggle")
     );
     rig.click("user_area", "GameActivityToggle", "game-activity-toggle", json!({}));
-    let _ = crate::api::gateway::drain_queued_sends();
-    let Some(Verdict::Replace(stripped)) = rig.before("equicord:out:PRESENCE_UPDATE", &mixed) else {
-        panic!("GameActivityToggle off should strip type 0 activity");
-    };
-    assert_eq!(
-        serde_json::from_str::<Value>(&stripped).unwrap()["d"]["activities"]
-            .as_array()
+    assert!(
+        rest.lock()
             .unwrap()
-            .len(),
-        1
+            .iter()
+            .any(|r| r["method"] == "PATCH" && r["path"] == "/users/@me/settings-proto/1")
+    );
+    assert_eq!(
+        crate::plugin_api::user_settings::get_setting("status", "showCurrentGame"),
+        false
     );
     rig.disable("GameActivityToggle");
     crate::api::state::reset();
@@ -6707,6 +6719,17 @@ fn batch6_rest_action_plugins_repeat_embeds_and_last_active() {
     let mut shift_click = on_message.clone();
     shift_click["shiftKey"] = json!(true);
     rig.click("context_menu", "RepeatMessages", "vc-repeat", shift_click);
+    let _ = rig.before(
+        "equicord:context-menu-patch",
+        &json!({
+            "navId": "message",
+            "navIds": ["message"],
+            "channelId": "c1",
+            "messageId": "100000000000000001",
+            "children": [[{ "id": "copy-native-link", "native": true }]],
+        })
+        .to_string(),
+    );
     rig.click("context_menu", "ShowMessageEmbeds", "vc-sme-show", on_message);
     rig.click(
         "context_menu",
@@ -7758,9 +7781,8 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
         assert_valid_ui_node(&rig.render_ui(plugin, key).unwrap(), &format!("{plugin}.{key}"));
     }
 
-    // ClientTheme + FontLoader style registration (typing draft doesn't apply until Apply)
-    rig.ui_action("FontLoader", "fontSearch", "set-query", Some("Inter"));
-    rig.ui_action("FontLoader", "fontSearch", "apply-draft", None);
+    // ClientTheme + FontLoader style registration (picking a search result applies the font)
+    rig.ui_action("FontLoader", "fontSearch", "select-font:Inter", None);
     let styles_list = crate::api::styles::list_styles();
     let arr = styles_list.as_array().unwrap();
     assert!(
