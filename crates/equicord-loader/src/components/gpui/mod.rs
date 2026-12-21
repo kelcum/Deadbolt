@@ -2,6 +2,7 @@ mod intern;
 pub(crate) mod locate;
 pub(crate) mod menu_navigation;
 mod modal;
+pub mod platform;
 mod scroll_offset;
 #[cfg(any(
     all(any(windows, target_os = "linux"), target_arch = "x86_64"),
@@ -1392,6 +1393,11 @@ fn prepare_controls(image: &Image) -> Result<(), String> {
     match prepare_clipboard(image) {
         Ok(clipboard) => {
             let _ = CLIPBOARD.set(clipboard);
+            if let Err(err) = platform::prepare(image, clipboard.0) {
+                crate::log(&format!(
+                    "settings: opening links, revealing files and copying unavailable: {err}"
+                ));
+            }
         }
         Err(err) => crate::log(&format!("settings: clipboard unavailable: {err}")),
     }
@@ -1776,8 +1782,14 @@ impl Gpui {
 
     // Only inside a button_for click, which provides the app.
     pub fn clipboard_text(&self) -> Option<String> {
+        // SAFETY: a set CLICK_APP is the live App of the click running on this thread.
+        unsafe { Self::app_clipboard_text(CLICK_APP.load(Ordering::Relaxed)) }
+    }
+
+    /// # Safety
+    /// On the main thread, with the live App that an app task or a click handler gets, or 0.
+    pub unsafe fn app_clipboard_text(app: usize) -> Option<String> {
         let &(read, text, item_drops, text_drops) = CLIPBOARD.get()?;
-        let app = CLICK_APP.load(Ordering::Relaxed);
         if app == 0 {
             return None;
         }

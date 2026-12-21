@@ -104,12 +104,15 @@ fn write_section_table(table: &SectionTable, location: &str) {
     }
 }
 
+pub fn on_ui_thread() -> bool {
+    UI_THREAD.get().is_some_and(|&id| id == std::thread::current().id())
+}
+
 pub fn apply_section_location() {
     let Some(lock) = SECTION_TABLE.get() else {
         return;
     };
-    let on_ui = UI_THREAD.get().is_some_and(|&id| id == std::thread::current().id());
-    if on_ui {
+    if on_ui_thread() {
         let table = lock.lock().unwrap_or_else(|err| err.into_inner());
         write_section_table(&table, &crate::plugins::settings::location());
         let _ = gpui::redraw_view();

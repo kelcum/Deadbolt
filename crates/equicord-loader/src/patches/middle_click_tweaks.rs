@@ -43,7 +43,7 @@ const MODIFIERS_CHANGED: u32 = 9;
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OpenUrl {
+pub(crate) enum OpenUrl {
     Target(usize),
     Platform(usize),
 }
@@ -127,7 +127,7 @@ pub(crate) fn locate_dispatch_event(image: &Image) -> Result<usize, String> {
 }
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-fn locate_open_url(image: &Image) -> Result<OpenUrl, String> {
+pub(crate) fn locate_open_url(image: &Image) -> Result<OpenUrl, String> {
     if image.read(image.base, 2) == Some(&b"MZ"[..]) {
         let reveal = functions_referencing(image, b"Opening target parent folder");
         let mut found: Vec<usize> = image
