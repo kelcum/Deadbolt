@@ -583,6 +583,49 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     )?;
     let owner = name.to_owned();
     host.set(
+        "pickFiles",
+        Function::new(ctx.clone(), move |id: u32, accept: String, multiple: bool| {
+            let plugin = owner.clone();
+            let extensions: Vec<String> = accept
+                .split(',')
+                .filter_map(|entry| entry.trim().strip_prefix('.'))
+                .filter(|ext| !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+                .map(str::to_ascii_lowercase)
+                .collect();
+            std::thread::spawn(move || {
+                let paths = crate::components::settings::tabs::backup_restore::pick_paths(&extensions, multiple);
+                let total: u64 = paths
+                    .iter()
+                    .map(|path| std::fs::metadata(path).map_or(0, |meta| meta.len()))
+                    .sum();
+                let payload = if paths.is_empty() {
+                    json!({ "file": true, "cancelled": true })
+                } else if total > 32 << 20 {
+                    json!({ "file": true, "error": "file is too large" })
+                } else {
+                    paths
+                        .iter()
+                        .map(|path| {
+                            let bytes = std::fs::read(path)?;
+                            let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+                            Ok(json!({ "name": name.unwrap_or_default(), "bytesBase64": b64_encode(&bytes) }))
+                        })
+                        .collect::<std::io::Result<Vec<Value>>>()
+                        .map_or_else(
+                            |err| json!({ "file": true, "error": err.to_string() }),
+                            |files| json!({ "file": true, "files": files }),
+                        )
+                };
+                super::send(Task::Settled {
+                    plugin,
+                    id,
+                    json: payload.to_string(),
+                });
+            });
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
         "readUpload",
         Function::new(ctx.clone(), move |id: u32, upload: u32| {
             let plugin = owner.clone();

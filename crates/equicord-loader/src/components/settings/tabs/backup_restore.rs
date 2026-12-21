@@ -70,6 +70,8 @@ const OFN_OVERWRITEPROMPT: u32 = 0x2;
 #[cfg(windows)]
 const OFN_NOCHANGEDIR: u32 = 0x8;
 #[cfg(windows)]
+const OFN_ALLOWMULTISELECT: u32 = 0x200;
+#[cfg(windows)]
 const OFN_PATHMUSTEXIST: u32 = 0x800;
 #[cfg(windows)]
 const OFN_FILEMUSTEXIST: u32 = 0x1000;
@@ -162,6 +164,110 @@ pub(crate) fn pick_json_path(default_name: Option<&str>) -> Option<PathBuf> {
         .ok()?;
     let path = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
     (output.status.success() && !path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
+}
+
+#[cfg(windows)]
+pub(crate) fn pick_paths(extensions: &[String], multiple: bool) -> Vec<PathBuf> {
+    let patterns = if extensions.is_empty() {
+        "*.*".to_owned()
+    } else {
+        extensions
+            .iter()
+            .map(|ext| format!("*.{ext}"))
+            .collect::<Vec<_>>()
+            .join(";")
+    };
+    let filter: Vec<u16> = format!("Files\0{patterns}\0\0").encode_utf16().collect();
+    let mut file = vec![0u16; 1 << 16];
+    // SAFETY: all-zero is a valid OPENFILENAMEW (null pointers, no flags).
+    let mut dialog: OpenFileName = unsafe { std::mem::zeroed() };
+    dialog.size = size_of::<OpenFileName>() as u32;
+    dialog.filter = filter.as_ptr();
+    dialog.file = file.as_mut_ptr();
+    dialog.max_file = file.len() as u32;
+    dialog.flags = OFN_EXPLORER
+        | OFN_NOCHANGEDIR
+        | OFN_PATHMUSTEXIST
+        | OFN_FILEMUSTEXIST
+        | if multiple { OFN_ALLOWMULTISELECT } else { 0 };
+    // SAFETY: every buffer the dialog points at outlives the modal call.
+    let picked = unsafe {
+        CoInitializeEx(std::ptr::null_mut(), 0x2);
+        GetOpenFileNameW(&mut dialog)
+    };
+    if picked == 0 {
+        return Vec::new();
+    }
+    let end = file.windows(2).position(|pair| pair == [0, 0]).unwrap_or(file.len());
+    let mut parts = file[..end]
+        .split(|&unit| unit == 0)
+        .map(|part| PathBuf::from(OsString::from_wide(part)));
+    let Some(first) = parts.next() else { return Vec::new() };
+    let rest: Vec<PathBuf> = parts.map(|name| first.join(name)).collect();
+    if rest.is_empty() { vec![first] } else { rest }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pick_paths(extensions: &[String], multiple: bool) -> Vec<PathBuf> {
+    let mut dialog = std::process::Command::new("zenity");
+    dialog
+        .env_remove("LD_PRELOAD")
+        .args(["--file-selection", "--separator=\n"]);
+    if !extensions.is_empty() {
+        let patterns = extensions
+            .iter()
+            .map(|ext| format!("*.{ext}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        dialog.arg(format!("--file-filter=Files | {patterns}"));
+    }
+    if multiple {
+        dialog.arg("--multiple");
+    }
+    let Ok(output) = dialog.output() else { return Vec::new() };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    output
+        .stdout
+        .split(|&byte| byte == b'\n')
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(OsString::from_vec(path.to_vec())))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn pick_paths(extensions: &[String], multiple: bool) -> Vec<PathBuf> {
+    let types = if extensions.is_empty() {
+        String::new()
+    } else {
+        let quoted: Vec<String> = extensions.iter().map(|ext| format!("\"{ext}\"")).collect();
+        format!(" of type {{{}}}", quoted.join(", "))
+    };
+    let script = format!(
+        "set picked to (choose file{types}{}) as list\nset out to \"\"\nrepeat with f in picked\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out",
+        if multiple {
+            " with multiple selections allowed"
+        } else {
+            ""
+        }
+    );
+    let Ok(output) = std::process::Command::new("/usr/bin/osascript")
+        .env_remove("DYLD_INSERT_LIBRARIES")
+        .args(["-e", &script])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    output
+        .stdout
+        .split(|&byte| byte == b'\n')
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(OsString::from_vec(path.to_vec())))
+        .collect()
 }
 
 #[cfg(windows)]

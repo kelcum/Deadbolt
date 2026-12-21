@@ -100,6 +100,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Change or replace any sound before it plays, Discord's own too | `audioProcessor` in the manifest, or `addAudioProcessor` | `plugins/customSounds` |
 | Read or change Discord's user settings | `getUserSetting` and `updateUserSettings` from `@api/UserSettings` | `plugins/clientTheme` |
 | Let the user pick or save a JSON file | `pickJson` and `saveJson` from `@api/Files` | `plugins/gifCollections` |
+| Let the user pick files and read their bytes | `pickFiles` from `@api/Files` | `plugins/customSounds` |
 | Talk to a desktop app on localhost | `connectWs` and `sendUdp` from `@api/LocalSocket` | `plugins/musicControls` |
 | Add quick actions to Equicord Toolbox | `toolboxActions` in the manifest | `plugins/globalBadges` |
 | Call into Rust | `@utils/native` | `plugins/silentTyping` |

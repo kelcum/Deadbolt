@@ -1654,6 +1654,13 @@
                     host.pickFile(id);
                 });
             },
+            pickFiles({ accept = "", multiple = false } = {}) {
+                return new Promise((resolve, reject) => {
+                    const id = host.requestId();
+                    requests.set(id, { resolve, reject, file: "pickFiles" });
+                    host.pickFiles(id, String(accept), Boolean(multiple));
+                });
+            },
             saveJson(defaultName, content) {
                 return new Promise((resolve, reject) => {
                     const id = host.requestId();
@@ -3374,6 +3381,9 @@
             if (file) {
                 if (error !== undefined) return reject(new Error(error));
                 if (file === "pick") return resolve(parsed.cancelled ? null : (text ?? null));
+                if (file === "pickFiles") {
+                    return resolve(parsed.cancelled ? null : parsed.files.map(({ name, bytesBase64 }) => ({ name, bytes: base64ToBytes(bytesBase64) })));
+                }
                 if (file === "upload") return resolve(base64ToBytes(parsed.bytesBase64));
                 return resolve(Boolean(parsed.saved));
             }

@@ -34,7 +34,7 @@ Not ported: MessageEvents, UserSettingDefinitions, UserSettings. MessageEvents a
 
 ## Plugins
 
-362 plugins: 81 at parity, 165 partial, 113 stubs, 3 with no upstream.
+362 plugins: 81 at parity, 166 partial, 112 stubs, 3 with no upstream.
 
 ### At parity
 
@@ -45,6 +45,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | Plugin | Missing |
 | --- | --- |
 | accountPanelServerProfile | shows a text alert instead of the real server profile popout, left click on the account panel ignores prioritizeServerProfile, view item not disabled outside a guild |
+| addAttachments | no Add Attachments button in the edit chat bar and no upload on paste while editing |
 | alwaysTrust | confirmModal setting not read (no own delete confirm modal, noDeleteSafety only skips the name check) |
 | animalese | pitch setting does not shift the sound pitch (only changes letter timing), no per letter pitch variation |
 | atSomeone | @someone autocomplete suggestion, @someone parsed as a mention in markdown |
@@ -73,7 +74,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | customCommands | unclear whether the tag response is sent as a reply to the pending reply and clears it as upstream does; no MessageTags settings migration |
 | customIdle | idle timeout only rewrites outgoing presence: values under 10 min cannot make Phoenix go idle earlier, and for longer values the blocked idle is never re-sent once the timeout passes (unclear); decoupling phone notification afk not done |
 | customRPC | no toolbox actions (Show Custom RPC toggle, profile switcher) though toolboxActions exists; own activity buttons stay hidden on your profile (upstream patch); no settings about/preview component |
-| customSounds | no audio file upload, so the custom sound option can never be used (only existing stored files); soundpack list is hardcoded instead of read from Discord |
+| customSounds | soundpack list is hardcoded instead of read from Discord |
 | dearrow | dearrow by default only applies to live MESSAGE_CREATE/UPDATE embeds, not messages loaded from history (those need the manual toggle); toggle is a popover button instead of a button on the embed |
 | declutter | only profile cosmetics (decorations, nameplates, effects, frames, clan tags, name styles) stripped from gateway payloads and boost bar; not read: alwaysShowUsername, shop/quests/library/family center above DMs, billing settings, gift button, unavailable emoji picker categories, audio menus, account popout badges/orbs/invisible warning; button tooltips only removed for plugin user-area buttons; REST-loaded history and profiles not decluttered |
 | disableCameras | unclear match: upstream forces self_video false in the RTC connection identify, port rewrites other users gateway voice states to self_video false, so their cameras may be hidden entirely instead of off by default and cannot be opened |
@@ -214,7 +215,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 
 | Plugin | Missing |
 | --- | --- |
-| addAttachments | no implementation, no Add Attachments popover or edit chat bar button and no upload on paste while editing; needs a plugin file picker that returns file bytes, only pickJson exists |
 | alwaysAnimate | only forces the animate emoji and sticker user settings, icons, avatars, decor, server banners, nameplates and role gradients are not forced to animate |
 | bannersEverywhere | no banners rendered in the member list (only registers CSS), animate and preferNameplate not read, no usrbg banners |
 | betterAudioPlayer | no oscilloscope or spectrograph visualizer on audio players, only settings and CSS |

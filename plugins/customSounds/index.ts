@@ -1,6 +1,6 @@
 import { playAudio } from "@api/AudioPlayer";
 import * as DataStore from "@api/DataStore";
-import { pickJson, saveJson } from "@api/Files";
+import { pickFiles, pickJson, saveJson } from "@api/Files";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
@@ -9,6 +9,8 @@ import definePlugin, { OptionType } from "@utils/types";
 import { soundTypes } from "./sounds";
 
 const AUDIO_STORE_KEY = "ScattrdCustomSounds";
+const AUDIO_EXTENSIONS = ["mp3", "wav", "ogg", "m4a", "aac", "flac", "webm", "wma", "mp4"];
+const AUDIO_MIME: Record<string, string> = { ogg: "audio/ogg", mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", mp4: "audio/mp4", flac: "audio/flac", aac: "audio/aac", webm: "audio/webm", wma: "audio/x-ms-wma" };
 const names = new Map(soundTypes.flatMap(sound => [sound.id, ...(sound.seasonal ?? [])].map(name => [name, sound] as const)));
 
 interface Override {
@@ -77,6 +79,34 @@ async function performAction(action: string, value?: string): Promise<void> {
             if (!value?.trim() || !Number.isFinite(volume) || volume < 0 || volume > 100) return;
             override.volume = volume;
             setOverride(id, override);
+            break;
+        }
+        case "upload": {
+            try {
+                const [file] = await pickFiles({ accept: ".mp3,.wav,.ogg,.m4a,.flac,.aac,.webm,.wma,.mp4" }) ?? [];
+                if (!file) return;
+                const fileExtension = file.name.split(".").pop()?.toLowerCase();
+                if (!fileExtension || !AUDIO_EXTENSIONS.includes(fileExtension)) {
+                    showToast?.("Invalid file type. Please upload an audio file.");
+                    return;
+                }
+                showToast?.("Uploading file...");
+                const fileId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+                const type = AUDIO_MIME[fileExtension];
+                let binary = "";
+                for (let i = 0; i < file.bytes.length; i += 8192) binary += String.fromCharCode(...file.bytes.subarray(i, i + 8192));
+                const all = (await DataStore.get<Record<string, StoredAudioFile>>(AUDIO_STORE_KEY)) ?? {};
+                all[fileId] = { id: fileId, name: file.name, type, dataUri: `data:${type};base64,${btoa(binary)}` };
+                await DataStore.set(AUDIO_STORE_KEY, all);
+                audioFiles = all;
+                override.selectedFileId = fileId;
+                override.selectedSound = "custom";
+                setOverride(id, override);
+                showToast?.(`File uploaded successfully: ${file.name}`);
+            } catch (error) {
+                log.error("[CustomSounds] Error uploading file:", error);
+                showToast?.(`Error uploading file: ${error}`);
+            }
             break;
         }
         case "delete": {
@@ -260,9 +290,11 @@ const settings = definePluginSettings({
                                     action: `file:${type.id}`,
                                 },
                             );
+                            const controls: Equicord.UiNode[] = [{ type: "button", id: `upload:${type.id}`, label: "Upload New", variant: "primary", action: `upload:${type.id}` }];
                             if (override.selectedFileId && audioFiles[override.selectedFileId]) {
-                                children.push({ type: "button", id: `delete:${type.id}`, label: "Delete Selected File", variant: "danger", action: `delete:${type.id}` });
+                                controls.push({ type: "button", id: `delete:${type.id}`, label: "Delete Selected File", variant: "danger", action: `delete:${type.id}` });
                             }
+                            children.push({ type: "row", gap: 8, children: controls });
                         }
                     }
                     return { type: "card", gap: 8, children };
