@@ -1435,59 +1435,44 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
         Some(page_at) => (page_at, SectionView::Argument),
         None if image.arm64 => return Err("settings active page field missing".to_owned()),
         None => {
-            let mut captures = vec![args[2]];
-            let mut loads = HashMap::new();
             let mut views = Vec::new();
-            let mut call = None;
-            for ins in decode(image, render, 0x200)? {
-                if ins.mnemonic() == Mnemonic::Call {
-                    if let (Some(&(window, false)), Some(&(cx, true))) = (loads.get(&args[0]), loads.get(&args[1])) {
-                        call = Some((window, cx));
-                        break;
-                    }
-                    continue;
+            let call = flow::walk(image, render, render + 0x200, |insn, state| {
+                if let Op::Load { dst, mem, size: 8, .. } = insn.op
+                    && let Value::Loaded {
+                        from: Holder::Argument(2),
+                        offset,
+                        size: 8,
+                    } = state.load(mem, 0, 8)
+                {
+                    views.push((dst, insn.next(), offset as usize));
                 }
-                if ins.op0_kind() != OpKind::Register {
-                    continue;
+                if !matches!(insn.op, Op::Call(_)) {
+                    return ControlFlow::Continue(());
                 }
-                let reg = ins.op0_register();
-                let copied = ins.mnemonic() == Mnemonic::Mov && reg.is_gpr64();
-                let (source, base, at) = (
-                    ins.op1_register(),
-                    ins.memory_base(),
-                    ins.memory_displacement64() as usize,
-                );
-                let read = copied
-                    && ins.op1_kind() == OpKind::Memory
-                    && ins.memory_size() == MemorySize::UInt64
-                    && ins.memory_index() == Register::None;
-                let pointer = copied && ins.op1_kind() == OpKind::Register && captures.contains(&source);
-                let value = if copied && ins.op1_kind() == OpKind::Register {
-                    loads.get(&source).copied()
-                } else if read && captures.contains(&base) {
-                    views.push((reg, ins.next_ip() as usize, at));
-                    Some((at, false))
-                } else if read && at == 0 {
-                    loads
-                        .get(&base)
-                        .filter(|&&(_, deref)| !deref)
-                        .map(|&(at, _)| (at, true))
-                } else {
-                    None
-                };
-                captures.retain(|&copy| copy != reg.full_register());
-                loads.remove(&reg.full_register());
-                if pointer {
-                    captures.push(reg);
+                match (state.argument(0), state.argument(1)) {
+                    (
+                        Value::Loaded {
+                            from: Holder::Argument(2),
+                            offset: window,
+                            size: 8,
+                        },
+                        Value::Loaded {
+                            from:
+                                Holder::Loaded {
+                                    from: flow::Root::Argument(2),
+                                    offset: cx,
+                                },
+                            offset: 0,
+                            size: 8,
+                        },
+                    ) => ControlFlow::Break((window as usize, cx as usize)),
+                    _ => ControlFlow::Continue(()),
                 }
-                if let Some(value) = value {
-                    loads.insert(reg, value);
-                }
-            }
+            });
             let (window, cx) = call.ok_or("settings section window and context missing")?;
             let (page_at, view) = views
                 .into_iter()
-                .find_map(|(reg, after, at)| Some((page_read(image, after, ops::x86_reg(reg)?)?, at)))
+                .find_map(|(reg, after, at)| Some((page_read(image, after, reg)?, at)))
                 .ok_or("settings active page field missing")?;
             if (view, window, cx) != (0, 0x18, 0x20) {
                 return Err(format!(
