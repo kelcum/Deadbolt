@@ -1078,6 +1078,8 @@
         guilds: () => queryStore("guilds") ?? [],
         channel: id => queryStore("channel", String(id)),
         channels: guildId => queryStore("channels", guildId ? String(guildId) : "") ?? [],
+        cachedDmSummaries: () => queryStore("cachedDmSummaries") ?? [],
+        unreadChannels: batch => queryStore("unreadChannels", batch === undefined ? "" : JSON.stringify(batch)) ?? [],
         activeChannelId: () => queryStore("activeChannelId") ?? null,
         windowFocused: () => queryStore("windowFocused") ?? true,
         relationship: userId => queryStore("relationship", String(userId)),

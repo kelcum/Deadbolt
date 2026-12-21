@@ -24,7 +24,8 @@ pub const PAINTBRUSH: &str = "equicord/settings/paintbrush.svg";
 pub const GAME_CONTROLLER: &str = "equicord/user-area/game-controller.svg";
 pub const GAME_CONTROLLER_SLASH: &str = "equicord/user-area/game-controller-slash.svg";
 // Equicord SpecialCard artwork from sticker 1311070116305436712, wrapped for GPUI.
-static ASSETS: [(&str, &[u8]); 16] = [
+static ASSETS: [(&str, &[u8]); 17] = [
+    ("equicord/ghost.svg", include_bytes!("../assets/ghost.svg")),
     (DONATIONS, include_bytes!("../assets/donation-pattern.svg")),
     (CONTRIBUTIONS, include_bytes!("../assets/contribution-pattern.svg")),
     (DONOR_EMOJI, include_bytes!("../assets/donor-emoji.png")),

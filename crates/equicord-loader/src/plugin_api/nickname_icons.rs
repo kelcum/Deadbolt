@@ -398,6 +398,15 @@ mod native {
         let code: Vec<_> = Decoder::with_ip(64, bytes, profile as u64, DecoderOptions::NONE)
             .into_iter()
             .collect();
+        if card == Register::R13 {
+            // Win64 saves the second argument (the profile card) in the mode field's base register.
+            let saved = code
+                .iter()
+                .find(|ins| ins.op0_register() == card && ins.mnemonic() == Mnemonic::Mov)?;
+            if saved.op1_register() != Register::RDX {
+                return None;
+            }
+        }
         let mode = code
             .iter()
             .rposition(|ins| ins.code() == Code::Cmp_AL_imm8 && ins.immediate8() == 1)?;
@@ -617,6 +626,62 @@ mod native {
         })
     }
 
+    #[cfg(windows)]
+    static CARD_RENDER: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+    #[cfg(windows)]
+    static CARD_USER: AtomicUsize = AtomicUsize::new(0);
+
+    // The expanded card renders independently of the sidebar. Its name element
+    // formats the user ID from the first argument into profile-card-name-{}.
+    #[cfg(windows)]
+    fn expanded_card(image: &Image, row: usize) -> Option<([usize; 2], usize)> {
+        let mut sites = image
+            .find(b"profile-card-name-")
+            .into_iter()
+            .flat_map(|name| image.lea_refs(name - 1))
+            .filter_map(|site| {
+                let start = image.function_start(site)?;
+                if !called_within(image, row, start, 3)
+                    || !matches!(forwards(image, start, 4), Ok(()) | Err(Refusal::Fewer { .. }))
+                {
+                    return None;
+                }
+                let bytes = image.read(start, site.checked_sub(start)?)?;
+                let mut card = Register::None;
+                let mut field = None;
+                for ins in Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE) {
+                    if ins.mnemonic() == Mnemonic::Mov && ins.op1_register() == Register::RCX && card == Register::None
+                    {
+                        card = ins.op0_register();
+                    }
+                    if ins.mnemonic() == Mnemonic::Lea
+                        && card != Register::None
+                        && ins.memory_base() == card
+                        && ins.memory_index() == Register::None
+                    {
+                        field = Some(ins.memory_displacement64() as usize);
+                    }
+                }
+                Some((start, field.filter(|offset| (8..4096).contains(offset))?))
+            });
+        let (first, offset) = sites.next()?;
+        let (second, other) = sites.next()?;
+        (first != second && offset == other && sites.next().is_none()).then_some(([first, second], offset))
+    }
+
+    #[cfg(windows)]
+    extern "C-unwind" fn expanded<const I: usize>(card: *const u8, b: usize, c: usize, d: usize) -> usize {
+        type Render = extern "C-unwind" fn(*const u8, usize, usize, usize) -> usize;
+        // SAFETY: expanded_card verifies the card argument, ID field and forwarding count.
+        let original: Render = unsafe { std::mem::transmute(CARD_RENDER[I].load(Ordering::Acquire)) };
+        let user = unsafe {
+            card.add(CARD_USER.load(Ordering::Relaxed))
+                .cast::<u64>()
+                .read_unaligned()
+        };
+        with_user(user, false, || original(card, b, c, d))
+    }
+
     fn with_profile<T>(card: *const u8, render: impl FnOnce() -> T) -> T {
         if card.is_null() {
             return render();
@@ -630,6 +695,10 @@ mod native {
                 card.add(MODE_OFFSET.load(Ordering::Relaxed)).read() == 1,
             )
         };
+        with_user(user, full, render)
+    }
+
+    fn with_user<T>(user: u64, full: bool, render: impl FnOnce() -> T) -> T {
         struct Restore((u64, bool));
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -641,11 +710,15 @@ mod native {
     }
 
     #[cfg(target_arch = "x86_64")]
-    extern "C-unwind" fn profile(out: *mut u8, a: usize, b: usize, c: usize, cx: usize, card: *const u8) -> *mut u8 {
-        type Profile = extern "C-unwind" fn(*mut u8, usize, usize, usize, usize, *const u8) -> *mut u8;
+    extern "C-unwind" fn profile(out: *mut u8, a: usize, b: usize, c: usize, cx: usize, last: usize) -> *mut u8 {
+        type Profile = extern "C-unwind" fn(*mut u8, usize, usize, usize, usize, usize) -> *mut u8;
         // SAFETY: the verified renderer's trampoline is initialized before the hook is installed.
         let original: Profile = unsafe { std::mem::transmute(PROFILE_RENDER.load(Ordering::Acquire)) };
-        with_profile(card, || original(out, a, b, c, cx, card))
+        #[cfg(windows)]
+        let profile_card = a as *const u8;
+        #[cfg(not(windows))]
+        let profile_card = last as *const u8;
+        with_profile(profile_card, || original(out, a, b, c, cx, last))
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -709,6 +782,7 @@ mod native {
             return row;
         }
         let icons = std::panic::catch_unwind(|| super::resolve(user)).unwrap_or_default();
+
         if icons.is_empty() {
             return row;
         }
@@ -720,6 +794,8 @@ mod native {
             Ok(sites) => sites,
             Err(error) => return format!("nickname_icons: {error}"),
         };
+        #[cfg(windows)]
+        let expanded_site = expanded_card(image, sites.username_row);
         USER_OFFSET.store(sites.user_offset, Ordering::Relaxed);
         MODE_OFFSET.store(sites.full.mode_offset, Ordering::Relaxed);
         let row_hook = (sites.username_row, username_row as *const () as usize, &USERNAME_ROW);
@@ -769,6 +845,21 @@ mod native {
         };
         match hooks {
             Ok(()) => {
+                #[cfg(windows)]
+                if let Some(([first, second], offset)) = expanded_site {
+                    CARD_USER.store(offset, Ordering::Relaxed);
+                    // SAFETY: expanded_card checked the renderer signature before installation.
+                    if unsafe {
+                        Hook::install_all(&[
+                            (first, expanded::<0> as *const () as usize, &CARD_RENDER[0]),
+                            (second, expanded::<1> as *const () as usize, &CARD_RENDER[1]),
+                        ])
+                    }
+                    .is_err()
+                    {
+                        crate::log("nickname_icons: expanded card hook unavailable");
+                    }
+                }
                 match replace_direct_call(
                     image,
                     sites.full.site,

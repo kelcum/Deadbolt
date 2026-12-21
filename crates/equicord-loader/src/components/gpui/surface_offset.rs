@@ -117,7 +117,15 @@ impl OffsetStack {
                 #[cfg(not(all(windows, target_arch = "x86_64")))]
                 let (account_indicator, account_foreground, account_reveal) =
                     (None::<[f32; 2]>, false, None::<(f32, f32, f32)>);
-                let placement = super::surface_css::placement(window, app, inter as usize, id, key, state);
+                // The two frame layers extend beyond the full profile card on both sides.
+                let placement_id = if id == "el"
+                    && super::surface_css::profile_overlay(|| self.bounds?.rect(drawable, window).map(|rect| rect[2]))
+                {
+                    "profile-frame-overlay"
+                } else {
+                    id
+                };
+                let placement = super::surface_css::placement(window, app, inter as usize, placement_id, key, state);
                 let mut indicator_fill = None;
                 if account_indicator.is_some() {
                     super::surface_css::apply(inter as usize, id, state, |property, value| {

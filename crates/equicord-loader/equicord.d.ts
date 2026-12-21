@@ -1,4 +1,9 @@
 declare namespace Equicord {
+    type ChannelAck = {
+        channel_id: string;
+        message_id: string;
+    };
+
     interface Manifest {
         name: string;
         description: string;
@@ -145,7 +150,7 @@ declare namespace Equicord {
         | { type: "info_icon"; id?: string; tooltip?: string; }
         | { type: "image"; src: string; size?: number; radius?: number; }
         | { type: "notice"; icon?: string; color?: "info" | "warn" | "danger"; text: string; }
-        | { type: "input"; id: string; value: string; placeholder?: string; action: string; }
+        | { type: "input"; id: string; value: string; placeholder?: string; sensitive?: boolean; action: string; }
         /** `onAction` gets the marker or the typed number as text. `stickToMarkers` defaults to true. */
         | { type: "slider"; id: string; value: number; markers: readonly number[]; stickToMarkers?: boolean; disabled?: boolean; action: string; }
         /** A swatch next to a text input for the `#rrggbb` value. */
@@ -1412,6 +1417,9 @@ declare const equicord: {
         guilds(): Record<string, any>[];
         channel(id: string): Record<string, any> | undefined;
         channels(guildId?: string): Record<string, any>[];
+        cachedDmSummaries(): { channel_id: string; id: string; authorId: string; hasQuestion: boolean; isBot: boolean; group: boolean; }[];
+        /** Snapshot unread message channels, or recheck an earlier batch before sending it. */
+        unreadChannels(batch?: readonly Equicord.ChannelAck[]): Equicord.ChannelAck[];
         activeChannelId(): string | null;
         /** Whether a Phoenix window is in the foreground. Always true off Windows for now. */
         windowFocused(): boolean;

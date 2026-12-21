@@ -315,6 +315,7 @@ fn input_place(id: &str, action: &str) -> Option<&'static str> {
 
 /// Forget the places, typed text and input actions of the modal that was open, so the next one starts afresh.
 fn forget_places() {
+    super::settings::tabs::plugins::mask_component_input();
     *PLACE_KEYS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     forget_text_inputs(MODAL_PLACE_PREFIX);
     INPUT_ACTIONS.lock().unwrap_or_else(|e| e.into_inner()).clear();

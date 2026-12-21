@@ -48,6 +48,7 @@ pub(super) enum Value {
     PointerEvents(Option<bool>),
     GridTemplate(std::sync::Arc<super::surface_grid::template::Template>),
     Picture(Option<std::sync::Arc<Picture>>),
+    Text(std::sync::Arc<str>),
     Shadows(std::sync::Arc<[Shadow]>),
 }
 
@@ -209,6 +210,13 @@ pub(super) fn parse(name: &str, text: &str) -> Option<Value> {
         return super::surface_grid::template::Template::parse(text)
             .map(std::sync::Arc::new)
             .map(Value::GridTemplate);
+    }
+    if name == "content" && text.starts_with('"') {
+        let mut input = ParserInput::new(text);
+        let mut parser = Parser::new(&mut input);
+        let value = parser.expect_string_cloned().ok()?;
+        parser.expect_exhausted().ok()?;
+        return Some(Value::Text(value.as_ref().into()));
     }
     if matches!(name, "background-image" | "content") || (name == "background" && text.contains("url(")) {
         return picture(text).map(Value::Picture);
@@ -486,7 +494,8 @@ pub(super) unsafe fn apply(out: *mut u8, fields: &ComputedFields, name: &str, va
             | Value::Transition(_)
             | Value::PointerEvents(_)
             | Value::GridTemplate(_)
-            | Value::Picture(_) => {}
+            | Value::Picture(_)
+            | Value::Text(_) => {}
             Value::Shadows(shadows) => {
                 let Some(native) = fields.box_shadow else { return };
                 // An omitted colour is currentcolor, the element's text colour when it sets one.

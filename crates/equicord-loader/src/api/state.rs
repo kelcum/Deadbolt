@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+use super::read_states::ReadStates;
+
 const MAX_USERS: usize = 4096;
 const MAX_PRESENCES: usize = 2048;
 const MAX_CHANNELS_TRACKED: usize = 128;
@@ -115,6 +117,7 @@ struct ClientState {
     guilds: HashMap<String, Box<str>>,
     guild_owners: HashMap<u64, u64>,
     channels: HashMap<String, (Option<String>, Box<str>)>,
+    read_states: ReadStates,
     relationships: HashMap<String, (Option<u64>, Box<str>)>,
     voice_states: HashMap<String, (String, Box<str>)>,
     presences: HashMap<String, Box<str>>,
@@ -178,6 +181,7 @@ impl Default for ClientState {
             guilds: HashMap::new(),
             guild_owners: HashMap::new(),
             channels: HashMap::new(),
+            read_states: ReadStates::default(),
             relationships: HashMap::new(),
             voice_states: HashMap::new(),
             presences: HashMap::new(),
@@ -331,9 +335,15 @@ pub fn interested(event: &str) -> bool {
             | "CHANNEL_CREATE"
             | "CHANNEL_UPDATE"
             | "CHANNEL_DELETE"
+            | "CHANNEL_UNREAD_UPDATE"
+            | "PASSIVE_UPDATE_V1"
+            | "PASSIVE_UPDATE_V2"
             | "THREAD_CREATE"
             | "THREAD_UPDATE"
             | "THREAD_DELETE"
+            | "THREAD_LIST_SYNC"
+            | "THREAD_MEMBER_UPDATE"
+            | "THREAD_MEMBERS_UPDATE"
             | "RELATIONSHIP_ADD"
             | "RELATIONSHIP_UPDATE"
             | "RELATIONSHIP_REMOVE"
@@ -341,6 +351,7 @@ pub fn interested(event: &str) -> bool {
             | "PRESENCE_UPDATE"
             | "GUILD_MEMBER_LIST_UPDATE"
             | "MESSAGE_CREATE"
+            | "MESSAGE_ACK"
             | "MESSAGE_UPDATE"
             | "MESSAGE_DELETE"
             | "MESSAGE_DELETE_BULK"
@@ -386,6 +397,7 @@ fn record_channel(state: &mut ClientState, ch: &Value, guild_id: Option<&str>) {
         return;
     };
     let resolved_guild = guild_id.or_else(|| ch.get("guild_id").and_then(Value::as_str));
+    state.read_states.channel(ch, resolved_guild);
     let mut entry = json!({
         "id": id,
         "type": ch.get("type").and_then(Value::as_u64).unwrap_or(0),
@@ -479,6 +491,18 @@ fn record_guild(state: &mut ClientState, guild: &Value, self_member: Option<Valu
         for th in threads {
             push_channel(th);
         }
+        for th in threads {
+            state.read_states.joined_thread(&th["id"], true);
+        }
+    }
+    state.read_states.channel_updates(gid, &guild["channel_updates"]);
+    for id in guild["partial_updates"]["deleted_channel_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        state.read_states.remove(id);
     }
     if let Some(members) = guild.get("members").and_then(Value::as_array) {
         for m in members.iter().take(MAX_GUILD_MEMBERS) {
@@ -697,6 +721,7 @@ pub fn ingest(event: &str, data_json: &str) {
     }
     with_state_mut(|state| match event {
         "READY" => {
+            state.read_states.ready(&data);
             state.users.clear();
             state.user_order.clear();
             state.guilds.clear();
@@ -755,6 +780,9 @@ pub fn ingest(event: &str, data_json: &str) {
             }
         }
         "READY_SUPPLEMENTAL" => {
+            for channel in data["lazy_private_channels"].as_array().into_iter().flatten() {
+                state.read_states.channel(channel, None);
+            }
             if let Some(mp) = data.get("merged_presences") {
                 if let Some(friends) = mp.get("friends").and_then(Value::as_array) {
                     for p in friends {
@@ -874,6 +902,7 @@ pub fn ingest(event: &str, data_json: &str) {
         "GUILD_CREATE" | "GUILD_UPDATE" => record_guild(state, &data, None),
         "GUILD_DELETE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
+                state.read_states.remove_guild(id);
                 state.guilds.remove(id);
                 if let Ok(id) = id.parse() {
                     state.guild_owners.remove(&id);
@@ -901,6 +930,10 @@ pub fn ingest(event: &str, data_json: &str) {
         }
         "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
             record_channel(state, &data, None);
+            if event == "THREAD_CREATE" {
+                let own = state.me_id.is_some() && state.me_id.as_deref() == data["owner_id"].as_str();
+                state.read_states.thread_created(&data, own);
+            }
             if let (Some(cid), Some(gid)) = (
                 data.get("id").and_then(Value::as_str),
                 data.get("guild_id").and_then(Value::as_str),
@@ -915,6 +948,7 @@ pub fn ingest(event: &str, data_json: &str) {
         }
         "CHANNEL_DELETE" | "THREAD_DELETE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
+                state.read_states.remove(id);
                 let cached_gid = state.channels.remove(id).and_then(|(gid, _)| gid);
                 state.remove_channel_messages(id);
                 let gid = data
@@ -962,7 +996,50 @@ pub fn ingest(event: &str, data_json: &str) {
                 }
             }
         }
-        "MESSAGE_CREATE" => record_message(state, &data),
+        "THREAD_LIST_SYNC" => {
+            let guild = data["guild_id"].as_str();
+            for thread in data["threads"].as_array().into_iter().flatten() {
+                state.read_states.channel(thread, guild);
+            }
+            for member in data["members"].as_array().into_iter().flatten() {
+                state.read_states.joined_thread(&member["id"], true);
+            }
+        }
+        "THREAD_MEMBER_UPDATE" => state.read_states.joined_thread(&data["id"], true),
+        "CHANNEL_UNREAD_UPDATE" | "PASSIVE_UPDATE_V1" | "PASSIVE_UPDATE_V2" => {
+            if let Some(guild) = data["guild_id"].as_str() {
+                let field = match event {
+                    "CHANNEL_UNREAD_UPDATE" => "channel_unread_updates",
+                    "PASSIVE_UPDATE_V1" => "channels",
+                    _ => "updated_channels",
+                };
+                state.read_states.channel_updates(guild, &data[field]);
+            }
+        }
+        "THREAD_MEMBERS_UPDATE" => {
+            if let Some(me) = state.me_id.as_deref() {
+                if data["removed_member_ids"]
+                    .as_array()
+                    .is_some_and(|members| members.iter().any(|id| id.as_str() == Some(me)))
+                {
+                    state.read_states.joined_thread(&data["id"], false);
+                }
+                if data["added_members"]
+                    .as_array()
+                    .is_some_and(|members| members.iter().any(|member| member["user_id"].as_str() == Some(me)))
+                {
+                    state.read_states.joined_thread(&data["id"], true);
+                }
+            }
+        }
+        "MESSAGE_CREATE" => {
+            let own = state.me_id.is_some() && state.me_id.as_deref() == data["author"]["id"].as_str();
+            state
+                .read_states
+                .message(&data, own && data["type"].as_u64() != Some(46));
+            record_message(state, &data);
+        }
+        "MESSAGE_ACK" => state.read_states.ack(&data),
         "MESSAGE_UPDATE" => {
             if let (Some(ch), Some(id)) = (
                 data.get("channel_id").and_then(Value::as_str),
@@ -1062,6 +1139,52 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
             )
         })
         .unwrap_or_else(|| "[]".to_owned()),
+        "cachedDmSummaries" => {
+            let Some(user) = with_state(|s| s.me_id.as_deref()?.parse::<u64>().ok()).flatten() else {
+                return "[]".to_owned();
+            };
+            let Some(cache) = crate::sqlite::Db::cache(user) else {
+                return "[]".to_owned();
+            };
+            let rows = cache.rows::<6>(
+                c"SELECT substr(c.k,22), substr(m.k,22),
+                json_extract(CAST(m.v AS TEXT),'$.author.id'),
+                instr(json_extract(CAST(m.v AS TEXT),'$.content'),'?')>0,
+                json_extract(CAST(m.v AS TEXT),'$.author.bot'),
+                json_extract(CAST(c.v AS TEXT),'$.type')
+                FROM channels c JOIN messages m
+                ON m.k=substr(c.k,22)||':'||printf('%020d',json_extract(CAST(c.v AS TEXT),'$.last_message_id'))
+                WHERE c.k LIKE '00000000000000000000:%'
+                AND json_extract(CAST(c.v AS TEXT),'$.type') IN (1,3)",
+            );
+            let entries: Vec<_> = rows
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|row| row[2] != 0)
+                .map(|[channel, message, author, question, bot, kind]| {
+                    json!({
+                        "channel_id":channel.to_string(), "id":message.to_string(), "authorId":author.to_string(),
+                        "hasQuestion":question != 0, "isBot":bot != 0, "group":kind == 3
+                    })
+                })
+                .collect();
+            serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned())
+        }
+        "unreadChannels" => {
+            // Phoenix can send only changes at READY. Read the local snapshot once per click,
+            // outside the client lock, then recheck each batch against live gateway events.
+            if arg1.is_empty()
+                && let Some(user) = with_state(|s| s.me_id.as_deref()?.parse::<u64>().ok()).flatten()
+                && let Some(rows) = ReadStates::cached(user)
+            {
+                with_state_mut(|s| {
+                    if s.me_id.as_deref() == Some(&user.to_string()) {
+                        s.read_states.merge_cache(rows);
+                    }
+                });
+            }
+            with_state(|s| s.read_states.unread(arg1)).unwrap_or_else(|| "[]".to_owned())
+        }
         "relationship" => with_state(|s| s.relationships.get(arg1).map_or("null", |(_, v)| v.as_ref()).to_owned())
             .unwrap_or_else(|| "null".to_owned()),
         "relationships" => with_state(|s| {
