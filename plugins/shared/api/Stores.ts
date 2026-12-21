@@ -1,4 +1,5 @@
 import { PermissionsBits } from "@utils/constants";
+import { selfVoiceState, toggleSelfDeaf, toggleSelfMute } from "@utils/native";
 
 const { stores } = equicord;
 
@@ -20,6 +21,17 @@ export const UploadAttachmentStore = Object.freeze({
     getUploadCount: equicord.commands.uploads.getUploadCount,
 });
 export const UploadManager = Object.freeze({ clearAll: equicord.commands.uploads.clearAll });
+export const MediaEngineStore = Object.freeze({
+    isSelfMute: () => {
+        const state = selfVoiceState?.();
+        return Boolean(state?.mute || state?.deaf);
+    },
+    isSelfDeaf: () => Boolean(selfVoiceState?.()?.deaf),
+});
+export const VoiceActions = Object.freeze({
+    toggleSelfMute: () => toggleSelfMute?.() ?? false,
+    toggleSelfDeaf: () => toggleSelfDeaf?.() ?? false,
+});
 
 const ALL_PERMISSIONS = (1n << 64n) - 1n;
 const THREAD_TYPES = new Set([10, 11, 12]);

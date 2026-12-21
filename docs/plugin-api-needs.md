@@ -50,7 +50,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 ### Voice
 
-- Self mute and deafen state and actions: micLoopbackTester, randomVoice, orbolayBridge
 - Video toggle: toggleVideoBind
 - Speaking events: orbolayBridge
 - followVoiceUser and voiceRejoin join with gateway op 4, untested against Phoenix's voice connection

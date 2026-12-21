@@ -2,7 +2,7 @@ import { sendGatewayPayload } from "@api/Gateway";
 import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { ChannelStore, GuildStore, PermissionStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { ChannelStore, GuildStore, MediaEngineStore, PermissionStore, RelationshipStore, UserStore, VoiceActions, VoiceStateStore } from "@api/Stores";
 import { addUserAreaButton } from "@api/UserArea";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { openChannel, showToast } from "@utils/native";
@@ -327,11 +327,26 @@ function joinRandomVoice() {
     sendGatewayPayload(4, {
         guild_id: picked.guild_id ?? null,
         channel_id: picked.id,
-        self_mute: Boolean(settings.store.selfMute),
-        self_deaf: Boolean(settings.store.selfDeafen),
+        self_mute: MediaEngineStore.isSelfMute(),
+        self_deaf: MediaEngineStore.isSelfDeaf(),
         self_video: Boolean(settings.store.autoCamera),
     });
     if (settings.store.autoNavigate) openChannel?.(String(picked.id), picked.guild_id ? String(picked.guild_id) : null);
+
+    const postJoinActions: (() => void)[] = [];
+    if (settings.store.selfMute && !MediaEngineStore.isSelfMute()) postJoinActions.push(VoiceActions.toggleSelfMute);
+    if (settings.store.selfDeafen && !MediaEngineStore.isSelfDeaf()) postJoinActions.push(VoiceActions.toggleSelfDeaf);
+    if (!postJoinActions.length) return;
+    let attempts = 0;
+    const interval = setInterval(() => {
+        attempts++;
+        if (String(VoiceStateStore.getVoiceStateForUser(meId)?.channel_id ?? "") !== String(picked.id)) {
+            if (attempts >= 40) clearInterval(interval);
+            return;
+        }
+        clearInterval(interval);
+        for (const action of postJoinActions) action();
+    }, 100);
 }
 
 definePlugin({

@@ -283,6 +283,7 @@ fn on_attach() {
         status.push(patches::always_expand_roles::install(host));
         status.extend(patches::always_trust::install(host));
         status.push(patches::mic_loopback_tester::install(host));
+        status.push(crate::plugin_api::self_voice::install(host));
         status.push(patches::font_loader::install(host));
         status.extend(patches::native_audio::install(host));
         status.push(patches::message_alerts::install(host));

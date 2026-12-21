@@ -26,6 +26,9 @@
   - icon tiles drawn with the rail face on macOS arm64
   - Windows arm64, the loader reads its image as x86-64, and Linux arm64, which has no current image to check
 
+- MediaEngineStore and VoiceActions
+  - self mute and deafen toggles and the equicord:self-voice-state event in a live client
+
 - UserArea
   - orangeGlow
   - removeButtonTooltips on Linux and macOS

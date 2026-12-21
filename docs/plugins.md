@@ -89,6 +89,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Add buttons to the bar over a hovered message | `messagePopoverButton` in the manifest, or `addMessagePopoverButton` from `@api/MessagePopover` | `plugins/baseDecoder` |
 | Add decorations or accessories to messages | `renderMessageDecoration` in the manifest or `addMessageDecoration` from `@api/MessageDecorations`, `renderMessageAccessory` in the manifest or `addMessageAccessoryButton` from `@api/MessageAccessories` | `plugins/pinIcon`, `plugins/betterYoutubeEmbeds` |
 | Add buttons to the title bar, or to the channel header's toolbar with `location: "channeltoolbar"` | `addHeaderBarButton` from `@api/HeaderBar` | `plugins/equiTweaks` |
+| Read or toggle your own self mute and self deafen | `MediaEngineStore` and `VoiceActions` from `@api/Stores`, the `equicord:self-voice-state` event | `plugins/micLoopbackTester` |
 | Add buttons to the user area at the bottom of the channel list | `addUserAreaButton` from `@api/UserArea` | `plugins/micLoopbackTester` |
 | Add items to the server list | `addServerListElement` from `@api/ServerList` | `plugins/hideServers` |
 | Add icons after nicknames, sections to profiles or items to the member list | `addNicknameIcon` from `@api/NicknameIcons`, `renderProfileSection` in the manifest or `addProfileSection` from `@api/ProfileSections`, `addMemberListItem` from `@api/MemberList` | `plugins/ghosted`, `plugins/voiceStats`, `plugins/memberCount` |

@@ -2,7 +2,7 @@ import * as DataStore from "@api/DataStore";
 import { sendGatewayPayload } from "@api/Gateway";
 import { connectWs } from "@api/LocalSocket";
 import { definePluginSettings, Settings } from "@api/Settings";
-import { ChannelStore, GuildStore, MessageStore, RelationshipStore, StreamerModeStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore, RelationshipStore, StreamerModeStore, UserStore, VoiceActions, VoiceStateStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -185,14 +185,10 @@ function scheduleReconnect() {
 function handleIncoming(msg: Record<string, any>) {
     switch (msg.cmd) {
         case "TOGGLE_MUTE":
-            if (!currentChannelId) return;
-            selfMute = !selfMute;
-            sendGatewayPayload(4, { guild_id: currentGuildId, channel_id: currentChannelId, self_mute: selfMute, self_deaf: selfDeaf });
+            VoiceActions.toggleSelfMute();
             break;
         case "TOGGLE_DEAF":
-            if (!currentChannelId) return;
-            selfDeaf = !selfDeaf;
-            sendGatewayPayload(4, { guild_id: currentGuildId, channel_id: currentChannelId, self_mute: selfMute, self_deaf: selfDeaf });
+            VoiceActions.toggleSelfDeaf();
             break;
         case "DISCONNECT":
             sendGatewayPayload(4, { guild_id: currentGuildId, channel_id: null, self_mute: selfMute, self_deaf: selfDeaf });

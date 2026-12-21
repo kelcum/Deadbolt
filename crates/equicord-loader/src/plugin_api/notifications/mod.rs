@@ -44,6 +44,7 @@ extern "C-unwind" fn detour(app: *mut c_void) {
         show_queued(app);
     }
     original(app);
+    super::self_voice::watch(app);
 }
 
 fn show_queued(app: *mut c_void) {
