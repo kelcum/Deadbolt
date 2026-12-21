@@ -95,6 +95,7 @@ const settings = definePluginSettings({
     tagSettings: {
         type: OptionType.COMPONENT,
         description: "Configure tag labels and visibility",
+        default: {} as Partial<Record<TagName, Partial<TagConfig>>>,
         render(): Equicord.UiNode {
             const configs = getTagConfigs();
             return {

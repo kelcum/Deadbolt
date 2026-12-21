@@ -20,7 +20,7 @@ const DISCORD_MEDIA_HOSTS = new Set([
     "images-ext-2.discordapp.net",
 ]);
 
-const MEDIA_EXTENSION = /\.(?:mp4|m4v|webm|mov|mkv|ogv|avi|gifv|ogg|mp3|wav)$/i;
+const MEDIA_EXTENSION = /\.(?:mp4|m4v|webm|mov|mkv|ogv|avi)$/i;
 
 function discordMediaUrl(value: unknown): string | undefined {
     if (typeof value !== "string") return;
@@ -44,7 +44,7 @@ function extractMediaFromMessage(message: Record<string, any> | undefined): stri
     if (!message) return;
     const attachments: Record<string, any>[] = Array.isArray(message.attachments) ? message.attachments : [];
     for (const attachment of attachments) {
-        const isTypedMedia = /^(video|audio)\//.test(attachment.content_type ?? "");
+        const isTypedMedia = /^video\//.test(attachment.content_type ?? "");
         if (isTypedMedia || isMediaUrl(attachment.url) || isMediaUrl(attachment.proxy_url)) {
             const url = discordMediaUrl(attachment.url) ?? discordMediaUrl(attachment.proxy_url);
             if (url) return url;

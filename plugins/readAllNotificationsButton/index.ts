@@ -1,7 +1,7 @@
 import { RestAPI } from "@api/RestAPI";
 import { addServerListElement } from "@api/ServerList";
 import { definePluginSettings } from "@api/Settings";
-import { UserStore } from "@api/Stores";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { showToast } from "@utils/native";
@@ -25,7 +25,7 @@ async function readAll(): Promise<void> {
         return;
     }
 
-    const unread = equicord.stores.unreadChannels();
+    const unread = equicord.stores.unreadChannels().filter(ack => ChannelStore.getChannel(ack.channel_id)?.guild_id);
     if (!unread.length) return;
     const userId = UserStore.getCurrentUser()?.id;
     const run = activeRun = Symbol();
@@ -107,7 +107,7 @@ const settings = definePluginSettings({
 
 definePlugin({
     name: "ReadAllNotificationsButton",
-    description: "Mark server and direct messages as read with one click.",
+    description: "Read all server notifications with a single button click!",
     authors: [Devs.kemo, EquicordDevs.KrystalSkull],
     isVencord: true,
     tags: ["Notifications", "Shortcuts"],

@@ -124,24 +124,10 @@ const ACTIVITY_TYPE_OPTIONS = [
 
 const STREAM_URL_RE = /https?:\/\/(www\.)?(twitch\.tv|youtube\.com)\/\w+/;
 
-function renderRunningActivities(): Equicord.UiNode {
-    const acts = (PresenceStore.getStatus()?.activities ?? []).filter((a: any) => {
-        if (!a?.application_id) return false;
-        const flags = Number(a.flags ?? 0);
-        const isSpotify = (flags & (16 | 32)) === (16 | 32);
-        return !isSpotify;
-    });
-    if (!acts.length) {
-        return { type: "text", text: "Currently running activities: none detected.", color: "muted", size: 12 };
-    }
-    const list = acts.map((a: any) => `${a.name || "Activity"}: ${a.application_id}`).join(" · ");
-    return { type: "text", text: `Running activities: ${list}`, color: "muted", size: 12 };
-}
-
 const settings = definePluginSettings({
     replacedAppIds: {
         type: OptionType.COMPONENT,
-        description: "Configure RPC application ID overrides (variables: :name:, :details:, :state:, :large_image:, :large_text:, :small_image:, :small_text:; set to 'null' to hide)",
+        description: "",
         render(): Equicord.UiNode {
             const cards: Equicord.UiNode[] = rules.map((rule, idx) => {
                 const valid = isValidSnowflake(rule.appId);
@@ -211,7 +197,6 @@ const settings = definePluginSettings({
                 type: "stack",
                 gap: 8,
                 children: [
-                    renderRunningActivities(),
                     ...cards,
                     {
                         type: "row",
@@ -266,6 +251,24 @@ definePlugin({
     tags: ["Customisation"],
     authors: [Devs.Nyako, Devs.nin0dev],
     settings,
+    settingsAboutComponent(): Equicord.UiNode {
+        const activities = (PresenceStore.getStatus()?.activities ?? []).filter((a: any) => (Number(a?.flags ?? 0) & (16 | 32)) !== (16 | 32));
+        return {
+            type: "stack",
+            gap: 8,
+            children: [
+                { type: "heading", title: "IDs of currently running activities" },
+                ...(activities.length
+                    ? activities.map((a: any): Equicord.UiNode => ({ type: "text", text: `${a.name}: ${a.application_id}` }))
+                    : [{ type: "text" as const, text: "No running activities" }]),
+                { type: "heading", title: "Available variables" },
+                { type: "text", text: "In all fields (except stream URL), you can put in variables that'll automatically be replaced by their original content:" },
+                { type: "code", text: ":name:, :details:, :state:\n:large_image:, :large_text:, :small_image:, :small_text:" },
+                { type: "heading", title: "More details" },
+                { type: "text", text: "Leave a field empty to leave it as is.\nSet a field to \"null\" to hide it on the presence.\nYou may need to reload Discord for changes to apply." },
+            ],
+        };
+    },
 
     async start() {
         running = true;

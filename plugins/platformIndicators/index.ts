@@ -31,7 +31,7 @@ const PLATFORM_LABELS: Record<string, string> = {
 };
 
 const PLATFORM_ICONS: Record<string, string> = {
-    desktop: "icons/Laptop.svg",
+    desktop: "icons/Screen.svg",
     web: "icons/GlobeEarth.svg",
     mobile: "icons/MobilePhone.svg",
     embedded: "icons/GameController.svg",
@@ -59,12 +59,12 @@ function statusColor(status: string | undefined): string {
     }
 }
 
-function platformIndicator(user: any, size: number): Equicord.UiNode | null {
+function platformIndicator(user: any, small: boolean): Equicord.UiNode | null {
     if (!user?.id || (user.bot && !settings.store.showBots)) return null;
     const children: Equicord.UiNode[] = Object.entries(getClientStatus(String(user.id)) ?? {}).map(([platform, status]) => ({
         type: "icon",
         icon: PLATFORM_ICONS[platform] ?? PLATFORM_ICONS.desktop,
-        size,
+        size: (platform === "mobile" ? 17 : 20) - (small ? 3 : 0),
         color: statusColor(status),
     }));
     return children.length ? { type: "row", gap: 2, align: "center", children } : null;
@@ -192,18 +192,18 @@ definePlugin({
             icon: PLATFORM_ICONS[platform] ?? PLATFORM_ICONS.desktop,
             tooltip: PLATFORM_LABELS[platform] ?? platform.charAt(0).toUpperCase() + platform.slice(1),
             color: statusColor(status),
-            size: 14,
+            size: platform === "mobile" ? 14 : 17,
         }));
     },
 
     renderNicknameIcon({ userId }) {
         if (!settings.store.profiles) return null;
-        return platformIndicator(UserStore.getUser(userId), 17);
+        return platformIndicator(UserStore.getUser(userId), true);
     },
 
     renderMessageDecoration({ message }) {
         if (!settings.store.messages) return null;
-        return platformIndicator(message.author, 20);
+        return platformIndicator(message.author, false);
     },
 
     gateway: {

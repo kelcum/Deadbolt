@@ -1,9 +1,10 @@
 import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
-import { addMessageAccessoryButton, updateMessageAccessoryButton } from "@api/MessageAccessories";
+import { sendBotMessage } from "@api/Commands";
+import { dispatchGatewayEvent } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { confirmAction, openModal, showAlert } from "@utils/modal";
@@ -17,6 +18,12 @@ interface ScheduledItem {
     content: string;
     sendAt: number;
     createdAt?: number;
+    reactions?: ScheduledReaction[];
+}
+
+interface ScheduledReaction {
+    emoji: { id: string | null; name: string; animated?: boolean; };
+    count: number;
 }
 
 const STORAGE_KEY = "scheduledQueue";
@@ -25,8 +32,8 @@ let running = false;
 let timerId: number | null = null;
 let isProcessing = false;
 let scheduleMode = false;
-let removeAccessory: (() => void) | null = null;
-let activeAccessoryMsgId: string | null = null;
+const phantomMessageMap = new Map<string, { scheduledTime: number; itemId: string; channelId: string; }>();
+const pendingRecreations = new Map<string, number>();
 const sentTimestamps = new Map<string, number[]>();
 const inFlightIds = new Set<string>();
 const cleanups: (() => void)[] = [];
@@ -96,57 +103,114 @@ function getChannelLabel(channelId: string): string {
     return `#${channelId}`;
 }
 
-function clearPhantomAccessory(): void {
-    removeAccessory?.();
-    removeAccessory = null;
-    activeAccessoryMsgId = null;
+function createPhantomMessage(item: ScheduledItem, id?: string): void {
+    if (!settings.store.showPhantomMessages) return;
+    const me = UserStore.getCurrentUser();
+    if (!me) return;
+    const message = sendBotMessage(item.channelId, {
+        ...(id ? { id } : {}),
+        content: item.content,
+        flags: 0,
+        author: { id: me.id, username: me.username, discriminator: me.discriminator || "0", avatar: me.avatar ?? null, global_name: me.global_name ?? null, bot: false },
+        reactions: (item.reactions ?? []).map(r => ({
+            emoji: r.emoji,
+            count: r.count,
+            count_details: { burst: 0, normal: r.count },
+            me: true,
+            me_burst: false,
+            burst_count: 0,
+            burst_colors: [],
+            burst_me: false,
+        })),
+    });
+    phantomMessageMap.set(String(message.id), { scheduledTime: item.sendAt, itemId: item.id, channelId: item.channelId });
 }
 
-function syncPhantomAccessory(): void {
-    if (!running) {
-        clearPhantomAccessory();
-        return;
+function removePhantomMessage(itemId: string): void {
+    for (const [id, data] of phantomMessageMap) {
+        if (data.itemId !== itemId) continue;
+        phantomMessageMap.delete(id);
+        clearTimeout(pendingRecreations.get(id));
+        pendingRecreations.delete(id);
+        const guildId = ChannelStore.getChannel(data.channelId)?.guild_id;
+        try {
+            dispatchGatewayEvent("MESSAGE_DELETE", { id, channel_id: data.channelId, ...(guildId ? { guild_id: guildId } : {}) });
+        } catch {}
     }
+}
+
+function cleanupAllPhantomMessages(): void {
+    for (const { itemId } of [...phantomMessageMap.values()]) removePhantomMessage(itemId);
+}
+
+function recreatePhantomMessages(): void {
+    cleanupAllPhantomMessages();
+    if (!running) return;
+    for (const item of loadQueue()) {
+        if (item.sendAt > Date.now()) createPhantomMessage(item);
+    }
+}
+
+function modifyReaction(messageId: string, emojiPath: string, delta: number): void {
+    const phantom = phantomMessageMap.get(messageId);
+    if (!phantom) return;
     const queue = loadQueue();
-    const next = queue[0];
-    const nextLabel = next ? `Scheduled for ${safeFormatDateTime(next.sendAt)}${formatRemaining(next.sendAt)}` : "";
-    if (!settings.store.showPhantomMessages || !next) {
-        clearPhantomAccessory();
-        return;
+    const item = queue.find(m => m.id === phantom.itemId);
+    if (!item) return;
+    const raw = decodeURIComponent(emojiPath);
+    const sep = raw.lastIndexOf(":");
+    const emoji = sep > 0 ? { id: raw.slice(sep + 1), name: raw.slice(0, sep) } : { id: null, name: raw };
+    const reactions = item.reactions ?? [];
+    const idx = reactions.findIndex(r => r.emoji.name === emoji.name && r.emoji.id === emoji.id);
+    if (delta > 0) {
+        if (idx >= 0) reactions[idx].count += delta;
+        else reactions.push({ emoji, count: 1 });
+    } else if (idx >= 0) {
+        reactions[idx].count += delta;
+        if (reactions[idx].count <= 0) reactions.splice(idx, 1);
     }
-    const recent = MessageStore.getMessages(next.channelId, 1);
-    const latestMsg = recent[recent.length - 1];
-    const latestId = typeof latestMsg?.id === "string" ? latestMsg.id : "";
-    if (!latestId) {
-        clearPhantomAccessory();
-        return;
+    item.reactions = reactions;
+    saveQueue(queue);
+
+    clearTimeout(pendingRecreations.get(messageId));
+    pendingRecreations.set(messageId, setTimeout(() => {
+        pendingRecreations.delete(messageId);
+        if (!phantomMessageMap.has(messageId)) return;
+        const guildId = ChannelStore.getChannel(phantom.channelId)?.guild_id;
+        try {
+            dispatchGatewayEvent("MESSAGE_DELETE", { id: messageId, channel_id: phantom.channelId, ...(guildId ? { guild_id: guildId } : {}) });
+        } catch {
+            return;
+        }
+        setTimeout(() => {
+            if (phantomMessageMap.has(messageId)) createPhantomMessage(item, messageId);
+        }, 50);
+    }, 300));
+}
+
+async function addReactionsToMessage(channelId: string, messageId: string, reactions: ScheduledReaction[]): Promise<void> {
+    for (const reaction of reactions) {
+        const emojiStr = reaction.emoji.id
+            ? `${reaction.emoji.name}:${reaction.emoji.id}`
+            : encodeURIComponent(reaction.emoji.name);
+
+        for (let attempt = 0; attempt < 5; attempt++) {
+            try {
+                await RestAPI.put({ url: `/channels/${channelId}/messages/${messageId}/reactions/${emojiStr}/@me` });
+                break;
+            } catch (e) {
+                const err = e as { status?: number; body?: { retry_after?: number; }; };
+                if (err.status === 429 || err.body?.retry_after) {
+                    await new Promise(r => setTimeout(r, (err.body?.retry_after ?? 1) * 1000 + 100));
+                } else if (err.status === 404) {
+                    await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+                } else {
+                    break;
+                }
+            }
+        }
+        await new Promise(r => setTimeout(r, 350));
     }
-    if (removeAccessory && activeAccessoryMsgId === latestId) {
-        updateMessageAccessoryButton(
-            `scheduled-messages-phantom-${latestId}`,
-            {
-                icon: "icons/PaperClock.svg",
-                label: nextLabel,
-                tooltip: "Click to view scheduled messages",
-                messageId: latestId,
-            },
-            latestId,
-        );
-        return;
-    }
-    clearPhantomAccessory();
-    activeAccessoryMsgId = latestId;
-    removeAccessory = addMessageAccessoryButton(
-        `scheduled-messages-phantom-${latestId}`,
-        {
-            icon: "icons/PaperClock.svg",
-            label: nextLabel,
-            tooltip: "Click to view scheduled messages",
-            messageId: latestId,
-            onClick: openViewScheduledModal,
-        },
-        latestId,
-    );
 }
 
 function scheduleMessage(channelId: string, content: string, sendAt: number): { ok: boolean; error?: string; item?: ScheduledItem; } {
@@ -169,16 +233,18 @@ function scheduleMessage(channelId: string, content: string, sendAt: number): { 
     };
     queue.push(item);
     saveQueue(queue);
-    syncPhantomAccessory();
+    createPhantomMessage(item);
     return { ok: true, item };
 }
 
 async function sendItem(item: ScheduledItem): Promise<boolean> {
     try {
-        await RestAPI.post({
+        const { body } = await RestAPI.post({
             url: `/channels/${item.channelId}/messages`,
             body: { content: item.content, nonce: createNonce() },
         });
+        removePhantomMessage(item.id);
+        if (item.reactions?.length && body?.id) void addReactionsToMessage(item.channelId, String(body.id), item.reactions);
         if (settings.store.showNotifications) {
             showToast?.(
                 `Scheduled message sent to ${getChannelLabel(item.channelId)}: ${item.content.slice(0, 60)}`,
@@ -200,10 +266,7 @@ async function checkDueMessages(): Promise<void> {
     try {
         const now = Date.now();
         const queue = loadQueue();
-        if (queue.length === 0) {
-            syncPhantomAccessory();
-            return;
-        }
+        if (queue.length === 0) return;
 
         const maxPerMin = Math.max(1, Number(settings.store.maxMessagesPerMinute) || 3);
         const plannedPerChannel = new Map<string, number>();
@@ -236,7 +299,6 @@ async function checkDueMessages(): Promise<void> {
                 saveQueue(loadQueue().filter(m => m.id !== item.id));
             }
         }
-        if (running) syncPhantomAccessory();
     } finally {
         isProcessing = false;
     }
@@ -269,8 +331,8 @@ function openViewScheduledModal(): void {
         body: lines.join("\n\n"),
         confirmText: "Clear All",
         onConfirm() {
+            cleanupAllPhantomMessages();
             saveQueue([]);
-            syncPhantomAccessory();
             showToast?.("Cleared all scheduled messages.", "info");
         },
     });
@@ -413,7 +475,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show scheduled messages as phantom messages in chat.",
         default: true,
-        onChange: () => syncPhantomAccessory(),
+        onChange: () => recreatePhantomMessages(),
     },
 });
 
@@ -453,7 +515,7 @@ definePlugin({
                 onContextMenu: openViewScheduledModal,
             }),
         );
-        syncPhantomAccessory();
+        recreatePhantomMessages();
         void checkDueMessages();
         restartScheduler();
     },
@@ -467,25 +529,30 @@ definePlugin({
         scheduleMode = false;
         sentTimestamps.clear();
         inFlightIds.clear();
-        clearPhantomAccessory();
+        cleanupAllPhantomMessages();
         while (cleanups.length) cleanups.pop()?.();
     },
 
-    gateway: {
-        MESSAGE_CREATE(msg: { channel_id?: string }) {
-            if (!settings.store.showPhantomMessages || !msg?.channel_id) return;
-            const next = loadQueue()[0];
-            if (next && next.channelId === msg.channel_id) {
-                syncPhantomAccessory();
-            }
-        },
-        MESSAGE_DELETE(data: { channel_id?: string }) {
-            if (!settings.store.showPhantomMessages || !data?.channel_id) return;
-            const next = loadQueue()[0];
-            if (next && next.channelId === data.channel_id) {
-                syncPhantomAccessory();
-            }
-        },
+    renderMessageAccessory({ messageId }) {
+        const data = phantomMessageMap.get(messageId);
+        if (!data) return null;
+        return {
+            type: "row",
+            gap: 6,
+            align: "center",
+            children: [
+                { type: "icon", icon: "icons/Timer.svg", size: 14, color: "muted" },
+                { type: "text", text: `Scheduled for ${safeFormatDateTime(data.scheduledTime)}${formatRemaining(data.scheduledTime)}`, color: "muted", size: 12 },
+            ],
+        };
+    },
+
+    onBeforeRestRequest(req) {
+        if (req.method !== "PUT" && req.method !== "DELETE") return;
+        const m = req.url.match(/\/channels\/\d+\/messages\/(\d+)\/reactions\/([^/]+)\/@me/);
+        if (!m || !phantomMessageMap.has(m[1])) return;
+        modifyReaction(m[1], m[2], req.method === "PUT" ? 1 : -1);
+        return { cancel: true };
     },
 
     onBeforeMessageSend(channelId, message) {
