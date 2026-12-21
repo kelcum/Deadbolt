@@ -6,13 +6,14 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ops::ControlFlow;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::api::gateway;
+use crate::api::{gateway, state};
 use crate::patches::locate::functions_referencing;
 use crate::patches::open_channel::{self, Vtable};
 use crate::plugin_api::{extensions, notifications};
@@ -44,6 +45,7 @@ struct Edits {
     selection: usize,
 }
 
+#[derive(Clone)]
 struct Draft {
     text: String,
     timestamp: u64,
@@ -321,6 +323,65 @@ unsafe fn editor_state(fields: &Fields, app: usize, id: u64) -> *mut u8 {
     }
 }
 
+fn drafts() -> HashMap<u64, Draft> {
+    let folder = |variable| {
+        std::env::var_os(variable)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    };
+    let roots = if let Some(root) = folder("LIBDISCORD_ROAMING_DIR") {
+        vec![Some(root)]
+    } else {
+        vec![
+            #[cfg(windows)]
+            folder("APPDATA").map(|appdata| appdata.join("DiscordPhoenix")),
+            #[cfg(target_os = "linux")]
+            folder("XDG_DATA_HOME")
+                .or_else(|| Some(folder("HOME")?.join(".local/share")))
+                .map(|data| data.join("discord-phoenix")),
+            #[cfg(target_os = "macos")]
+            folder("HOME").map(|home| home.join("Library/Application Support/discord-phoenix")),
+            crate::phoenix_home(),
+        ]
+    };
+    let saved = state::query("me", "", "")["id"]
+        .as_str()
+        .and_then(|id| id.parse::<u64>().ok())
+        .and_then(|user| {
+            roots.into_iter().flatten().find_map(|root| {
+                std::fs::read_to_string(root.join("accounts").join(user.to_string()).join("drafts.json")).ok()
+            })
+        });
+    let live = DRAFTS.lock().unwrap_or_else(|error| error.into_inner());
+    merge_drafts(saved.as_deref().unwrap_or_default(), &live)
+}
+
+fn merge_drafts(saved: &str, live: &HashMap<u64, Draft>) -> HashMap<u64, Draft> {
+    let mut drafts = HashMap::new();
+    if let Ok(Value::Object(saved)) = serde_json::from_str(saved) {
+        drafts.extend(saved.into_iter().filter_map(|(key, draft)| {
+            let channel = key.strip_suffix(":0")?.parse().ok()?;
+            let text = draft["draft"].as_str()?.to_owned();
+            Some((
+                channel,
+                Draft {
+                    text,
+                    timestamp: draft["timestamp_ms"].as_u64()?,
+                },
+            ))
+        }));
+    }
+    for (channel, draft) in live {
+        if drafts
+            .get(channel)
+            .is_none_or(|saved| saved.text != draft.text && saved.timestamp <= draft.timestamp)
+        {
+            drafts.insert(*channel, draft.clone());
+        }
+    }
+    drafts
+}
+
 unsafe extern "C-unwind" fn in_editor(job: *const Job, state: *mut u8, _vtable: *const c_void, app: *mut c_void) {
     let Some(edits) = EDITS.get() else { return };
     // SAFETY: edit() keeps the job alive for the update and Phoenix leases the RichTextState to this closure. The
@@ -404,24 +465,15 @@ fn edit(args: &Value, edit: fn(String) -> Edit) -> Result<Value, String> {
 }
 
 pub fn install(image: &Image) -> String {
-    if !cfg!(target_arch = "x86_64") {
-        return "composer: the chat bar hook passes no pane on arm64".to_owned();
-    }
-    let fields = match locate(image) {
-        Ok(fields) => FIELDS.get_or_init(|| fields),
-        Err(error) => return format!("composer: {error}"),
-    };
     natives::register("getDraft", |args| {
         let channel: u64 = args[0]
             .as_str()
             .and_then(|id| id.parse().ok())
             .ok_or("getDraft expects a channel id")?;
-        let drafts = DRAFTS.lock().unwrap_or_else(|error| error.into_inner());
-        Ok(json!(drafts.get(&channel).map_or("", |draft| draft.text.as_str())))
+        Ok(json!(drafts().get(&channel).map_or("", |draft| draft.text.as_str())))
     });
     natives::register("getDrafts", |_| {
-        let drafts = DRAFTS.lock().unwrap_or_else(|error| error.into_inner());
-        Ok(drafts
+        Ok(drafts()
             .iter()
             .filter(|(_, draft)| !draft.text.is_empty())
             .map(|(channel, draft)| {
@@ -429,6 +481,13 @@ pub fn install(image: &Image) -> String {
             })
             .collect())
     });
+    if !cfg!(target_arch = "x86_64") {
+        return "composer: drafts only from drafts.json, the chat bar hook passes no pane on arm64".to_owned();
+    }
+    let fields = match locate(image) {
+        Ok(fields) => FIELDS.get_or_init(|| fields),
+        Err(error) => return format!("composer: drafts only from drafts.json, {error}"),
+    };
     let edits = match (locate_edits(image, fields.text), open_channel::update_entity()) {
         (Ok(edits), Some(_)) => {
             let edits = EDITS.get_or_init(|| edits);
@@ -448,6 +507,27 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use crate::utils::pins::{Offset, Pins};
+
+    #[test]
+    fn a_cleared_input_overrides_its_saved_draft_and_keeps_unopened_channels() {
+        let saved = r#"{
+            "1:0":{"draft":"old","timestamp_ms":10},
+            "2:0":{"draft":"unopened","timestamp_ms":20},
+            "3:1":{"draft":"edit","timestamp_ms":30}
+        }"#;
+        let live = [(
+            1,
+            super::Draft {
+                text: String::new(),
+                timestamp: 11,
+            },
+        )]
+        .into();
+        let drafts = super::merge_drafts(saved, &live);
+        assert!(drafts[&1].text.is_empty());
+        assert_eq!(drafts[&2].text, "unopened");
+        assert!(!drafts.contains_key(&3));
+    }
 
     #[test]
     fn locates_the_chat_input() {
