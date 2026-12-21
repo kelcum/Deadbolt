@@ -59,7 +59,9 @@ unsafe extern "C-unwind" fn draw_window(window: usize, app: usize) -> usize {
     // SAFETY: this hook has the native GPUI Window rather than its platform handle.
     let token = unsafe {
         super::super::surface_scene::with_native_draw(window, || {
-            super::super::surface_native_hits::transform::with_draw(window, || original(window, app))
+            super::super::surface_native_hits::transform::with_draw(window, || {
+                super::super::render_with_app(app as *mut _, || original(window, app))
+            })
         })
     };
     crate::components::theme_engine::window_drawn();

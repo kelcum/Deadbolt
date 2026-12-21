@@ -261,7 +261,9 @@ mod runtime {
         // SAFETY: forward the original live Window and App.
         surface_refs::draw(window, false, false, || unsafe {
             super::super::surface_scene::with_native_draw(window, || {
-                super::super::surface_native_hits::transform::with_draw(window, || original(window, app))
+                super::super::surface_native_hits::transform::with_draw(window, || {
+                    super::super::render_with_app(app as *mut _, || original(window, app))
+                })
             })
         });
         crate::components::theme_engine::window_drawn();
@@ -308,7 +310,9 @@ mod runtime {
                 // SAFETY: the original receives the same live Window and App.
                 let token = unsafe {
                     super::super::surface_scene::with_native_draw(window, || {
-                        super::super::surface_native_hits::transform::with_draw(window, || original(window, app))
+                        super::super::surface_native_hits::transform::with_draw(window, || {
+                            super::super::render_with_app(app as *mut _, || original(window, app))
+                        })
                     })
                 };
                 crate::components::theme_engine::window_drawn();

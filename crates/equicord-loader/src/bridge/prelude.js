@@ -2094,14 +2094,21 @@
                         },
                         channel: stores.channel(channelId),
                     };
-                    const serialized = guard(`messageAccessory:${id}`, () => {
-                        const result = guard(`renderMessageAccessory:${id}`, () => render(props));
-                        return JSON.stringify(toUiNode(result));
-                    });
-                    host.extensionOp("messageAccessoryResult", JSON.stringify({
-                        channelId, messageId, request, id,
-                        node: serialized ? JSON.parse(serialized) : null,
-                    }));
+                    const send = (value, pending = false) => {
+                        const serialized = guard(`messageAccessory:${id}`, () => JSON.stringify(toUiNode(value)));
+                        host.extensionOp("messageAccessoryResult", JSON.stringify({
+                            channelId, messageId, request, id, pending,
+                            node: serialized ? JSON.parse(serialized) : null,
+                        }));
+                    };
+                    let loading;
+                    const result = guard(`renderMessageAccessory:${id}`, () => render(props, node => { loading = node; }));
+                    if (result instanceof Promise) {
+                        send(loading, true);
+                        result.then(value => send(value), () => send(null));
+                    } else {
+                        send(result);
+                    }
                 }
             }
             function forgetAccessoryFactory(id) {

@@ -370,7 +370,9 @@ static SWITCH_DISABLED: OnceLock<usize> = OnceLock::new();
 pub(crate) static ICONS: OnceLock<Vec<(String, u16)>> = OnceLock::new();
 static ICON_SET: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
 static CLICK_APP: AtomicUsize = AtomicUsize::new(0);
-static IMAGE_APP: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static IMAGE_APP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 static DIV_VTABLE: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_SKIP_LOGGED: OnceLock<()> = OnceLock::new();
 
@@ -406,10 +408,14 @@ pub fn allocate(align: usize, size: usize) -> *mut u8 {
 }
 
 pub fn render_with_app<R>(app: *mut c_void, render: impl FnOnce() -> R) -> R {
-    IMAGE_APP.store(app as usize, Ordering::Relaxed);
-    let rendered = render();
-    IMAGE_APP.store(0, Ordering::Relaxed);
-    rendered
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IMAGE_APP.set(self.0);
+        }
+    }
+    let _restore = Restore(IMAGE_APP.replace(app as usize));
+    render()
 }
 
 fn real_target(image: &Image, insn: &Insn) -> Option<usize> {
@@ -2276,6 +2282,18 @@ impl Gpui {
         self.child(card, mascot)
     }
 
+    pub fn button_image(&self, node: &serde_json::Value) -> Option<Div> {
+        let asset = node["image"].as_str()?;
+        if node["disabled"] == true || !asset.ends_with(".png") || !crate::components::artwork::has(asset) {
+            return None;
+        }
+        let raster = CONTROLS.get()?.builders.raster.as_ref().ok()?;
+        if matches!(raster.last, RasterArg::App) && IMAGE_APP.get() == 0 {
+            return None;
+        }
+        Some(self.image(asset, 16.0))
+    }
+
     pub fn image(&self, asset: &str, size: f32) -> Div {
         self.raster(asset, [size; 2], 0.0, false, None)
     }
@@ -2345,7 +2363,7 @@ impl Gpui {
         };
         let last = match raster.last {
             RasterArg::Location => BASICS.get().unwrap().location,
-            RasterArg::App => IMAGE_APP.load(Ordering::Relaxed),
+            RasterArg::App => IMAGE_APP.get(),
         };
         if last == 0 {
             if IMAGE_SKIP_LOGGED.set(()).is_ok() {

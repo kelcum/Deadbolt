@@ -1211,6 +1211,11 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                 _ => MEDIUM,
             };
             let disabled = node["disabled"].as_bool().unwrap_or(false);
+            if let Some(image) = g.button_image(node) {
+                let tooltip = node["tooltip"].as_str().unwrap_or(label);
+                let (_, _, bg) = Gpui::slot_icon_colors(node);
+                return g.slot_glyph_button_owned(place, action, tooltip, image, 28.0, 4.0, bg, on_modal_button);
+            }
             modal_button(g, place, action, label, variant, size, disabled, g.valid_icon(node))
         }
         _ => g.div(),

@@ -171,7 +171,7 @@ declare namespace Equicord {
         | { type: "select"; id: string; value: string; disabled?: boolean; grow?: boolean; options: readonly { label: string; value: string; }[]; action: string; }
         | { type: "switch"; id: string; label: string; description?: string; value: boolean; disabled?: boolean; action: string; }
         | { type: "icon"; icon: string; size?: number; color?: "default" | "brand" | "danger" | "positive" | "muted" | string; active?: boolean; }
-        | { type: "button"; id: string; label: string; tooltip?: string; icon?: string; active?: boolean; color?: "default" | "brand" | "danger" | "positive" | "muted"; variant?: "primary" | "secondary" | "danger" | "danger_secondary" | "positive" | "critical-primary" | "critical-secondary"; size?: "small" | "medium"; disabled?: boolean; action: string; };
+        | { type: "button"; id: string; label: string; tooltip?: string; icon?: string; image?: string; active?: boolean; color?: "default" | "brand" | "danger" | "positive" | "muted"; variant?: "primary" | "secondary" | "danger" | "danger_secondary" | "positive" | "critical-primary" | "critical-secondary"; size?: "small" | "medium"; disabled?: boolean; action: string; };
 
     interface CustomModalFooterButton {
         id?: string;
@@ -1098,7 +1098,8 @@ declare namespace Equicord {
         readonly channel?: Readonly<Record<string, any>>;
     }
 
-    type MessageAccessoryFactory = (props: MessageAccessoryProps) => UiNode | readonly UiNode[] | string | number | boolean | null | undefined;
+    type MessageAccessoryResult = UiNode | readonly UiNode[] | string | number | boolean | null | undefined;
+    type MessageAccessoryFactory = (props: MessageAccessoryProps, show: (node: MessageAccessoryResult) => void) => MessageAccessoryResult | Promise<MessageAccessoryResult>;
 
     interface MessageAccessoryRegistry extends UiSlotRegistry {
         addMessageAccessory(id: string, render: MessageAccessoryFactory, position?: number, onAction?: UiSlotMeta["onAction"]): void;

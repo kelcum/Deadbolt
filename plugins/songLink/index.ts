@@ -1,6 +1,5 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
-import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
@@ -261,10 +260,17 @@ definePlugin({
 
     start() {
         running = true;
-        addMessageAccessory("SongLink", ({ message: msg }) => {
+        addMessageAccessory("SongLink", async ({ message: msg }, show) => {
             if (typeof msg.content !== "string") return null;
             const matches = [...new Set<string>(msg.content.match(MUSIC_URL_RE) ?? [])];
             if (!matches.length) return null;
+
+            const missing = matches.filter(url => !linkCache.has(cacheKey(url)));
+            if (missing.length) {
+                show("Loading song link...");
+                await Promise.allSettled(missing.map(fetchSongLink));
+                if (!running) return null;
+            }
 
             const cfg = getServices();
             const seen = new Set<string>();
@@ -272,27 +278,19 @@ definePlugin({
 
             for (const url of matches) {
                 const item = linkCache.get(cacheKey(url));
-                if (!item) {
-                    fetchSongLink(url)
-                        .then(info => {
-                            if (running && info) updateMessage(msg.channel_id, msg.id);
-                        })
-                        .catch(() => {});
-                    cards.push({ type: "text", text: "Loading song link..." });
-                    continue;
-                }
+                if (!item) continue;
                 const key = item.title && item.artist ? `${item.title}\0${item.artist}` : item.pageUrl;
                 if (seen.has(key)) continue;
                 seen.add(key);
 
                 const buttons: Equicord.UiNode[] = [];
                 for (const serviceKey of Object.keys(item.links)) {
-                    if (cfg[serviceKey]?.enabled === false) continue;
+                    if (!cfg[serviceKey]?.enabled || !Object.hasOwn(PROVIDERS, serviceKey)) continue;
                     buttons.push({
                         type: "button",
                         id: `open:${serviceKey}`,
-                        label: PROVIDERS[serviceKey]?.name ?? serviceKey,
-                        icon: serviceKey === "spotify" ? "icons/SpotifyNeutral.svg" : "icons/LinkExternalSmall.svg",
+                        label: PROVIDERS[serviceKey].name,
+                        image: `equicord/songlink/${serviceKey}.png`,
                         variant: "secondary",
                         size: "small",
                         action: `${serviceKey} ${url}`,
@@ -318,12 +316,11 @@ definePlugin({
                                 { type: "text", text: title, weight: 600 },
                             ],
                         },
-                        {
-                            type: "row",
-                            gap: 6,
-                            wrap: true,
-                            children: buttons,
-                        },
+                        ...buttons.filter((_, i) => i % 4 === 0).map((_, i) => ({
+                            type: "row" as const,
+                            gap: 10,
+                            children: buttons.slice(i * 4, i * 4 + 4),
+                        })),
                     ],
                 });
             }

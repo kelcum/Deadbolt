@@ -31,6 +31,9 @@
 
 ### Needs Tested
 
+- MessageAccessories
+  - SongLink loading text, provider logos and clicks after an async lookup in a live client
+
   - Collections after the profile sections in the popout and the DM sidebar
 
 - Settings

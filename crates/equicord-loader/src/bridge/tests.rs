@@ -3926,6 +3926,27 @@ fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
         })
     }));
     rig.builtin("SongLink");
+    let song = || {
+        let entries = crate::plugin_api::extensions::visible_for_slot("message_accessory");
+        crate::plugin_api::message_accessories::resolve(88, 99, entries, || {
+            Some("https://open.spotify.com/track/2".to_owned())
+        })
+        .into_iter()
+        .filter_map(|child| child.entry)
+        .find(|entry| entry.owner == "SongLink")
+    };
+    assert!(song().is_none());
+    rig.pump();
+    let card = song().expect("resolved song accessory");
+    let buttons = &card.meta["node"]["children"][0]["children"][1]["children"];
+    let buttons = buttons.as_array().unwrap();
+    assert_eq!(buttons.len(), 2);
+    for provider in ["spotify", "appleMusic"] {
+        let image = format!("equicord/songlink/{provider}.png");
+        assert!(crate::components::artwork::has(&image));
+        assert!(buttons.iter().any(|button| button["image"] == image
+            && button["action"] == format!("{provider} https://open.spotify.com/track/2")));
+    }
     let sl_tree = rig.render_ui("SongLink", "servicesComponent").expect("SongLink UI");
     assert_valid_ui_node(&sl_tree, "SongLink.servicesComponent");
     let sl_cmd = json!({ "channelId": "88", "content": "/musiclink https://open.spotify.com/track/1", "nonce": "1" })
@@ -5750,6 +5771,52 @@ fn message_accessory_factory_ids_are_shared_and_replacements_keep_position() {
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].meta["node"]["text"], "next");
     assert_eq!(entries[1].meta["label"], "targeted");
+}
+
+#[test]
+fn an_async_message_accessory_ignores_a_superseded_result_and_clears_a_failed_one() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{invalidate, resolve};
+
+    let mut rig = Rig::new();
+    rig.load(
+        "AsyncAccessory",
+        r#"equicord.definePlugin({
+            start() { this.jobs = []; },
+            renderMessageAccessory(_, show) {
+                show("loading " + this.jobs.length);
+                return new Promise((resolve, reject) => this.jobs.push({ resolve, reject }));
+            },
+            gateway: {
+                FINISH({ index, fail }) {
+                    const job = this.jobs[index];
+                    if (fail) job.reject(new Error("failed"));
+                    else job.resolve("ready " + index);
+                },
+            },
+        })"#,
+    );
+    let text = || {
+        resolve(88, 99, visible_for_slot("message_accessory"), || None)
+            .into_iter()
+            .find_map(|child| child.entry)
+            .map(|entry| entry.meta["node"]["text"].clone())
+    };
+    assert_eq!(text(), None);
+    rig.pump();
+    assert_eq!(text(), Some(json!("loading 0")));
+    assert!(invalidate("88", "99"));
+    text();
+    rig.pump();
+    rig.after("FINISH", r#"{"index":0}"#);
+    assert_eq!(text(), Some(json!("loading 1")));
+    rig.after("FINISH", r#"{"index":1}"#);
+    assert_eq!(text(), Some(json!("ready 1")));
+    assert!(invalidate("88", "99"));
+    text();
+    rig.pump();
+    rig.after("FINISH", r#"{"index":2,"fail":true}"#);
+    assert_eq!(text(), None);
 }
 
 #[test]
