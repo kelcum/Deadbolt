@@ -293,7 +293,9 @@ declare namespace Equicord {
          * "equicord:streamer-mode" is sent with { enabled: boolean } when streamer mode turns on or off.
          * "equicord:speaking" is sent with { userId: string, speakingFlags: number } when someone in your call, you
          * included, starts or stops speaking.
-         * "equicord:draft-change" is sent with { channelId: string, draft: string } when a chat input's text changes. */
+         * "equicord:draft-change" is sent with { channelId: string, draft: string } when a chat input's text changes.
+         * "equicord:channel-select" is sent with { channelId: string, guildId: string | null } when Phoenix opens a channel.
+         * "equicord:messages-loaded" is sent with { channelId: string } when a page of a channel's history lands. */
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
         gatewayBefore?: Record<string, Interceptor>;

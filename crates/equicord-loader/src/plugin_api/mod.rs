@@ -13,6 +13,7 @@ pub(crate) mod message_accessories;
 pub(crate) mod message_content_layout;
 pub mod message_decorations;
 pub mod message_popover;
+pub mod messages_loaded;
 pub mod nickname_icons;
 pub mod notices;
 pub mod notifications;

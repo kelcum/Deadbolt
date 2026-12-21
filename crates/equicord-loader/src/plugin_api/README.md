@@ -35,6 +35,9 @@
 - SPEAKING
   - the equicord:speaking event in a live call, for yourself and others
 
+- Channel events
+  - equicord:channel-select for sidebar, DM list and quick switcher opens, and equicord:messages-loaded for the first and older pages of a channel
+
 - UserArea
   - orangeGlow
   - removeButtonTooltips on Linux and macOS

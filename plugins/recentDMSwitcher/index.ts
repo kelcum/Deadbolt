@@ -216,15 +216,9 @@ definePlugin({
         cycleIndex = -1;
     },
 
-    onBeforeMessageSend(channelId: string) {
-        if (channelId) touchDm(channelId);
-    },
-
     gateway: {
-        MESSAGE_CREATE(data: Record<string, any>) {
-            if (typeof data?.channel_id === "string" && !data.guild_id) {
-                touchDm(data.channel_id);
-            }
+        "equicord:channel-select"({ channelId }: { channelId: string; }) {
+            if (!isCyclingSessionActive) touchDm(channelId);
         },
         CHANNEL_DELETE(data: Record<string, any>) {
             const id = typeof data?.id === "string" ? data.id : "";

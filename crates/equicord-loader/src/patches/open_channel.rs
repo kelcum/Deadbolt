@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::Mnemonic;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::locate::{functions_referencing, read_u32, x86_code, x86_entry};
 use crate::plugin_api::extensions;
@@ -165,6 +165,13 @@ extern "C-unwind" fn show_detour(workspace: *mut c_void, channel: u64, tag: u64,
     // SAFETY: set before the entry is patched.
     let original: Show = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
     original(workspace, channel, tag, message, cx);
+    if extensions::is_snowflake(channel) {
+        let guild = crate::api::state::channel_guild_id(channel).filter(|&guild| extensions::is_snowflake(guild));
+        crate::bridge::dispatch_event(
+            "equicord:channel-select",
+            json!({ "channelId": channel.to_string(), "guildId": guild.map(|guild| guild.to_string()) }),
+        );
+    }
 }
 
 unsafe extern "C-unwind" fn in_workspace(
