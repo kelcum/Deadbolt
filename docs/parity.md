@@ -8,25 +8,27 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-10 at parity, 18 partial. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
+22 at parity, 6 partial. APIs that only need live testing count as parity. Gaps that need React, JSX, a DOM or Electron are left out. Testing notes are also in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md).
 
-At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings, SettingsSync, Styles.
+At parity: AudioPlayer, ChatButtons, Commands, ContextMenu, DataStore, HeaderBar, MemberListDecorators, MessageDecorations, MessagePopover, MessageUpdater, NicknameIcons, Notices, PluginManager, ProfileSections, Settings, SettingsSync, Styles, SurfaceClasses, Themes, UserArea, UserSettingDefinitions, UserSettings.
 
-| Partial | Missing |
+Partial: Badges, MessageAccessories, MessageEvents, Notifications, ProfileCollections, ServerList.
+
+| API | Gaps and testing notes |
 | --- | --- |
-| Badges | rarity is never shown, name, detail and obtainedAt on the profile tooltip not checked live, upstream adds plugin badges to the Badge Directory and that needs live checks here |
+| Badges | plugin badges are missing from the Badge Directory. Needs Tested: name, rarity, detail and obtainedAt on the profile tooltip |
 | ChatButtons | README Needs Tested: action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | ATTACHMENT options and native option values not checked live |
 | ContextMenu | relabeling native rows and the native row id field not checked live |
 | MessageAccessories | native hook not on Windows arm64 (read as x86-64) or Linux arm64 (no current image); not checked live on Intel macOS |
 | MessageDecorations | README Needs Tested: Linux x64 and macOS arm64 |
-| MessageEvents | README Not Parity: send listeners get no emojis, tts, uploads, stickers or reply in their arguments and cannot be async, no clicks on Intel macOS, no event.target. Needs Tested: clicks on Windows x64, Linux x64 and macOS arm64 |
+| MessageEvents | README Not Parity: send listeners lack uploads and Discord's emoji validation results. Promises cannot wait for timers or network requests. No clicks on Intel macOS or native click cancellation. Needs Tested: clicks on Windows x64, Linux x64 and macOS arm64 |
 | MessagePopover | README Needs Tested: Linux x64 and macOS arm64 |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
-| Notifications | README Not Parity: on Linux and macOS desktop notifications only with useNative always; onClose never called for desktop notifications, onClick Windows only; image shown only when there is no icon. Needs Tested: timeout and log limit sliders; toast corners, opacity, stacking, icon and hover pause; bottom right and card appearing while Phoenix is idle on Linux and macOS; macOS arm64 desktop notifications; the Linux desktop notification on screen |
+| Notifications | README Not Parity: image shown only when there is no icon. Needs Tested: timeout and log limit sliders; toast corners, opacity, stacking, icon and hover pause; bottom right and card appearing while Phoenix is idle on Linux and macOS; macOS arm64 desktop notifications; the Linux desktop notification on screen |
 | ProfileCollections | README Needs Tested: collections after the profile sections in the popout and the DM sidebar. Drawn with the sections under Member Since, not after the widgets |
 | ProfileSections | README Needs Tested: placement under Member Since in the popout and the DM sidebar on Linux and macOS |
-| ServerList | README Not Parity: Questify selected state. Needs Tested: rail face icon tiles on macOS arm64; Windows arm64 and Linux arm64 not checked. nudgeOnClick does nothing since Phoenix's own icons do not move when pressed |
+| ServerList | README Not Parity: Questify selected state. Needs Tested: rail face icon tiles on macOS arm64; Windows arm64 and Linux arm64 not checked. Check nudgeOnClick on press and release. |
 | SurfaceClasses | box-shadow in style not checked live |
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |

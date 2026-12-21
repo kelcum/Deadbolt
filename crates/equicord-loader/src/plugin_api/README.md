@@ -4,20 +4,19 @@
   - Questify: selected state, there is no Quests page signal to select it on
 
 - Notifications
-  - desktop notifications are Windows x64, Linux x64 and macOS arm64, and on Linux and macOS they only show with useNative set to always, the window focus check is Windows only
-  - desktop notifications never call onClose, and call onClick only on Windows. Phoenix's Linux signal loop reads NotificationClosed and ActionInvoked but only drops or routes its own pending entry, and the macOS response delegate is not hooked
   - a desktop notification shows the image only when there is no icon, Phoenix's Windows toast and Linux image-path hint have one image slot
 
 - MessageEvents
-  - send listeners get content, nonce and flags, options with only channelId and content, and props with only content and channel. Phoenix's send hook does not see emojis, tts, uploads, stickers or the reply
-  - send and edit listeners run synchronously, a returned promise is ignored
+  - when the outbox hook is missing, only JSON sends can be cancelled at the HTTP layer
+  - send listeners do not get uploads or Discord's emoji validation results
+  - send and edit listeners can await queued promise jobs within the hook deadline. They cannot wait for timers or network requests
   - clicks are left clicks only and not on Intel macOS, which has no pointer event layout. The event has no target, preventDefault and stopPropagation do nothing
 
 - Modals
   - the code node has no syntax colors and its text cannot be selected. The markdown node only formats `<t:seconds:style>` tags, in en-US, and leaves the rest as plain text
 
 - Composer
-  - drafts are read from the chat input as it is drawn, so a channel's draft is known only once its chat input was drawn since Phoenix started. Not on arm64, uploads are not read
+  - uploads staged in the chat input are not read
   - insertText and setDraft edit the chat input of the current channel, or the last one drawn, through Phoenix's own replace path, so undo, mentions and the typing indicator behave as when you type. Not on arm64
 
 - Relative time rounding
@@ -90,6 +89,7 @@
   - Vencord Buttons submenu on Linux and macOS
 
 - Notifications
+  - desktop click and dismiss callbacks on Windows x64, Linux x64 and macOS arm64, window focus on Linux and macOS
   - timeout and log limit sliders
   - toasts in each corner, their opacity, stacking up to the limit, the icon and the timer pausing on hover
   - bottom right and a card appearing while Phoenix is idle on Linux and macOS
@@ -115,10 +115,12 @@
   - setRelativeTimeFloor in a live client: `<t:...:R>` timestamps and the inbox round down, and update when the shown count changes
 
 - Composer
+  - saved drafts on Linux and macOS, and before opening a channel on arm64
   - getDraft, getDrafts and equicord:draft-change in a live client while typing, switching channels and with the thread sidebar open
   - insertText and setDraft on Windows x64 and Linux x64, at the cursor and with a selection, undo and the typing indicator, and that a closed input is refused
 
 - MessageEvents
+  - replies, stickers and text to speech in send listeners
   - onMessageClick on Windows x64, Linux x64 and macOS arm64, including clicks on links, text and embeds in the row and double clicks
 
 - AudioPlayer PCM mixing
