@@ -1,15 +1,16 @@
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::panic::catch_unwind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::{Mnemonic, OpKind, Register};
 use serde_json::json;
 
-use super::locate::{functions_referencing, read_u32, x86_code, x86_entry};
+use super::locate::{BL_CALLS, functions_referencing, read_u32, x86_entry};
 use crate::api::gateway;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Callees, Image};
+use crate::utils::image::Image;
 
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static APP_API: AtomicUsize = AtomicUsize::new(0);
@@ -28,26 +29,27 @@ fn locate(image: &Image) -> Result<Found, String> {
         return Err(format!("message alert not unique ({} matches)", alerts.len()));
     };
     let (start, end) = image.function_bounds(alert).ok_or("message alert has no bounds")?;
+    let app_api = image
+        .branches(start, end, BL_CALLS)
+        .first()
+        .map(|&(_, target)| target)
+        .ok_or("app API getter not found")?;
+    let focused = flow::walk(image, start, end, |insn, state| {
+        match insn.mem.map(|mem| state.load(mem, 0, 8)) {
+            Some(Value::Loaded {
+                from: Holder::Returned(Some(api)),
+                offset,
+                ..
+            }) if api == app_api => ControlFlow::Break(offset as usize),
+            _ => ControlFlow::Continue(()),
+        }
+    })
+    .ok_or("focused getter not found")?;
     if image.arm64 {
         let code: Vec<(usize, Ins)> = (start..end)
             .step_by(4)
             .filter_map(|pc| Some((pc, arm64::decode(read_u32(image, pc)?, pc))))
             .collect();
-        let api = code
-            .iter()
-            .position(|(_, ins)| matches!(ins, Ins::Bl(_)))
-            .ok_or("app API getter not found")?;
-        let Ins::Bl(app_api) = code[api].1 else {
-            return Err("app API getter not found".to_owned());
-        };
-        let focused = code[api..]
-            .iter()
-            .take(4)
-            .find_map(|(_, ins)| match *ins {
-                Ins::Load { rn: 0, offset, .. } => Some(offset as usize),
-                _ => None,
-            })
-            .ok_or("focused getter not found")?;
         let shown: Vec<usize> = code
             .windows(3)
             .filter_map(|window| match [window[0].1, window[1].1, window[2].1] {
@@ -78,22 +80,6 @@ fn locate(image: &Image) -> Result<Found, String> {
             focused,
         });
     }
-    let app_api = image
-        .branches(start, end, Callees::CALLS)
-        .first()
-        .map(|&(_, target)| target)
-        .ok_or("app API getter not found")?;
-    let focused = x86_code(image, start, end)
-        .into_iter()
-        .skip_while(|ins| ins.mnemonic() != Mnemonic::Call)
-        .take(8)
-        .find(|ins| {
-            (0..ins.op_count()).any(|op| ins.op_kind(op) == OpKind::Memory)
-                && ins.memory_base() == Register::RAX
-                && ins.memory_index() == Register::None
-        })
-        .map(|ins| ins.memory_displacement64() as usize)
-        .ok_or("focused getter not found")?;
     Ok(Found {
         alert: x86_entry(image, alert, 6)?,
         app_api,
