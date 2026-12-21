@@ -315,6 +315,7 @@ mic_loopback_tester.set_mic_test = 0x54248b6
 middle_click_tweaks.dispatch_event = 0xbda1760
 middle_click_tweaks.open_target = 0xedfdde0
 middle_click_tweaks.open_url = none
+middle_click_tweaks.text_focus_offset = 0x3fe8
 modal.functions.api = 0x955a488
 modal.functions.avatars.image = 0xcf8cb39
 modal.functions.avatars.image_flag = 0xa38bf40

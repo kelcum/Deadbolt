@@ -48,6 +48,9 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - Images
   - GifMaker on a message attachment, including resizing and saving an animated GIF
 
+- Keyboard
+  - Windows and Linux x64 window dispatch and text focus located offline on 2.0.101605, 2.0.101700 and 2.0.102044. Check keydown cancellation, keyup, modifiers and switching focus between a text field and a tab in Phoenix. RandomVoice and ChannelTabs skip unmodified binds when the last frame had text focus or focus is unknown.
+
 - Overlay
   - cursor alignment after resize and zoom, redraw while idle, clicks through the layer and sprite clipping on Windows x64
 

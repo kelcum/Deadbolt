@@ -10440,6 +10440,48 @@ fn nickname_icons_use_profile_identity_and_keep_priority_order_after_replacement
 }
 
 #[test]
+fn unmodified_keybinds_require_known_non_text_focus() {
+    let mut rig = Rig::new();
+    plugins::natives::register("openExternal", |_| Ok(Value::Null));
+    plugins::natives::register("showToast", |_| Ok(Value::Null));
+    settings_model::set("plugins.RandomVoice.keybindEnabled", true);
+    rig.builtin("RandomVoice");
+    rig.ui_action("RandomVoice", "keybind", "record-keybind", None);
+    rig.before("equicord:keydown", r#"{"key":"r"}"#);
+    assert_eq!(rig.storage("RandomVoice")["keybind"], json!(["R"]));
+    rig.builtin("ChannelTabs");
+    rig.pump();
+    rig.before(
+        "equicord:context-menu-patch",
+        r#"{"navId":"channel-context","navIds":["channel-context"],"channelId":"123","children":[]}"#,
+    );
+    rig.click(
+        "context_menu",
+        "ChannelTabs",
+        "open-link-in-tab",
+        json!({"target":"channel-context","channelId":"123"}),
+    );
+    for key in ["r", "1"] {
+        for focus in [Value::Null, json!(true), json!(false)] {
+            let data =
+                json!({"key": key, "textInputFocused": focus, "ctrl":false,"alt":false,"meta":false,"shift":false});
+            assert_eq!(
+                matches!(rig.before("equicord:keydown", &data.to_string()), Some(Verdict::Drop)),
+                focus == false,
+                "{key} {focus}"
+            );
+        }
+    }
+    for key in ["0", "2"] {
+        let data = json!({"key":key,"textInputFocused":false});
+        assert!(matches!(
+            rig.before("equicord:keydown", &data.to_string()),
+            Some(Verdict::Pass)
+        ));
+    }
+}
+
+#[test]
 fn profile_sections_render_per_user_and_side_in_priority_order() {
     use crate::plugin_api::profile_sections::{test_age_sections, test_sections};
 

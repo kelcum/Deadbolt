@@ -30,7 +30,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 ### Input
 
-- Whether a text input has focus (binds without a modifier are ignored): randomVoice, channelTabs number keys; key events are Windows only, which also limits toggleVideoBind. Still blocked for other reasons: keyboardNavigation, quickThemeSwitcher, quickReply, f8break
+- Phoenix window key events outside Windows and Linux x64 remain unavailable for randomVoice, channelTabs and toggleVideoBind. keyboardNavigation, quickThemeSwitcher, quickReply and f8break have other blockers.
 - Message targets on mouse up and aux click events: messageClickActions
 
 ### Composer

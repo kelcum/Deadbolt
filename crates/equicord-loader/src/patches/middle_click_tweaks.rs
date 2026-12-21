@@ -38,11 +38,11 @@ const BUTTON: usize = 0x18;
 const MIDDLE: u8 = 4;
 #[cfg(windows)]
 const LEFT: u8 = 2;
-#[cfg(windows)]
+#[cfg(target_arch = "x86_64")]
 const KEY_DOWN: u32 = 7;
-#[cfg(windows)]
+#[cfg(target_arch = "x86_64")]
 const KEY_UP: u32 = 8;
-#[cfg(windows)]
+#[cfg(target_arch = "x86_64")]
 const MODIFIERS_CHANGED: u32 = 9;
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
@@ -349,6 +349,77 @@ pub fn install(image: &Image) -> String {
 }
 
 #[cfg(target_arch = "x86_64")]
+static TEXT_FOCUS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+#[cfg(any(test, target_arch = "x86_64"))]
+fn text_focus_offset(image: &Image) -> Result<usize, String> {
+    use iced_x86::{Mnemonic, OpKind, Register};
+
+    let roots = functions_referencing(image, b"window root");
+    let [root] = roots
+        .into_iter()
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| "window root not unique")?;
+    let draw = image
+        .only_caller(root)
+        .and_then(|site| image.function_start(site))
+        .ok_or("Window::draw not unique")?;
+    let (_, code) = super::locate::x86_body(image, draw).ok_or("Window::draw missing")?;
+    let mut offsets = code.windows(11).filter_map(|ops| {
+        let [old, index, new, rest @ ..] = ops else { return None };
+        let offset = u16::try_from(old.memory_displacement64()).ok()? as u64;
+        let window = old.memory_base();
+        if matches!(window, Register::None | Register::RIP | Register::RSP | Register::RBP)
+            || ![old, index, new].iter().all(|op| {
+                op.mnemonic() == Mnemonic::Mov
+                    && op.memory_base() == window
+                    && op.memory_index() == Register::None
+                    && op.memory_size().size() == 4
+            })
+            || old.op1_kind() != OpKind::Memory
+            || index.op1_kind() != OpKind::Memory
+            || index.memory_displacement64() != offset + 4
+            || new.op0_kind() != OpKind::Memory
+            || new.memory_displacement64() != offset
+        {
+            return None;
+        }
+        let rest = match rest {
+            [reload, tail @ ..] if reload.mnemonic() == Mnemonic::Mov && reload.memory_base() == Register::RSP => tail,
+            _ => rest,
+        };
+        let [store, before, had, after, has, changed, branch, ..] = rest else {
+            return None;
+        };
+        (store.mnemonic() == Mnemonic::Mov
+            && store.op0_kind() == OpKind::Memory
+            && store.memory_base() == window
+            && store.memory_index() == Register::None
+            && store.memory_size().size() == 4
+            && store.memory_displacement64() == offset + 4
+            && before.mnemonic() == Mnemonic::Test
+            && before.op0_register() == old.op0_register()
+            && before.op1_register() == old.op0_register()
+            && after.mnemonic() == Mnemonic::Test
+            && after.op0_register() == new.op1_register()
+            && after.op1_register() == new.op1_register()
+            && had.mnemonic() == Mnemonic::Setne
+            && has.mnemonic() == Mnemonic::Setne
+            && changed.mnemonic() == Mnemonic::Xor
+            && changed.op0_register() == has.op0_register()
+            && changed.op1_register() == had.op0_register()
+            && branch.mnemonic() == Mnemonic::Je)
+            .then_some(offset as usize)
+    });
+    let offset = offsets.next().ok_or("focused text input missing")?;
+    if offsets.next().is_some() {
+        return Err("focused text input not unique".into());
+    }
+    Ok(offset)
+}
+
+#[cfg(target_arch = "x86_64")]
 type DispatchEvent = extern "Rust" fn(*mut c_void, *const u8, *mut c_void) -> (bool, bool);
 
 #[cfg(target_arch = "x86_64")]
@@ -407,12 +478,12 @@ extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx
             return (false, true);
         }
     }
-    #[cfg(windows)]
     if matches!(kind, KEY_DOWN | KEY_UP | MODIFIERS_CHANGED) {
         use crate::api::gateway::{self, Verdict};
 
         // SAFETY: the validated dispatch entry receives a PlatformInput. Key events keep the key String at 0x08,
         // key_char Option<String> at 0x20, modifiers at 0x38 and is_held at 0x40, modifiers_changed its modifiers at 0x04.
+        // Window::draw swaps the focused text input FocusId here. Its generation is zero for None.
         let prevented = std::panic::catch_unwind(|| unsafe {
             let held = |at: usize| {
                 let flags = event.add(at).cast::<[u8; 4]>().read_unaligned();
@@ -435,6 +506,7 @@ extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx
             };
             let Some(key) = text(0x08) else { return false };
             let mut data = held(0x38);
+            data["textInputFocused"] = TEXT_FOCUS.get().map(|&offset| window.byte_add(offset).cast::<u32>().read_unaligned() != 0).into();
             data["key"] = key.into();
             data["keyChar"] = text(0x20).into();
             if kind == KEY_UP {
@@ -579,6 +651,12 @@ pub(crate) fn install_toolbox_input(image: &Image) -> String {
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
+    match text_focus_offset(image) {
+        Ok(offset) => {
+            let _ = TEXT_FOCUS.set(offset);
+        }
+        Err(error) => crate::log(&format!("keyboard: {error}")),
+    }
     let (dispatch_event, open_url) = match entries(image) {
         Ok(found) => found,
         Err(err) => return format!("MiddleClickTweaks: {err}"),
@@ -643,6 +721,10 @@ mod tests {
             };
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "middle_click_tweaks");
+            pins.pin(
+                "text_focus_offset",
+                crate::utils::pins::Offset(text_focus_offset(&image).unwrap()),
+            );
             let dispatch_event = locate_dispatch_event(&image).and_then(|target| x86_entry(&image, target, 3));
             pins.pin("dispatch_event", dispatch_event.ok().map(at));
             let open_url = locate_open_url(&image).ok();

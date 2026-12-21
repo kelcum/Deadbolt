@@ -125,8 +125,7 @@ function normalizeCode(code: string) {
 function onKeyDown(event: KeyboardEvent) {
     if (isRecordingKeybind) return;
     if (!settings.store.keybindEnabled) return;
-    // Phoenix does not say whether a text input has focus, so a bind without a modifier would eat typed keys.
-    if (!keybindUsesModifier()) return;
+    if (event.textInputFocused !== false && !keybindUsesModifier()) return;
     if (!matchesKeybind(event)) return;
 
     event.preventDefault();

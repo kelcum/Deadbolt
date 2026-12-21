@@ -796,8 +796,17 @@ function matchesKeybind(event: KeyboardEvent, keybindString: string): boolean {
 }
 
 function handleKeyDown(event: KeyboardEvent): void {
-    // Phoenix does not say whether a text input has focus, so shortcuts run only with a modifier, as upstream does while typing.
-    if (!event.ctrlKey && !event.metaKey && !event.altKey) return;
+    if (event.textInputFocused !== false && !event.ctrlKey && !event.metaKey && !event.altKey) return;
+
+    if (event.textInputFocused === false && settings.store.enableNumberKeySwitching && /^[1-9]$/.test(event.key)) {
+        const number = Number(event.key);
+        const tab = openTabs[number - 1];
+        if (tab && number <= settings.store.numberKeySwitchCount) {
+            event.preventDefault();
+            visitTab(tab);
+            return;
+        }
+    }
 
     if (settings.store.enableCloseTabShortcut && matchesKeybind(event, settings.store.closeTabKeybind)) {
         event.preventDefault();
