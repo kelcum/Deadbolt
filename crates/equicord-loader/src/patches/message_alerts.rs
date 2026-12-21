@@ -87,22 +87,28 @@ fn locate(image: &Image) -> Result<Found, String> {
     })
 }
 
-fn announce(channel: u64, message: u64, session: *mut c_void, app: *mut c_void) {
+pub fn focused(session: *mut c_void, app: *mut c_void) -> Option<bool> {
+    let app_api = APP_API.load(Ordering::Relaxed);
+    if app_api == 0 {
+        return None;
+    }
     // SAFETY: the alert calls the same getter with its app, and this slot of the table with its session and app.
-    let focused = unsafe {
-        let app_api: extern "C-unwind" fn(*mut c_void) -> *const u8 =
-            std::mem::transmute(APP_API.load(Ordering::Relaxed));
+    Some(unsafe {
+        let app_api: extern "C-unwind" fn(*mut c_void) -> *const u8 = std::mem::transmute(app_api);
         let table = app_api(app);
         !table.is_null() && {
             let focused: extern "C-unwind" fn(*mut c_void, *mut c_void) -> bool =
                 std::mem::transmute(table.add(FOCUSED.load(Ordering::Relaxed)).cast::<usize>().read());
             focused(session, app)
         }
-    };
+    })
+}
+
+fn announce(channel: u64, message: u64, session: *mut c_void, app: *mut c_void) {
     let data = json!({
         "channelId": channel.to_string(),
         "messageId": message.to_string(),
-        "focused": focused,
+        "focused": focused(session, app).unwrap_or(false),
     });
     let _ = catch_unwind(|| gateway::emit("equicord:notification", &data.to_string()));
 }
@@ -155,8 +161,8 @@ pub fn install(image: &Image) -> String {
         Ok(found) => found,
         Err(err) => return format!("message_alerts: {err}"),
     };
-    APP_API.store(found.app_api, Ordering::Relaxed);
     FOCUSED.store(found.focused, Ordering::Relaxed);
+    APP_API.store(found.app_api, Ordering::Relaxed);
     // SAFETY: the target starts the message alert and the detour forwards every argument it takes.
     match unsafe { Hook::install(found.alert, detour as *const () as usize, &TRAMPOLINE) } {
         Ok(_) => format!("message_alerts: hooked at {:#x}", found.alert - image.base),

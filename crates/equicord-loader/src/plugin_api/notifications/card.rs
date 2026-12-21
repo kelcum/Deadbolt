@@ -108,8 +108,16 @@ pub fn focused() -> bool {
 }
 
 #[cfg(not(windows))]
+static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(true);
+
+#[cfg(not(windows))]
+pub fn note_focus(focused: bool) {
+    WINDOW_FOCUSED.store(focused, Ordering::Relaxed);
+}
+
+#[cfg(not(windows))]
 pub fn focused() -> bool {
-    true
+    WINDOW_FOCUSED.load(Ordering::Relaxed)
 }
 
 fn timeout() -> Duration {

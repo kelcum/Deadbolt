@@ -44,6 +44,8 @@ extern "C-unwind" fn detour(app: *mut c_void) {
         show_queued(app);
     }
     super::self_video::watch(app);
+    #[cfg(not(windows))]
+    desktop::watch_focus(app);
     original(app);
     super::self_voice::watch(app);
 }
