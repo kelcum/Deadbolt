@@ -349,7 +349,7 @@ pub fn locate_user_area_controls(image: &Image) -> Result<(usize, usize), String
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Site {
     Controls(usize),
-    LastChild(usize, usize),
+    LastChild(usize, usize, usize),
 }
 
 enum HookRefusal {
@@ -359,13 +359,13 @@ enum HookRefusal {
 
 fn hook_target(image: &Image, site: Site) -> Result<usize, HookRefusal> {
     let (target, count) = match site {
-        Site::LastChild(target, _) if image.arm64 => {
+        Site::LastChild(target, ..) if image.arm64 => {
             return Err(HookRefusal::NoArm64Entry(format!(
                 "no arm64 entry for the host's last child at {target:#x}"
             )));
         }
         Site::Controls(target) => (target, CONTROLS_ARGUMENTS),
-        Site::LastChild(target, _) => (target, HOST_ARGUMENTS),
+        Site::LastChild(target, ..) => (target, HOST_ARGUMENTS),
     };
     if !image.arm64 {
         crate::utils::arguments::forwards(image, target, count)
@@ -390,7 +390,16 @@ fn locate(image: &Image) -> Result<Site, String> {
     let (render, end) = image
         .function_bounds(site)
         .ok_or_else(|| format!("no function around the user-panels-host reference at {site:#x}"))?;
-    gpui::surface_layers::user_panel_child(image, site, end).map(|target| Site::LastChild(target, render))
+    let target = gpui::surface_layers::user_panel_child(image, site, end)?;
+    let calls: Vec<_> = image
+        .branches(site, end, Callees::DIRECT_AND_SLOT_CALLS)
+        .into_iter()
+        .filter(|&(_, callee)| callee == target)
+        .collect();
+    let [(call, _)] = calls[..] else {
+        return Err("account row call is not unique".into());
+    };
+    Ok(Site::LastChild(target, render, call))
 }
 
 // Without the host Div the overlays go on UserPanels' own element, which its render finishes with the last
@@ -2075,7 +2084,7 @@ pub fn install(image: &Image) -> String {
         crate::log(&format!("surface classes: account panel stacking unavailable, {error}"));
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
-    if let Site::LastChild(_, render) = site {
+    if let Site::LastChild(_, render, _) = site {
         match gpui::surface_layers::install_host_layer(image, render) {
             Ok(()) => crate::log("surface classes: native account host foreground layer installed"),
             Err(error) => crate::log(&format!(
@@ -2083,14 +2092,21 @@ pub fn install(image: &Image) -> String {
             )),
         }
     }
-    // SAFETY: `target` is either Phoenix's account panel Mute+Deafen controls pair builder (sret
-    // `(AnyElement, AnyElement)`) or the function that adds the user panels host's last child (sret `Div`).
-    // The arm64 entry forwards `x0..x6` and `x8`, the x86-64 detours forward every argument the target reads.
-    let hook = match unsafe { Hook::install(target, detour, &USER_AREA_TRAMP) } {
-        Ok(h) => h,
-        Err(err) => return format!("user_area: hook install failed at {target:#x}: {err}"),
-    };
-    std::mem::forget(hook);
+    if let Site::LastChild(_, _, call) = site {
+        if let Err(err) = crate::utils::hook::replace_direct_call(image, call, target, detour, || {
+            USER_AREA_TRAMP.store(target, Ordering::Release);
+            Ok(())
+        }) {
+            return format!("user_area: {err}");
+        }
+    } else {
+        // SAFETY: hook_target checked the controls builder's arguments before installing its detour.
+        let hook = match unsafe { Hook::install(target, detour, &USER_AREA_TRAMP) } {
+            Ok(h) => h,
+            Err(err) => return format!("user_area: hook install failed at {target:#x}: {err}"),
+        };
+        std::mem::forget(hook);
+    }
     ensure_spotify_poller();
     let what = match site {
         Site::Controls(_) => "account panel controls",
@@ -2111,7 +2127,7 @@ pub fn install(image: &Image) -> String {
             PANELS_CHILD_CALLS.store(calls, Ordering::Relaxed);
             Ok(render)
         }),
-        Site::LastChild(_, render) => Ok(render),
+        Site::LastChild(_, render, _) => Ok(render),
     };
     #[cfg(target_arch = "x86_64")]
     let render = match render {
@@ -2167,7 +2183,7 @@ mod tests {
                     );
                     pins.pin("panels_child_calls", panels.map(|(.., calls)| Count(calls)));
                 }
-                Site::LastChild(target, render) => {
+                Site::LastChild(target, render, _) => {
                     pins.address("last_child", target);
                     pins.address("render", render);
                     if !image.arm64 {
@@ -2210,7 +2226,7 @@ mod tests {
                     }
                     (target, 8)
                 }
-                Site::LastChild(target, render) => {
+                Site::LastChild(target, render, _) => {
                     assert!(render_window(&image, render).is_ok(), "{variable}");
                     let inline = locate_inline(&image).unwrap();
                     assert_eq!(
