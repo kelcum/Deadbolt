@@ -53,7 +53,7 @@ definePlugin({
     name: "ClipsEnhancements",
     description: "Add more Clip FPS and duration options, custom clip length, RPC tagging and more",
     tags: ["Activity", "Media", "Utility"],
-    authors: [Devs.niko, Devs.Joona, EquicordDevs.keircn],
+    authors: [Devs.niko, Devs.Joona, EquicordDevs.keircn, { name: "Miguelki", id: "523415130751500298" }],
     settings,
 
     onBeforeRestRequest(req) {
