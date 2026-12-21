@@ -9,8 +9,77 @@ use crate::components::plugin_modal::parse_color;
 
 static VIEW: AtomicU64 = AtomicU64::new(0);
 static QUEUED: AtomicBool = AtomicBool::new(false);
-static METRICS: Mutex<Option<[f32; 4]>> = Mutex::new(None);
+static METRICS: Mutex<Option<(usize, [f32; 4])>> = Mutex::new(None);
 static FRAMES: Mutex<BTreeMap<String, Arc<Vec<Item>>>> = Mutex::new(BTreeMap::new());
+
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+pub(crate) fn locate_cursor(image: &crate::utils::image::Image, viewport: usize) -> Result<usize, String> {
+    use crate::utils::ops::{self, Op, Operand, Reg};
+
+    let dispatch = crate::patches::middle_click_tweaks::locate_dispatch_event(image)?;
+    let (_, end) = image.function_bounds(dispatch).ok_or("mouse dispatch has no bounds")?;
+    let code = ops::code(image, dispatch, end);
+    let mut copies = BTreeMap::new();
+    for (i, ins) in code.iter().enumerate() {
+        let Op::Store {
+            src: Operand::Reg(src),
+            mem,
+            size,
+            pair: None,
+        } = ins.op
+        else {
+            continue;
+        };
+        let offset = mem.offset as usize;
+        if src.0 < 32
+            || matches!(mem.base, None | Some(Reg::SP))
+            || !matches!(offset.checked_sub(viewport), Some(0x6b0 | 0x6b8 | 0x6c0))
+        {
+            continue;
+        }
+        let Some(load) = code[i.saturating_sub(10)..i]
+            .iter()
+            .rev()
+            .find(|op| op.writes & src.bit() != 0)
+        else {
+            continue;
+        };
+        let Op::Load {
+            dst,
+            pair,
+            mem: event,
+            size: bytes,
+        } = load.op
+        else {
+            continue;
+        };
+        if dst != src || bytes != size || !matches!(event.offset, 4 | 8) || matches!(event.base, None | Some(Reg::SP)) {
+            continue;
+        }
+        if let (4, Some(y)) = (size, pair) {
+            let Some(Op::Store {
+                src: Operand::Reg(r),
+                mem: next,
+                size: 4,
+                pair: None,
+            }) = code.get(i + 1).map(|ins| ins.op)
+            else {
+                continue;
+            };
+            if r != y || next.base != mem.base || next.offset != mem.offset + 4 {
+                continue;
+            }
+        } else if (size, pair) != (8, None) {
+            continue;
+        }
+        *copies.entry(offset).or_insert(0) += 1;
+    }
+    copies.retain(|_, count| *count >= 3);
+    if copies.len() > 1 {
+        return Err(format!("mouse position: {} candidates", copies.len()));
+    }
+    copies.into_keys().next().ok_or_else(|| "mouse position missing".into())
+}
 
 struct Item {
     x: f32,
@@ -62,7 +131,9 @@ pub(crate) fn update(owner: &str, frame: &str) -> String {
     if frame.is_empty() {
         let metrics = *METRICS.lock().unwrap_or_else(|e| e.into_inner());
         return match metrics {
-            Some([width, height, x, y]) if super::notifications::card::focused() => {
+            Some((window, [width, height, x, y]))
+                if window == Gpui::main_window() && super::notifications::card::focused() =>
+            {
                 json!({ "width": width, "height": height, "x": x, "y": y }).to_string()
             }
             _ => "null".into(),
@@ -97,6 +168,7 @@ pub(crate) fn update(owner: &str, frame: &str) -> String {
         })
         .is_ok()
         {
+            #[cfg(all(windows, target_arch = "x86_64"))]
             gpui::surface_hooks::redraw_surfaces();
         } else {
             QUEUED.store(false, Ordering::Release);
@@ -105,10 +177,16 @@ pub(crate) fn update(owner: &str, frame: &str) -> String {
     "true".into()
 }
 
-pub(crate) fn render() -> Option<[u64; 4]> {
-    let (view, metrics) = gpui::overlay_metrics()?;
+pub(crate) fn render(window: usize, view: u64, metrics: [f32; 4]) -> Option<[u64; 4]> {
+    let main = Gpui::main_window();
+    if window == 0 || view == 0 || main != 0 && window != main {
+        return None;
+    }
     VIEW.store(view, Ordering::Release);
-    *METRICS.lock().unwrap_or_else(|e| e.into_inner()) = Some(metrics);
+    *METRICS.lock().unwrap_or_else(|e| e.into_inner()) = Some((window, metrics));
+    if main == 0 {
+        return None;
+    }
     let frames = FRAMES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if frames.is_empty() {
         return None;
@@ -125,6 +203,10 @@ pub(crate) fn render() -> Option<[u64; 4]> {
         style.put(style.layout.overflow, [2u8; 2]);
         position(style, 0.0, 0.0);
     });
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        layer = g.child(layer, super::notifications::card::animation_tick(&g, view));
+    }
     for item in frames.values().flat_map(|items| items.iter()) {
         let size = item.size;
         let node = if let Some((url, [cols, rows, col, row])) = &item.sprite {
@@ -166,6 +248,24 @@ pub(crate) fn has_frame(owner: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locates_overlay_cursor() {
+        use crate::utils::pins::{Offset, Pins};
+
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            if variable == "EQUICORD_TEST_PE" && !image.arm64 {
+                continue;
+            }
+            let viewport = crate::plugin_api::notifications::card::locate_viewport(&image).unwrap();
+            let offset = locate_cursor(&image, viewport).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            assert!(locate_cursor(&image, viewport + 1).is_err());
+            Pins::open(&image, "overlay").pin("cursor_offset", Offset(offset));
+        }
+    }
 
     #[test]
     fn overlay_rejects_a_bad_frame_without_replacing_the_previous_one() {

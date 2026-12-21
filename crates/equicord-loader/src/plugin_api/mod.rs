@@ -20,7 +20,6 @@ pub mod messages_loaded;
 pub mod nickname_icons;
 pub mod notices;
 pub mod notifications;
-#[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) mod overlay;
 pub mod profile_sections;
 pub mod relative_time;

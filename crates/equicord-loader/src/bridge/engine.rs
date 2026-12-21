@@ -1081,13 +1081,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     host.set(
         "overlay",
         Function::new(ctx.clone(), move |frame: String| {
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            return crate::plugin_api::overlay::update(&owner, &frame);
-            #[cfg(not(all(windows, target_arch = "x86_64")))]
-            {
-                let _ = (&owner, frame);
-                "null".to_owned()
-            }
+            crate::plugin_api::overlay::update(&owner, &frame)
         })?,
     )?;
     let owner = name.to_owned();
@@ -1492,7 +1486,6 @@ impl Drop for Engine {
             crate::plugin_api::profile_sections::clear_owner(name);
             crate::plugin_api::member_list_decorators::clear_owner(name);
             crate::plugin_api::extensions::clear_owner(name);
-            #[cfg(all(windows, target_arch = "x86_64"))]
             crate::plugin_api::overlay::update(name, "[]");
             crate::plugin_api::notices::clear_owner(name);
             crate::api::styles::clear_owner(name);
@@ -1903,7 +1896,6 @@ impl Engine {
         crate::plugin_api::profile_sections::clear_owner(name);
         crate::plugin_api::member_list_decorators::clear_owner(name);
         crate::plugin_api::extensions::clear_owner(name);
-        #[cfg(all(windows, target_arch = "x86_64"))]
         crate::plugin_api::overlay::update(name, "[]");
         crate::plugin_api::notices::clear_owner(name);
         crate::api::styles::clear_owner(name);

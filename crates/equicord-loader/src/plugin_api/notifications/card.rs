@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -10,8 +11,9 @@ use serde_json::json;
 use crate::api::settings_model;
 use crate::components::gpui::{self, Div, Gpui};
 use crate::components::plugin_modal::parse_color;
-use crate::utils::arm64::{self, Ins};
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::image::{Image, Survivors};
+use crate::utils::ops::Op;
 
 pub const CLICK_EVENT: &str = "equicord:notification-click";
 pub const CLOSE_EVENT: &str = "equicord:notification-close";
@@ -354,21 +356,30 @@ pub fn locate_viewport(image: &Image) -> Result<usize, String> {
         .ok_or("window overlays have no bounds")?;
     let bytes = image.read(start, end - start).ok_or("window overlays are not mapped")?;
     let loads: Vec<(usize, usize)> = if image.arm64 {
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter_map(|&word| match arm64::decode(u32::from_le_bytes(word), 0) {
-                Ins::Load {
-                    rn,
+        let mut loads = Vec::new();
+        flow::walk::<()>(image, start, end, |ins, state| {
+            if let Op::Load {
+                dst,
+                pair,
+                mem,
+                size: 4,
+            } = ins.op
+                && dst.0 >= 32
+                && let Value::Loaded {
+                    from: Holder::Argument(1),
                     offset,
-                    size: 4,
-                    simd: true,
                     ..
-                } => Some((rn.into(), offset as usize)),
-                _ => None,
-            })
-            .collect()
+                } = state.load(mem, 0, 4)
+                && offset > 0x1000
+            {
+                loads.push((1, offset as usize));
+                if pair.is_some() {
+                    loads.push((1, offset as usize + 4));
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        loads
     } else {
         Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
             .into_iter()
@@ -404,6 +415,12 @@ fn window_height() -> Option<f32> {
     (100.0..100_000.0)
         .contains(&height)
         .then_some(height / crate::components::gpui::zoom())
+}
+
+pub(crate) fn animation_tick(g: &Gpui, id: u64) -> Div {
+    static ANIMATE: std::sync::Once = std::sync::Once::new();
+    ANIMATE.call_once(|| crate::components::artwork::add("equicord/notification/frames.gif", FRAMES));
+    g.animated_cover_image("equicord/notification/frames.gif", 1.0, 0.0, id)
 }
 
 fn frame(g: &Gpui, card: &Card, elapsed: Duration) -> Div {
@@ -454,9 +471,7 @@ fn frame(g: &Gpui, card: &Card, elapsed: Duration) -> Div {
         body = g.child(body, bar);
     }
     let body = g.attach_left_click_ids(body, [card.id, 0], on_click);
-    static ANIMATE: std::sync::Once = std::sync::Once::new();
-    ANIMATE.call_once(|| crate::components::artwork::add("equicord/notification/frames.gif", FRAMES));
-    let frames = g.animated_cover_image("equicord/notification/frames.gif", 1.0, 0.0, card.id);
+    let frames = animation_tick(g, card.id);
 
     let frame = g.style(g.stack(0.0), |style| {
         style.px::<1>(style.layout.size, WIDTH);

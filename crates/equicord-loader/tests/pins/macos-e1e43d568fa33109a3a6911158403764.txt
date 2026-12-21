@@ -360,6 +360,7 @@ notrack.tracker = 0xd96593c
 open_channel.open_channel_link = 0x5d3e8ac
 open_channel.show_channel = 0x5d41c50
 open_channel.update_entity = 0xa856cbc
+overlay.cursor_offset = 0x4048
 plain_folder_icon.branch = 0x1e90204
 profile_sections.about_div = none
 profile_sections.card_mode_offset = 0x27df

@@ -1603,8 +1603,26 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
 
 pub struct Gpui;
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+pub(super) unsafe fn overlay_metrics(window: *const u8, viewport: usize, cursor: usize) -> Option<[f32; 4]> {
+    DISMISS.get()?;
+    OVERLAY.get()?;
+    let scale = zoom();
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    // SAFETY: the root render borrows Window and both offsets come from this image.
+    let [width, height, x, y] = unsafe {
+        let [width, height] = window.add(viewport).cast::<[f32; 2]>().read_unaligned();
+        let [x, y] = window.add(cursor).cast::<[f32; 2]>().read_unaligned();
+        [width, height, x, y].map(|n| n / scale)
+    };
+    ((1.0..100_000.0).contains(&width) && (1.0..100_000.0).contains(&height) && x.is_finite() && y.is_finite())
+        .then_some([width, height, x, y])
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) fn overlay_metrics() -> Option<(u64, [f32; 4])> {
+pub(crate) fn overlay_metrics() -> Option<(usize, u64, [f32; 4])> {
     let window = modal::RENDER_WINDOW.load(Ordering::Relaxed);
     if window == 0 || window != Gpui::main_window() {
         return None;
@@ -1619,6 +1637,7 @@ pub(crate) fn overlay_metrics() -> Option<(u64, [f32; 4])> {
     };
     let scale = zoom();
     Some((
+        window,
         Gpui::rendered_view_id(window as *mut c_void),
         [width, height, x / scale, y / scale],
     ))

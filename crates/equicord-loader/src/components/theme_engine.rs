@@ -112,6 +112,8 @@ static OVERLAY_ROOTS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 // The component moved from gpui_base to mana_root in 2.0.101605.
 const ROOT_NAMES: [&[u8]; 2] = [b"gpui_base::root::Root", b"mana_root::root::Root"];
 const OVERLAY_NAMES: [&[u8]; 1] = [b"discord_desktop_overlay::overlay::OverlayView"];
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+static CURSOR: OnceLock<usize> = OnceLock::new();
 static WINDOW_SIZE: AtomicUsize = AtomicUsize::new(0);
 type Backdrop = Option<(String, [f32; 4])>;
 static BACKDROP: Mutex<(u64, Backdrop)> = Mutex::new((0, None));
@@ -1236,6 +1238,25 @@ fn add_backdrop(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
     if !gpui::is_ready() || window.is_null() || at == 0 || stock_overlay() {
         return;
     }
+    let full = [(u64::from(1.0f32.to_bits()) << 32) | 2; 2];
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    if let Some(&cursor) = CURSOR.get()
+        // SAFETY: the root render owns this window until the hook returns.
+        && let Some(metrics) = (unsafe { gpui::overlay_metrics(window, at, cursor) })
+    {
+        gpui::render_with_app(app, || {
+            let Some(layer) = crate::plugin_api::overlay::render(window as usize, DRAWN_ROOT.get(), metrics) else {
+                return;
+            };
+            let g = Gpui;
+            let root = g.style(g.stack(0.0), |style| {
+                style.put(style.layout.size, full);
+            });
+            // SAFETY: the returned AnyElement moves into the new root before replacing the return slot.
+            let root = g.push_any(root, unsafe { element.read() });
+            g.into_any(g.push_any(root, layer), element.cast());
+        });
+    }
     let mut cached = BACKDROP.lock().unwrap_or_else(|e| e.into_inner());
     let revision = styles::theme_revision();
     if cached.0 != revision {
@@ -1261,8 +1282,6 @@ fn add_backdrop(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
     let [width, height] = unsafe { window.add(at).cast::<[f32; 2]>().read_unaligned() };
     gpui::render_with_app(app, || {
         let g = Gpui;
-        // A full length in both directions.
-        let full = [(u64::from(1.0f32.to_bits()) << 32) | 2; 2];
         let picture = g.style(
             g.cover_image(url, width / gpui::zoom(), height / gpui::zoom()),
             |style| {
@@ -1426,7 +1445,13 @@ pub fn locate_view_render(image: &Image, names: &[&[u8]]) -> Result<usize, Strin
 
 fn hook_backdrop(image: &Image) -> Result<(), String> {
     let target = locate_view_render(image, &ROOT_NAMES)?;
-    WINDOW_SIZE.store(card::locate_viewport(image)?, Ordering::Relaxed);
+    let viewport = card::locate_viewport(image)?;
+    WINDOW_SIZE.store(viewport, Ordering::Relaxed);
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    match crate::plugin_api::overlay::locate_cursor(image, viewport) {
+        Ok(offset) => _ = CURSOR.set(offset),
+        Err(err) => crate::log(&format!("overlay: {err}")),
+    }
     #[cfg(target_arch = "aarch64")]
     let detour = eq_theme_root_entry as *const () as usize;
     #[cfg(target_arch = "x86_64")]

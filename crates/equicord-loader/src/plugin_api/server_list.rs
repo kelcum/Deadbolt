@@ -496,6 +496,10 @@ extern "C-unwind" fn fit_rail_after_render(out: *mut u8, rail: usize, window: us
     let original: extern "C-unwind" fn(*mut u8, usize, usize, usize) -> *mut u8 =
         unsafe { std::mem::transmute(RAIL_RENDER_TRAMP.load(Ordering::Acquire)) };
     let rendered = original(out, rail, window, cx);
+    #[cfg(target_os = "macos")]
+    if gpui::is_ready() {
+        Gpui::capture_rail_view(window as *mut c_void);
+    }
     fit_rail(rail);
     rendered
 }

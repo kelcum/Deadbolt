@@ -11356,7 +11356,6 @@ fn modal_plugins_open_code_image_and_markdown_nodes() {
     crate::api::state::reset();
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn disabling_a_plugin_clears_only_its_overlay() {
     use crate::plugin_api::overlay::has_frame;
