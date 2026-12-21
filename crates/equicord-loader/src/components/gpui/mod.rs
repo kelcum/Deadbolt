@@ -913,6 +913,41 @@ fn entity_id_halves(code: &[Instruction], args: [Register; 4], args32: [Register
     Ok(())
 }
 
+fn windows_arm64_notify_args(image: &Image, function: usize, end: usize) -> bool {
+    let mut halves = [None; 2];
+    let fourth = flow::argument_registers(arguments::Abi::Arm64)[3];
+
+    flow::walk(image, function, end, |insn, state| {
+        if matches!(insn.op, Op::Call(_)) {
+            return ControlFlow::Break(matches!(halves, [Some(lo), Some(hi)] if hi == lo + 4));
+        }
+        if insn.reads & fourth.bit() != 0 && state.value(fourth) == Value::Argument(3) {
+            return ControlFlow::Break(false);
+        }
+        if let Op::Store {
+            src,
+            pair,
+            mem,
+            size: 4,
+        } = insn.op
+            && let Value::Stack(offset) = state.address(mem, 0)
+        {
+            match state.operand(src) {
+                Value::Argument(1) => {
+                    halves[0] = Some(offset);
+                    if pair.is_some_and(|reg| state.value(reg) == Value::Argument(2)) {
+                        halves[1] = Some(offset + 4);
+                    }
+                }
+                Value::Argument(2) => halves[1] = Some(offset),
+                _ => {}
+            }
+        }
+        ControlFlow::Continue(())
+    })
+    .unwrap_or(false)
+}
+
 fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usize; 2], usize), String> {
     let functions = |what: &str, file: &[u8], col: u32| -> Result<Vec<usize>, String> {
         let file_name = String::from_utf8_lossy(file);
@@ -947,7 +982,15 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
         }
         notify_cands.sort_unstable();
         notify_cands.dedup();
+        let windows = image.read(image.base, 2) == Some(b"MZ");
         choose(notify_cands, Survivors::One, |function| {
+            if windows {
+                return image
+                    .function_bounds(function)
+                    .filter(|&(start, end)| windows_arm64_notify_args(image, start, end))
+                    .map(|_| function)
+                    .ok_or_else(|| format!("{function:#x} does not take (app, w1, w2)"));
+            }
             let insns = image
                 .function_bounds(function)
                 .and_then(|(start, end)| decode_arm64(image, start, end - start).ok())
@@ -3307,6 +3350,26 @@ mod tests {
             check(&[&copies[..], &[0x4C, 0x89, 0xC8]].concat()),
             Err("0x1000 reads a fourth argument".to_owned())
         );
+    }
+
+    #[test]
+    fn windows_notify_stores_adjacent_id_halves_and_reuses_x3() {
+        let check = |words: &[u32]| {
+            let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let mut image = Image::new(code.as_ptr() as usize, code.len());
+            image.arm64 = true;
+            windows_arm64_notify_args(&image, image.base, image.base + code.len())
+        };
+        let entry = [
+            0x910483fd, 0x92800023, 0xd10023a8, 0xaa0003f3, 0xf80103a3, 0xb8100101, 0xd10013a8, 0xb8100102, 0x94000000,
+        ];
+        assert!(check(&entry));
+        let mut fourth_arg = entry;
+        fourth_arg.swap(1, 4);
+        assert!(!check(&fourth_arg));
+        let mut same_slot = entry;
+        same_slot[6] = same_slot[2];
+        assert!(!check(&same_slot));
     }
 
     #[test]
