@@ -57,7 +57,8 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 ### UI
 
 - Navigate the full settings window from the toolbox. IconViewer and ThemeLibrary open the same tab content in a GPUI modal.
-- Modal nodes: selectable text in the code node (viewRaw), Phoenix's markdown renderer for mentions (serverInfo owner)
+- Allow text selection in viewRaw code blocks.
+- Render the serverInfo owner as a native `<@id>` mention. Modal markdown formats timestamps. GPUI's `rich_text` can make text clickable, but the loader still needs a verified way to construct a Phoenix mention.
 - Full window overlay with cursor position on Linux, macOS and Windows arm64: snowfall, cursorBuddy, partyMode
 - Detect when every native composer button is disabled so hideChatButtons can hide its toggle.
 
