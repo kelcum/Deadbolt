@@ -425,14 +425,31 @@ fn arm_control(image: &Image, code: &[(usize, Ins)]) -> Option<Control> {
         let [(_, Ins::Mov { rd: one, imm: 1 }), (_, app_flag), (_, window_flag)] = *ops else {
             return None;
         };
+        let (app_flag, window_flag, spill) = if let Some((app, 31, slot)) = arm_read(app_flag, 8) {
+            let (base, 31, page) = arm_read(code.get(at + 3)?.1, 8)? else {
+                return None;
+            };
+            if page != slot + 8
+                || !code[..at].iter().any(|&(_, ins)| {
+                    matches!(ins,
+                    Ins::StorePair { rt: 2, rt2: 1, rn: 31, offset, size: 8, mode: Addressing::Offset, simd: false }
+                        if offset == slot)
+                })
+            {
+                return None;
+            }
+            (window_flag, code.get(at + 4)?.1, Some((app, base, slot)))
+        } else {
+            (app_flag, window_flag, None)
+        };
         let (state, app, propagate) = arm_byte_store(app_flag)?;
         let (31, base, prevent) = arm_byte_store(window_flag)? else {
             return None;
         };
-        if state != one || app == base {
+        if state != one || app == base || spill.is_some_and(|(a, b, _)| (a, b) != (app, base)) {
             return None;
         }
-        // Window's high offsets use a preserved page within Window.
+        let page = if spill.is_some() { 1 } else { base };
         let offset = code[..at].windows(2).find_map(|ops| match *ops {
             [
                 (_, Ins::Mov { rd: offset, imm }),
@@ -447,7 +464,7 @@ fn arm_control(image: &Image, code: &[(usize, Ins)]) -> Option<Control> {
                         extended: false,
                     },
                 ),
-            ] if rd == base && rm == offset => Some(imm),
+            ] if rd == page && rm == offset => Some(imm),
             _ => None,
         })?;
         let prevent_default = usize::try_from(i64::try_from(offset).ok()?.checked_add(prevent)?).ok()?;
@@ -461,7 +478,7 @@ fn arm_control(image: &Image, code: &[(usize, Ins)]) -> Option<Control> {
                 return None;
             }
             match context {
-                Ins::MovReg { rd: 3, rm } if rm == app => {}
+                Ins::MovReg { rd: 3, rm } if spill.is_none() && rm == app => {}
                 Ins::Load {
                     rt: 3,
                     rn: 31,
@@ -469,11 +486,13 @@ fn arm_control(image: &Image, code: &[(usize, Ins)]) -> Option<Control> {
                     size: 8,
                     simd: false,
                     mode: Addressing::Offset,
-                } if code[..at].iter().any(|&(_, ins)| {
-                    matches!(ins,
-                        Ins::Store { rt, rn: 31, offset: slot, size: 8, simd: false, mode: Addressing::Offset }
-                            if rt == app && slot == offset)
-                }) => {}
+                } if spill.is_some_and(|(_, _, slot)| slot == offset)
+                    || spill.is_none()
+                        && code[..at].iter().any(|&(_, ins)| {
+                            matches!(ins,
+                            Ins::Store { rt, rn: 31, offset: slot, size: 8, simd: false, mode: Addressing::Offset }
+                                if rt == app && slot == offset)
+                        }) => {}
                 _ => return None,
             }
             let body = arm_body(image, entry)?;
