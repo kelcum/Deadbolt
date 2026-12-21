@@ -108,17 +108,35 @@ pub fn locate_middle_click_tweaks(image: &Image) -> Result<MiddleClickTweaksTarg
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) fn locate_dispatch_event(image: &Image) -> Result<usize, String> {
-    let names = |table: usize, at: usize, name: &[u8]| {
-        image
-            .read(table + at * size_of::<usize>(), size_of::<usize>())
-            .and_then(|pointer| image.read(usize::from_le_bytes(pointer.try_into().ok()?), name.len()))
-            == Some(name)
+    let names = |table: usize, relative: bool| {
+        [(1, &b"key_up"[..]), (2, &b"modifiers_changed"[..])]
+            .into_iter()
+            .all(|(at, name)| {
+                let entry = if relative {
+                    image
+                        .try_read_i32(table + at * size_of::<i32>())
+                        .map(|offset| table.wrapping_add_signed(offset as isize))
+                } else {
+                    image.read_uint(table + at * size_of::<usize>(), size_of::<usize>())
+                };
+                entry.and_then(|entry| image.read(entry, name.len())) == Some(name)
+            })
     };
-    let mut found: Vec<usize> = image
-        .find(b"key_down")
+    let key_down = image.find(b"key_down");
+    let mut tables: Vec<usize> = key_down
+        .iter()
+        .flat_map(|&name| image.pointer_refs(name))
+        .filter(|&table| names(table, false))
+        .collect();
+    if tables.is_empty() {
+        tables = key_down
+            .iter()
+            .flat_map(|&name| image.relative_refs(name))
+            .filter(|&table| names(table, true))
+            .collect();
+    }
+    let mut found: Vec<usize> = tables
         .into_iter()
-        .flat_map(|name| image.pointer_refs(name))
-        .filter(|&table| names(table, 1, b"key_up") && names(table, 2, b"modifiers_changed"))
         .flat_map(|table| image.lea_refs(table))
         .filter_map(|site| image.function_start(site))
         .collect();

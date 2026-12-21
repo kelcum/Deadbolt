@@ -98,6 +98,7 @@ enum Query {
     LiteralSlice(Vec<u8>),
     ByteStore(u32),
     PointerSlot(u32),
+    RelativeSlot(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -936,6 +937,7 @@ impl Image {
                 10 => Query::LiteralSlice(bytes(&mut rest)?),
                 11 => Query::ByteStore(int(&mut rest)?),
                 12 => Query::PointerSlot(int(&mut rest)?),
+                13 => Query::RelativeSlot(int(&mut rest)?),
                 _ => return Err(MalformedAnswers),
             };
             let count = int(&mut rest)? as usize;
@@ -1038,6 +1040,10 @@ impl Image {
                     saved.push(12);
                     saved.extend(target.to_le_bytes());
                 }
+                Query::RelativeSlot(target) => {
+                    saved.push(13);
+                    saved.extend(target.to_le_bytes());
+                }
             }
             saved.extend((answer.hits.len() as u32).to_le_bytes());
             saved.extend(answer.hits.iter().flat_map(|hit| hit.to_le_bytes()));
@@ -1094,7 +1100,7 @@ impl Image {
             Query::Column(..) | Query::File(_) => within(&self.literals, 24),
             Query::LiteralSlice(_) => within(&self.literals, 8),
             Query::Indirect(_) => within(&code, 6),
-            Query::CallsOver(..) | Query::CallersOver(..) | Query::PointerSlot(_) => true,
+            Query::CallsOver(..) | Query::CallersOver(..) | Query::PointerSlot(_) | Query::RelativeSlot(_) => true,
         } {
             return false;
         }
@@ -1105,6 +1111,7 @@ impl Image {
                 bytes[..8] == (self.base + *target as usize).to_le_bytes() && bytes[8..] == rest[..]
             }),
             Query::PointerSlot(target) => self.is_pointer_slot(at, self.base + *target as usize),
+            Query::RelativeSlot(target) => self.is_relative_slot(at, self.base + *target as usize),
             Query::Lea(target) if self.arm64 => {
                 let want = self.base + *target as usize;
                 let word = |addr: usize| self.read(addr, 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
@@ -1177,6 +1184,15 @@ impl Image {
             && self.read_uint(slot, 8) == Some(target)
     }
 
+    fn is_relative_slot(&self, slot: usize, target: usize) -> bool {
+        slot.is_multiple_of(4)
+            && self.literals.iter().any(|&literals| self.inside(literals, slot, 4))
+            && !self.code.is_some_and(|code| self.inside(code, slot, 1))
+            && self
+                .try_read_i32(slot)
+                .is_some_and(|offset| slot.wrapping_add_signed(offset as isize) == target)
+    }
+
     fn is_literal_slice(&self, slot: usize, text: &[u8]) -> bool {
         let Some(target) = self.read_uint(slot, 8) else {
             return false;
@@ -1231,6 +1247,7 @@ impl Image {
             | Query::CallsOver(..)
             | Query::CallersOver(..)
             | Query::PointerSlot(_)
+            | Query::RelativeSlot(_)
             | Query::ByteStore(_) => 0,
         };
         if self.build.is_err()
@@ -1828,6 +1845,27 @@ impl Image {
                 Arc::new(entries)
             })
             .clone()
+    }
+
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn relative_refs(&self, target: usize) -> Vec<usize> {
+        let search = || {
+            let mut hits = Vec::new();
+            for (base, haystack) in self.slices(&self.literals) {
+                let align = base.next_multiple_of(4) - base;
+                let (words, _) = haystack.get(align..).unwrap_or_default().as_chunks::<4>();
+                hits.extend(words.iter().enumerate().filter_map(|(i, &word)| {
+                    let slot = base + align + i * 4;
+                    (slot.wrapping_add_signed(i32::from_le_bytes(word) as isize) == target).then_some(slot)
+                }));
+            }
+            hits.retain(|&at| self.is_relative_slot(at, target));
+            hits
+        };
+        match target.checked_sub(self.base).filter(|&offset| offset < self.size) {
+            Some(offset) if self.build.is_ok() => self.answered(Query::RelativeSlot(offset as u32), search),
+            _ => search(),
+        }
     }
 
     pub fn literal_slice_refs(&self, text: &[u8]) -> Vec<usize> {
