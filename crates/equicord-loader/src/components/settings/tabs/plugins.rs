@@ -610,9 +610,10 @@ fn tile(g: &Gpui, sections: &[(&str, String)]) -> Div {
     g.child(g.card(0.0, 14.0, SURFACE, true), content)
 }
 
-const CARD_HEIGHT: f32 = 96.0;
+const CARD_HEIGHT: f32 = 112.0;
 const ROW_GAP: f32 = 12.0;
 const ROW_STRIDE: f32 = CARD_HEIGHT + ROW_GAP;
+
 // Generous overscan (8 rows = 864px above and below the viewport) prevents any pop-in
 // during fast macOS trackpad flicks while keeping mounted cards ~10x lower than 364.
 const OVERSCAN_ROWS: usize = 8;
@@ -645,7 +646,7 @@ fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled
         None => icon,
     };
     let icon = g.style(icon, |style| {
-        style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING)
+        style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING);
     });
     #[cfg(any(windows, target_os = "macos"))]
     let source_icon = g.style(g.image(meta.source_badge, 20.0), |style| {
@@ -659,10 +660,10 @@ fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled
     let controls = g.child(g.child(controls, source_icon), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", enabled, change));
-    card_content(g, plugin, controls, CARD_HEIGHT)
+    card_content(g, plugin, controls, CARD_HEIGHT, true)
 }
 
-fn card_content(g: &Gpui, plugin: &Plugin, controls: Div, height: f32) -> Div {
+fn card_content(g: &Gpui, plugin: &Plugin, controls: Div, height: f32, fixed: bool) -> Div {
     let title = g.style(g.text(plugin.name, 16.0, 700.0, TEXT), |style| {
         style.flex_grow(1.0);
         style.flex_shrink(1.0);
@@ -673,20 +674,30 @@ fn card_content(g: &Gpui, plugin: &Plugin, controls: Div, height: f32) -> Div {
         style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
     });
     let header = g.style(row(g, 6.0, SPACE_BETWEEN), |style| {
-        style.px::<1>(style.layout.min_size + 8, 24.0);
+        let slot = if fixed {
+            style.layout.size
+        } else {
+            style.layout.min_size
+        };
+        style.px::<1>(slot + 8, 24.0);
         style.flex_shrink(0.0);
     });
     let header = g.child(g.child(header, title), controls);
     let note = g.style(g.text(plugin.description, 13.0, 0.0, MUTED), |style| {
         style.px::<1>(style.layout.line_height, 16.25);
-        style.px::<1>(style.layout.size + 8, 40.0);
+        style.px::<1>(style.layout.min_size + 8, 40.0);
         style.put(style.layout.overflow, [2u8; 2]);
         style.put(style.layout.line_clamp, [1u64, 2]);
         style.put(style.layout.text_overflow, 0u64);
         style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
     });
     let card = g.style(g.card(6.0, 12.0, SURFACE, true), |style| {
-        style.px::<1>(style.layout.min_size + 8, height);
+        if fixed {
+            style.px::<1>(style.layout.size + 8, height);
+            style.put(style.layout.overflow, [2u8; 2]);
+        } else {
+            style.px::<1>(style.layout.min_size + 8, height);
+        }
         style.flex_shrink(0.0);
     });
     let card = g.child(g.child(card, header), note);
@@ -733,7 +744,7 @@ pub(crate) fn new_plugin_card(g: &Gpui, name: &str, is_new: bool) -> Div {
     controls = g.child(controls, settings);
     let toggle = g.switch_with(plugin.name, "", "", plugin.enabled(), plugin.required, set_in_modal);
     controls = g.child(controls, toggle);
-    card_content(g, plugin, controls, 90.0)
+    card_content(g, plugin, controls, 90.0, false)
 }
 
 fn set_in_modal(name: &'static str, checked: bool) {
