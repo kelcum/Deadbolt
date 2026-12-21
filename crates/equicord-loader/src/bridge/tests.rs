@@ -172,7 +172,17 @@ fn assert_valid_ui_node(node: &Value, ctx: &str) {
                 assert_valid_ui_node(child, &format!("{ctx}.{kind}[{i}]"));
             }
         }
-        "divider" | "heading" | "text" | "notice" | "icon" => {}
+        "scroll" => {
+            for (i, child) in node["children"].as_array().into_iter().flatten().enumerate() {
+                assert_valid_ui_node(child, &format!("{ctx}.scroll[{i}]"));
+            }
+        }
+        "divider" | "heading" | "text" | "notice" | "icon" | "tabs" | "avatar" => {}
+        "image" => assert!(node["src"].as_str().is_some(), "{ctx}: `image` missing `src`: {node}"),
+        "code" | "markdown" => assert!(
+            node["text"].as_str().is_some(),
+            "{ctx}: `{kind}` missing `text`: {node}"
+        ),
         "input" | "select" | "switch" | "button" | "slider" | "color" => {
             assert!(
                 node["action"].as_str().is_some_and(|a| !a.is_empty()),
@@ -10440,4 +10450,141 @@ fn composer_edits_pass_a_string_to_their_natives() {
         json!([["insert", "hi"], ["set", "42"]])
     );
     rig.disable("TestComposerEdit");
+}
+
+#[test]
+fn modal_plugins_open_code_image_and_markdown_nodes() {
+    fn nodes<'a>(node: &'a Value, kind: &str, found: &mut Vec<&'a Value>) {
+        if node["type"] == kind {
+            found.push(node);
+        }
+        for child in node["children"].as_array().into_iter().flatten() {
+            nodes(child, kind, found);
+        }
+    }
+    fn last_opened() -> Value {
+        let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
+        let body = opened.last().cloned().expect("a modal was opened");
+        assert_valid_ui_node(&body, "opened");
+        body
+    }
+    let mut rig = Rig::new();
+    let guild = "1000000000000000001";
+    crate::api::rest::set_test_mock(Some(move |req: &Value| {
+        let text = match req["path"].as_str().unwrap_or_default() {
+            path if path.starts_with("/guilds/") => {
+                json!({ "id": guild, "name": "Test Guild", "icon": "a_1f", "banner": "2e", "description": "About" })
+                    .to_string()
+            }
+            path if path.starts_with("/streams/") => json!({ "url": "https://media.example/preview.jpg" }).to_string(),
+            _ => "{}".to_owned(),
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        &json!({ "id": guild, "name": "Test Guild" }).to_string(),
+    );
+    for p in ["ViewRaw", "ServerInfo", "SendTimestamps", "BiggerStreamPreview"] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    rig.click(
+        "context_menu",
+        "ViewRaw",
+        "vc-view-guild-raw",
+        json!({ "target": "guild-context", "guildId": guild }),
+    );
+    let mut code = Vec::new();
+    let body = last_opened();
+    nodes(&body, "code", &mut code);
+    assert!(
+        matches!(code[..], [node] if node["text"].as_str().unwrap().contains("\"name\": \"Test Guild\"")),
+        "{body}"
+    );
+
+    let _ = rig.before(
+        "equicord:context-menu-patch",
+        &json!({
+            "navId": "guild-context",
+            "navIds": ["guild-context"],
+            "guildId": guild,
+            "children": [[{ "id": "privacy", "native": true }]],
+        })
+        .to_string(),
+    );
+    rig.click(
+        "context_menu",
+        "ServerInfo",
+        "vc-server-info",
+        json!({ "target": "guild-context", "guildId": guild }),
+    );
+    rig.pump();
+    let mut images = Vec::new();
+    let body = last_opened();
+    nodes(&body, "image", &mut images);
+    let images: Vec<_> = images
+        .iter()
+        .map(|image| (image["src"].clone(), image["height"].clone()))
+        .collect();
+    assert_eq!(
+        images,
+        [
+            (
+                json!(format!("https://cdn.discordapp.com/icons/{guild}/a_1f.gif?size=512")),
+                Value::Null
+            ),
+            (
+                json!(format!("https://cdn.discordapp.com/banners/{guild}/2e.webp?size=1024")),
+                json!(334)
+            ),
+        ]
+    );
+
+    rig.click("chat_button", "SendTimestamps", "send-timestamp", json!({}));
+    let (mut markdown, mut code) = (Vec::new(), Vec::new());
+    let body = last_opened();
+    nodes(&body, "markdown", &mut markdown);
+    nodes(&body, "code", &mut code);
+    let styles: String = markdown
+        .iter()
+        .map(|node| {
+            let text = node["text"].as_str().unwrap();
+            assert!(text.starts_with("<t:") && text.ends_with('>'), "{text}");
+            &text[text.len() - 2..text.len() - 1]
+        })
+        .collect();
+    assert_eq!(styles, "RtTdsSDfF");
+    assert!(
+        matches!(code[..], [node] if node["text"].as_str().unwrap().ends_with(":f>")),
+        "{body}"
+    );
+
+    rig.after(
+        "STREAM_CREATE",
+        &json!({ "stream_key": format!("guild:{guild}:20:848339671629299742") }).to_string(),
+    );
+    rig.click(
+        "context_menu",
+        "BiggerStreamPreview",
+        "view-stream-preview",
+        json!({ "target": "user-context", "userId": "848339671629299742" }),
+    );
+    rig.pump();
+    assert_eq!(
+        last_opened(),
+        json!({ "type": "image", "src": "https://media.example/preview.jpg", "width": 720, "height": 405 })
+    );
+
+    for p in ["ViewRaw", "ServerInfo", "SendTimestamps", "BiggerStreamPreview"] {
+        plugins::unregister(p);
+    }
+    crate::api::rest::clear_test_mock();
+    crate::api::state::reset();
 }

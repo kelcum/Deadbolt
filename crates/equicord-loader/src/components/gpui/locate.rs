@@ -343,6 +343,7 @@ pub struct Layout {
     pub position: usize,
     pub inset: usize,
     pub text_color: usize,
+    pub font_family: Option<usize>,
     pub font_size: usize,
     pub font_weight: usize,
     pub line_height: usize,
@@ -418,6 +419,7 @@ impl Layout {
             position: at(b"position")?,
             inset: at(b"inset")?,
             text_color: text_field(b"color")?,
+            font_family: text.get(&b"font_family"[..]).map(|&at| text_base + at),
             font_size: text_field(b"font_size")?,
             font_weight: text_field(b"font_weight")?,
             line_height: text_field(b"line_height")?,
@@ -3218,6 +3220,7 @@ mod tests {
         ] {
             pins.pin(name, Offset(offset));
         }
+        pins.pin("layout.font_family_offset", l.font_family.map(Offset));
         pins.pin("raster.source", raster.source.map(|at| Address(at - image.base)));
         pins.pin("widgets.switch_size", Size(builders.switch_size));
         pins.pin("widgets.button_size", Size(builders.button_size));

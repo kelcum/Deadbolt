@@ -8,11 +8,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
 use super::gpui::{
-    Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, Places, close_view_modal,
+    Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, Places, SharedString, close_view_modal,
     forget_text_inputs, interned_placeholder, open_custom_view_modal, redraw_view, set_view_modal_meta, slider_value,
 };
 
@@ -67,6 +68,32 @@ const DIVIDER: [f32; 4] = [0.65, 0.05, 0.65, 0.16];
 const PERM_BOX_BG: [f32; 4] = [0.0, 0.0, 1.0, 0.03];
 const PERM_BOX_BORDER: [f32; 4] = [0.65, 0.05, 0.65, 0.24];
 const TRANSPARENT: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+const CODE_BACKGROUND: [f32; 4] = [0.65, 0.05, 0.10, 1.0];
+const CODE_FONT: &str = "gg sans mono";
+const MOST_CODE_LINES: usize = 1000;
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
 
 const PRIMARY: u8 = 0;
 const SECONDARY: u8 = 1;
@@ -353,6 +380,8 @@ fn emit_modal_close(closed: Option<ActivePluginModal>) {
 
 pub fn open_custom(id: u64, owner: String, title: String, size: Option<&str>, body: Value, footer: Vec<Value>) -> bool {
     let modal_size = parse_size(size);
+    #[cfg(test)]
+    OPENED.lock().unwrap_or_else(|e| e.into_inner()).push(body.clone());
     let shown_title = title.clone();
     let prev = ACTIVE_MODAL
         .lock()
@@ -372,6 +401,73 @@ pub fn open_custom(id: u64, owner: String, title: String, size: Option<&str>, bo
         return false;
     }
     true
+}
+
+#[cfg(test)]
+pub(crate) static OPENED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+fn format_timestamp_tags(text: &str, now: u64, local: fn(u64) -> [u16; 5]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("<t:") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let Some(end) = rest.find('>') else { break };
+        let (seconds, style) = rest[3..end].split_once(':').unwrap_or((&rest[3..end], "f"));
+        let known = matches!(style, "t" | "T" | "d" | "D" | "f" | "F" | "s" | "S" | "R");
+        let Some(seconds) = seconds.parse::<u64>().ok().filter(|&s| known && s < 253_402_300_800) else {
+            out.push_str("<t:");
+            rest = &rest[3..];
+            continue;
+        };
+        let [year, month, day, hour, minute] = local(seconds);
+        let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
+        let noon = if hour < 12 { "AM" } else { "PM" };
+        let time = format!("{hour12}:{minute:02} {noon}");
+        let short_date = format!("{month:02}/{day:02}/{year}");
+        let long_date = format!("{} {day}, {year}", MONTHS[usize::from(month.clamp(1, 12)) - 1]);
+        let formatted = match style {
+            "t" => time,
+            "T" => format!("{hour12}:{minute:02}:{:02} {noon}", seconds % 60),
+            "d" => short_date,
+            "D" => long_date,
+            "f" => format!("{long_date} {time}"),
+            "F" => {
+                let shift = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][usize::from(month.clamp(1, 12)) - 1];
+                let year = usize::from(if month < 3 { year - 1 } else { year });
+                let weekday = (year + year / 4 - year / 100 + year / 400 + shift + usize::from(day)) % 7;
+                format!("{}, {long_date} {time}", WEEKDAYS[weekday])
+            }
+            "s" => format!("{short_date} {time}"),
+            "S" => format!("{short_date} {hour12}:{minute:02}:{:02} {noon}", seconds % 60),
+            _ => {
+                let distance = seconds.abs_diff(now);
+                let days = (distance + 43_200) / 86_400;
+                let span = match distance {
+                    0..45 => "a few seconds".to_owned(),
+                    45..90 => "a minute".to_owned(),
+                    90..2_700 => format!("{} minutes", (distance + 30) / 60),
+                    2_700..5_400 => "an hour".to_owned(),
+                    5_400..79_200 => format!("{} hours", (distance + 1_800) / 3_600),
+                    79_200..129_600 => "a day".to_owned(),
+                    129_600..2_246_400 => format!("{days} days"),
+                    2_246_400..3_974_400 => "a month".to_owned(),
+                    3_974_400..27_648_000 => format!("{} months", (days * 100 + 1_522) / 3_044),
+                    27_648_000..47_347_200 => "a year".to_owned(),
+                    _ => format!("{} years", (days * 100 + 18_262) / 36_525),
+                };
+                if seconds < now {
+                    format!("{span} ago")
+                } else {
+                    format!("in {span}")
+                }
+            }
+        };
+        out.push_str(&formatted);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn update_custom(
@@ -984,11 +1080,52 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
             let src = node["src"].as_str().unwrap_or_default();
             let size = node["size"].as_f64().unwrap_or(48.0) as f32;
             let radius = node["radius"].as_f64().unwrap_or(8.0) as f32;
-            if src.is_empty() {
-                g.div()
-            } else {
-                g.rounded_image_with_radius(src, size, radius)
+            let width = node["width"].as_f64().filter(|&w| w > 0.0).map(|w| w as f32);
+            let height = node["height"].as_f64().filter(|&h| h > 0.0).map(|h| h as f32);
+            match (src.is_empty(), width, height) {
+                (true, ..) => g.div(),
+                (false, Some(width), Some(height)) => g.wide_image(src, width, height),
+                (false, None, Some(height)) => g.animated_cover_fill_width(src, height, radius, 0),
+                (false, ..) => g.rounded_image_with_radius(src, size, radius),
             }
+        }
+        "code" => {
+            let size = node["size"].as_f64().unwrap_or(13.0) as f32;
+            let mut block = g.style(g.stack(0.0), |style| {
+                style.px::<4>(style.layout.padding, 8.0);
+                style.px::<4>(style.layout.corner_radii, 4.0);
+                style.border_with_color(DIVIDER);
+                style.background(CODE_BACKGROUND);
+                if let Some(family) = style.layout.font_family {
+                    style.put(family, SharedString::new(CODE_FONT));
+                }
+            });
+            for line in node["text"].as_str().unwrap_or_default().lines().take(MOST_CODE_LINES) {
+                block = g.child(block, g.text(if line.is_empty() { " " } else { line }, size, 0.0, TEXT));
+            }
+            block
+        }
+        "markdown" => {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let text = format_timestamp_tags(
+                node["text"].as_str().unwrap_or_default(),
+                now,
+                super::settings::tabs::equicord::local_time,
+            );
+            let size = node["size"].as_f64().unwrap_or(14.0) as f32;
+            let weight = node["weight"].as_f64().unwrap_or(0.0) as f32;
+            let color = parse_color(node["color"].as_str(), TEXT);
+            let mut lines = g.stack(0.0);
+            for line in text.lines() {
+                lines = g.child(
+                    lines,
+                    g.text(if line.is_empty() { " " } else { line }, size, weight, color),
+                );
+            }
+            lines
         }
         "notice" => {
             let text = node["text"].as_str().unwrap_or_default();
@@ -1175,6 +1312,63 @@ mod tests {
             Some(CONFIRM_PLACE)
         );
         forget_places();
+    }
+
+    #[test]
+    fn timestamp_tags_render_in_every_discord_style() {
+        fn utc(seconds: u64) -> [u16; 5] {
+            assert_eq!(seconds, 1_798_000_000);
+            [2026, 12, 23, 4, 26]
+        }
+        let now = 1_798_000_000 - 7_200;
+        let styles = ["t", "T", "d", "D", "f", "F", "s", "S", "R"]
+            .map(|style| format_timestamp_tags(&format!("<t:1798000000:{style}>"), now, utc));
+        assert_eq!(
+            styles,
+            [
+                "4:26 AM",
+                "4:26:40 AM",
+                "12/23/2026",
+                "December 23, 2026",
+                "December 23, 2026 4:26 AM",
+                "Wednesday, December 23, 2026 4:26 AM",
+                "12/23/2026 4:26 AM",
+                "12/23/2026 4:26:40 AM",
+                "in 2 hours",
+            ]
+        );
+        assert_eq!(
+            format_timestamp_tags("at <t:1798000000> ok", now, utc),
+            "at December 23, 2026 4:26 AM ok"
+        );
+        for (now, relative) in [
+            (1_798_000_000 + 10, "a few seconds ago"),
+            (1_798_000_000 + 60, "a minute ago"),
+            (1_798_000_000 + 600, "10 minutes ago"),
+            (1_798_000_000 - 100_000, "in a day"),
+            (1_798_000_000 - 864_000, "in 10 days"),
+            (1_798_000_000 - 15_552_000, "in 6 months"),
+            (1_798_000_000 - 157_680_000, "in 5 years"),
+        ] {
+            assert_eq!(format_timestamp_tags("<t:1798000000:R>", now, utc), relative);
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_a_timestamp_tag_is_left_as_written() {
+        fn never(_: u64) -> [u16; 5] {
+            panic!("no tag should be formatted");
+        }
+        for text in [
+            "<t:abc>",
+            "<t:12:x>",
+            "<t:1",
+            "<t:99999999999999999999>",
+            "a < b",
+            "<t:<t:",
+        ] {
+            assert_eq!(format_timestamp_tags(text, 0, never), text);
+        }
     }
 
     #[test]

@@ -64,7 +64,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 - Settings tab entries and opening one from the toolbox: iconViewer, startupTimings, themeLibrary
 - Settings nodes: password input, needs a masked mode on Phoenix's text field (triviaAI), color picker popout (the color node is a swatch and hex field), draggable slider (the slider node is marker buttons), about slot (followVoiceUser, musicRichPresence), typed values for COMPONENT settings (vcNarrator, keyboardNavigation), expandable section and multiline input (customCommands), plugin card (newPluginsManager), checkbox in confirm (translate)
-- Modal nodes: code block (viewRaw), image (biggerStreamPreview, serverInfo), rendered markdown (sendTimestamps)
+- Modal nodes: selectable text and syntax colors in the code node (viewRaw), Phoenix's markdown renderer for mentions (serverInfo owner)
 - Badge style, badge context menu, invite modal: friendshipRanks, globalBadges
 - Full window overlay with cursor position: snowfall, cursorBuddy, partyMode
 - `chatBarButtonWrapper`: hideChatButtons

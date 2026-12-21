@@ -172,6 +172,7 @@ gpui.builders.layout.flex_basis_offset = 0x238
 gpui.builders.layout.flex_grow_offset = 0xf0
 gpui.builders.layout.flex_shrink_offset = 0xf8
 gpui.builders.layout.flex_wrap_offset = 0x276
+gpui.builders.layout.font_family_offset = 0x60
 gpui.builders.layout.font_size_offset = 0x38
 gpui.builders.layout.font_weight_offset = 0x30
 gpui.builders.layout.gap_offset = 0x1b8

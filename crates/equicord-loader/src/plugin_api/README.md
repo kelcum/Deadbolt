@@ -11,6 +11,9 @@
   - send and edit listeners run synchronously, a returned promise is ignored
   - clicks are left clicks only and not on Intel macOS, which has no pointer event layout. The event has no target, preventDefault and stopPropagation do nothing
 
+- Modals
+  - the code node has no syntax colors and its text cannot be selected. The markdown node only formats `<t:seconds:style>` tags, in en-US, and leaves the rest as plain text
+
 - Composer
   - drafts are read from the chat input as it is drawn, so a channel's draft is known only once its chat input was drawn since Phoenix started. Not on arm64, uploads are not read
   - insertText and setDraft edit the chat input of the current channel, or the last one drawn, through Phoenix's own replace path, so undo, mentions and the typing indicator behave as when you type. Not on arm64
@@ -18,6 +21,9 @@
 ### Needs Tested
 
   - Collections after the profile sections in the popout and the DM sidebar
+
+- Modals
+  - the code node's gg sans mono font, image nodes sized by width and height or by height alone, and markdown timestamps in a live client
 
 - ProfileSections
   - Sections under Member Since in the popout and the DM sidebar on Linux and macOS

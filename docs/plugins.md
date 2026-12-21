@@ -156,6 +156,8 @@ Phoenix has no React, so a `COMPONENT` returns a tree of parts from `render()` i
 
 `openModal({ title, size, body, footer, onAction, onClose })` from `@utils/modal` shows Phoenix's modal and returns a handle with `update(next)` and `close()`. `body` is a tree of parts like a `COMPONENT` setting returns, `footer` is a list of buttons, and clicks and input in either go to `onAction(action, value)`. `size` is `sm`, `md`, `lg` or `xl`.
 
+Besides the setting parts, a body can hold `{ type: "code", text }` for monospace lines on a code background, `{ type: "markdown", text }` for text whose `<t:seconds:style>` tags show as Discord shows them, and `{ type: "image", src }` with `size` for a square, `width` and `height` to fit the image in that box, or `height` alone to fill the width and crop.
+
 `showAlert(title, body)` shows a message with one button, and `confirmAction({ title, body, confirmText, onConfirm })` asks before it calls `onConfirm`.
 
 ## Profile badges

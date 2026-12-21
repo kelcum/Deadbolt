@@ -111,6 +111,10 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
     const boostTier = guild.premium_tier ?? cachedGuild?.premium_tier ?? 0;
     const channels = ChannelStore.getChannels(guildId);
     const roles: Record<string, any>[] = guild.roles ?? cachedGuild?.roles ?? [];
+    const icon: string | undefined = guild.icon ?? cachedGuild?.icon;
+    const banner: string | undefined = guild.banner ?? cachedGuild?.banner;
+    const iconUrl = icon && `https://cdn.discordapp.com/icons/${guildId}/${icon}.${icon.startsWith("a_") ? "gif" : "webp"}?size=512`;
+    const bannerUrl = banner && `https://cdn.discordapp.com/banners/${guildId}/${banner}.${banner.startsWith("a_") ? "gif" : "webp"}?size=1024`;
 
     const members: Record<string, any>[] = Array.isArray(cachedGuild?.members) ? cachedGuild.members : [];
     const memberIds = new Set(members.map(identifyMember).filter(Boolean));
@@ -208,9 +212,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                 gap: 12,
                 paddingY: 6,
                 children: [
-                    ...(guild.description
-                        ? [{ type: "text", text: String(guild.description), size: 13, color: "muted" } as Equicord.UiNode]
-                        : []),
+                    ...(bannerUrl ? [{ type: "image", src: bannerUrl, height: 334, radius: 0 } as Equicord.UiNode] : []),
                     {
                         type: "row",
                         align: "center",
@@ -283,6 +285,33 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
             gap: 12,
             children: [
                 {
+                    type: "row",
+                    gap: 8,
+                    children: [
+                        iconUrl
+                            ? { type: "image", src: iconUrl, size: 48, radius: 0 }
+                            : {
+                                type: "stack",
+                                width: 48,
+                                height: 48,
+                                radius: 24,
+                                align: "center",
+                                justify: "center",
+                                background: "surface",
+                                children: [{ type: "text", text: name.replace(/'s /g, " ").replace(/\w+/g, w => w[0]).replace(/\s/g, ""), size: 14, weight: 600 }],
+                            },
+                        {
+                            type: "stack",
+                            gap: 2,
+                            flexGrow: 1,
+                            children: [
+                                { type: "text", text: name, size: 20, weight: 600 },
+                                ...(guild.description ? [{ type: "text", text: String(guild.description), size: 14, color: "muted" } as Equicord.UiNode] : []),
+                            ],
+                        },
+                    ],
+                },
+                {
                     type: "tabs",
                     active: currentTab,
                     action: "tab",
@@ -300,7 +329,6 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
     };
 
     const modal = openModal({
-        title: name,
         size: "lg",
         body: buildBody(),
         onAction(action) {
