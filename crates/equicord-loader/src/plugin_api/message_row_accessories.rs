@@ -31,6 +31,7 @@ fn instructions(image: &Image, start: usize, size: usize) -> Option<Vec<Instruct
     )
 }
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 fn pe_guard_dispatch_slot(image: &Image) -> Option<usize> {
     // Windows replaces the default JMP RAX target when it loads a CFG image.
     // The PE32+ load-config directory still names the dispatch pointer slot.
@@ -58,6 +59,7 @@ fn pe_guard_dispatch_slot(image: &Image) -> Option<usize> {
     Some(slot)
 }
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 fn win64_dispatch_slot(image: &Image, call: &Instruction) -> Option<usize> {
     if call.code() != Code::Call_rm64 || !call.is_ip_rel_memory_operand() {
         return None;
@@ -307,93 +309,52 @@ struct NativeAccessoryCollection {
 /// message body and pass different output vectors to each registered renderer.
 fn locate_native_accessory_collection(image: &Image) -> Result<NativeAccessoryCollection, String> {
     use crate::utils::arguments::Abi;
+    use crate::utils::flow::{self, Holder, Value};
+    use crate::utils::ops::{Op, Target};
+    use std::ops::ControlFlow;
 
     let abi = arguments::abi(image).map_err(|error| error.describe("native accessory collection"))?;
     let mut candidates = Vec::new();
     for (start, end) in image.functions_at_column(b"discord-desktop-chat/src/ui/accessories.rs", 35) {
-        if abi == Abi::Arm64 {
-            candidates.extend(arm64_accessory_collection(image, start, end));
-            continue;
-        }
-        let Some(code) = instructions(image, start, end - start) else {
-            continue;
-        };
         if abi == Abi::SysV {
-            candidates.extend(sysv_accessory_collection(image, start, &code));
+            let Some(code) = instructions(image, start, end - start) else {
+                continue;
+            };
+            candidates.extend(sysv_accessory_collection(image, start, end, &code));
             continue;
         }
-        let load = |ins: &Instruction, base, offset| {
-            ins.code() == Code::Mov_r64_rm64
-                && ins.memory_base() == base
-                && ins.memory_index() == Register::None
-                && ins.memory_displacement64() == offset
-        };
-        // The compiler spills the callback's capture argument before looking
-        // up the renderers. Both output accesses must reload that same spill.
-        for (index, first) in code.windows(3).enumerate() {
-            let [capture, body, visible] = first else {
-                continue;
-            };
-            if capture.op0_register() != Register::RAX
-                || !load(capture, Register::RBP, capture.memory_displacement64())
-                || !load(body, Register::RAX, 0)
-                || !load(visible, Register::RAX, size_of::<usize>() as u64)
+        let mut outputs = Vec::new();
+        flow::walk::<()>(image, start, end, |insn, state| {
+            if matches!(insn.op, Op::Call(target) if !matches!(target, Target::Direct(_)))
+                && state.argument(0)
+                    == (Value::Loaded {
+                        from: Holder::Argument(1),
+                        offset: 0,
+                        size: 8,
+                    })
+                && let Value::Loaded {
+                    from: Holder::Argument(1),
+                    offset,
+                    size: 8,
+                } = state.argument(1)
             {
-                continue;
+                outputs.push(offset);
             }
-            let spill = capture.memory_displacement64();
-            if !code.iter().any(|ins| {
-                ins.code() == Code::Mov_rm64_r64
-                    && ins.op1_register() == Register::RDX
-                    && ins.memory_base() == Register::RBP
-                    && ins.memory_index() == Register::None
-                    && ins.memory_displacement64() == spill
-            }) {
-                continue;
-            }
-            let first_end = index + first.len();
-            let region = &code[first_end..code.len().min(first_end + 36)];
-            let Some(alternate_index) = region.windows(2).position(|pair| {
-                pair[0].op0_register() == Register::RAX
-                    && load(&pair[0], Register::RBP, spill)
-                    && load(&pair[1], Register::RAX, 2 * size_of::<usize>() as u64)
-            }) else {
-                continue;
-            };
-            let alternate = &region[alternate_index + 1];
-            let output_call = |block: &[Instruction], output| {
-                block.windows(3).find_map(|parts| {
-                    let [parent, vector, dispatch] = parts else {
-                        return None;
-                    };
-                    let register_argument = |ins: &Instruction, to, from| {
-                        matches!(ins.code(), Code::Mov_rm64_r64 | Code::Mov_r64_rm64)
-                            && ins.op0_register() == to
-                            && ins.op1_kind() == OpKind::Register
-                            && ins.op1_register() == from
-                    };
-                    (register_argument(parent, Register::RCX, body.op0_register())
-                        && register_argument(vector, Register::RDX, output))
-                    .then(|| win64_dispatch_slot(image, dispatch))
-                    .flatten()
-                })
-            };
-            let Some(first_call) = output_call(&region[..alternate_index], visible.op0_register()) else {
-                continue;
-            };
-            if output_call(&region[alternate_index + 2..], alternate.op0_register()) != Some(first_call) {
-                continue;
-            }
-            let Some(body_message) = accessory_body_message_field(image, &code, Register::RCX) else {
-                continue;
-            };
-            candidates.push(NativeAccessoryCollection {
-                dispatch: start,
-                visible: visible.memory_displacement64() as usize,
-                alternate: alternate.memory_displacement64() as usize,
-                body_message,
-            });
+            ControlFlow::Continue(())
+        });
+        let (visible, alternate) = (size_of::<usize>(), 2 * size_of::<usize>());
+        if !outputs.contains(&(visible as i64)) || !outputs.contains(&(alternate as i64)) {
+            continue;
         }
+        let Some(body_message) = accessory_body_message_field(image, start, end) else {
+            continue;
+        };
+        candidates.push(NativeAccessoryCollection {
+            dispatch: start,
+            visible,
+            alternate,
+            body_message,
+        });
     }
     choose(candidates, Survivors::Agree, |candidate| {
         arguments::forwards(image, candidate.dispatch, 2)
@@ -403,7 +364,12 @@ fn locate_native_accessory_collection(image: &Image) -> Result<NativeAccessoryCo
     .named("native timeline accessory collection")
 }
 
-fn sysv_accessory_collection(image: &Image, start: usize, code: &[Instruction]) -> Option<NativeAccessoryCollection> {
+fn sysv_accessory_collection(
+    image: &Image,
+    start: usize,
+    end: usize,
+    code: &[Instruction],
+) -> Option<NativeAccessoryCollection> {
     let spill = code.iter().take(16).find(|ins| {
         ins.code() == Code::Mov_rm64_r64
             && matches!(ins.memory_base(), Register::RSP | Register::RBP)
@@ -451,7 +417,7 @@ fn sysv_accessory_collection(image: &Image, start: usize, code: &[Instruction]) 
     captured(0)
         .any(|(index, body)| receives(body, visible as u64, index) && receives(body, alternate as u64, index))
         .then_some(())?;
-    let body_message = accessory_body_message_field(image, code, Register::RDI)?;
+    let body_message = accessory_body_message_field(image, start, end)?;
     Some(NativeAccessoryCollection {
         dispatch: start,
         visible,
@@ -460,189 +426,53 @@ fn sysv_accessory_collection(image: &Image, start: usize, code: &[Instruction]) 
     })
 }
 
-fn arm64_accessory_collection(image: &Image, start: usize, end: usize) -> Option<NativeAccessoryCollection> {
-    use crate::utils::arm64::{Addressing, Ins, decode};
-
-    let decode_range = |address, len| {
-        Some(
-            image
-                .read(address, len)?
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .enumerate()
-                .map(|(index, &bytes)| decode(u32::from_le_bytes(bytes), address + index * 4))
-                .collect::<Vec<_>>(),
-        )
-    };
-    let code = decode_range(start, end - start)?;
-    let capture = code.iter().take(16).find_map(|ins| match *ins {
-        Ins::MovReg { rd, rm: 1 } if (19..=28).contains(&rd) => Some(rd),
-        _ => None,
-    })?;
-    let mut loaded = std::collections::HashMap::<u8, std::collections::HashSet<i64>>::new();
-    for ins in &code {
-        let (rt, second, offset) = match *ins {
-            Ins::Load {
-                rt,
-                rn,
-                offset,
-                size: 8,
-                mode: Addressing::Offset,
-                simd: false,
-            } if rn == capture => (rt, None, offset),
-            Ins::LoadPair {
-                rt,
-                rt2,
-                rn,
-                offset,
-                size: 8,
-                mode: Addressing::Offset,
-                simd: false,
-            } if rn == capture => (rt, Some(rt2), offset),
-            _ => continue,
-        };
-        loaded.entry(rt).or_default().insert(offset);
-        if let Some(rt2) = second {
-            loaded.entry(rt2).or_default().insert(offset + 8);
-        }
-    }
-    let field = |register| {
-        let offsets = loaded.get(&register)?;
-        offsets.iter().copied().next().filter(|_| offsets.len() == 1)
-    };
-    let outputs: std::collections::HashSet<_> = code
-        .windows(4)
-        .filter_map(|parts| match *parts {
-            [
-                Ins::Load {
-                    rt,
-                    offset: 16,
-                    size: 8,
-                    mode: Addressing::PostIndex,
-                    simd: false,
-                    ..
-                },
-                Ins::MovReg { rd: 0, rm: parent },
-                Ins::MovReg { rd: 1, rm: vector },
-                Ins::Blr(callback),
-            ] if rt == callback && field(parent) == Some(0) => field(vector),
-            _ => None,
-        })
-        .collect();
-    let (visible, alternate) = (size_of::<usize>(), 2 * size_of::<usize>());
-    (outputs.contains(&(visible as i64)) && outputs.contains(&(alternate as i64))).then_some(())?;
-
-    // The preview renderer wraps the optional message in a tagged payload.
-    // The other default callback uses a different field and a different payload.
-    let mut fields = code.windows(2).filter_map(|parts| {
-        let [
-            Ins::Adrp { rd, page },
-            Ins::Add {
-                rd: dst,
-                rn,
-                imm,
-                flags: false,
-            },
-        ] = *parts
-        else {
-            return None;
-        };
-        if rd != dst || rd != rn {
-            return None;
-        }
-        let target = page.checked_add_signed(imm as isize)?;
-        let (from, to) = image
-            .function_bounds(target)
-            .filter(|&(from, to)| from == target && to - from <= 0x90)?;
-        let callback = decode_range(from, to - from)?;
-        callback.windows(5).find_map(|instructions| match *instructions {
-            [
-                Ins::Load {
-                    rt,
-                    rn: 0,
-                    offset,
-                    size: 8,
-                    mode: Addressing::PreIndex,
-                    simd: false,
-                },
-                Ins::Add {
-                    rd: 31,
-                    rn,
-                    imm: 0,
-                    flags: true,
-                },
-                Ins::Csel {
-                    rd,
-                    rn: 31,
-                    rm: 0,
-                    cond: 0,
-                },
-                Ins::Mov { rd: tag, imm: 1 },
-                Ins::StorePair {
-                    rt: stored_tag,
-                    rt2,
-                    rn: 31,
-                    offset: 0,
-                    size: 8,
-                    ..
-                },
-            ] if offset > 0 && rt == rn && rt == rd && rt == rt2 && tag == stored_tag => Some(offset as usize),
-            _ => None,
-        })
-    });
-    let body_message = fields.next()?;
-    fields
-        .all(|field| field == body_message)
-        .then_some(NativeAccessoryCollection {
-            dispatch: start,
-            visible,
-            alternate,
-            body_message,
-        })
-}
-
-fn accessory_body_message_field(image: &Image, code: &[Instruction], body: Register) -> Option<usize> {
+fn accessory_body_message_field(image: &Image, start: usize, end: usize) -> Option<usize> {
+    use crate::utils::flow::{self, Holder, Value};
     use crate::utils::image::Slots;
+    use crate::utils::ops::{Cond, Op};
+    use std::ops::ControlFlow;
 
-    let mut fields = code
-        .iter()
-        .filter(|ins| ins.is_ip_rel_memory_operand())
-        .filter_map(|ins| {
-            let address = ins.ip_rel_memory_address() as usize;
-            let target = match ins.code() {
-                Code::Lea_r64_m => address,
-                Code::Mov_r64_rm64 if body == Register::RDI => image.slot(address, Slots::InImage)?,
-                _ => return None,
-            };
-            let (start, end) = image.function_bounds(target)?;
-            if start != target || end - start > 0x90 {
-                return None;
-            }
-            let callback = instructions(image, start, end - start)?;
-            callback.windows(4).find_map(|parts| {
-                let [load, advance, test, null] = parts else {
-                    return None;
-                };
-                let field = load.memory_displacement64();
-                let pointer = load.op0_register();
-                (load.code() == Code::Mov_r64_rm64
-                    && (body != Register::RCX || pointer == Register::RDX)
-                    && load.memory_base() == body
-                    && load.memory_index() == Register::None
-                    && field > 0
-                    && advance.mnemonic() == Mnemonic::Add
-                    && advance.op0_register() == body
-                    && matches!(advance.op1_kind(), OpKind::Immediate8to64 | OpKind::Immediate32to64)
-                    && advance.immediate(1) == field
-                    && test.code() == Code::Test_rm64_r64
-                    && test.op0_register() == pointer
-                    && test.op1_register() == pointer
-                    && null.mnemonic() == Mnemonic::Cmove
-                    && null.op0_register() == body
-                    && null.op1_register() == pointer)
-                    .then_some(field as usize)
+    let mut fields = flow::references(image, start, end)
+        .into_iter()
+        .flat_map(|(_, at)| [Some(at), image.slot(at, Slots::InImage)])
+        .flatten()
+        .filter_map(|target| {
+            let (start, end) = image
+                .function_bounds(target)
+                .filter(|&(start, end)| start == target && end - start <= 0x90)?;
+            let mut field = None;
+            flow::walk(image, start, end, |insn, state| {
+                match insn.op {
+                    Op::Select { yes, no, .. } => {
+                        if let Some(test) = state.test(insn)
+                            && let Value::Loaded {
+                                from: Holder::Argument(0),
+                                offset,
+                                size: 8,
+                            } = test.lhs
+                            && offset > 0
+                            && test.rhs == Value::Constant(0)
+                            && test.cond == Cond::Equal
+                            && [Value::Constant(0), test.lhs].contains(&state.operand(yes))
+                            && state.operand(no)
+                                == (Value::Offset {
+                                    from: Holder::Argument(0),
+                                    offset,
+                                })
+                        {
+                            field = Some(offset as usize);
+                        }
+                    }
+                    Op::Call(_) => {
+                        return ControlFlow::Break(
+                            field.filter(|_| state.pointee(state.argument(1)) == Value::Constant(1)),
+                        );
+                    }
+                    _ => {}
+                }
+                ControlFlow::Continue(())
             })
+            .flatten()
         });
     let field = fields.next()?;
     fields.all(|other| other == field).then_some(field)
