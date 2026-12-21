@@ -1,7 +1,4 @@
-import { addProfileSection, updateProfileSection } from "@api/ProfileSections";
-import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
@@ -22,44 +19,20 @@ const CACHE_TTL_MS = 5 * 60_000;
 const profileCache = new Map<string, LoadedProfile>();
 
 let active = false;
-const cleanups: (() => void)[] = [];
-
-function syncSectionMeta() {
-    if (!active) return;
-    updateProfileSection("github-repos", {
-        showStars: settings.store.showStars,
-        showLanguage: settings.store.showLanguage,
-    });
-}
-
 const settings = definePluginSettings({
     showStars: {
         type: OptionType.BOOLEAN,
         description: "Show repository stars",
         default: true,
-        onChange: syncSectionMeta,
     },
     showLanguage: {
         type: OptionType.BOOLEAN,
         description: "Show repository language",
         default: true,
-        onChange: syncSectionMeta,
     },
 });
 
-async function resolveGithubConnection(userId: string, guildId?: string): Promise<GitHubConnection | undefined> {
-    if (!userId) return;
-    const response = await RestAPI.get<{ connected_accounts?: { type: string; id?: string; name: string; }[]; }>({
-        url: `/users/${userId}/profile`,
-        query: guildId ? { guild_id: guildId } : undefined,
-    });
-    const acc = response.body?.connected_accounts?.find(account => account.type === "github");
-    if (!acc?.name) return;
-    return { id: acc.id, name: acc.name };
-}
-
-async function loadProfileRepos(conn: GitHubConnection): Promise<LoadedProfile> {
-    const cacheKey = `${conn.id ?? ""}:${conn.name.toLowerCase()}`;
+async function loadProfileRepos(conn: GitHubConnection, cacheKey: string): Promise<LoadedProfile> {
     const cached = profileCache.get(cacheKey);
     if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
         return cached;
@@ -84,21 +57,12 @@ async function loadProfileRepos(conn: GitHubConnection): Promise<LoadedProfile> 
         groups,
         fetchedAt: Date.now(),
     };
-    profileCache.set(cacheKey, loaded);
+    if (active) profileCache.set(cacheKey, loaded);
     return loaded;
 }
 
-async function openUserReposModal(userId: string, guildId?: string) {
+function openUserReposModal(loaded: LoadedProfile) {
     try {
-        const conn = await resolveGithubConnection(userId, guildId);
-        if (!active) return;
-        if (!conn) {
-            showToast?.("This profile has no public GitHub connection.", "info");
-            return;
-        }
-        const loaded = await loadProfileRepos(conn);
-        if (!active) return;
-        syncSectionMeta();
         let activeKey = PERSONAL_GROUP_KEY;
         let sortMode: RepoSortMode = "count";
         const buildBody = (): Equicord.UiNode => {
@@ -234,26 +198,38 @@ definePlugin({
     authors: [EquicordDevs.talhakf, EquicordDevs.Panniku, EquicordDevs.benjii],
     settings,
 
+    renderProfileCollection: {
+        async render({ user }) {
+            const profile = equicord.stores.profile(user.id);
+            const connection = profile?.connected_accounts?.find((account: GitHubConnection & { type: string }) => account.type === "github");
+            if (!connection?.name) return null;
+            const key = `${connection.id ?? ""}:${connection.name.toLowerCase()}`;
+            const loaded = await loadProfileRepos(connection, key);
+            if (!active || !loaded.groups.some(group => group.key === PERSONAL_GROUP_KEY)) return null;
+            return {
+                type: "button",
+                id: "github-repos",
+                label: "GitHub Repositories",
+                icon: "icons/AngleBrackets.svg",
+                action: key,
+            };
+        },
+    },
+
+    gateway: {
+        "equicord:extension-click"({ slot, owner, action }: Equicord.UiClickEvent) {
+            if (slot !== "profile_collection" || owner !== "GitHubRepos" || !action) return;
+            const loaded = profileCache.get(action);
+            if (loaded) openUserReposModal(loaded);
+        },
+    },
+
     start() {
         active = true;
-        cleanups.push(
-            addProfileSection("github-repos", {
-                icon: "icons/AngleBrackets.svg",
-                label: "GitHub Repositories",
-                tooltip: "View public GitHub repositories",
-                showStars: settings.store.showStars,
-                showLanguage: settings.store.showLanguage,
-                onClick(event) {
-                    const userId = event.userId || UserStore.getCurrentUser()?.id || "";
-                    void openUserReposModal(userId, event.guildId);
-                },
-            }),
-        );
     },
 
     stop() {
         active = false;
-        while (cleanups.length) cleanups.pop()?.();
         profileCache.clear();
     },
 });

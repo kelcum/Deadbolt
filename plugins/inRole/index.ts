@@ -2,7 +2,6 @@ import { ApplicationCommandInputType, ApplicationCommandOptionType, sendBotMessa
 import { addContextMenuItem, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
 import { registerStyle } from "@api/Styles";
-import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import definePlugin from "@utils/types";
@@ -125,19 +124,9 @@ function showRoleMembers(guildId: string, roleId: string): void {
             paddingX: 10,
             paddingY: 6,
             radius: 6,
-            hover: true,
-            action: `copy:${m.id}`,
             children: [
                 { type: "avatar", userId: m.id, name: m.name, size: 32 },
-                {
-                    type: "stack",
-                    gap: 1,
-                    flexGrow: 1,
-                    children: [
-                        { type: "text", text: m.name, size: 14, weight: 600, color: "text" },
-                        { type: "text", text: m.id, size: 12, color: "muted" },
-                    ],
-                },
+                { type: "user_mention", userId: m.id, name: m.name },
             ],
         }))
         : [{
@@ -153,7 +142,7 @@ function showRoleMembers(guildId: string, roleId: string): void {
         }];
 
     openModal({
-        title: `Members of @${roleName} (${found.length})`,
+        title: `Members of role @${roleName} (${found.length})`,
         size: "md",
         body: {
             type: "scroll",
@@ -162,50 +151,6 @@ function showRoleMembers(guildId: string, roleId: string): void {
             gap: 4,
             paddingY: 4,
             children: listChildren,
-        },
-        onAction(action) {
-            if (action.startsWith("copy:")) {
-                const uid = action.slice(5);
-                copyToClipboard?.(uid);
-            }
-        },
-    });
-}
-
-function openRolePickerModal(guildId: string): void {
-    const roles = Array.from(getRolesMap(guildId).entries());
-    if (roles.length === 0) return;
-    const roleRows: Equicord.UiNode[] = roles.map(([roleId, roleName]) => ({
-        type: "row",
-        align: "center",
-        justify: "between",
-        gap: 8,
-        paddingX: 10,
-        paddingY: 6,
-        radius: 6,
-        hover: true,
-        action: `role:${roleId}`,
-        children: [
-            { type: "text", text: `@${roleName}`, size: 14, weight: 600, color: "text" },
-            { type: "text", text: roleId, size: 12, color: "muted" },
-        ],
-    }));
-    const modal = openModal({
-        title: `Select a Role (${roles.length})`,
-        size: "md",
-        body: {
-            type: "scroll",
-            id: "inrole-role-picker",
-            maxHeight: 400,
-            gap: 4,
-            paddingY: 4,
-            children: roleRows,
-        },
-        onAction(action) {
-            if (!action.startsWith("role:")) return;
-            const roleId = action.slice(5);
-            modal.close();
-            showRoleMembers(guildId, roleId);
         },
     });
 }
@@ -243,15 +188,10 @@ definePlugin({
                 id: "vc-view-inrole",
                 label: "View Members in Role",
                 icon: "icons/CircleInformation.svg",
-                onClick(event) {
-                    const guildId = resolveGuildId(event.channelId, event.guildId);
-                    if (!guildId) return;
-                    const rawRoleId = typeof event.value === "string" ? event.value.trim() : "";
-                    if (/^\d{17,20}$/.test(rawRoleId)) {
-                        showRoleMembers(guildId, rawRoleId);
-                        return;
-                    }
-                    openRolePickerModal(guildId);
+                render({ channelId, guildId, roleId }) {
+                    const guild = resolveGuildId(channelId, guildId);
+                    if (!guild || !roleId || !getRolesMap(guild).has(roleId)) return null;
+                    return { onClick: () => showRoleMembers(guild, roleId) };
                 },
             }),
         );

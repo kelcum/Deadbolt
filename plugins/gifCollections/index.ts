@@ -215,14 +215,14 @@ async function refreshExpiredUrls(): Promise<number> {
     return updated;
 }
 
-async function extractGifFromEvent(event: Equicord.UiClickEvent): Promise<GifEntry | null> {
+async function extractGifFromEvent(event: Equicord.UiClickEvent, attachmentId?: string): Promise<GifEntry | null> {
     const msg = event.channelId && event.messageId
         ? (MessageStore.getMessage(event.channelId, event.messageId) ?? await RestAPI.get<Record<string, any>[]>({
             url: `/channels/${event.channelId}/messages`,
             query: { around: event.messageId, limit: 1 },
         }).then(res => res.body?.find(m => m.id === event.messageId)).catch(() => undefined))
         : undefined;
-    if (Array.isArray(msg?.embeds)) {
+    if (!attachmentId && Array.isArray(msg?.embeds)) {
         for (const e of msg.embeds) {
             if (e?.image?.url || e?.image?.proxy_url) {
                 const url = e.image.url || e.image.proxy_url;
@@ -265,6 +265,7 @@ async function extractGifFromEvent(event: Equicord.UiClickEvent): Promise<GifEnt
     }
     if (Array.isArray(msg?.attachments)) {
         for (const a of msg.attachments) {
+            if (attachmentId && String(a?.id) !== attachmentId) continue;
             const ct = String(a?.content_type || "");
             const url = a?.url || a?.proxy_url;
             if (ct.startsWith("audio/") || (typeof url === "string" && isAudioUrl(url))) continue;
@@ -283,7 +284,7 @@ async function extractGifFromEvent(event: Equicord.UiClickEvent): Promise<GifEnt
             }
         }
     }
-    if (event.value && /^https?:\/\/\S+$/i.test(event.value) && !isAudioUrl(event.value)) {
+    if (!attachmentId && event.value && /^https?:\/\/\S+$/i.test(event.value) && !isAudioUrl(event.value)) {
         return {
             id: makeId(settings.store.itemPrefix || "gc-item:"),
             src: event.value,
@@ -369,7 +370,7 @@ function openCreateCollectionModal(gif: GifEntry): void {
     });
 }
 
-const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, messageId }) => {
+const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, messageId, attachmentId }) => {
     const msg = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
     if (msg && !msg.attachments?.length && !msg.embeds?.length) return;
     const rows: Equicord.ContextMenuChildItem[] = [];
@@ -378,7 +379,7 @@ const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, 
             id: "copy-image-link",
             label: "Copy Image Link",
             async onClick(event) {
-                const gif = await extractGifFromEvent(event);
+                const gif = await extractGifFromEvent(event, attachmentId);
                 if (!gif) return;
                 copyToClipboard?.(gif.url);
                 showToast?.("Image link copied to clipboard", "success");
@@ -393,7 +394,7 @@ const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, 
                 id: col.name,
                 label: stripPrefix(col.name),
                 async onClick(event: Equicord.UiClickEvent) {
-                    const gif = await extractGifFromEvent(event);
+                    const gif = await extractGifFromEvent(event, attachmentId);
                     const target = collections.find(c => c.name === col.name);
                     if (gif && target) addGifToTargetCollection(target, gif);
                 },
@@ -403,7 +404,7 @@ const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, 
                 id: "create-collection",
                 label: "Create Collection",
                 async onClick(event: Equicord.UiClickEvent) {
-                    const gif = await extractGifFromEvent(event);
+                    const gif = await extractGifFromEvent(event, attachmentId);
                     if (gif) openCreateCollectionModal(gif);
                 },
             },

@@ -116,50 +116,39 @@ const settings = definePluginSettings({
         description: "Browse, search, and export users saved by IRememberYou",
         render(): Equicord.UiNode {
             const list = filteredUsers(filterQuery);
-            const shown = list.slice(0, 25);
-            const rows: Equicord.UiNode[] = shown.length === 0
-                ? [{ type: "text", text: usersMap.size === 0 ? "It's empty right now." : "No matching remembered users.", color: "muted" }]
-                : shown.map(u => {
-                    const seen = formatSeen(u.lastSeen);
-                    const rowButtons: Equicord.UiNode[] = [
-                        {
-                            type: "button" as const,
-                            id: `copy-${u.id}`,
-                            label: "Copy ID",
-                            icon: "icons/Copy.svg",
-                            variant: "secondary" as const,
-                            size: "small" as const,
-                            action: `copy:${u.id}`,
-                        },
-                    ];
-                    if (u.guildId) {
-                        rowButtons.push({
-                            type: "button" as const,
-                            id: `copy-guild-${u.id}`,
-                            label: "Server ID",
-                            icon: "icons/Server.svg",
-                            variant: "secondary" as const,
-                            size: "small" as const,
-                            action: `copyGuild:${u.guildId}`,
-                        });
-                    }
-                    return {
-                        type: "row" as const,
-                        justify: "between" as const,
+            const groups = new Map<string, RememberedUser[]>();
+            for (const user of list) {
+                const key = user.guildId ?? "dm";
+                const group = groups.get(key);
+                if (group) group.push(user);
+                else groups.set(key, [user]);
+            }
+            const rows: Equicord.UiNode[] = [];
+            if (!list.length) rows.push({ type: "text", text: usersMap.size ? "No matching remembered users." : "It's empty right now", color: "muted" });
+            for (const [key, users] of [...groups].sort((a, b) => b[1].length - a[1].length)) {
+                const heading: Equicord.UiNode[] = [{ type: "text", text: users[0].guildName || "DM", weight: 600 }];
+                if (key !== "dm") heading.push({
+                    type: "button", id: `copy-guild-${key}`, label: "Copy Server ID", icon: "icons/Copy.svg",
+                    variant: "secondary", size: "small", action: `copyGuild:${key}`,
+                });
+                rows.push({ type: "row", justify: "between", children: heading });
+                for (const u of users) {
+                    rows.push({
+                        type: "row",
+                        align: "center",
                         gap: 8,
                         children: [
+                            { type: "avatar", userId: u.id, name: u.username, size: 24 },
+                            { type: "user_mention", userId: u.id, name: u.globalName || u.username },
+                            { type: "text", text: `${u.isOwner ? "owner* " : ""}${formatSeen(u.lastSeen)}`, color: "muted" },
                             {
-                                type: "text" as const,
-                                text: `${u.globalName ? `${u.globalName} (@${u.username})` : u.username}${u.isOwner ? " (owner)" : ""}, ${u.guildName || "DM"} (${u.id})${seen ? ` · ${seen}` : ""}`,
-                            },
-                            {
-                                type: "row" as const,
-                                gap: 4,
-                                children: rowButtons,
+                                type: "button", id: `copy-${u.id}`, label: "Copy User ID", icon: "icons/Copy.svg",
+                                variant: "secondary", size: "small", action: `copy:${u.id}`,
                             },
                         ],
-                    };
-                });
+                    });
+                }
+            }
 
             return {
                 type: "stack",
@@ -196,12 +185,7 @@ const settings = definePluginSettings({
                         type: "card",
                         bordered: true,
                         gap: 4,
-                        children: [
-                            ...rows,
-                            ...(list.length > shown.length
-                                ? [{ type: "text" as const, text: `Showing ${shown.length} of ${list.length} users.`, color: "muted" as const }]
-                                : []),
-                        ],
+                        children: [{ type: "scroll", id: "remembered-users", maxHeight: 400, gap: 4, children: rows }],
                     },
                 ],
             };
