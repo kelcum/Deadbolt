@@ -160,7 +160,9 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 
 A `STRING` with `multiline` gets Phoenix's multi-line text area, and one with `componentProps: { type: "password" }` a masked field with a button to reveal it. Changes inside a stored object or array, like `settings.store.words.push("x")`, are saved.
 
-Phoenix has no React, so a `COMPONENT` returns a tree of parts from `render()` instead of a React component. A `slider` part sends the picked number to `onAction` as text, a `color` part is a swatch with a text input for the hex value. An `input` part takes `multiline` too.
+Phoenix has no React, so a `COMPONENT` returns a tree of parts from `render()` instead of a React component. A `slider` part sends the picked number to `onAction` as text. An `input` part takes `multiline` too.
+
+A `color` part in settings accepts hex input. Click the swatch to adjust RGB sliders. The picker sends `#rrggbb` to `onAction`. With an eight-digit value it also shows an alpha slider and sends `#rrggbbaa`.
 
 `settingsAboutComponent()` in the manifest returns a tree of parts drawn under the description in the plugin's settings modal, with clicks and input going to `onAboutAction(action, value)`.
 

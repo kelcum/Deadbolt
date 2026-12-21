@@ -104,6 +104,7 @@ static MODAL_PLUGIN: Mutex<Option<&'static str>> = Mutex::new(None);
 // What a plugin said about the last value entered, by setting key.
 static ERRORS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 static REVEALED_INPUT: Mutex<Option<&'static str>> = Mutex::new(None);
+static COLOR_PICKER: Mutex<Option<&'static str>> = Mutex::new(None);
 static SEARCH: Mutex<String> = Mutex::new(String::new());
 static STATUS: Mutex<&'static str> = Mutex::new(SHOW_ALL);
 static TAGS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -1038,6 +1039,7 @@ fn component_button(token: &'static str) {
 }
 
 pub(crate) fn mask_component_input() {
+    *COLOR_PICKER.lock().unwrap_or_else(|err| err.into_inner()) = None;
     if let Some(token) = REVEALED_INPUT.lock().unwrap_or_else(|err| err.into_inner()).take() {
         forget_text_inputs(token);
     }
@@ -1057,6 +1059,28 @@ fn component_input(token: &'static str, text: &str) {
         bridge::ui_action(plugin, key, action, Some(text.to_owned()));
         maybe_mark_component_restart(plugin, key);
     }
+}
+
+fn toggle_color_picker(token: Option<&'static str>, app: *mut c_void) {
+    {
+        let mut open = COLOR_PICKER.lock().unwrap_or_else(|err| err.into_inner());
+        *open = token.filter(|id| Some(*id) != *open);
+    }
+    if redraw_view().is_err() {
+        Gpui::notify_current_view(app);
+    }
+}
+
+fn color_slider_arg(token: &str, hex: &str, offset: usize) -> String {
+    let mut arg = hex.to_ascii_lowercase();
+    arg.replace_range(offset..offset + 2, "xx");
+    format!("#{arg}\x1f{token}")
+}
+
+fn picked_color(arg: &str, fraction: f32) -> Option<(&str, String)> {
+    let (hex, token) = arg.split_once('\x1f')?;
+    let channel = (fraction.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some((token, hex.replace("xx", &format!("{channel:02x}"))))
 }
 
 fn component_slide(arg: &str, fraction: f32, _: *mut c_void) {
@@ -1674,10 +1698,48 @@ pub(in crate::components::settings) fn render_ui_node(
             });
             let mut input = node.clone();
             input["type"] = "input".into();
-            g.child(
-                g.child(row(g, 8.0, START), swatch),
-                render_ui_node(g, plugin, key, &input, depth + 1),
-            )
+            let field = g.child(row(g, 8.0, START), render_ui_node(g, plugin, key, &input, depth + 1));
+            let action = node["action"].as_str().unwrap_or_default();
+            let (false, Ok(token)) = (node["disabled"] == true, node_token(plugin, key, action, node)) else {
+                return g.child(field, swatch);
+            };
+            let swatch = g.style(swatch, |style| style.put(style.layout.mouse_cursor, 5u8));
+            let swatch = g.attach_left_click(swatch, token, |token, app| toggle_color_picker(Some(token), app));
+            let field = g.child(field, swatch);
+            if *COLOR_PICKER.lock().unwrap_or_else(|err| err.into_inner()) != Some(token) {
+                return field;
+            }
+            let hex = value
+                .trim()
+                .strip_prefix('#')
+                .filter(|hex| matches!(hex.len(), 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                .unwrap_or("000000");
+            let mut panel = g.style(g.menu_panel(224.0), |style| {
+                style.put(style.layout.position, 1u8);
+                style.px::<1>(style.layout.inset, 40.0);
+                style.px::<1>(style.layout.inset + 8, 0.0);
+                style.px::<4>(style.layout.padding, 16.0);
+            });
+            for (offset, label) in (0..hex.len()).step_by(2).zip(["R", "G", "B", "A"]) {
+                let Ok(channel) = u8::from_str_radix(&hex[offset..offset + 2], 16) else {
+                    continue;
+                };
+                let shown = channel.to_string();
+                let marks = [(0.0, label), (255.0, shown.as_str())];
+                let arg = color_slider_arg(token, hex, offset);
+                let slider = g.slider(channel.into(), &marks, false, &shown, &arg, |arg, fraction, _| {
+                    let Some((id, hex)) = picked_color(arg, fraction) else {
+                        return;
+                    };
+                    let open = *COLOR_PICKER.lock().unwrap_or_else(|err| err.into_inner());
+                    if let Some(token) = open.filter(|token| *token == id) {
+                        component_input(token, &hex);
+                        let _ = redraw_view();
+                    }
+                });
+                panel = g.child(panel, slider);
+            }
+            g.deferred_anchored_overlay(field, panel, Some(|app| toggle_color_picker(None, app)), 32.0, -40.0)
         }
         "select" => {
             let Ok(id) = interned(&format!("{plugin}-{key}-{}", node["id"].as_str().unwrap_or("select"))) else {
@@ -2390,6 +2452,18 @@ pub fn render(g: &Gpui) -> Div {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn picking_a_channel_preserves_the_other_channels_and_optional_alpha() {
+        let token = "plugin\x1fkey\x1faction\x1fid";
+        let green = super::color_slider_arg(token, "0A141E", 2);
+        assert_eq!(green, super::color_slider_arg(token, "0a801e", 2));
+        assert_eq!(super::picked_color(&green, 0.5), Some((token, "#0a801e".into())));
+        let alpha = super::color_slider_arg(token, "0a801eff", 6);
+        assert_eq!(super::picked_color(&alpha, 0.0), Some((token, "#0a801e00".into())));
+        let blue = super::color_slider_arg(token, "0a801e00", 4);
+        assert_eq!(super::picked_color(&blue, 1.0), Some((token, "#0a80ff00".into())));
+    }
+
     #[test]
     fn controls_with_20000_distinct_actions_leave_the_shared_pool_alone() {
         let before = crate::components::gpui::interned_count();

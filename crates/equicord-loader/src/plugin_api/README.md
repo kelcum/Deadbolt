@@ -75,6 +75,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - Collections after the profile sections in the popout and the DM sidebar
 
 - Settings
+  - open a color swatch, drag each slider, check the hex field and dismiss the picker by clicking outside in a live client
   - toggle each plugin while settings is open, then open Icon Finder and Theme Library from the toolbox and check search and catalog loading
   - the password setting's reveal button, multiline input parts in the settings page and in modals, and the about slot in a live client
 

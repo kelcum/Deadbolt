@@ -57,7 +57,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 ### UI
 
 - Navigate the full settings window from the toolbox. IconViewer and ThemeLibrary open the same tab content in a GPUI modal.
-- Settings nodes: color picker popout (the color node is a swatch and hex field)
 - Modal nodes: selectable text in the code node (viewRaw), Phoenix's markdown renderer for mentions (serverInfo owner)
 - Full window overlay with cursor position on Linux, macOS and Windows arm64: snowfall, cursorBuddy, partyMode
 - Detect when every native composer button is disabled so hideChatButtons can hide its toggle.
