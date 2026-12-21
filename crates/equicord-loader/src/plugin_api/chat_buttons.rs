@@ -662,6 +662,58 @@ struct Row {
     caller: usize,
     site: usize,
     append: usize,
+    children: Option<SendChildren>,
+}
+
+#[cfg_attr(not(any(test, all(target_os = "linux", target_arch = "aarch64"))), allow(dead_code))]
+#[derive(Clone, Copy)]
+struct SendChildren {
+    field: usize,
+    send: usize,
+    divider: usize,
+}
+
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+impl SendChildren {
+    fn only_send(self, ids: impl ExactSizeIterator<Item = usize>) -> bool {
+        let divider = if ids.len() == 2 { self.divider } else { 0 };
+        native::only_disabled_send((self.send, divider), ids)
+    }
+}
+
+#[test]
+fn send_row_rejects_unrecognized_children() {
+    let layout = SendChildren {
+        field: 64,
+        send: 7,
+        divider: 9,
+    };
+    assert!(layout.only_send([7].into_iter()));
+    assert!(layout.only_send([9, 7].into_iter()));
+    assert!(!layout.only_send([9].into_iter()));
+    assert!(!layout.only_send([8, 7].into_iter()));
+    assert!(!layout.only_send([7, 9].into_iter()));
+    assert!(!layout.only_send([8, 9, 7].into_iter()));
+}
+
+fn element_vtable(image: &Image, convert: usize) -> Option<usize> {
+    let (_, end) = image.function_bounds(convert)?;
+    let code = arm64_code(image, convert, end)?;
+    let out = code.iter().take(16).find_map(|op| match op.2 {
+        Ins::MovReg { rd, rm: 8 } => Some(rd),
+        _ => None,
+    })?;
+    let mut tables = code.windows(4).filter_map(|ops| {
+        let Ins::Adrp { rd, page } = ops[1].2 else { return None };
+        let Ins::Add { rd: table, rn, imm, .. } = ops[2].2 else {
+            return None;
+        };
+        (rd == rn
+            && matches!(ops[0].2, Ins::StorePair { rn, offset: 0, size: 8, .. } if rn == out)
+            && matches!(ops[3].2, Ins::StorePair { rn, rt, offset: 16, size: 8, .. } if rn == out && rt == table))
+        .then_some(page + imm as usize)
+    });
+    tables.next().filter(|_| tables.next().is_none())
 }
 
 fn action_row(image: &Image) -> Result<Row, String> {
@@ -687,7 +739,158 @@ fn action_row(image: &Image) -> Result<Row, String> {
         .filter(|_| renderers.next().is_none())
         .ok_or("composer render with send, field and area IDs unavailable")?;
     let abi = arguments::abi(image).map_err(|err| err.describe("composer render"))?;
+    let mut children = None;
     let (site, append) = match abi {
+        Abi::Arm64 if image.read(image.base, 4) == Some(b"\x7fELF") => {
+            use gpui::surface_layers;
+            let basics = gpui::locate::basics(image)?;
+            let offset = surface_layers::children_field(image, &basics)?;
+            let mut builders = refs(b"Send Message").into_iter().filter_map(|marker| {
+                let (start, end) = image.function_bounds(marker)?;
+                let site = image.only_caller(start)?;
+                let wrapper = image.function_start(site)?;
+                let caller = image.only_caller(wrapper)?;
+                if !(field..area).contains(&caller) || arm64_code(image, site, site + 4)?[0].2 != Ins::Bl(start) {
+                    return None;
+                }
+                let code = arm64_code(image, start, end)?;
+                let normal = &code[..code.iter().position(|op| op.2 == Ins::Ret)?];
+                let [.., (_, _, Ins::Bl(add)), _, _, _] = normal else {
+                    return None;
+                };
+                let (_, add_end) = image.function_bounds(*add)?;
+                let calls = image.calls_in(*add, add_end);
+                let [_, (_, convert), (_, push), ..] = calls[..] else {
+                    return None;
+                };
+                if !surface_layers::returns_div(image, *add, add_end)
+                    || !surface_layers::appends_element(image, push, &basics)
+                    || normal.iter().filter(|op| op.2 == Ins::Bl(basics.div_child)).count() != 1
+                {
+                    return None;
+                }
+                let send = element_vtable(image, convert)?;
+                let divider = element_vtable(image, basics.into_any)?;
+                if send == divider {
+                    return None;
+                }
+                let gate = normal.windows(2).find_map(|ops| {
+                    let Ins::Bl(load) = ops[0].2 else { return None };
+                    let Ins::Tbz {
+                        rt,
+                        bit: 0,
+                        nonzero: false,
+                        target,
+                    } = ops[1].2
+                    else {
+                        return None;
+                    };
+                    let body = arm64_code(image, load, load + 20)?;
+                    matches!(body[..], [
+                        (_, _, Ins::Load { rn: 1, rt: ptr, offset: 0, size: 8, .. }),
+                        (_, _, Ins::MovReg { rm: 0, .. }),
+                        (_, _, Ins::MovReg { rm: 8, .. }),
+                        (_, _, Ins::Load { rn, rt: flag, offset: 0, size: 1, .. }),
+                        (_, _, Ins::Ret)
+                    ] if rn == ptr && flag == rt)
+                    .then_some(target)
+                })?;
+                let Ins::Bl(copy) = normal.iter().find(|op| op.0 == gate)?.2 else {
+                    return None;
+                };
+                let copy = arm64_code(image, copy, copy + 16)?;
+                if !matches!(copy[..], [(_, _, Ins::MovReg { rd: 0, .. }), (_, _, Ins::MovReg { rd: 1, .. }),
+                    (_, _, Ins::Mov { rd: 2, imm }), (_, _, Ins::Ret)] if imm == size_of::<Div>() as u64)
+                {
+                    return None;
+                }
+                let flag = normal.iter().find_map(|op| match op.2 {
+                    Ins::LoadPair {
+                        rn: 1,
+                        offset: 8,
+                        rt2,
+                        size: 8,
+                        ..
+                    } => Some(rt2),
+                    _ => None,
+                })?;
+                let disabled = normal.iter().find_map(|op| match op.2 {
+                    Ins::Load {
+                        rn,
+                        rt,
+                        offset: 0,
+                        size: 1,
+                        ..
+                    } if rn == flag => Some(rt),
+                    _ => None,
+                })?;
+                let inverse = 0x5200_0001 | (disabled as u32) << 5;
+                let click = normal.windows(3).find_map(|ops| match ops[2].2 {
+                    Ins::Bl(target) if ops[0].1 == inverse => Some(target),
+                    _ => None,
+                })?;
+                let shim = arm64_code(image, click, click + 20)?;
+                let [.., (_, _, Ins::Bl(pack)), (_, _, Ins::Bl(handler))] = shim[..] else {
+                    return None;
+                };
+                let byte = arm64_code(image, pack, pack + 12)?;
+                if !matches!(byte[..], [
+                    (_, _, Ins::Store { rt: 1, rn: base, offset, size: 1, .. }),
+                    (_, _, Ins::Add { rd: 1, rn, imm, .. }),
+                    (_, _, Ins::Ret)
+                ] if base == rn && offset == imm)
+                {
+                    return None;
+                }
+                let handler = arm64_code(image, handler, handler + 28)?;
+                let [
+                    ..,
+                    (_, _, Ins::Bl(read)),
+                    (
+                        at,
+                        _,
+                        Ins::Tbz {
+                            rt,
+                            bit: 0,
+                            nonzero: false,
+                            target,
+                        },
+                    ),
+                ] = handler[..]
+                else {
+                    return None;
+                };
+                let load = arm64_code(image, read, read + 4)?[0].2;
+                if !matches!(load, Ins::Load { rn: 1, rt: test, size: 1, offset: 0, .. } if rt == test)
+                    || !(at..at + 0x200).contains(&target)
+                    || !arm64_code(image, at, target)?
+                        .iter()
+                        .any(|op| matches!(op.2, Ins::Add { rd: 0, imm: 0x2e8, .. }))
+                    || !normal
+                        .iter()
+                        .rev()
+                        .take(5)
+                        .any(|op| matches!(op.2, Ins::Store { rt, size: 1, .. } if rt == disabled))
+                {
+                    return None;
+                }
+                Some((
+                    site,
+                    start,
+                    SendChildren {
+                        field: offset,
+                        send,
+                        divider,
+                    },
+                ))
+            });
+            let (site, start, layout) = builders
+                .next()
+                .filter(|_| builders.next().is_none())
+                .ok_or("composer Send Div builder not unique")?;
+            children = Some(layout);
+            (site, start)
+        }
         Abi::Arm64 => arm64_append(image, render, end, send..field, field..area)?,
         Abi::Win64 | Abi::SysV => x86_append(image, abi, render, end, send..field, field..area)?,
     };
@@ -703,6 +906,7 @@ fn action_row(image: &Image) -> Result<Row, String> {
         caller,
         site,
         append,
+        children,
     })
 }
 
@@ -980,6 +1184,45 @@ extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b:
     built
 }
 
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+static CHILDREN: std::sync::OnceLock<SendChildren> = std::sync::OnceLock::new();
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+unsafe extern "C-unwind" fn send_row(input: *mut Div, state: *const *const u8) -> Div {
+    use gpui::surface_layers::child_types;
+    type Build = unsafe extern "C-unwind" fn(*mut Div, *const *const u8) -> Div;
+    let original: Build = unsafe { std::mem::transmute(APPEND.load(Ordering::Acquire)) };
+    let Some(&layout) = CHILDREN.get() else {
+        return unsafe { original(input, state) };
+    };
+    let empty = unsafe { child_types(&*input, layout.field) }.is_some_and(|ids| ids.len() == 0);
+    let disabled = unsafe { **state == 1 && **state.add(2) == 1 };
+    let row = unsafe { original(input, state) };
+    if !gpui::is_ready() {
+        return row;
+    }
+    let (no_actions, only_send) = unsafe { child_types(&row, layout.field) }
+        .map_or((false, false), |ids| (ids.len() == 0, layout.only_send(ids)));
+    if no_actions {
+        return row;
+    }
+    let (buttons, wrappers) = split_wrappers(composer_entries(), disabled && empty && only_send);
+    let g = Gpui;
+    let row = match buttons {
+        None => {
+            reset_actions();
+            let hidden = g.style(row, |style| style.put(style.layout.display, 3u8));
+            g.child(g.flex(g.div()), hidden)
+        }
+        Some(buttons) if buttons.is_empty() => {
+            reset_actions();
+            row
+        }
+        Some(buttons) => g.child(render_actions(&g, g.flex(g.div()), &buttons), row),
+    };
+    add_buttons(&g, row, &wrappers)
+}
+
 type Append = unsafe extern "C-unwind" fn(*mut Div, *const [usize; 3]) -> Div;
 
 unsafe extern "C-unwind" fn append(parent: *mut Div, list: *const [usize; 3]) -> Div {
@@ -1036,6 +1279,15 @@ pub fn install(image: &Image) -> String {
     #[cfg(target_arch = "x86_64")]
     let compose = compose as *const () as usize;
     let append = append as *const () as usize;
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    let append = if let Some(layout) = row.children {
+        if CHILDREN.set(layout).is_err() {
+            return "chat_bar: Send row already prepared".into();
+        }
+        send_row as *const () as usize
+    } else {
+        append
+    };
     // SAFETY: `row.caller` is the composer render's only caller. On x86-64 it reads the six arguments the
     // detour forwards, on arm64 `_eq_composer_entry` keeps every register.
     let hook = match unsafe { Hook::install(row.caller, compose, &COMPOSER_TRAMP) } {
@@ -1054,7 +1306,9 @@ pub fn install(image: &Image) -> String {
         return format!("chat_bar: {err}");
     }
     std::mem::forget(hook);
-    if let Err(err) = native::install(image, &row) {
+    if row.children.is_none()
+        && let Err(err) = native::install(image, &row)
+    {
         crate::log(&format!("chat_bar: disabled Send detection unavailable, {err}"));
     }
     sync_menu();
@@ -1153,6 +1407,12 @@ mod tests {
             pins.address("caller", row.caller);
             pins.address("action_row", row.site);
             pins.address("append", row.append);
+            if let Some(layout) = row.children {
+                pins.pin("children_offset", crate::utils::pins::Offset(layout.field));
+                pins.address("send_vtable", layout.send);
+                pins.address("divider_vtable", layout.divider);
+                continue;
+            }
             let actions = super::native::locate(&image, &row).unwrap();
             pins.address("send", actions.send);
             pins.pin("send_disabled_offset", crate::utils::pins::Offset(actions.disabled));

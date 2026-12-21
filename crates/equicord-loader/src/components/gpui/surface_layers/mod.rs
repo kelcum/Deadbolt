@@ -90,7 +90,7 @@ pub(super) fn prepare_children(image: &Image) -> Result<(), String> {
         .map_err(|_| "GPUI Div children already prepared".into())
 }
 
-fn children_field(image: &Image, basics: &locate::Basics) -> Result<usize, String> {
+pub(crate) fn children_field(image: &Image, basics: &locate::Basics) -> Result<usize, String> {
     if basics.children + INLINE_BYTES + size_of::<usize>() > size_of::<Div>() || !verified_children(image, basics.push)
     {
         return Err("GPUI Div children storage changed".into());
@@ -107,7 +107,7 @@ fn prepare(image: &Image, basics: &locate::Basics) -> Result<Layer, String> {
     Ok(Layer { children, boxer })
 }
 
-fn appends_element(image: &Image, mut entry: usize, basics: &locate::Basics) -> bool {
+pub(crate) fn appends_element(image: &Image, mut entry: usize, basics: &locate::Basics) -> bool {
     // The typed host thunk adds the children field before tail-calling the GPUI vector push.
     let mut adjusted = false;
     for _ in 0..5 {
@@ -176,7 +176,7 @@ fn immediate(ins: &iced_x86::Instruction) -> Option<u64> {
     .then(|| ins.immediate(1))
 }
 
-fn returns_div(image: &Image, start: usize, end: usize) -> bool {
+pub(crate) fn returns_div(image: &Image, start: usize, end: usize) -> bool {
     if image.arm64 {
         let Ok(code) = locate::decode_arm64(image, start, end - start) else {
             return false;
@@ -225,6 +225,30 @@ fn verified_children(image: &Image, push: usize) -> bool {
         let Ok(code) = locate::decode_arm64(image, push, 0x120) else {
             return false;
         };
+        if code.windows(15).any(|ops| {
+            matches!(ops,
+                [(_, Ins::Load { rt: cap, rn: base, offset, size: 8, mode: Addressing::Offset, simd: false }),
+                 (_, Ins::Mov { rd: inline, imm: local }),
+                 (_, Ins::Mov { rd: spilled, imm: remote }),
+                 (_, Ins::Load { rt: heap, rn: from, offset: 0, size: 8, mode: Addressing::Offset, simd: false }),
+                 (_, Ins::Add { rd: 31, rn, imm, flags: true }),
+                 (_, Ins::Csel { rd: index, rn: high, rm: low, cond: 8 }),
+                 (_, Ins::Mov { .. }),
+                 (_, Ins::Csel { rd: elements, rn: pointer, rm: storage, cond: 8 }),
+                 (read, Ins::LoadIndexed { rt: count, rn: owner, rm: field, size: 8, simd: false }),
+                 _, _, _, _, _,
+                 (at, Ins::AddReg { rn: data, rm: length, .. })]
+                    if *offset == INLINE_BYTES as i64 && base == from && base == owner && base == storage
+                        && *local == INLINE_BYTES as u64 && *remote == size_of::<usize>() as u64
+                        && rn == cap && *imm == -(INLINE_COUNT as i64)
+                        && high == spilled && low == inline && index == field && pointer == heap
+                        && elements == data && count == length
+                        && image.read_uint(*read, 4).is_some_and(|word| (word >> 12) & 15 == 6)
+                        && image.read_uint(*at, 4).is_some_and(|word| word & 0xffe0_fc00 == 0x8b00_1400)
+            )
+        }) {
+            return true;
+        }
         code.windows(7).any(|ops| {
             matches!(ops,
                 [(_, Ins::Load { rt: length, rn: owner, offset, size: 8, mode: Addressing::Offset, simd: false }),
@@ -391,6 +415,12 @@ impl Layer {
     }
 }
 
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+pub(crate) unsafe fn child_types(div: &Div, field: usize) -> Option<impl ExactSizeIterator<Item = usize> + '_> {
+    let children = unsafe { children(std::ptr::from_ref(div).cast_mut(), field) }?;
+    Some((0..children.count).map(move |index| unsafe { children.elements.add(index).cast::<usize>().add(2).read() }))
+}
+
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 unsafe fn children(div: *mut Div, field: usize) -> Option<Children> {
     if div.is_null() {
@@ -430,6 +460,30 @@ fn surface_layers_locate_the_native_child_storage_and_boxer() {
         let basics = locate::basics(&image).unwrap();
         let layer = prepare(&image, &basics).unwrap_or_else(|error| panic!("{fixture}: {error}"));
         assert_eq!(layer.children, basics.children);
+    }
+}
+
+#[test]
+fn child_types_leave_inline_and_heap_storage_unchanged() {
+    let mut div = Div([0; size_of::<Div>()]);
+    let field = size_of::<Div>() - INLINE_BYTES - size_of::<usize>();
+    let mut heap = [[1u64; 4]; 3];
+    let storage = div.0.as_mut_ptr().wrapping_add(field).cast::<usize>();
+    unsafe {
+        storage.add(2).write(7);
+        storage.add(6).write(9);
+        storage.add(8).write(2);
+        let inline = div.0;
+        assert!(child_types(&div, field).unwrap().eq([7, 9]));
+        assert_eq!(div.0, inline);
+        storage.write(heap.as_mut_ptr() as usize);
+        storage.add(1).write(3);
+        storage.add(8).write(3);
+        let spilled = div.0;
+        assert!(child_types(&div, field).unwrap().eq([1, 1, 1]));
+        assert_eq!(div.0, spilled);
+        storage.add(1).write(4);
+        assert!(child_types(&div, field).is_none());
     }
 }
 

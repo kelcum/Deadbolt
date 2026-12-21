@@ -103,7 +103,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | globalBadges | No CSP allow host notice. Needs Tested: round icons, both badge copy actions and the server invite modal |
 | guildPickerDumper | emoji and Lottie sticker URLs use cdn.discordapp.com instead of the media proxy |
 | hideAttachments | hidden messages fetched from history after start are not re-hidden (only cached messages and MESSAGE_CREATE or UPDATE are stripped); messages outside the cached last 50 of a channel show the button even without media |
-| hideChatButtons | detects disabled Send on Windows x64, Linux x64 and macOS (Intel and Apple silicon). Other native actions keep the toggle visible |
+| hideChatButtons | Detects disabled Send. Windows and Linux arm64 need live verification. Other native actions keep the toggle visible |
 | hideMessages | Hide DM does not remove the DM from the DM list, it drops new messages and typing in it instead; no show or hide hidden DMs toggle by the Direct Messages header; hidden messages remain as a [Hidden Message] placeholder instead of disappearing; Hide DM still shows on pinned DMs when PinDMs is on |
 | hideServers | hiding strips the guild from READY so it only applies after a reconnect and unloads the whole server instead of hiding its icon, unhiding also needs a reconnect; folder row shows on servers inside a folder since the menu context has no folder; server list indicator opens a text dialog without per server unhide buttons |
 | hopOn | your own matching messages never trigger the URL, upstream triggers on them |
