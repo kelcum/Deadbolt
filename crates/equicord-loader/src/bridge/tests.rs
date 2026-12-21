@@ -1392,6 +1392,15 @@ fn silent_typing_follows_its_setting_and_the_plugin_switch() {
         .unwrap();
     settings_model::set("plugins.SilentTyping.enabled", true);
     rig.engine.load(parse(code, false).unwrap());
+    crate::components::plugin_modal::OPENED.lock().unwrap().clear();
+    rig.after(
+        "equicord:extension-aux",
+        r#"{"slot":"chat_button","owner":"SilentTyping","id":"silent-typing","channelId":"41"}"#,
+    );
+    assert_eq!(
+        crate::components::plugin_modal::OPENED.lock().unwrap().last(),
+        Some(&json!({ "type": "plugin_settings", "name": "SilentTyping" }))
+    );
     settings_model::set("plugins.SilentTyping.enabledGlobally", false);
     rig.engine
         .handle(Task::Setting("plugins.SilentTyping.enabledGlobally".to_owned()));
@@ -2109,6 +2118,10 @@ fn silent_message_toggle_flags_the_next_send() {
     assert_eq!(silent(), Some(json!(false)));
     assert_eq!(flags(&mut rig), 0);
     settings_model::put("plugins.SilentMessageToggle.silent", json!(true));
+    settings_model::set("uiElements.chatBarButtons.SilentMessageToggle.enabled", false);
+    assert_eq!(flags(&mut rig), 0);
+    assert_eq!(silent(), Some(json!(true)));
+    settings_model::set("uiElements.chatBarButtons.SilentMessageToggle.enabled", true);
     assert_eq!(flags(&mut rig), 4096);
     assert_eq!(silent(), Some(json!(false)));
     assert_eq!(flags(&mut rig), 0);
@@ -3903,27 +3916,32 @@ fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
     plugins::unregister("Translate");
     crate::api::rest::clear_test_mock();
 
-    // IRememberYou (persists communicated users on stop/flush)
     rig.builtin("IRememberYou");
-    rig.after(
-        "READY",
-        &json!({
-            "user": { "id": "100" },
-            "private_channels": [{ "id": "dm1", "type": 1, "recipients": [{ "id": "200", "username": "alice" }] }]
-        })
-        .to_string(),
-    );
+    rig.pump();
+    let ready = json!({
+        "user": { "id": "100" },
+        "users": [{ "id": "20000000000000000", "username": "alice" }],
+        "private_channels": [{ "id": "dm1", "type": 1, "recipient_ids": ["20000000000000000"] }]
+    })
+    .to_string();
+    crate::api::state::ingest("READY", &ready);
+    rig.after("READY", &ready);
     rig.after(
         "MESSAGE_CREATE",
-        r#"{"channel_id":"dm1","author":{"id":"200","username":"alice"},"content":"hello"}"#,
+        r#"{"channel_id":"dm1","author":{"id":"30000000000000000","username":"bob"},"content":"hello"}"#,
+    );
+    let _ = rig.before(
+        "equicord:send",
+        r#"{"channelId":"dm1","content":"<@20000000000000000>","nonce":"2","flags":0}"#,
     );
     settings_model::set("plugins.IRememberYou.enabled", false);
     rig.engine
         .handle(Task::Setting("plugins.IRememberYou.enabled".to_owned()));
-    assert_eq!(
-        rig.storage("IRememberYou")["usersCollection"]["200"]["username"],
-        "alice"
-    );
+    rig.pump();
+    let remembered = crate::api::datastore::get(None, "irememberyou.data").unwrap();
+    let users = &remembered["dm"]["users"];
+    assert_eq!(users["20000000000000000"]["username"], "alice");
+    assert!(users.get("30000000000000000").is_none());
     plugins::unregister("IRememberYou");
 
     // VoiceStats (tracks shared VC duration with self and persists under "totals")
@@ -4533,10 +4551,23 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
     settings_model::put("plugins.ClientSideBlock.blockedReplyDisplay", json!("displayText"));
     plugins::unregister("ClientSideBlock");
 
-    // HideServers (UI add/unhide + READY/GUILD_CREATE filtering)
     rig.builtin("HideServers");
-    rig.ui_action("HideServers", "guildsList", "draft", Some("g_hide"));
-    rig.ui_action("HideServers", "guildsList", "add", None);
+    let _ = rig.before(
+        "equicord:context-menu-patch",
+        &json!({
+            "navId": "guild-context",
+            "navIds": ["guild-context"],
+            "guildId": "g_hide",
+            "children": [[{ "id": "privacy", "native": true }]],
+        })
+        .to_string(),
+    );
+    rig.click(
+        "context_menu",
+        "HideServers",
+        "vc-hide-server",
+        json!({ "target": "guild-context", "guildId": "g_hide" }),
+    );
     assert_valid_ui_node(
         &rig.render_ui("HideServers", "guildsList").unwrap(),
         "HideServers.guildsList",
@@ -8678,6 +8709,13 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
     assert_eq!(mle_logs.len(), 2, "expected edit + delete entries: {mle_logs:?}");
     assert_eq!(mle_logs[0]["kind"], "edited");
     assert_eq!(mle_logs[1]["kind"], "deleted");
+    let remove = r#"{"owner":"MessageLogger","target":"message","id":"ml-remove-history","messageId":"m1"}"#;
+    rig.after("equicord:context-menu-click", remove);
+    assert_eq!(rig.storage("MessageLoggerEnhanced")["loggedMessages"], json!(mle_logs));
+    settings_model::set("plugins.MessageLoggerEnhanced.permanentlyRemoveLogByDefault", true);
+    rig.after("equicord:context-menu-click", remove);
+    assert_eq!(rig.storage("MessageLoggerEnhanced")["loggedMessages"], json!([]));
+    settings_model::set("plugins.MessageLoggerEnhanced.permanentlyRemoveLogByDefault", false);
 
     crate::plugin_api::notifications::clear_log();
     crate::api::state::reset();
