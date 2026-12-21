@@ -4,6 +4,7 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { insertTextIntoChatInputBox } from "@utils/discord";
 import { log } from "@utils/Logger";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -186,6 +187,8 @@ async function queryAi(channelId: string, prompt: PromptMessage[], messageId?: s
             message_reference: { channel_id: channelId, message_id: messageId },
         } : { content: answer };
         await RestAPI.post({ url: `/channels/${channelId}/messages`, body });
+    } else if (settings.store.mode === "chatbar") {
+        insertTextIntoChatInputBox(answer);
     } else if (settings.store.mode === "bot") {
         sendBotMessage(channelId, answer);
     }

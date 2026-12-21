@@ -35,11 +35,11 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 
 ## Plugins
 
-362 plugins: 82 at parity, 170 partial, 107 stubs, 3 with no upstream.
+362 plugins: 85 at parity, 168 partial, 106 stubs, 3 with no upstream.
 
 ### At parity
 
-advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, anonymiseFileNames, autoDndWhilePlaying, autoJumpToMessage, autoZipper, baseDecoder, betterGifPicker, biggerStreamPreview, blockKrisp, bypassPinPrompt, bypassStatus, cleanerChannelGroups, clearURLs, clickableRoles, clientTheme, collapsibleUi, colorSighted, copyProfileColors, copyUserMention, copyUserURLs, duplicateCategory, equissant, fixFileExtensions, fontLoader, forceOwnerCrown, friendInvites, friendshipRanks, gifPaste, gifProviderSwitcher, googleThat, husk, ingtoninator, jumpTo, keyboardSounds, lastActive, messageLatency, messageNotifier, micLoopbackTester, moyai, musicRichPresence, neverPausePreviews, noNitroUpsell, noPushToTalk, noRPC, notificationVolume, noTypingAnimation, overrideForumDefaults, pauseInvitesForever, pendingFriendRequest, pingNotifications, plainFolderIcon, polishWording, readAllNotificationsButton, repeatMessages, replyPingControl, secretRingTone, serverListIndicators, showMessageEmbeds, showResourceChannels, signature, silenceUsers, silentMessageToggle, spotifyShareCommands, statusWhileActive, steamStatusSync, stopAutoUnread, streamingCodecDisabler, translatePlus, unitConverter, unlimitedAccounts, unlockedAvatarZoom, unsuppressEmbeds, viewRaw, voiceDownload, voiceJoinMessages, voiceStats, volumeBooster, writeUpperCase, xsOverlay.
+advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, anonymiseFileNames, autoDndWhilePlaying, autoJumpToMessage, autoZipper, baseDecoder, betterGifPicker, biggerStreamPreview, blockKrisp, bypassPinPrompt, bypassStatus, cleanerChannelGroups, clearURLs, clickableRoles, clientTheme, collapsibleUi, colorSighted, copyProfileColors, copyUserMention, copyUserURLs, duplicateCategory, equissant, fixFileExtensions, fontLoader, forceOwnerCrown, friendInvites, friendshipRanks, gifPaste, gifProviderSwitcher, googleThat, husk, ingtoninator, jumpTo, keyboardSounds, lastActive, messageLatency, messageNotifier, micLoopbackTester, moyai, musicRichPresence, neverPausePreviews, noNitroUpsell, noPushToTalk, noRPC, notificationVolume, noTypingAnimation, overrideForumDefaults, pauseInvitesForever, pendingFriendRequest, pingNotifications, plainFolderIcon, polishWording, quickMention, readAllNotificationsButton, repeatMessages, replyPingControl, secretRingTone, serverListIndicators, showMessageEmbeds, showResourceChannels, signature, silenceUsers, silentMessageToggle, spotifyShareCommands, statusWhileActive, steamStatusSync, stopAutoUnread, streamingCodecDisabler, translatePlus, triviaAI, unitConverter, unlimitedAccounts, unlockedAvatarZoom, unsuppressEmbeds, viewRaw, voiceChatUtils, voiceDownload, voiceJoinMessages, voiceStats, volumeBooster, writeUpperCase, xsOverlay.
 
 ### Partial
 
@@ -164,7 +164,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | saveFavoriteGIFs | GIF list is a URL scrape of the settings proto accumulated in storage, so unfavorited GIFs are never dropped and media src URLs are exported next to the favorite URLs (unclear) |
 | scheduledMessages | attachments are not scheduled (send hook has no uploads), no phantom messages in chat (only a status button on the latest message for the next item), no reactions on phantom messages |
 | sedEnhanced | does not edit the replied-to own message when replying, always targets the last own message |
-| sendTimestamps | no Insert button to put the timestamp into the chat box (copy only), plain text date input instead of a date picker, format buttons show labels instead of rendered previews |
+| sendTimestamps | plain text date input instead of a date picker, format buttons show labels instead of rendered previews |
 | serverInfo | no server icon or banner (and no click to view them full size), user rows do not open profiles, mutual users tab shows no mutual server icons, owner avatar not clickable; no info icon on the server header menu row |
 | showAllMessageButtons | only forces the delete button and hides quick reacts, the rest of the shift-expanded hover bar is not forced (unclear), pin is a plugin popover button rather than the native pin button and shows without checking pin permission |
 | showBadgesInChat | badge icons have no hover tooltip (image nodes take none); Nitro badge only shows when the loader knows the author's premium_type |
@@ -198,7 +198,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | toggleVideoBind | key events are Windows only; the bind can't be a right-side modifier (ShiftRight, ControlRight, AltRight, MetaRight), Pause, CapsLock, PrintScreen, ContextMenu, NumLock, ScrollLock or a numpad key, the keyboard API has no code for them |
 | toneIndicators | no inline tooltip on the indicator text, meanings shown as a message accessory instead; only live gateway messages are handled, not fetched history |
 | translate | the Translate context menu row translates the whole message, not the selected text |
-| triviaAI | default Replace Chatbar Text mode does nothing with the answer, needs composer insert |
 | unindent | received code blocks only unindented on live gateway messages, not in fetched history |
 | universalMention | no users added to the mention autocomplete, typed @name is only rewritten to a mention on send |
 | urlHighlighter | pattern colors not applied, matching URLs are only underlined or bolded via markdown; only live gateway messages are processed, not fetched history |
@@ -211,7 +210,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | viewIcons | no click to open on profile avatars, banners and DM or group DM header icons; images show a link dialog instead of the image modal |
 | voiceButtons | no local mute or local deafen for other users, only server mute with permission; muteSoundboard and disableVideo not read; buttons are a member list header row, not per user buttons in the voice list; Chat opens a discord.com URL externally; showButtonsSelf hide vs disable not distinguished |
 | voiceChannelLog | no play or download buttons on soundboard log entries, soundboardFileType and soundboardVolume not read |
-| voiceChatUtils | no Mention all Users item (needs composer insert) |
 | voiceMessagesInBackground | native voice message player is not kept playing across chats, playback starts from a separate popover button; mini player has only play and pause, no seek bar, speed cycle or stop button; playback rate not synced from Discord |
 | voiceRejoin | rejoin only queues a raw op 4 voice state on the gateway, whether Phoenix then connects voice audio is unclear |
 | waitForSlot | join when a slot opens only queues a raw op 4 voice state on the gateway, whether Phoenix connects voice is unclear |
@@ -296,7 +294,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | petpet | no implementation, no /petpet command |
 | pinDms | pins and categories are only stored, the DM list is not reordered or split into categories; no category create, edit, delete or move menu, no collapsible DM section, canCollapseDmSection, dmSectionCollapsed and friendsSidebarGroupDms not read |
 | profileSets | only lists stored presets in an alert from a profile button; no settings tab, cannot save, load, update, rename, delete, reorder, export or import presets, no server section picker, no toolbox action |
-| quickMention | no implementation, no mention button in the message actions bar; needs inserting text into the chat input, which the API does not have |
 | quickReply | no implementation, no ctrl+up/down reply or ctrl+shift+up/down edit keybinds, shouldMention and ignoreBlockedAndIgnored not read |
 | quickThemeSwitcher | no implementation, no theme cycling keybinds, settings not read |
 | quoter | no implementation, no quote image creation from a message, settings not read |

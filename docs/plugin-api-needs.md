@@ -37,7 +37,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 ### Composer
 
 - Read the uploads waiting in the composer: previewMessage
-- Insert or replace text from a modal or menu: sendTimestamps, quickMention, triviaAI, voiceChatUtils
 - Pending reply: spotifyShareCommands, customCommands, quickReply
 - Async `onBeforeMessageSend` (the port cancels and resends): translate
 - Drop a cancelled send without leaving a failed message: messageBurst

@@ -1641,6 +1641,8 @@
         composer: Object.freeze({
             getDraft: channelId => native.getDraft?.(String(channelId)) ?? "",
             getDrafts: () => native.getDrafts?.() ?? [],
+            insertText: text => native.insertText?.(String(text)),
+            setDraft: text => native.setDraft?.(String(text)),
         }),
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {

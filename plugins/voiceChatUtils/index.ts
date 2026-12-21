@@ -3,6 +3,7 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { insertTextIntoChatInputBox } from "@utils/discord";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -100,10 +101,18 @@ const VoiceChannelContext: NavContextMenuPatchCallback = (children, { channelId 
         const ctx = getChannelVoiceContext(channelId, channel.guild_id);
         if (ctx) void runBulkPatch(ctx.guildId, ctx.userIds, body, bypassSelf);
     };
+    const mentionAll = () => {
+        const meId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
+        const mentions = getChannelVoiceContext(channelId, channel.guild_id)?.userIds
+            .filter(uid => uid !== meId)
+            .map(uid => `<@${uid}>`) ?? [];
+        if (mentions.length) insertTextIntoChatInputBox(`${mentions.join(" ")} `);
+    };
     children.splice(-1, 0, {
         id: "voice-tools",
         label: "Voice Tools",
         children: [
+            { id: "voice-tools-mention-all", label: "Mention all Users", onClick: mentionAll },
             { id: "voice-tools-disconnect-all", label: "Disconnect all", onClick: patchAll({ channel_id: null }) },
             { id: "voice-tools-mute-all", label: "Mute all", onClick: patchAll({ mute: true }) },
             { id: "voice-tools-unmute-all", label: "Unmute all", onClick: patchAll({ mute: false }) },

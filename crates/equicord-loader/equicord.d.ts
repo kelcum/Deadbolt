@@ -1534,6 +1534,10 @@ declare const equicord: {
         getDraft(channelId: string): string;
         /** Drafts that are not empty, timestamp in ms of the last change. */
         getDrafts(): { channelId: string; draft: string; timestamp: number }[];
+        /** Insert text at the cursor of the current channel's chat input, through Phoenix's own edit path. */
+        insertText(text: string): void;
+        /** Replace the whole draft of the current channel's chat input. */
+        setDraft(text: string): void;
     };
     readonly messages: {
         /** Runs before a message is sent. Keep it fast, the send waits at most 100 ms. Returns a function that removes it. */

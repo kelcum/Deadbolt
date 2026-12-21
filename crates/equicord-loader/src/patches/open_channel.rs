@@ -23,11 +23,11 @@ static OPEN: AtomicUsize = AtomicUsize::new(0);
 static HANDLE: Mutex<[u64; 4]> = Mutex::new([0; 4]);
 
 #[repr(C)]
-struct Vtable {
-    drop: usize,
-    size: usize,
-    align: usize,
-    call: [*const c_void; 3],
+pub(crate) struct Vtable {
+    pub(crate) drop: usize,
+    pub(crate) size: usize,
+    pub(crate) align: usize,
+    pub(crate) call: [*const c_void; 3],
 }
 
 // SAFETY: the vtable contains only immutable function pointers and layout data.
@@ -148,6 +148,10 @@ pub unsafe fn remember(entity: *const u64, name: *const u8, len: usize, data: *c
     if data.add(1).read() == entity {
         *HANDLE.lock().unwrap_or_else(|err| err.into_inner()) = entity.cast::<[u64; 4]>().read();
     }
+}
+
+pub(crate) fn update_entity() -> Option<usize> {
+    Some(UPDATE.load(Ordering::Relaxed)).filter(|&update| update != 0)
 }
 
 #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]

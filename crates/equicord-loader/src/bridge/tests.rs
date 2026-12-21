@@ -10311,3 +10311,21 @@ fn preview_message_shows_its_button_only_while_the_draft_has_text() {
     rig.disable("PreviewMessage");
     rig.disable("DraftNavigator");
 }
+
+#[test]
+fn composer_edits_pass_a_string_to_their_natives() {
+    let mut rig = Rig::new();
+    plugins::natives::register("insertText", |args| Ok(json!(["insert", args[0]])));
+    plugins::natives::register("setDraft", |args| Ok(json!(["set", args[0]])));
+    rig.load(
+        "TestComposerEdit",
+        r#"equicord.definePlugin({ start() {
+            equicord.storage.set("out", [equicord.composer.insertText("hi"), equicord.composer.setDraft(42)]);
+        } })"#,
+    );
+    assert_eq!(
+        rig.storage("TestComposerEdit")["out"],
+        json!([["insert", "hi"], ["set", "42"]])
+    );
+    rig.disable("TestComposerEdit");
+}

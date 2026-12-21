@@ -2,6 +2,7 @@ import { addChatBarButton } from "@api/ChatButtons";
 import { definePluginSettings } from "@api/Settings";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { insertTextIntoChatInputBox } from "@utils/discord";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -87,10 +88,18 @@ definePlugin({
                 const modal = openModal({
                     title: "Timestamp Picker",
                     body: pickerBody(value, format),
-                    footer: [{ id: "timestamp-copy", label: "Copy", variant: "secondary", action: "copy" }],
+                    footer: [
+                        { id: "timestamp-copy", label: "Copy", variant: "secondary", action: "copy" },
+                        { id: "timestamp-insert", label: "Insert", variant: "primary", action: "insert" },
+                    ],
                     onAction(action, next) {
                         if (action === "copy") {
                             if (copyToClipboard?.(formatTimestamp(value, format))) showToast?.("Copied to clipboard!", "success");
+                            return;
+                        }
+                        if (action === "insert") {
+                            insertTextIntoChatInputBox(formatTimestamp(value, format) + " ");
+                            modal.close();
                             return;
                         }
                         if (action === "date") value = next ?? "";
