@@ -1232,6 +1232,10 @@ mod tests {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
+            if variable == "EQUICORD_TEST_MACHO" && !image.arm64 {
+                let rail = super::locate_rail_render(&image).unwrap();
+                crate::utils::arguments::forwards(&image, rail, 4).unwrap();
+            }
             let mut pins = Pins::open(&image, "server_list");
             let found = |anchor, count| {
                 super::entry(&image, anchor, count)

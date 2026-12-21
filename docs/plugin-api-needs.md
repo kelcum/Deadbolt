@@ -58,7 +58,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 - Navigate the full settings window from the toolbox. IconViewer and ThemeLibrary open their tabs in a GPUI modal. How to open an Equicord page through `user_settings::OpenUserSettings` remains unverified.
 - Allow text selection in viewRaw code blocks.
-- Full window overlay on Linux arm64, macOS Intel and Windows arm64: snowfall, cursorBuddy, partyMode
+- Full window overlay on Linux arm64 and Windows arm64: snowfall, cursorBuddy, partyMode. Intel Mac still needs live verification.
 - Extend hideChatButtons disabled Send detection to Windows and Linux arm64. Verify other native actions before suppressing the toggle.
 
 ## Not ported

@@ -1257,6 +1257,10 @@ fn add_backdrop(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
             g.into_any(g.push_any(root, layer), element.cast());
         });
     }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    if CURRENT_TRAMP.load(Ordering::Acquire) == 0 {
+        return;
+    }
     let mut cached = BACKDROP.lock().unwrap_or_else(|e| e.into_inner());
     let revision = styles::theme_revision();
     if cached.0 != revision {
@@ -1467,6 +1471,10 @@ fn hook_backdrop(image: &Image) -> Result<(), String> {
 }
 
 pub fn install(image: &Image) -> String {
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    if let Err(err) = hook_backdrop(image) {
+        crate::log(&format!("background images and overlays off: {err}"));
+    }
     let targets = match locate_theme_engine(image) {
         Ok(t) => t,
         Err(err) => return format!("theme_engine: {err}"),
@@ -1503,6 +1511,7 @@ pub fn install(image: &Image) -> String {
                 Ok(names) => _ = TOKEN_NAMES.set(names),
                 Err(err) => msg.push_str(&format!(" - tokens off: {err}")),
             }
+            #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
             if let Err(err) = hook_backdrop(image) {
                 msg.push_str(&format!(" - background images off: {err}"));
             }
@@ -1724,6 +1733,17 @@ mod tests {
         assert_eq!(read_u32_at(built, 16), 0xffff_ffff);
         styles::clear_owner("ThemeTokenTest");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn locates_overlay_root_macho() {
+        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
+            return;
+        };
+        let root = locate_view_render(&image, &ROOT_NAMES).expect("root view render");
+        if !image.arm64 {
+            crate::utils::arguments::forwards(&image, root, 4).unwrap();
+        }
     }
 
     #[test]

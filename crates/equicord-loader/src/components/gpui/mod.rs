@@ -742,7 +742,8 @@ fn references_deferred_vtable(image: &Image, function: usize, methods: &[usize])
             if !(code.base..code.base + code.size).contains(&target) {
                 return false;
             }
-            target = match ops::code(image, target, target + 0x10).first().map(|thunk| thunk.op) {
+            let entry = locate::unframed_entry(image, target);
+            target = match ops::code(image, entry, entry + 0x10).first().map(|thunk| thunk.op) {
                 Some(Op::Jump(Target::Direct(real))) => real,
                 Some(Op::Jump(Target::Slot(slot))) => image.slot(slot, Slots::InCode).unwrap_or(target),
                 _ => target,
@@ -1097,7 +1098,8 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
             if !(code.base..code.base + code.size).contains(&layout) {
                 return None;
             }
-            layout = match ops::code(image, layout, layout + 0x10).first().map(|thunk| thunk.op) {
+            let entry = locate::unframed_entry(image, layout);
+            layout = match ops::code(image, entry, entry + 0x10).first().map(|thunk| thunk.op) {
                 Some(Op::Jump(Target::Direct(real))) => real,
                 Some(Op::Jump(Target::Slot(slot))) => image.slot(slot, Slots::InCode).unwrap_or(layout),
                 _ => layout,
@@ -3299,6 +3301,9 @@ mod tests {
             };
             let basics = locate::basics(&image).unwrap();
             let (into_any, interactivity) = prepare_overlay(&image, basics.style_mut).unwrap();
+            let controls = controls(&image, &basics).unwrap();
+            controls.builders.raster.as_ref().unwrap();
+            locate::asset_loader(&image).unwrap();
             let mut pins = Pins::open(&image, "gpui.overlay");
             pins.address("deferred_into_any", into_any);
             pins.pin("interactivity_offset", Offset(interactivity));

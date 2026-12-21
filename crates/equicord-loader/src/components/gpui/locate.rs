@@ -458,6 +458,29 @@ fn decode<'a>(image: &'a Image, start: usize, len: usize) -> Result<Decoder<'a>,
     Ok(Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE))
 }
 
+pub(super) fn unframed_entry(image: &Image, function: usize) -> usize {
+    if image.arm64 {
+        return function;
+    }
+    let Ok(mut code) = decode(image, function, 16) else {
+        return function;
+    };
+    let push = code.decode();
+    let frame = code.decode();
+    let pop = code.decode();
+    if push.code() == Code::Push_r64
+        && push.op0_register() == Register::RBP
+        && frame.mnemonic() == Mnemonic::Mov
+        && frame.op0_register() == Register::RBP
+        && frame.op1_register() == Register::RSP
+        && pop.code() == Code::Pop_r64
+        && pop.op0_register() == Register::RBP
+    {
+        return code.ip() as usize;
+    }
+    function
+}
+
 pub fn call_target(image: &Image, ins: &Instruction) -> Option<usize> {
     if ins.mnemonic() != Mnemonic::Call {
         return None;
@@ -2627,7 +2650,8 @@ pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, sv
         if image.arm64 {
             decode_arm64(image, function, 4).is_ok_and(|code| matches!(code[..], [(_, Ins::Ret)]))
         } else {
-            decode(image, function, 1).is_ok_and(|mut code| code.decode().mnemonic() == Mnemonic::Ret)
+            decode(image, unframed_entry(image, function), 1)
+                .is_ok_and(|mut code| code.decode().mnemonic() == Mnemonic::Ret)
         }
     };
     let mut calls = direct_calls(image, *on_change, 0x80, true)?;

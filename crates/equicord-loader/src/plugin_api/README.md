@@ -15,7 +15,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - no font downloads, complex text shaping, arbitrary rotation, paths or video decoding
 
 - Overlay
-  - Windows x64, Linux x64 and macOS arm64. `viewport()` returns the last main window width, height and cursor x and y in logical pixels, or null before layout or while unfocused. `draw(items)` replaces the plugin's frame with up to 512 squares, circles, text labels or HTTPS sprite cells. An empty array clears it.
+  - Windows x64, Linux x64 and macOS arm64. Intel Mac rendering and redraw locators passed offline on 2.0.101441 and 2.0.101917. The raster builder lookup failed on 2.0.101081 and the button builder lookup failed on 2.0.101558. `viewport()` returns the last main window width, height and cursor x and y in logical pixels, or null before layout or while unfocused. `draw(items)` replaces the plugin's frame with up to 512 squares, circles, text labels or HTTPS sprite cells. An empty array clears it.
 - Settings tabs
   - IconViewer, ThemeLibrary and StartupTimings have native sidebar slots. On Windows the toolbox opens the same tab content in a GPUI modal. It cannot navigate the full settings window.
 
@@ -63,7 +63,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - Check `context.selectedText` in message menu patches and row renders. Reselect text in the same message and check that ReplaceGoogleSearch replaces only the native Google row and searches the new selection on click.
 
 - Overlay
-  - cursor alignment after resize and zoom, redraw while idle, clicks through the layer and sprite clipping on Windows x64, Linux x64 and macOS arm64
+  - cursor alignment after resize and zoom, redraw while idle, clicks through the layer and sprite clipping on Windows x64, Linux x64 and both Mac architectures
 
 - MessageAccessories
   - native placement on Windows arm64 and Intel macOS, including the Intel macOS row fallback

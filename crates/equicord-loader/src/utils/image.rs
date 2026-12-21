@@ -43,6 +43,7 @@ pub struct Image {
     filter_host_literals: bool,
     code: Option<(usize, usize)>,
     unwind: Option<(usize, usize)>,
+    data_in_code: Option<(usize, usize)>,
     pub arm64: bool,
     build: Result<Build, Uncached>,
     index: Arc<Index>,
@@ -540,6 +541,7 @@ impl Image {
             filter_host_literals: false,
             code: None,
             unwind: None,
+            data_in_code: None,
             arm64: false,
             build: Err(Uncached::NotLoaded),
             index: Arc::default(),
@@ -568,6 +570,7 @@ impl Image {
         let mut read_only_literals = None;
         let mut code = None;
         let mut unwind = None;
+        let mut data_in_code = None;
         let mut arm64 = false;
         let mut build = Err(Uncached::UnknownFormat);
         if let Some(pe) = int(0x3c, 4).filter(|&pe| whole.read(base + pe, 4) == Some(&b"PE\0\0"[..])) {
@@ -671,6 +674,7 @@ impl Image {
             const LC_SEGMENT_64: usize = 0x19;
             const LC_UUID: usize = 0x1b;
             const LC_FUNCTION_STARTS: usize = 0x26;
+            const LC_DATA_IN_CODE: usize = 0x29;
             mapped.clear();
             arm64 = int(4, 4) == Some(0x0100000c);
             build = Err(Uncached::NoMachoUuid);
@@ -697,6 +701,9 @@ impl Image {
                         .and_then(|a| whole.read(a, 16))
                         .map(Build::folded)
                         .ok_or(Uncached::NoMachoUuid);
+                }
+                if kind == LC_DATA_IN_CODE && len >= 16 && !arm64 {
+                    data_in_code = int(header + 8, 4).zip(int(header + 12, 4));
                 }
                 if kind == LC_FUNCTION_STARTS && len >= 16 {
                     starts = int(header + 8, 4).zip(int(header + 12, 4));
@@ -753,7 +760,7 @@ impl Image {
                 }
                 header = next_header;
             }
-            unwind = starts.and_then(|(at, len)| {
+            let mapped_file = |(at, len)| {
                 files
                     .iter()
                     .find(|&&(offset, filesz, _)| {
@@ -762,7 +769,9 @@ impl Image {
                             .is_some_and(|end| (offset..end).contains(&at))
                     })
                     .and_then(|&(offset, _, rva)| Some((rva.checked_add(at.checked_sub(offset)?)?, len)))
-            });
+            };
+            unwind = starts.and_then(mapped_file);
+            data_in_code = data_in_code.and_then(mapped_file);
         }
         let literals = if sections.is_empty() {
             let (from, to) = code.unwrap_or((0, 0));
@@ -795,6 +804,7 @@ impl Image {
             filter_host_literals: false,
             code,
             unwind,
+            data_in_code,
             arm64,
             build,
             index,
@@ -2312,6 +2322,27 @@ impl Image {
                     .get(i + 1)
                     .map(|&next| next as usize)
                     .or(self.code.map(|(_, end)| end))?;
+            if let Some((offset, size)) = self.data_in_code
+                && let Some(data) = self.read(self.base + offset, size)
+            {
+                let entries = data.as_chunks::<8>().0;
+                let at = |entry: &[u8; 8]| self.base + u32::from_le_bytes(entry[..4].try_into().unwrap()) as usize;
+                let count = entries.partition_point(|entry| at(entry) < end);
+                for entry in entries[..count].iter().rev() {
+                    if at(entry) < self.base + starts[i] as usize {
+                        break;
+                    }
+                    let after = at(entry) + u16::from_le_bytes([entry[4], entry[5]]) as usize;
+                    let padding = self.read(after, end.checked_sub(after)?)?;
+                    if !Decoder::new(64, padding, DecoderOptions::NONE)
+                        .into_iter()
+                        .all(|ins| ins.mnemonic() == Mnemonic::Nop)
+                    {
+                        break;
+                    }
+                    end = at(entry);
+                }
+            }
             // The linker pads some functions with zero words.
             while end > addr && self.read(end - 4, 4) == Some(&[0; 4]) {
                 end -= 4;
@@ -2716,6 +2747,25 @@ mod tests {
                 .unwrap();
             assert!(image.call_refs(target).contains(&site));
         }
+    }
+
+    #[test]
+    fn macho_bounds_exclude_trailing_tables_but_keep_code_after_data() {
+        let mut bytes = [0u8; 96];
+        bytes[..4].copy_from_slice(&0xfeedfacfu32.to_le_bytes());
+        bytes[4..7].copy_from_slice(&[32, 16, 16]);
+        bytes[8..16].copy_from_slice(&[40, 0, 0, 0, 4, 0, 4, 0]);
+        bytes[16..24].copy_from_slice(&[56, 0, 0, 0, 4, 0, 4, 0]);
+        bytes[39] = 0xc3;
+        bytes[44..48].fill(0x90);
+        bytes[60..64].fill(0xc3);
+        let base = bytes.as_ptr() as usize;
+        let mut image = super::Image::new(base, bytes.len());
+        image.unwind = Some((4, 3));
+        image.data_in_code = Some((8, 16));
+        assert_eq!(image.function_bounds(base + 32), Some((base + 32, base + 40)));
+        assert_eq!(image.function_bounds(base + 40), None);
+        assert_eq!(image.function_bounds(base + 60), Some((base + 48, base + 64)));
     }
 
     #[test]
