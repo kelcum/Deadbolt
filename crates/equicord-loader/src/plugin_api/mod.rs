@@ -19,6 +19,7 @@ pub mod profile_sections;
 pub mod server_list;
 pub mod settings;
 pub mod settings_sync;
+pub mod streamer_mode;
 pub(crate) mod surface_classes;
 pub mod user_area;
 pub mod user_settings;

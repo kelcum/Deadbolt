@@ -284,7 +284,8 @@ declare namespace Equicord {
         stop?(): void;
         /** Runs after Discord has handled the event. "*" matches every event.
          * "equicord:notification" is sent with a MessageNotification when Phoenix notifies about a message.
-         * "equicord:keydown" and "equicord:keyup" are sent with a KeyEvent, "equicord:modifiers" with Modifiers. */
+         * "equicord:keydown" and "equicord:keyup" are sent with a KeyEvent, "equicord:modifiers" with Modifiers.
+         * "equicord:streamer-mode" is sent with { enabled: boolean } when streamer mode turns on or off. */
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
         gatewayBefore?: Record<string, Interceptor>;
@@ -740,6 +741,10 @@ declare namespace Equicord {
         } | null): boolean;
         /** Turns Phoenix's mic test loopback on or off. False where it can't run, as on Linux. */
         setMicLoopback?(enabled: boolean): boolean;
+        /** Whether streamer mode is on, null before the account is ready. */
+        streamerMode?(): boolean | null;
+        /** Turns streamer mode on or off the way Phoenix's settings toggle does. */
+        setStreamerMode?(enabled: boolean): boolean;
         listPluginSettings?(): Record<string, string[]>;
         getDebugInfo?(): {
             equicordVersion: string;

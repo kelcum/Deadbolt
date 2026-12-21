@@ -11,6 +11,7 @@ export const RelationshipStore = Object.freeze({ getRelationship: stores.relatio
 export const VoiceStateStore = Object.freeze({ getVoiceStateForUser: stores.voiceState, getVoiceStatesForChannel: stores.voiceChannelUsers });
 export const PresenceStore = Object.freeze({ getPresence: stores.presence, getStatus: stores.status });
 export const MessageStore = Object.freeze({ getMessage: stores.message, getMessages: stores.messages });
+export const StreamerModeStore = Object.freeze({ get enabled() { return equicord.native.streamerMode?.() === true; } });
 export const { DraftType } = equicord.commands;
 export const UploadAttachmentStore = Object.freeze({
     getUpload: equicord.commands.uploads.getUpload,

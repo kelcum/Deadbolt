@@ -2,7 +2,7 @@ import * as DataStore from "@api/DataStore";
 import { sendGatewayPayload } from "@api/Gateway";
 import { connectWs } from "@api/LocalSocket";
 import { definePluginSettings, Settings } from "@api/Settings";
-import { ChannelStore, GuildStore, MessageStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore, RelationshipStore, StreamerModeStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -234,7 +234,7 @@ function connectWebsocket() {
                 wsOpen = true;
                 const userId = UserStore.getCurrentUser()?.id;
                 if (userId) sendOrbolay({ cmd: "REGISTER_CONFIG", userId: String(userId) });
-                sendOrbolay({ cmd: "STREAMER_MODE", enabled: false });
+                sendOrbolay({ cmd: "STREAMER_MODE", enabled: StreamerModeStore.enabled });
                 showToast?.("Connected to Orbolay server", "success");
 
                 hydrateSelfVoice();
@@ -449,8 +449,12 @@ definePlugin({
                 },
             });
         },
+        "equicord:streamer-mode"({ enabled }: { enabled: boolean; }) {
+            sendOrbolay({ cmd: "STREAMER_MODE", enabled });
+        },
         async MESSAGE_CREATE(data: Record<string, any>) {
             if (!voiceChatEnabled || !currentChannelId || !data?.channel_id || !data?.guild_id) return;
+            if (StreamerModeStore.enabled) return;
             const channelId = String(data.channel_id);
             if (channelId !== currentChannelId) return;
 

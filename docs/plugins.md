@@ -70,6 +70,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Read users, guilds, channels, relationships, presences, voice states and recent messages | `UserStore`, `GuildStore`, `ChannelStore`, `SelectedChannelStore`, `RelationshipStore`, `PresenceStore`, `VoiceStateStore` and `MessageStore` from `@api/Stores` | |
 | Check a user's permissions in a guild or channel | `PermissionStore.can` and `PermissionStore.computePermissions` from `@api/Stores`, with `PermissionsBits` from `@utils/constants` | `plugins/betterRoleContext` |
 | Check whether Phoenix's window is in the foreground | `WindowStore.isFocused` | `plugins/moyai` |
+| Read, watch or set streamer mode | `StreamerModeStore.enabled`, the `equicord:streamer-mode` event, `setStreamerMode` from `@utils/native` | `plugins/streamerModeOnStream` |
 | Get a user Phoenix has cached | `getCachedUser` from `@api/Users` | `plugins/relationshipNotifier` |
 | Call Discord's API as the client does | `RestAPI` from `@api/RestAPI` | `plugins/relationshipNotifier` |
 | Show a message only you see, change a message in this client, or feed Phoenix an event | `sendBotMessage` from `@api/Commands`, `updateMessage` from `@api/MessageUpdater`, `dispatchGatewayEvent` from `@api/Gateway` | `plugins/betterPollDetails` |

@@ -48,5 +48,8 @@
 - UserSettings and UserSettingDefinitions
   - updateSetting in a live client, whether Phoenix follows the change, and merging partial USER_SETTINGS_PROTO_UPDATE events
 
+- StreamerMode
+  - state, change event and setStreamerMode in a live client, x86-64 only
+
 - MessageEvents
   - onMessageClick on Windows x64, Linux x64 and macOS arm64, including clicks on links, text and embeds in the row and double clicks
