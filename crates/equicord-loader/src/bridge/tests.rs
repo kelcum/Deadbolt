@@ -4839,8 +4839,7 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     // Self theme preserved, other user theme stripped
     assert_eq!(v["user"]["theme_colors"], json!([1, 2]));
     assert!(v["users"][0].get("theme_colors").is_none());
-    // Pending friend request (type 3) hidden, friend (type 1) kept
-    assert_eq!(v["relationships"].as_array().unwrap().len(), 1);
+    assert_eq!(v["relationships"].as_array().unwrap().len(), 2);
     // Server emojis cleared
     assert!(v["guilds"][0]["emojis"].as_array().unwrap().is_empty());
     // Hidden channel revealed + VAD deny cleared

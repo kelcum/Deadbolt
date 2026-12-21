@@ -1,6 +1,7 @@
-import { addMessageAccessoryButton } from "@api/MessageAccessories";
+import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
+import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -11,9 +12,8 @@ const settings = definePluginSettings({
         default: "en",
         onChange() {
             failed.clear();
+            rerender();
             messageCache.clear();
-            for (const remove of accessoryCleanups.values()) remove();
-            accessoryCleanups.clear();
         },
     },
     excludedLanguages: {
@@ -68,7 +68,7 @@ const settings = definePluginSettings({
         description: "Append a small (translated) indicator to translated messages.",
         default: true,
         onChange() {
-            refreshAllAccessories();
+            rerender();
         },
     },
     showOriginal: {
@@ -80,7 +80,7 @@ const settings = definePluginSettings({
             { label: "Show original message, translation in subtext", value: "trans-in-subtext" },
         ],
         onChange() {
-            refreshAllAccessories();
+            rerender();
         },
     },
 });
@@ -92,6 +92,7 @@ interface TranslateResponse {
 }
 
 interface CachedTranslation {
+    channelId: string;
     original: string;
     translated: string;
     sourceLang: string;
@@ -102,16 +103,11 @@ const MAX_CACHE = 200;
 const messageCache = new Map<string, CachedTranslation>();
 const inProgress = new Map<string, string>();
 const failed = new Map<string, string>();
-const accessoryCleanups = new Map<string, () => void>();
 let running = false;
 
-function refreshAllAccessories(): void {
+function rerender(): void {
     if (!running) return;
-    for (const [messageId, entry] of messageCache.entries()) {
-        if (accessoryCleanups.has(messageId)) {
-            attachTranslationAccessory(messageId, entry);
-        }
-    }
+    for (const [messageId, entry] of messageCache) updateMessage(entry.channelId, messageId);
 }
 
 function parseList(value: string): Set<string> {
@@ -179,49 +175,12 @@ async function fetchTranslation(text: string, targetLang: string): Promise<Trans
     return await response.json<TranslateResponse>();
 }
 
-function removeMessageAccessory(messageId: string): void {
-    const remove = accessoryCleanups.get(messageId);
-    if (remove) {
-        remove();
-        accessoryCleanups.delete(messageId);
-    }
-}
-
-function attachTranslationAccessory(messageId: string, entry: CachedTranslation): void {
-    if (!running) return;
-    removeMessageAccessory(messageId);
-    const indicator = settings.store.showIndicator ? ` (translated from ${entry.sourceLang})` : "";
-    const text = settings.store.showOriginal === "orig-in-subtext"
-        ? `${entry.translated} (${entry.original})${indicator}`
-        : `${entry.translated}${indicator}`;
-
-    const remove = addMessageAccessoryButton(
-        `message-translate-${messageId}`,
-        {
-            icon: "icons/Language.svg",
-            text,
-            color: "muted",
-        },
-        messageId,
-    );
-    accessoryCleanups.set(messageId, remove);
-    if (accessoryCleanups.size > MAX_CACHE) {
-        const oldest = accessoryCleanups.keys().next().value;
-        if (oldest !== undefined) removeMessageAccessory(oldest);
-    }
-}
-
 async function autoTranslateMessage(msg: Record<string, any>): Promise<void> {
     if (!shouldAutoTranslate(msg)) return;
     const messageId = String(msg.id);
     const text = String(msg.content).trim();
 
-    const cached = messageCache.get(messageId);
-    if (cached && cached.original === text) {
-        attachTranslationAccessory(messageId, cached);
-        return;
-    }
-    if (inProgress.get(messageId) === text) return;
+    if (messageCache.get(messageId)?.original === text || inProgress.get(messageId) === text) return;
 
     inProgress.set(messageId, text);
     try {
@@ -248,6 +207,7 @@ async function autoTranslateMessage(msg: Record<string, any>): Promise<void> {
         }
 
         const entry: CachedTranslation = {
+            channelId: String(msg.channel_id),
             original: text,
             translated: translatedText,
             sourceLang: data.src || sourceLang,
@@ -259,7 +219,7 @@ async function autoTranslateMessage(msg: Record<string, any>): Promise<void> {
                 messageCache.delete(oldest);
             }
         }
-        attachTranslationAccessory(messageId, entry);
+        updateMessage(entry.channelId, messageId);
     } catch {
         if (inProgress.get(messageId) === text) failed.set(messageId, text);
     } finally {
@@ -280,44 +240,36 @@ definePlugin({
 
     start() {
         running = true;
+        addMessageAccessory("MessageTranslate", ({ message }) => {
+            if (!shouldAutoTranslate(message)) return null;
+            const cached = messageCache.get(message.id);
+            if (!cached || cached.original !== message.content.trim()) {
+                messageCache.delete(message.id);
+                void autoTranslateMessage(message);
+                return null;
+            }
+            const translation: Equicord.UiNode = settings.store.showOriginal === "trans-in-subtext"
+                ? {
+                    type: "row",
+                    gap: 4,
+                    align: "center",
+                    children: [
+                        { type: "icon", icon: "icons/Language.svg", size: 16, color: "muted" },
+                        { type: "text", text: cached.translated, size: 13, color: "muted" },
+                    ],
+                }
+                : { type: "text", text: cached.translated };
+            return settings.store.showIndicator
+                ? [translation, { type: "text", text: `translated from ${cached.sourceLang}`, size: 11, color: "muted" }]
+                : translation;
+        });
     },
 
     stop() {
         running = false;
-        for (const remove of accessoryCleanups.values()) remove();
-        accessoryCleanups.clear();
+        removeMessageAccessory("MessageTranslate");
         messageCache.clear();
         inProgress.clear();
         failed.clear();
-    },
-
-    gateway: {
-        MESSAGE_CREATE(data: Record<string, any>) {
-            void autoTranslateMessage(data);
-        },
-        MESSAGE_UPDATE(data: Record<string, any>) {
-            if (!data?.id || typeof data.content !== "string") return;
-            const messageId = String(data.id);
-            const trimmed = data.content.trim();
-            const cached = messageCache.get(messageId);
-            if (cached && cached.original !== trimmed) {
-                messageCache.delete(messageId);
-                failed.delete(messageId);
-                removeMessageAccessory(messageId);
-            }
-            if (inProgress.get(messageId) !== trimmed) {
-                inProgress.delete(messageId);
-            }
-            const full = data.author ? data : { ...MessageStore.getMessage(String(data.channel_id ?? ""), messageId), ...data };
-            void autoTranslateMessage(full);
-        },
-        MESSAGE_DELETE(data: Record<string, any>) {
-            if (!data?.id) return;
-            const messageId = String(data.id);
-            messageCache.delete(messageId);
-            inProgress.delete(messageId);
-            failed.delete(messageId);
-            removeMessageAccessory(messageId);
-        },
     },
 });
