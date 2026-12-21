@@ -1,3 +1,4 @@
+import * as DataStore from "@api/DataStore";
 import { addKeyListener, type KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { isPluginEnabled, plugins } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
@@ -5,10 +6,36 @@ import { definePluginSettings, Settings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { ChannelStore, RelationshipStore, SelectedChannelStore, UserStore, VoiceActions } from "@api/Stores";
 import { getLegacyUserSetting, getUserSettingLazy, updateUserSettings } from "@api/UserSettings";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { getDebugInfo, openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
+
+import { calculate } from "./calculator";
+
+type Usage = Record<string, { last: number; count: number; }>;
+let usage: Usage = {};
+
+function fuzzyScore(query: string, text: string) {
+    const target = text.toLowerCase();
+    if (!query || !target) return 0;
+    if (target === query) return 1000;
+    if (target.startsWith(query)) return 800 + Math.max(0, 60 - target.length);
+    const word = target.indexOf(" " + query);
+    if (word >= 0) return 650 - Math.min(word, 100);
+    const part = target.indexOf(query);
+    if (part >= 0) return 450 - Math.min(part, 200);
+    let start = -1;
+    let end = 0;
+    for (const char of query) {
+        const match = target.indexOf(char, end);
+        if (match < 0) return 0;
+        if (start < 0) start = match;
+        end = match + 1;
+    }
+    return 100 + Math.round(query.length / (end - start) * 100);
+}
 
 const DEFAULT_HOTKEY = [getDebugInfo?.()?.os === "macos" ? "meta" : "ctrl", "shift", "p"];
 const saved = Storage.get<string>("hotkey", "").toLowerCase().split("+").map(key => key.trim()).filter(Boolean);
@@ -24,6 +51,10 @@ function closePalette() {
 }
 
 interface Item {
+    id?: string;
+    section?: string;
+    sublabel?: string;
+    answer?: string;
     label: string;
     keywords?: string;
     run?: () => unknown;
@@ -88,8 +119,10 @@ function onKeyDown(event: KeyboardEvent) {
     const guildId = ChannelStore.getChannel(SelectedChannelStore.getChannelId() ?? "")?.guild_id;
     if (guildId && openChannel) {
         items.push({
+            id: "navigation.channel",
+            section: "Navigation",
             label: "Go to Channel",
-            keywords: "jump",
+            keywords: "channel jump",
             page: () => ({
                 placeholder: "Search channels...",
                 items: ChannelStore.getChannels(guildId)
@@ -100,8 +133,10 @@ function onKeyDown(event: KeyboardEvent) {
     }
     if (openChannel) {
         items.push({
+            id: "navigation.dm",
+            section: "Navigation",
             label: "Open DM",
-            keywords: "friends",
+            keywords: "dm message friend",
             page: () => ({
                 placeholder: "Search friends...",
                 items: RelationshipStore.getFriends().flatMap(friend => {
@@ -109,7 +144,7 @@ function onKeyDown(event: KeyboardEvent) {
                     if (!user?.id || !user.username) return [];
                     return [{
                         label: user.global_name || user.username,
-                        keywords: user.username,
+                        sublabel: user.username,
                         async run() {
                             const { body } = await RestAPI.post<{ id: string }>({
                                 url: "/users/@me/channels",
@@ -123,9 +158,12 @@ function onKeyDown(event: KeyboardEvent) {
         });
     }
     items.push(
-        { label: "Toggle Mute", keywords: "microphone voice", run: VoiceActions.toggleSelfMute },
-        { label: "Toggle Deafen", keywords: "audio voice", run: VoiceActions.toggleSelfDeaf },
+        { id: "discord.toggleMute", section: "Discord", label: "Toggle Mute", keywords: "mute microphone voice", run: VoiceActions.toggleSelfMute },
+        { id: "discord.toggleDeafen", section: "Discord", label: "Toggle Deafen", keywords: "deafen audio voice", run: VoiceActions.toggleSelfDeaf },
         {
+            id: "discord.setStatus",
+            section: "Discord",
+            keywords: "status online idle dnd invisible presence",
             label: "Set Status",
             page: () => ({
                 placeholder: "Search statuses...",
@@ -139,8 +177,10 @@ function onKeyDown(event: KeyboardEvent) {
             }),
         },
         {
+            id: "discord.toggleTheme",
+            section: "Discord",
             label: "Toggle Theme",
-            keywords: "light ash dark onyx appearance",
+            keywords: "theme light ash dark onyx appearance",
             async run() {
                 const current = getLegacyUserSetting("theme", "dark");
                 const [theme, label] = themes[(themes.findIndex(([value]) => value === current) + 1) % themes.length];
@@ -149,8 +189,10 @@ function onKeyDown(event: KeyboardEvent) {
             },
         },
         {
+            id: "plugins.manage",
+            section: "Plugins",
             label: "Manage Plugins",
-            keywords: "enable disable toggle",
+            keywords: "plugins enable disable toggle",
             page: () => ({
                 placeholder: "Search plugins...",
                 items: Object.values(plugins).filter(plugin => !plugin.required)
@@ -167,7 +209,25 @@ function onKeyDown(event: KeyboardEvent) {
     let results: Item[] = [];
     function render(): Equicord.UiNode {
         const search = query.toLowerCase().trim();
-        results = page.items.filter(item => (item.label + " " + (item.keywords ?? "")).toLowerCase().includes(search));
+        const ranked = page.items.map(item => {
+            const entry = item.id && usage[item.id];
+            const days = entry ? (Date.now() - entry.last) / 86400000 : Infinity;
+            const recency = days < 1 ? 1 : days < 7 ? 0.6 : days < 30 ? 0.3 : 0.1;
+            const bonus = entry ? Math.min(entry.count, 20) * recency * 8 : 0;
+            if (!search) return { item, score: bonus };
+            const score = Math.max(
+                fuzzyScore(search, item.label),
+                fuzzyScore(search, item.section ?? "") * 0.3,
+                fuzzyScore(search, item.sublabel ?? "") * 0.5,
+                ...(item.keywords?.split(" ") ?? []).map(word => fuzzyScore(search, word) * 0.7),
+            );
+            return { item, score: score && score + bonus };
+        }).filter(match => !search || match.score).sort((a, b) => b.score - a.score);
+        results = ranked.map(match => match.item);
+        const answer = page === home && calculate(query);
+        if (answer) {
+            results.unshift({ label: answer.formatted, answer: answer.plain });
+        }
         return {
             type: "stack",
             gap: 6,
@@ -176,7 +236,16 @@ function onKeyDown(event: KeyboardEvent) {
                 results.length ? {
                     type: "scroll",
                     maxHeight: 360,
-                    children: results.map(({ label, plugin }, index) => {
+                    children: results.map(({ label, plugin, answer }, index) => {
+                        if (answer) return {
+                            type: "row", gap: 6, wrap: true, align: "center",
+                            children: [
+                                { type: "text", text: "Calculator" },
+                                { type: "text", text: query.trim() + " = " + label },
+                                { type: "button", id: "copy", action: String(index), label: "Copy Answer", active: selected === index },
+                                { type: "button", id: "details", action: "details", label: "Open Details", variant: "secondary" },
+                            ],
+                        };
                         if (!plugin) return { type: "button", id: String(index), action: String(index), active: selected === index, label, variant: "secondary" };
                         return {
                             type: "row", gap: 6, wrap: true, align: "center",
@@ -199,7 +268,44 @@ function onKeyDown(event: KeyboardEvent) {
             palette?.update({ body: render() });
             return;
         }
-        const item = results[Number(action.replace(/^settings:/, ""))];
+        const item = results[action === "details" ? 0 : Number(action.replace(/^settings:/, ""))];
+        if (item?.id) {
+            usage[item.id] = { count: (usage[item.id]?.count ?? 0) + 1, last: Date.now() };
+            void DataStore.set("CommandPalette_frecency", usage);
+        }
+        if (item?.answer) {
+            const expression = query.trim();
+            const result = item.answer;
+            if (action === "details") {
+                const details = openModal({
+                    title: "Calculator",
+                    body: {
+                        type: "stack", gap: 6,
+                        children: [
+                            { type: "text", text: item.label, weight: 600 },
+                            { type: "text", text: "Expression: " + expression },
+                            { type: "text", text: "Result: " + result },
+                            { type: "button", id: "answer", action: "answer", label: "Copy Answer" },
+                            { type: "button", id: "expression", action: "expression", label: "Copy Expression" },
+                        ],
+                    },
+                    onAction(key) {
+                        const full = key === "expression";
+                        if (copyToClipboard?.(full ? expression + " = " + result : result)) {
+                            showToast?.(full ? "Calculation copied to clipboard." : "Answer copied to clipboard.", "success");
+                        }
+                        if (settings.store.closeAfterExecute) {
+                            details.close();
+                            closePalette();
+                        }
+                    },
+                });
+            } else {
+                if (copyToClipboard?.(result)) showToast?.("Answer copied to clipboard.", "success");
+                if (settings.store.closeAfterExecute) closePalette();
+            }
+            return;
+        }
         if (item?.plugin) {
             const { name, requiresRestart } = item.plugin;
             if (action.startsWith("settings:")) {
@@ -263,6 +369,9 @@ definePlugin({
     authors: [EquicordDevs.justjxke],
     settings,
     start() {
+        void DataStore.get<Usage>("CommandPalette_frecency").then(saved => {
+            usage = saved ?? {};
+        });
         addKeyListener("keydown", onKeyDown);
     },
     stop() {
