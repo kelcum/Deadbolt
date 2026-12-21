@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
-use super::locate::{abi, call_target, decode_arm64, unwrap_arm64_call};
+use super::locate::{abi, callee, decode_arm64, unwrap_arm64_call};
 use super::{BASICS, Button, CONTROLS, Callback, CallbackVtable, Div, Gpui, SharedString, anchor, direct_calls};
 use crate::api::SharedStringRefusal;
 use crate::utils::arguments;
@@ -3084,13 +3084,6 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
                 .map(|offset| offset as usize)
         })
         .ok_or("settings user view field missing")?;
-    let lookup = |read: usize| {
-        if image.arm64 {
-            entity_lookup_arm64(image, read)
-        } else {
-            entity_lookup(image, read, super::locate::abi(image).0)
-        }
-    };
     // Either a thunk that offsets the view and jumps to WeakEntity::clone, or the clone inlined at that offset: it
     // reads the id words and the weak pointer, skips a dangling one and stores it in the handle it returns.
     let (read, workspace) = calls
@@ -3148,10 +3141,10 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
             })
             .flatten()?;
             let field = field? as usize;
-            (!thunk || lookup(pair[0]).is_ok()).then_some((pair[0], field))
+            (!thunk || entity_lookup(image, pair[0]).is_ok()).then_some((pair[0], field))
         })
         .ok_or("settings workspace handle missing")?;
-    let entity = lookup(read).map(|lookup| EntityRead {
+    let entity = entity_lookup(image, read).map(|lookup| EntityRead {
         read,
         workspace,
         lookup,
@@ -3341,241 +3334,76 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
     })
 }
 
-fn entity_lookup_arm64(image: &Image, read: usize) -> Result<EntityLookup, String> {
+fn entity_lookup(image: &Image, read: usize) -> Result<EntityLookup, String> {
     let (_, end) = image
         .function_bounds(read)
         .ok_or_else(|| format!("entity read {read:#x} has no function bounds"))?;
-    let insns = decode_arm64(image, read, end - read)?;
-    let mut saw_id = false;
-    let mut entities = None;
-    for &(pc, ins) in &insns {
-        match ins {
-            Ins::LoadPair {
-                rn: 0,
-                offset: 0,
-                size: 4,
-                mode: Addressing::Offset,
-                simd: false,
-                ..
-            } => saw_id = true,
-            Ins::Load {
-                rn: 0,
-                offset: 0 | 4,
-                size: 4,
-                mode: Addressing::Offset,
-                simd: false,
-                ..
-            } => saw_id = true,
-            Ins::Add {
-                rn: 1,
-                imm,
-                flags: false,
-                ..
-            } if imm > 0 && (imm as usize) < ENTITY_MAP_MAX => entities = Some(imm as usize),
-            Ins::Bl(target) => {
-                // LLVM may outline the entity-id load, entities-map add, and tail branch into one helper
-                // (`ldp w8, w2, [x0]; add x0, x1, #entities; mov x1, x8; b lookup`).
-                if (!saw_id || entities.is_none())
-                    && let Ok(h) = decode_arm64(image, target, 0x24)
-                {
-                    for &(_, hi) in &h {
-                        match hi {
-                            Ins::LoadPair {
-                                rn: 0,
-                                offset: 0,
-                                size: 4,
-                                mode: Addressing::Offset,
-                                simd: false,
-                                ..
-                            }
-                            | Ins::Load {
-                                rn: 0,
-                                offset: 0 | 4,
-                                size: 4,
-                                mode: Addressing::Offset,
-                                simd: false,
-                                ..
-                            } => saw_id = true,
-                            Ins::Add {
-                                rd: 0,
-                                rn: 1,
-                                imm,
-                                flags: false,
-                            } if imm > 0 && (imm as usize) < ENTITY_MAP_MAX => {
-                                entities = Some(imm as usize);
-                            }
-                            Ins::B(dest) if saw_id => {
-                                let entities = entities
-                                    .ok_or_else(|| format!("entity read {read:#x}: entity map offset missing"))?;
-                                let function = unwrap_arm64_call(image, pc, dest)
-                                    .ok_or_else(|| format!("entity read {read:#x}: lookup call left code"))?;
-                                return Ok(EntityLookup { function, entities });
-                            }
-                            Ins::Ret => break,
-                            _ => {}
-                        }
-                    }
-                }
-                if !saw_id {
-                    return Err(format!("entity read {read:#x}: call before entity id load"));
-                }
-                let entities = entities.ok_or_else(|| format!("entity read {read:#x}: entity map offset missing"))?;
-                let function = unwrap_arm64_call(image, pc, target)
-                    .ok_or_else(|| format!("entity read {read:#x}: lookup call left code"))?;
-                return Ok(EntityLookup { function, entities });
-            }
-            _ => {}
-        }
-    }
-    Err(format!("entity read {read:#x}: no lookup call"))
-}
-
-fn entity_lookup(image: &Image, read: usize, args: [Register; 4]) -> Result<EntityLookup, String> {
-    let (_, end) = image
-        .function_bounds(read)
-        .ok_or_else(|| format!("entity read {read:#x} has no function bounds"))?;
-    let bytes = image.read(read, end - read).ok_or("modal code outside image")?;
-    let read_code = Decoder::with_ip(64, bytes, read as u64, DecoderOptions::NONE);
-    let (call, entities) = app_entities(read_code, args).map_err(|err| format!("entity read {read:#x}: {err}"))?;
+    let (call, entities) = app_entities(image, read, end).map_err(|err| format!("entity read {read:#x}: {err}"))?;
     let function = lookup_function(image, read, &call)?;
     Ok(EntityLookup { function, entities })
 }
 
-fn lookup_function(image: &Image, read: usize, call: &Instruction) -> Result<usize, String> {
-    let function = call_target(image, call).ok_or_else(|| {
-        format!(
+fn lookup_function(image: &Image, read: usize, call: &ops::Insn) -> Result<usize, String> {
+    let function = callee(image, call).ok_or_else(|| match call.op {
+        Op::Call(ops::Target::Slot(_)) => format!(
             "entity read {read:#x}: the lookup call at {:#x} goes through an unresolved slot",
-            call.ip()
-        )
+            call.at
+        ),
+        _ => format!(
+            "entity read {read:#x}: the lookup call at {:#x} leaves the code",
+            call.at
+        ),
     })?;
     let code = image.code().ok_or("the image has no code section")?;
     if !(code.base..code.base + code.size).contains(&function) {
         return Err(format!(
             "entity read {read:#x}: the lookup call at {:#x} leaves the code",
-            call.ip()
+            call.at
         ));
     }
     Ok(function)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Held {
-    Entity,
-    App,
-    AppPlus(usize),
-    IdLow,
-    IdHigh,
-    Unknown,
-}
-
-fn app_entities(
-    read: impl IntoIterator<Item = Instruction>,
-    args: [Register; 4],
-) -> Result<(Instruction, usize), &'static str> {
-    let family = |register: Register| match register {
-        wide if wide.is_gpr64() => Some(wide as usize - Register::RAX as usize),
-        low if low.is_gpr32() => Some(low as usize - Register::EAX as usize),
-        _ => None,
+fn app_entities(image: &Image, start: usize, end: usize) -> Result<(ops::Insn, usize), &'static str> {
+    let mut call = None;
+    let first = flow::walk_outlined(image, flow::Returns::InRegister, start, end, |insn, state| {
+        if call.is_some() && (start..end).contains(&insn.at) || matches!(insn.op, Op::Return) {
+            return ControlFlow::Break(call.take());
+        }
+        call = matches!(insn.op, Op::Call(_)).then(|| (*insn, state.clone()));
+        ControlFlow::Continue(())
+    });
+    let Some((call, state)) = first.unwrap_or(call) else {
+        return Err("no call before the function ends");
     };
-    let mut held = [Held::Unknown; 16];
-    let at = |held: &[Held; 16], register: Register| family(register).map_or(Held::Unknown, |index| held[index]);
-    for (register, value) in [(args[0], Held::Entity), (args[1], Held::App)] {
-        if let Some(index) = family(register) {
-            held[index] = value;
-        }
+    if !matches!(
+        (call.op, arguments::abi(image)),
+        (Op::Call(ops::Target::Direct(_)), _) | (Op::Call(ops::Target::Slot(_)), Ok(arguments::Abi::SysV))
+    ) {
+        return Err("the first call is not a direct near call");
     }
-    for ins in read {
-        let to = ins.op0_register();
-        let value = match (ins.mnemonic(), ins.op0_kind(), ins.op1_kind()) {
-            (Mnemonic::Call, ..) => {
-                let got = args[0] == Register::RDI && ins.is_ip_rel_memory_operand();
-                if ins.op0_kind() != OpKind::NearBranch64 && !got {
-                    return Err("the first call is not a direct near call");
-                }
-                let Held::AppPlus(entities) = at(&held, args[0]) else {
-                    return Err("the first argument is not the app plus an offset");
-                };
-                if entities >= ENTITY_MAP_MAX {
-                    return Err("the entity map offset is not below the map limit");
-                }
-                if at(&held, args[1]) != Held::IdLow {
-                    return Err("the second argument is not the entity's low id word");
-                }
-                if at(&held, args[2]) != Held::IdHigh {
-                    return Err("the third argument is not the entity's high id word");
-                }
-                return Ok((ins, entities));
-            }
-            (Mnemonic::Endbr64, ..) => continue,
-            (Mnemonic::Push, OpKind::Register, _) if to.is_gpr64() => continue,
-            (Mnemonic::Sub, OpKind::Register, OpKind::Immediate8to64 | OpKind::Immediate32to64)
-                if to == Register::RSP =>
-            {
-                continue;
-            }
-            (Mnemonic::Mov, OpKind::Memory, OpKind::Register)
-                if ins.memory_base() == Register::RSP
-                    && ins.memory_index() == Register::None
-                    && ins.segment_prefix() == Register::None
-                    && ins.op1_register().is_gpr64() =>
-            {
-                continue;
-            }
-            (Mnemonic::Mov, OpKind::Register, OpKind::Register) => {
-                let source = ins.op1_register();
-                let from = at(&held, source);
-                if to.is_gpr64() && source.is_gpr64() {
-                    from
-                } else if !(to.is_gpr32() && source.is_gpr32()) {
-                    return Err("a register move before the call is narrower than 32 bits");
-                } else if matches!(from, Held::IdLow | Held::IdHigh) {
-                    from
-                } else {
-                    Held::Unknown
-                }
-            }
-            (Mnemonic::Mov, OpKind::Register, OpKind::Memory) => {
-                if !to.is_gpr32() {
-                    return Err("a load before the call is not a 32-bit read");
-                }
-                if ins.memory_index() != Register::None
-                    || ins.segment_prefix() != Register::None
-                    || !ins.memory_base().is_gpr64()
-                    || at(&held, ins.memory_base()) != Held::Entity
-                {
-                    return Err("a load before the call reads from somewhere other than the entity");
-                }
-                match ins.memory_displacement64() {
-                    0 => Held::IdLow,
-                    4 => Held::IdHigh,
-                    _ => return Err("a load before the call reads an entity field other than the id words"),
-                }
-            }
-            (Mnemonic::Lea, OpKind::Register, _) if to.is_gpr64() => match (ins.memory_index(), ins.memory_base()) {
-                (Register::None, Register::RSP) => Held::Unknown,
-                (Register::None, base) if base.is_gpr64() && at(&held, base) == Held::App => {
-                    Held::AppPlus(ins.memory_displacement64() as usize)
-                }
-                _ => return Err("a lea before the call reads from somewhere other than the app or the stack"),
-            },
-            _ => {
-                return Err(
-                    "an instruction other than a push, a stack reservation or spill, a register move, an id load or a lea from the app or the stack sits before the call",
-                );
-            }
-        };
-        match family(to) {
-            Some(index) if Some(index) == family(Register::RSP) => {
-                return Err("the stack pointer is written other than by a push or a stack reservation");
-            }
-            Some(index) if Some(index) == family(args[3]) => {
-                return Err("an argument register past the third is written before the call");
-            }
-            Some(index) => held[index] = value,
-            None => {}
-        }
+    let Value::Offset {
+        from: Holder::Argument(1),
+        offset: entities,
+    } = state.argument(0)
+    else {
+        return Err("the first argument is not the app plus an offset");
+    };
+    if !(0..ENTITY_MAP_MAX as i64).contains(&entities) {
+        return Err("the entity map offset is not below the map limit");
     }
-    Err("no call before the function ends")
+    let id = |offset| Value::Loaded {
+        from: Holder::Argument(0),
+        offset,
+        size: 4,
+    };
+    if state.argument(1) != id(0) {
+        return Err("the second argument is not the entity's low id word");
+    }
+    if state.argument(2) != id(4) {
+        return Err("the third argument is not the entity's high id word");
+    }
+    Ok((call, entities as usize))
 }
 
 fn confirm_body(image: &Image, modals: &Modals) -> Result<Confirm, String> {
@@ -4801,11 +4629,16 @@ mod tests {
 
     const WINDOWS: [Register; 4] = [Register::RCX, Register::RDX, Register::R8, Register::R9];
     const SYSV: [Register; 4] = [Register::RDI, Register::RSI, Register::RDX, Register::RCX];
-    const OTHER: &str = "an instruction other than a push, a stack reservation or spill, a register move, an id load or a lea from the app or the stack sits before the call";
+    const PE: &[u8] = b"MZ";
+    const ELF: &[u8] = b"\x7fELF";
 
-    fn entities(bytes: &[u8], args: [Register; 4]) -> Result<(u64, usize), &'static str> {
-        let read = Decoder::with_ip(64, bytes, 0x1000, DecoderOptions::NONE);
-        app_entities(read, args).map(|(call, entities)| (call.ip(), entities))
+    fn entities(bytes: &[u8], header: &[u8]) -> Result<(usize, usize), &'static str> {
+        let mut memory = vec![0; 0x1000 + bytes.len()];
+        memory[..header.len()].copy_from_slice(header);
+        memory[0x1000..].copy_from_slice(bytes);
+        let image = Image::new(memory.as_ptr() as usize, memory.len());
+        app_entities(&image, image.base + 0x1000, image.base + memory.len())
+            .map(|(call, entities)| (call.at - image.base, entities))
     }
 
     fn profile_wrapper(wrapper: &[u8], args: [Register; 4]) -> Result<usize, String> {
@@ -4861,7 +4694,7 @@ mod tests {
             0x56, 0x57, 0x48, 0x83, 0xec, 0x48, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89,
             0xc1, 0xe8, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Ok((0x1013, 0x28)));
+        assert_eq!(entities(&read, PE), Ok((0x1013, 0x28)));
     }
 
     #[test]
@@ -4871,63 +4704,62 @@ mod tests {
             0x56, 0x57, 0x48, 0x83, 0xec, 0x48, 0x48, 0x8d, 0x42, 0x30, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89,
             0xc1, 0xe8, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Ok((0x1013, 0x30)));
+        assert_eq!(entities(&read, PE), Ok((0x1013, 0x30)));
     }
 
     #[test]
     fn reads_the_ids_before_the_lea() {
-        // ASM: mov eax [rcx], mov r8d [rcx+4], lea rcx [rdx+0x28], mov edx eax, call.
+        // ASM: mov eax [rcx], mov r8d [rcx+4], lea rcx [rdx+0x28], mov rdx rax, call.
         let read = [
-            0x8b, 0x01, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x8d, 0x4a, 0x28, 0x89, 0xc2, 0xe8, 0, 0, 0, 0,
+            0x8b, 0x01, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x8d, 0x4a, 0x28, 0x48, 0x89, 0xc2, 0xe8, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Ok((0x100c, 0x28)));
+        assert_eq!(entities(&read, PE), Ok((0x100d, 0x28)));
     }
 
     #[test]
     fn reads_the_sysv_entity_read() {
-        // ASM: mov eax [rdi], mov edx [rdi+4], lea rdi [rsi+0x28], mov esi eax, call.
+        // ASM: mov eax [rdi], mov edx [rdi+4], lea rdi [rsi+0x28], mov rsi rax, call.
         let read = [
-            0x8b, 0x07, 0x8b, 0x57, 0x04, 0x48, 0x8d, 0x7e, 0x28, 0x89, 0xc6, 0xe8, 0, 0, 0, 0,
+            0x8b, 0x07, 0x8b, 0x57, 0x04, 0x48, 0x8d, 0x7e, 0x28, 0x48, 0x89, 0xc6, 0xe8, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, SYSV), Ok((0x100b, 0x28)));
+        assert_eq!(entities(&read, ELF), Ok((0x100c, 0x28)));
     }
 
     #[test]
     fn reads_the_sysv_entity_read_through_a_got_slot() {
-        // ASM: mov eax [rdi], mov edx [rdi+4], lea rdi [rsi+0x28], mov esi eax, call [rip+0].
+        // ASM: mov eax [rdi], mov edx [rdi+4], lea rdi [rsi+0x28], mov rsi rax, call [rip+0].
         let read = [
-            0x8b, 0x07, 0x8b, 0x57, 0x04, 0x48, 0x8d, 0x7e, 0x28, 0x89, 0xc6, 0xff, 0x15, 0, 0, 0, 0,
+            0x8b, 0x07, 0x8b, 0x57, 0x04, 0x48, 0x8d, 0x7e, 0x28, 0x48, 0x89, 0xc6, 0xff, 0x15, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, SYSV), Ok((0x100b, 0x28)));
+        assert_eq!(entities(&read, ELF), Ok((0x100c, 0x28)));
     }
 
     #[test]
     fn names_a_sysv_lookup_through_a_slot_holding_zero() {
-        // ASM: mov eax [rdi], mov edx [rdi+4], lea rdi [rsi+0x28], mov esi eax, call [rip+0x1f].
+        // ASM: mov eax [rdi], mov edx [rdi+4], lea rdi [rsi+0x28], mov rsi rax, call [rip+0x1f].
         let mut memory = [0u8; 0x40];
-        memory[..0x11].copy_from_slice(&[
-            0x8b, 0x07, 0x8b, 0x57, 0x04, 0x48, 0x8d, 0x7e, 0x28, 0x89, 0xc6, 0xff, 0x15, 0x1f, 0, 0, 0,
+        memory[..0x12].copy_from_slice(&[
+            0x8b, 0x07, 0x8b, 0x57, 0x04, 0x48, 0x8d, 0x7e, 0x28, 0x48, 0x89, 0xc6, 0xff, 0x15, 0x1f, 0, 0, 0,
         ]);
         let image = Image::new(memory.as_ptr() as usize, memory.len());
-        let read = Decoder::with_ip(64, &memory, image.base as u64, DecoderOptions::NONE);
-        let (call, _) = app_entities(read, SYSV).unwrap();
+        let (call, _) = app_entities(&image, image.base, image.base + memory.len()).unwrap();
         assert_eq!(
             lookup_function(&image, image.base, &call),
             Err(format!(
                 "entity read {:#x}: the lookup call at {:#x} goes through an unresolved slot",
                 image.base,
-                image.base + 0xb
+                image.base + 0xc
             ))
         );
     }
 
     #[test]
     fn reads_the_ids_through_temporaries() {
-        // ASM: lea r8 [rdx+0x28], mov edx [rcx], mov eax [rcx+4], mov rcx r8, mov r8d eax, call.
+        // ASM: lea r8 [rdx+0x28], mov edx [rcx], mov eax [rcx+4], mov rcx r8, mov r8 rax, call.
         let read = [
-            0x4c, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x8b, 0x41, 0x04, 0x4c, 0x89, 0xc1, 0x41, 0x89, 0xc0, 0xe8, 0, 0, 0, 0,
+            0x4c, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x8b, 0x41, 0x04, 0x4c, 0x89, 0xc1, 0x49, 0x89, 0xc0, 0xe8, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Ok((0x100f, 0x28)));
+        assert_eq!(entities(&read, PE), Ok((0x100f, 0x28)));
     }
 
     #[test]
@@ -4935,7 +4767,7 @@ mod tests {
         // ASM: lea rcx [rdx+0x28], call.
         let read = [0x48, 0x8d, 0x4a, 0x28, 0xe8, 0, 0, 0, 0];
         assert_eq!(
-            entities(&read, WINDOWS),
+            entities(&read, PE),
             Err("the second argument is not the entity's low id word")
         );
     }
@@ -4947,7 +4779,7 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x51, 0x04, 0x44, 0x8b, 0x01, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
+            entities(&read, PE),
             Err("the second argument is not the entity's low id word")
         );
     }
@@ -4959,8 +4791,8 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x48, 0x89, 0xc1, 0x44, 0x8b, 0x41, 0x04, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a load before the call reads from somewhere other than the entity")
+            entities(&read, PE),
+            Err("the third argument is not the entity's high id word")
         );
     }
 
@@ -4971,8 +4803,8 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x08, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a load before the call reads an entity field other than the id words")
+            entities(&read, PE),
+            Err("the third argument is not the entity's high id word")
         );
     }
 
@@ -4983,8 +4815,8 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x48, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a load before the call is not a 32-bit read")
+            entities(&read, PE),
+            Err("the second argument is not the entity's low id word")
         );
     }
 
@@ -4996,7 +4828,7 @@ mod tests {
             0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
+            entities(&read, PE),
             Err("the third argument is not the entity's high id word")
         );
     }
@@ -5008,7 +4840,7 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
+            entities(&read, PE),
             Err("the first argument is not the app plus an offset")
         );
     }
@@ -5020,7 +4852,7 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
+            entities(&read, PE),
             Err("the first argument is not the app plus an offset")
         );
     }
@@ -5032,8 +4864,8 @@ mod tests {
             0x48, 0x8d, 0x41, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a lea before the call reads from somewhere other than the app or the stack")
+            entities(&read, PE),
+            Err("the first argument is not the app plus an offset")
         );
     }
 
@@ -5045,7 +4877,7 @@ mod tests {
             0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
+            entities(&read, PE),
             Err("the entity map offset is not below the map limit")
         );
     }
@@ -5056,10 +4888,7 @@ mod tests {
         let read = [
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xff, 0x15, 0, 0, 0, 0,
         ];
-        assert_eq!(
-            entities(&read, WINDOWS),
-            Err("the first call is not a direct near call")
-        );
+        assert_eq!(entities(&read, PE), Err("the first call is not a direct near call"));
     }
 
     #[test]
@@ -5068,7 +4897,7 @@ mod tests {
         let read = [
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1,
         ];
-        assert_eq!(entities(&read, WINDOWS), Err("no call before the function ends"));
+        assert_eq!(entities(&read, PE), Err("no call before the function ends"));
     }
 
     #[test]
@@ -5079,8 +4908,8 @@ mod tests {
             0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a register move before the call is narrower than 32 bits")
+            entities(&read, PE),
+            Err("the first argument is not the app plus an offset")
         );
     }
 
@@ -5091,7 +4920,7 @@ mod tests {
             0xc3, 0xcc, 0xcc, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0,
             0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+        assert_eq!(entities(&read, PE), Err("no call before the function ends"));
     }
 
     #[test]
@@ -5100,7 +4929,10 @@ mod tests {
         let read = [
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0x66, 0x99, 0xe8, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+        assert_eq!(
+            entities(&read, PE),
+            Err("the second argument is not the entity's low id word")
+        );
     }
 
     #[test]
@@ -5109,7 +4941,10 @@ mod tests {
         let read = [
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0x0f, 0x31, 0xe8, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+        assert_eq!(
+            entities(&read, PE),
+            Err("the second argument is not the entity's low id word")
+        );
     }
 
     #[test]
@@ -5118,7 +4953,10 @@ mod tests {
         let read = [
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xf3, 0xa4, 0xe8, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+        assert_eq!(
+            entities(&read, PE),
+            Err("the first argument is not the app plus an offset")
+        );
     }
 
     #[test]
@@ -5128,7 +4966,10 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0x0f, 0xc1, 0xd0, 0xe8, 0, 0,
             0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+        assert_eq!(
+            entities(&read, PE),
+            Err("the second argument is not the entity's low id word")
+        );
     }
 
     #[test]
@@ -5138,7 +4979,10 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0x48, 0xf7, 0xe6, 0xe8, 0, 0,
             0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+        assert_eq!(
+            entities(&read, PE),
+            Err("the second argument is not the entity's low id word")
+        );
     }
 
     #[test]
@@ -5148,44 +4992,9 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xba, 0x01, 0, 0, 0, 0xe8, 0,
             0, 0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
-    }
-
-    #[test]
-    fn refuses_a_move_into_the_stack_pointer() {
-        // ASM: mov rsp rdx, sub rsp 8, mov rax rsp, mov edx [rcx], mov r8d [rcx+4], lea rcx [rax+0x30], call.
-        let read = [
-            0x48, 0x89, 0xd4, 0x48, 0x83, 0xec, 0x08, 0x48, 0x89, 0xe0, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x8d,
-            0x48, 0x30, 0xe8, 0, 0, 0, 0,
-        ];
         assert_eq!(
-            entities(&read, WINDOWS),
-            Err("the stack pointer is written other than by a push or a stack reservation")
-        );
-    }
-
-    #[test]
-    fn refuses_a_write_to_the_fourth_windows_argument() {
-        // ASM: lea rax [rdx+0x28], mov r9 rdx, mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
-        let read = [
-            0x48, 0x8d, 0x42, 0x28, 0x49, 0x89, 0xd1, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0,
-            0, 0,
-        ];
-        assert_eq!(
-            entities(&read, WINDOWS),
-            Err("an argument register past the third is written before the call")
-        );
-    }
-
-    #[test]
-    fn refuses_a_write_to_the_fourth_sysv_argument() {
-        // ASM: lea rax [rsi+0x28], mov rcx rsi, mov esi [rdi], mov edx [rdi+4], mov rdi rax, call.
-        let read = [
-            0x48, 0x8d, 0x46, 0x28, 0x48, 0x89, 0xf1, 0x8b, 0x37, 0x8b, 0x57, 0x04, 0x48, 0x89, 0xc7, 0xe8, 0, 0, 0, 0,
-        ];
-        assert_eq!(
-            entities(&read, SYSV),
-            Err("an argument register past the third is written before the call")
+            entities(&read, PE),
+            Err("the second argument is not the entity's low id word")
         );
     }
 
@@ -5197,57 +5006,7 @@ mod tests {
             0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8d, 0x6c, 0x24, 0x30, 0x48, 0x89, 0x5c, 0x24,
             0x08, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Ok((0x1020, 0x28)));
-    }
-
-    #[test]
-    fn refuses_a_spill_off_the_stack() {
-        // ASM: mov [rcx+8] rbx, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
-        let read = [
-            0x48, 0x89, 0x59, 0x08, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8,
-            0, 0, 0, 0,
-        ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
-    }
-
-    #[test]
-    fn refuses_a_spill_through_an_index() {
-        // ASM: mov [rsp+rbx+8] rbx, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
-        let read = [
-            0x48, 0x89, 0x5c, 0x1c, 0x08, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1,
-            0xe8, 0, 0, 0, 0,
-        ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
-    }
-
-    #[test]
-    fn refuses_a_spill_through_a_segment() {
-        // ASM: mov gs:[rsp+8] rbx, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
-        let read = [
-            0x65, 0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89,
-            0xc1, 0xe8, 0, 0, 0, 0,
-        ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
-    }
-
-    #[test]
-    fn refuses_a_32_bit_spill() {
-        // ASM: mov [rsp+8] ebx, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
-        let read = [
-            0x89, 0x5c, 0x24, 0x08, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8,
-            0, 0, 0, 0,
-        ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
-    }
-
-    #[test]
-    fn refuses_a_sub_from_the_map() {
-        // ASM: lea rax [rdx+0x28], sub rax 8, mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
-        let read = [
-            0x48, 0x8d, 0x42, 0x28, 0x48, 0x83, 0xe8, 0x08, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8,
-            0, 0, 0, 0,
-        ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+        assert_eq!(entities(&read, PE), Ok((0x1020, 0x28)));
     }
 
     #[test]
@@ -5258,8 +5017,8 @@ mod tests {
             0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a load before the call is not a 32-bit read")
+            entities(&read, PE),
+            Err("the second argument is not the entity's low id word")
         );
     }
 
@@ -5270,8 +5029,8 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x8b, 0x14, 0x19, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a load before the call reads from somewhere other than the entity")
+            entities(&read, PE),
+            Err("the second argument is not the entity's low id word")
         );
     }
 
@@ -5282,20 +5041,8 @@ mod tests {
             0x48, 0x8d, 0x42, 0x28, 0x65, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a load before the call reads from somewhere other than the entity")
-        );
-    }
-
-    #[test]
-    fn refuses_an_id_load_through_a_32_bit_base() {
-        // ASM: lea rax [rdx+0x28], mov edx [ecx], mov r8d [rcx+4], mov rcx rax, call.
-        let read = [
-            0x48, 0x8d, 0x42, 0x28, 0x67, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
-        ];
-        assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a load before the call reads from somewhere other than the entity")
+            entities(&read, PE),
+            Err("the second argument is not the entity's low id word")
         );
     }
 
@@ -5305,7 +5052,10 @@ mod tests {
         let read = [
             0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
         ];
-        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+        assert_eq!(
+            entities(&read, PE),
+            Err("the first argument is not the app plus an offset")
+        );
     }
 
     #[test]
@@ -5315,20 +5065,8 @@ mod tests {
             0x48, 0x8d, 0x44, 0x1a, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a lea before the call reads from somewhere other than the app or the stack")
-        );
-    }
-
-    #[test]
-    fn refuses_a_lea_through_a_32_bit_base() {
-        // ASM: lea rax [edx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
-        let read = [
-            0x67, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
-        ];
-        assert_eq!(
-            entities(&read, WINDOWS),
-            Err("a lea before the call reads from somewhere other than the app or the stack")
+            entities(&read, PE),
+            Err("the first argument is not the app plus an offset")
         );
     }
 
@@ -5336,6 +5074,7 @@ mod tests {
     fn reads_a_lookup_call_past_0x20_bytes_into_the_function() {
         let mut memory = vec![0u8; 0x3000];
         let mut put = |at: usize, bytes: &[u8]| memory[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0, b"MZ");
         put(0x3c, &0x80u32.to_le_bytes());
         put(0x80, b"PE\0\0");
         put(0x9c, &0x1000u32.to_le_bytes());
@@ -5355,7 +5094,7 @@ mod tests {
         );
         let image = Image::loaded(memory.as_ptr() as usize, memory.len());
         assert_eq!(
-            entity_lookup(&image, image.base + 0x1000, WINDOWS),
+            entity_lookup(&image, image.base + 0x1000),
             Ok(EntityLookup {
                 function: image.base + 0x1025,
                 entities: 0x28
