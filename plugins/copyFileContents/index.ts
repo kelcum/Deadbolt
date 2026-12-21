@@ -72,14 +72,7 @@ definePlugin({
                     if (!active) return;
                     const att = findTextAttachment(msg);
                     const url = resolveAttachmentUrl(att);
-                    if (!url) {
-                        showToast?.("CopyFileContents: no text attachment on message", "info");
-                        return;
-                    }
-                    if (typeof att.size === "number" && att.size > MAX_COPY_BYTES) {
-                        showToast?.("File too large to copy", "warning");
-                        return;
-                    }
+                    if (!url || typeof att.size === "number" && att.size > MAX_COPY_BYTES) return;
                     void fetch(url)
                         .then(response => {
                             if (!response.ok) throw new Error(`Attachment HTTP ${response.status}`);
@@ -87,13 +80,11 @@ definePlugin({
                         })
                         .then(text => {
                             if (!active) return;
-                            if (!copyToClipboard?.(text)) throw new Error("Clipboard unavailable");
+                            if (!copyToClipboard?.(text)) return;
+                            showToast?.("Copied to clipboard!", "success");
                             flashCopiedFeedback(event.messageId);
-                            showToast?.(`Copied ${text.length} chars from ${att.filename || "file"}`, "success");
                         })
-                        .catch(() => {
-                            if (active) showToast?.("CopyFileContents: fetch failed", "danger");
-                        });
+                        .catch(() => { });
                 },
             };
         },

@@ -25,6 +25,7 @@ const settings = definePluginSettings({
         type: OptionType.STRING,
         description: "List of channel IDs to not blur attachments in, separated by a space or comma",
         default: "",
+        multiline: true,
     },
 });
 

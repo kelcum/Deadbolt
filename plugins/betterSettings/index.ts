@@ -13,15 +13,7 @@ const NO_FADE_CSS = `
 }
 `;
 
-let running = false;
 let removeFadeStyle: (() => void) | null = null;
-
-function syncFadeStyle(enabled: boolean): void {
-    removeFadeStyle?.();
-    removeFadeStyle = null;
-    if (!running || !enabled) return;
-    removeFadeStyle = registerStyle("better-settings-no-fade", NO_FADE_CSS);
-}
 
 const settings = definePluginSettings({
     disableFade: {
@@ -29,9 +21,6 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: true,
         restartNeeded: true,
-        onChange(value) {
-            syncFadeStyle(value);
-        },
     },
     organizeMenu: {
         description: "Organizes the settings cog context menu into categories",
@@ -56,17 +45,14 @@ definePlugin({
     settings,
 
     start() {
-        running = true;
-        syncFadeStyle(settings.store.disableFade);
+        if (settings.store.disableFade) removeFadeStyle = registerStyle("better-settings-no-fade", NO_FADE_CSS);
         if (settings.store.eagerLoad) {
-            // Warm cached user settings and themes lists so opening settings is instant.
             getUserSettings();
             listThemes();
         }
     },
 
     stop() {
-        running = false;
         removeFadeStyle?.();
         removeFadeStyle = null;
     },

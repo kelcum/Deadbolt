@@ -56,7 +56,7 @@ const settings = definePluginSettings({
                 type: "stack",
                 gap: 8,
                 children: [
-                    { type: "heading", title: "Flagged Words", description: "Messages matching these words will be hidden until revealed." },
+                    { type: "heading", title: "Flagged Words" },
                     ...rows,
                     {
                         type: "row",
@@ -117,8 +117,7 @@ const settings = definePluginSettings({
 
 function hasTriggerWord(text: string): boolean {
     if (!text || flaggedWords.length === 0) return false;
-    const lower = text.toLowerCase();
-    return flaggedWords.some(w => w.length > 0 && lower.includes(w.toLowerCase()));
+    return flaggedWords.some(w => w.length > 0 && text.includes(w));
 }
 
 function maskTriggeredMessage(data: Record<string, any>) {

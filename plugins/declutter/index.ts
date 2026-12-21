@@ -1,17 +1,12 @@
-import { definePluginSettings, PlainSettings } from "@api/Settings";
+import { isPluginEnabled } from "@api/PluginManager";
+import { definePluginSettings, migratePluginSetting } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { getDebugInfo } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-function isDecorEnabled(): boolean {
-    try {
-        return Boolean(getDebugInfo?.()?.enabledPlugins?.includes("Decor"));
-    } catch {
-        return false;
-    }
-}
+migratePluginSetting("Declutter", "removeShopAboveDms", "removeShopAboveDM");
+migratePluginSetting("Declutter", "removeQuestsAboveDms", "removeQuestsAboveDM");
 
 function sectionHeader(title: string): Equicord.UiNode {
     return {
@@ -27,66 +22,57 @@ function sectionHeader(title: string): Equicord.UiNode {
 const settings = definePluginSettings({
     userProfileHeader: {
         type: OptionType.COMPONENT,
-        description: "User Profile",
         render(): Equicord.UiNode { return sectionHeader("User Profile"); },
     },
     removeAvatarDecoration: {
         type: OptionType.BOOLEAN,
         description: "Remove avatar decorations. This is/will be disabled if Decor is enabled.",
         default: false,
-        restartNeeded: false,
-        disabled: () => isDecorEnabled(),
+        restartNeeded: true,
+        disabled: () => isPluginEnabled("Decor"),
     },
     removeNameplate: {
         type: OptionType.BOOLEAN,
-        description: "Hide other users' nameplates.",
+        description: "Remove nameplates.",
         default: true,
-        restartNeeded: false,
-        onChange: updateStyles,
-    },
-    removeOwnNameplate: {
-        type: OptionType.BOOLEAN,
-        description: "Hide my nameplate in the user area.",
-        default: true,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     removeProfileEffect: {
         type: OptionType.BOOLEAN,
         description: "Remove profile animation effects on open.",
         default: true,
-        restartNeeded: false,
+        restartNeeded: true,
     },
     removeProfileFrame: {
         type: OptionType.BOOLEAN,
         description: "Remove profile frames.",
         default: true,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     removeClanTag: {
         type: OptionType.BOOLEAN,
         description: "Remove clan tags.",
         default: true,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     removeDisplayNameStyles: {
         type: OptionType.BOOLEAN,
-        description: "Hide custom display name fonts, effects and colours across Discord.",
+        description: "Remove animated/styled display names in the member list.",
         default: true,
-        restartNeeded: false,
+        restartNeeded: true,
     },
     alwaysShowUsername: {
         type: OptionType.BOOLEAN,
         description: "Always show username instead of status.",
         default: true,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     accessibilityNotice: {
         type: OptionType.COMPONENT,
-        description: "Accessibility notice",
         render(): Equicord.UiNode {
             return {
                 type: "notice",
@@ -98,59 +84,57 @@ const settings = definePluginSettings({
     },
     friendsListHeader: {
         type: OptionType.COMPONENT,
-        description: "Above Friends/DMs List",
         render(): Equicord.UiNode { return sectionHeader("Above Friends/DMs List"); },
     },
     removeShopAboveDms: {
         type: OptionType.BOOLEAN,
-        description: "Hide Nitro and Shop above the DM list.",
+        description: "Remove shops above DMs list.",
         default: false,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     removeQuestsAboveDms: {
         type: OptionType.BOOLEAN,
         description: "Remove quests above DMs list.",
         default: false,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     removeLibraryAboveDms: {
         type: OptionType.BOOLEAN,
         description: "Remove library above DMs list.",
         default: false,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     removeFamilyCenterAboveDms: {
         type: OptionType.BOOLEAN,
         description: "Remove family center above DMs list.",
         default: false,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     miscHeader: {
         type: OptionType.COMPONENT,
-        description: "Misc",
         render(): Equicord.UiNode { return sectionHeader("Misc"); },
     },
     removeServerBoostInfo: {
         type: OptionType.BOOLEAN,
         description: "Remove server boost info above channel list.",
         default: true,
-        restartNeeded: false,
+        restartNeeded: true,
     },
     removeBillingSettings: {
         type: OptionType.BOOLEAN,
         description: "Remove billing settings.",
         default: true,
-        restartNeeded: false,
+        restartNeeded: true,
     },
     removeGiftButton: {
         type: OptionType.BOOLEAN,
         description: "Remove gift button.",
         default: true,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     removeUnavailableEmojiPicker: {
@@ -163,7 +147,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Remove menus next to mute and deafen buttons.",
         default: true,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     removeButtonTooltips: {
@@ -176,21 +160,21 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Remove badges from the account popout.",
         default: false,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     removeAccountPopoutOrbs: {
         type: OptionType.BOOLEAN,
         description: "Remove orbs from the account popout.",
         default: false,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
     removeInvisibleWarning: {
         type: OptionType.BOOLEAN,
         description: "Remove the invisible status warning from the account popout.",
         default: false,
-        restartNeeded: false,
+        restartNeeded: true,
         onChange: updateStyles,
     },
 });
@@ -229,7 +213,7 @@ function updateStyles() {
         }
     }
     if (options.removeNameplate) rules.push("#member-list #el[data-native-absolute] { opacity: 0; }");
-    if (options.removeOwnNameplate) rules.push("#account-row > #el[data-native-absolute] { opacity: 0; }");
+    if (options.removeNameplate) rules.push("#account-row > #el[data-native-absolute] { opacity: 0; }");
     if (options.alwaysShowUsername) {
         const username = UserStore.getCurrentUser()?.username;
         if (username) rules.push(`#account-trigger #mana-node { content: ${JSON.stringify(username)}; }`);
@@ -245,9 +229,7 @@ definePlugin({
     settings,
 
     start() {
-        if (PlainSettings.plugins.Declutter?.removeOwnNameplate === undefined) {
-            settings.plain.removeOwnNameplate = settings.store.removeNameplate;
-        }
+        if (isPluginEnabled("Decor") && settings.store.removeAvatarDecoration) settings.store.removeAvatarDecoration = false;
         updateStyles();
     },
 

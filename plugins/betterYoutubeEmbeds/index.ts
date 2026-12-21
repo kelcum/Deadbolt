@@ -26,15 +26,13 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Blocks ads in YouTube embeds and WatchTogether. Video may take some seconds to load, due to YouTube's anti-ad measures",
         default: true,
+        restartNeeded: true,
     },
     youtubeDescription: {
         type: OptionType.BOOLEAN,
         description: "Adds descriptions to youtube video embeds",
         default: false,
         restartNeeded: true,
-        onChange(enabled) {
-            if (!enabled) clearDescriptionAccessories();
-        },
     },
 });
 

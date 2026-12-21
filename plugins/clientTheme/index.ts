@@ -1,12 +1,9 @@
 import { definePluginSettings } from "@api/Settings";
-import * as Storage from "@api/Storage";
 import { registerStyle, unregisterStyle } from "@api/Styles";
 import { getLegacyUserSetting, updateUserSettings } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const COLOR_KEY = "color";
 const DEFAULT_COLOR = "313338";
 const VARS_STYLE_ID = "client-theme-color";
 const OVERRIDES_STYLE_ID = "vc-clientTheme-overrides";
@@ -115,7 +112,7 @@ function generateNewColorVars(baseLightness: number): string {
 }
 
 function getStoredColor(): string {
-    return sanitizeHex(Storage.get<string>(COLOR_KEY, DEFAULT_COLOR));
+    return sanitizeHex(settings.store.color);
 }
 
 function applyThemeColor(hex: string): void {
@@ -136,8 +133,12 @@ function applyThemeColor(hex: string): void {
 
 const settings = definePluginSettings({
     color: {
+        type: OptionType.CUSTOM,
+        default: DEFAULT_COLOR as string,
+    },
+    themeColor: {
+        displayName: "Theme Color",
         type: OptionType.COMPONENT,
-        description: "Client theme base hex color",
         render(): Equicord.UiNode {
             const currentHex = getStoredColor();
             const currentTheme = String(getLegacyUserSetting<string>("theme", "dark") || "dark");
@@ -188,7 +189,7 @@ const settings = definePluginSettings({
                 children.push({
                     type: "notice",
                     color: "warn",
-                    text: `Your theme won't look good! Selected color (#${currentHex}) won't contrast well with ${isLightTheme ? "Light" : "Dark"} mode text.`,
+                    text: "Your theme won't look good!\n> Selected color won't contrast well with text",
                 });
                 if (fixableContrast) {
                     children.push({
@@ -209,12 +210,7 @@ const settings = definePluginSettings({
             if (action.startsWith("switch-theme:")) {
                 const nextTheme = action.slice(13);
                 if (nextTheme === "dark" || nextTheme === "light") {
-                    void updateUserSettings({ theme: nextTheme }).then(() => {
-                        showToast?.(`Switched Discord theme to ${nextTheme} mode.`, "success");
-                    }).catch(err => {
-                        const msg = err instanceof Error ? err.message : String(err);
-                        showToast?.(`Failed to switch theme: ${msg}`, "danger");
-                    });
+                    void updateUserSettings({ theme: nextTheme }).catch(() => { });
                 }
                 return;
             }
@@ -228,14 +224,13 @@ const settings = definePluginSettings({
                 next = sanitizeHex(action.slice(7));
             }
             if (next) {
-                Storage.set(COLOR_KEY, next);
+                settings.store.color = next;
                 applyThemeColor(next);
             }
         },
     },
     resetColor: {
         type: OptionType.COMPONENT,
-        description: "Reset client theme color to default",
         render(): Equicord.UiNode {
             return {
                 type: "button",
@@ -248,9 +243,8 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action === "reset-color") {
-                Storage.set(COLOR_KEY, DEFAULT_COLOR);
+                settings.store.color = DEFAULT_COLOR;
                 applyThemeColor(DEFAULT_COLOR);
-                showToast?.("Reset client theme color to default (#313338).", "info");
             }
         },
     },

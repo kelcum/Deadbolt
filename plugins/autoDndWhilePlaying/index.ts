@@ -16,11 +16,6 @@ const settings = definePluginSettings({
             { label: "Do Not Disturb", value: "dnd", default: true },
             { label: "Invisible", value: "invisible" },
         ],
-        onChange(next) {
-            if (playingGame && savedStatus && next && next !== lastStatus) {
-                setStatus(String(next));
-            }
-        },
     },
 });
 
@@ -108,12 +103,6 @@ definePlugin({
     stop() {
         removeSettingsListener?.();
         removeSettingsListener = null;
-        if (savedStatus && playingGame) {
-            const toRestore = savedStatus;
-            const status = getCurrentStatus();
-            savedStatus = null;
-            if (status !== toRestore) setStatus(toRestore);
-        }
         selfId = null;
         lastStatus = null;
         savedStatus = null;

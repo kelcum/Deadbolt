@@ -1,9 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
-import * as Storage from "@api/Storage";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
-
-const LEVELS_KEY = "allowLevel";
 
 interface AllowLevels {
     error: boolean;
@@ -27,7 +24,7 @@ const LEVEL_KEYS: readonly (keyof AllowLevels)[] = ["error", "warn", "trace", "l
 const logAllow = new Set<string>();
 
 function loadAllowLevels(): AllowLevels {
-    return { ...DEFAULT_LEVELS, ...Storage.get<Partial<AllowLevels>>(LEVELS_KEY, {}) };
+    return { ...DEFAULT_LEVELS, ...settings.store.allowLevel };
 }
 
 function rebuildWhitelist(raw: string): void {
@@ -87,13 +84,18 @@ const settings = definePluginSettings({
         type: OptionType.STRING,
         description: "Semicolon (;) separated list of loggers to allow even if others are hidden",
         default: "GatewaySocket; Routing/Utils",
+        multiline: true,
         onChange(newVal: string) {
             rebuildWhitelist(newVal);
         },
     },
     allowLevel: {
+        type: OptionType.CUSTOM,
+        default: DEFAULT_LEVELS as Partial<AllowLevels>,
+    },
+    allowLevelEditor: {
+        displayName: "Filter List",
         type: OptionType.COMPONENT,
-        description: "Always allow loggers of these types",
         render(): Equicord.UiNode {
             const levels = loadAllowLevels();
             return {
@@ -117,7 +119,7 @@ const settings = definePluginSettings({
                 if (!LEVEL_KEYS.includes(lvl)) return;
                 const levels = loadAllowLevels();
                 levels[lvl] = value === "true" ? true : value === "false" ? false : !levels[lvl];
-                Storage.set(LEVELS_KEY, levels as unknown as Equicord.Json);
+                settings.store.allowLevel = levels;
             }
         },
     },

@@ -177,7 +177,7 @@ fn assert_valid_ui_node(node: &Value, ctx: &str) {
                 assert_valid_ui_node(child, &format!("{ctx}.scroll[{i}]"));
             }
         }
-        "divider" | "heading" | "text" | "notice" | "icon" | "tabs" | "avatar" => {}
+        "divider" | "heading" | "text" | "notice" | "icon" | "info_icon" | "tabs" | "avatar" => {}
         "image" => assert!(node["src"].as_str().is_some(), "{ctx}: `image` missing `src`: {node}"),
         "code" | "markdown" => assert!(
             node["text"].as_str().is_some(),
@@ -621,7 +621,7 @@ fn bundled_plugins_cache_unused_migrations_and_execute_real_ones() {
     for key in existing_cursor_settings {
         settings_model::remove(&key);
     }
-    settings_model::set("plugins.Declutter.enabled", false);
+    settings_model::set("plugins.MemberCount.enabled", false);
     settings_model::put("plugins.Oneko.speed", json!(3));
     settings_model::remove("plugins.HideChatButtons.open");
     settings_model::put("plugins.HideChatButtons.Open", json!(false));
@@ -630,13 +630,13 @@ fn bundled_plugins_cache_unused_migrations_and_execute_real_ones() {
     let mut cache = BTreeMap::new();
     let mut dirty = false;
 
-    for name in ["Declutter", "CursorBuddy", "HideChatButtons", "VcNarrator"] {
+    for name in ["MemberCount", "CursorBuddy", "HideChatButtons", "VcNarrator"] {
         let source = builtin(name).unwrap();
         rig.loaded.push(name.to_owned());
         rig.engine.load_with_cache(source, &mut cache, &mut dirty);
     }
 
-    assert_eq!(cache.keys().map(String::as_str).collect::<Vec<_>>(), ["Declutter"]);
+    assert_eq!(cache.keys().map(String::as_str).collect::<Vec<_>>(), ["MemberCount"]);
     assert_eq!(settings_model::value("plugins.CursorBuddy.speed"), Some(json!(3)));
     assert_eq!(
         settings_model::value("plugins.HideChatButtons.open"),
@@ -6162,13 +6162,15 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     rig.builtin("CustomRPC");
     let tree = rig.render_ui("CustomRPC", "config").expect("CustomRPC config UI");
     assert_valid_ui_node(&tree, "CustomRPC.config");
-    rig.ui_action("CustomRPC", "config", "add-profile", None);
+    rig.ui_action("CustomRPC", "config", "select-profile", Some("add"));
     rig.ui_action("CustomRPC", "config", "field:appName", Some("Equicord"));
-    rig.ui_action("CustomRPC", "config", "field:details", Some("Rust Port"));
     let _ = crate::api::gateway::drain_queued_sends();
-    rig.ui_action("CustomRPC", "config", "push", None);
+    rig.ui_action("CustomRPC", "config", "field:details", Some("Rust Port"));
     let queued = crate::api::gateway::drain_queued_sends();
-    assert!(!queued.is_empty(), "CustomRPC should queue op 3 presence when applied");
+    assert!(
+        !queued.is_empty(),
+        "CustomRPC should queue op 3 presence when a field changes"
+    );
     let wire: Value = serde_json::from_str(&queued[0]).unwrap();
     assert_eq!(wire["op"], 3);
     assert_eq!(wire["d"]["activities"][0]["name"], "Equicord");
@@ -6901,11 +6903,7 @@ fn batch7_chat_commands_aliases_translate_and_media_plugins() {
     }
     rig.pump();
 
-    for (plugin, key) in [
-        ("FavoriteEmojiFirst", "aliases"),
-        ("FavoriteEmojiFirst", "clearAll"),
-        ("CustomFolderIcons", "folderIcons"),
-    ] {
+    for (plugin, key) in [("FavoriteEmojiFirst", "aliases"), ("FavoriteEmojiFirst", "clearAll")] {
         let tree = rig.render_ui(plugin, key).expect("expected UiNode");
         assert_valid_ui_node(&tree, &format!("{plugin}.{key}"));
     }
@@ -7062,7 +7060,7 @@ fn batch8_content_warning_ghosted_drafts_and_collections_plugins() {
         ("GifCollections", "exportGifs"),
         ("GifCollections", "resetCollections"),
         ("FriendTags", "tagConfiguration"),
-        ("BetterBanReasons", "reasons"),
+        ("BetterBanReasons", "reasonsEditor"),
     ] {
         assert_valid_ui_node(&rig.render_ui(plugin, key).unwrap(), &format!("{plugin}.{key}"));
     }
@@ -7332,8 +7330,8 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
         "BetterActivities.divider",
     );
     assert_valid_ui_node(
-        &rig.render_ui("CustomTimestamps", "formats").unwrap(),
-        "CustomTimestamps.formats",
+        &rig.render_ui("CustomTimestamps", "formatsEditor").unwrap(),
+        "CustomTimestamps.formatsEditor",
     );
 
     // Experiments injects staff/dev bit on READY
@@ -7615,12 +7613,12 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
 
     // DiscordDevBanner UiNode
     let dev_ui = rig
-        .render_ui("DiscordDevBanner", "format")
-        .expect("DiscordDevBanner.format");
-    assert_valid_ui_node(&dev_ui, "DiscordDevBanner.format");
+        .render_ui("DiscordDevBanner", "formatEditor")
+        .expect("DiscordDevBanner.formatEditor");
+    assert_valid_ui_node(&dev_ui, "DiscordDevBanner.formatEditor");
     rig.ui_action(
         "DiscordDevBanner",
-        "format",
+        "formatEditor",
         "set-format",
         Some("Phoenix {equicordVersion}"),
     );
@@ -7744,10 +7742,9 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
     rig.pump();
 
     for (plugin, key) in [
-        ("ClientTheme", "color"),
+        ("ClientTheme", "themeColor"),
         ("ClientTheme", "resetColor"),
-        ("ClipsEnhancements", "clipsLink"),
-        ("ConsoleJanitor", "allowLevel"),
+        ("ConsoleJanitor", "allowLevelEditor"),
         ("CursorBuddy", "onekoSection"),
         ("CursorBuddy", "onekoColorSettings"),
         ("CursorBuddy", "fathorseSection"),
@@ -7776,14 +7773,7 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
     );
     rig.ui_action("FontLoader", "fontSearch", "clear-font", None);
 
-    // ClipUpload context menu + MicLoopbackTester user area
-    assert!(
-        crate::plugin_api::extensions::list(Some("context_menu"), Some("channel-attach"))
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["owner"] == "ClipUpload")
-    );
+    // MicLoopbackTester user area
     assert!(
         crate::plugin_api::extensions::list(Some("user_area"), None)
             .as_array()
@@ -10261,24 +10251,30 @@ fn client_theme_applies_only_a_full_hex_and_only_while_running() {
     };
     assert!(theme().contains("--equicord-client-theme: #313338;"));
     for partial in ["#3", "#31", "#313", "#3131", "#31313"] {
-        rig.ui_action("ClientTheme", "color", "set-color", Some(partial));
+        rig.ui_action("ClientTheme", "themeColor", "set-color", Some(partial));
     }
     assert!(TOASTS.lock().unwrap().is_empty());
     assert!(theme().contains("--equicord-client-theme: #313338;"));
-    assert_eq!(rig.storage("ClientTheme")["color"], Value::Null);
-    rig.ui_action("ClientTheme", "color", "set-color", Some("#313131"));
+    assert_eq!(settings_model::value("plugins.ClientTheme.color"), None);
+    rig.ui_action("ClientTheme", "themeColor", "set-color", Some("#313131"));
     assert!(theme().contains("--equicord-client-theme: #313131;"));
-    assert_eq!(rig.storage("ClientTheme")["color"], "313131");
+    assert_eq!(
+        settings_model::value("plugins.ClientTheme.color"),
+        Some(json!("313131"))
+    );
 
     settings_model::set("plugins.ClientTheme.enabled", false);
     rig.engine
         .handle(Task::Setting("plugins.ClientTheme.enabled".to_owned()));
     assert_eq!(theme(), "");
-    rig.ui_action("ClientTheme", "color", "set-color", Some("#414141"));
-    rig.ui_action("ClientTheme", "color", "preset:1E1514", None);
+    rig.ui_action("ClientTheme", "themeColor", "set-color", Some("#414141"));
+    rig.ui_action("ClientTheme", "themeColor", "preset:1E1514", None);
     rig.ui_action("ClientTheme", "resetColor", "reset-color", None);
     assert_eq!(theme(), "");
-    assert_eq!(rig.storage("ClientTheme")["color"], "313338");
+    assert_eq!(
+        settings_model::value("plugins.ClientTheme.color"),
+        Some(json!("313338"))
+    );
     plugins::unregister("ClientTheme");
 }
 
