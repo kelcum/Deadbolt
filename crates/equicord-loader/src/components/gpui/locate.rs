@@ -137,10 +137,12 @@ pub enum RasterArg {
 
 #[derive(PartialEq)]
 pub struct Raster {
+    /// Builds the Img's image source from the path. Older builds do this inside the constructor.
+    pub source: Option<usize>,
     pub construct: usize,
     pub add: usize,
     pub style_box: usize,
-    pub fourth: RasterArg,
+    pub last: RasterArg,
     pub object_fit: Option<usize>,
 }
 
@@ -202,51 +204,81 @@ fn raster_object_fit(image: &Image, construct: usize, extent: usize) -> Option<u
         .then_some(offset as usize)
 }
 
+struct RasterCall {
+    target: usize,
+    output: Value,
+    arguments: [Value; 3],
+}
+
 impl Raster {
     fn resolve(image: &Image, limit: usize) -> Result<Self, String> {
-        // This use of the balance card's PNG constructs an embedded GPUI Img,
-        // sets its width and height, then adds it directly to a Div.
-        let app = argument_after_output(image, 2)?;
+        const ASSET: &[u8] = b"features_ui/orbs/balance_widget_card_asset.png";
+        // This use of the balance card's PNG constructs an embedded GPUI Img, sets its width and height, then adds
+        // it directly to a Div. Newer builds turn the path into the image source first and pass that to the
+        // constructor. Each step is the call that takes what the step before it wrote.
+        let abi = arguments::abi(image).map_err(|_| "GPUI ABI unknown")?;
+        let output = flow::output_register(abi);
+        let registers = [
+            argument_after_output(image, 0)?,
+            argument_after_output(image, 1)?,
+            argument_after_output(image, 2)?,
+        ];
         let sites = image
-            .find(b"features_ui/orbs/balance_widget_card_asset.png")
+            .find(ASSET)
             .into_iter()
-            .flat_map(|literal| image.lea_refs(literal));
-        choose(sites, Survivors::One, |site| {
-            let fourth = ops::code(image, site, site + 0x20)
-                .into_iter()
-                .take_while(|insn| !matches!(insn.op, Op::Call(_)))
-                .find_map(|insn| match insn.op {
-                    Op::Address { dst, .. } | Op::Page { dst, .. } if dst == app => Some(RasterArg::Location),
-                    Op::Load {
-                        dst,
-                        mem: Mem { base: Some(_), .. },
-                        ..
-                    }
-                    | Op::Move { dst, .. }
-                        if dst == app =>
-                    {
-                        Some(RasterArg::App)
-                    }
-                    _ => None,
-                })
-                .ok_or("fourth argument not set")?;
-            // All 4 Img builder calls are straight-line, so stop at the first branch after the asset.
+            .flat_map(|literal| image.lea_refs(literal).into_iter().map(move |site| (literal, site)));
+        choose(sites, Survivors::One, |(literal, site)| {
+            let (start, end) = image.function_bounds(site).ok_or("asset use has no unwind info")?;
+            // The builder calls are straight-line, so stop at the first branch after the asset.
             let mut calls = Vec::new();
-            for insn in ops::code(image, site, site + 0x85) {
+            flow::walk::<()>(image, start, end.min(site + 0xa0), |insn, state| {
                 match insn.op {
-                    Op::Call(_) => calls.extend(callee(image, &insn)),
-                    Op::Jump(_) | Op::Branch(_) | Op::Return => break,
+                    _ if insn.at < site => {}
+                    Op::Call(_) => calls.extend(callee(image, insn).map(|target| RasterCall {
+                        target,
+                        output: state.value(output),
+                        arguments: registers.map(|reg| state.value(reg)),
+                    })),
+                    Op::Jump(_) | Op::Branch(_) | Op::Return => return ControlFlow::Break(()),
                     _ => {}
                 }
-            }
-            let [construct, width, height, add] = calls[..] else {
-                return Err(format!("{} calls after the asset, not 4", calls.len()));
+                ControlFlow::Continue(())
+            });
+            let next = |from: usize, value: Value| {
+                calls[from + 1..]
+                    .iter()
+                    .position(|call| matches!(value, Value::Stack(_)) && call.arguments.contains(&value))
+                    .map(|at| from + 1 + at)
             };
-            if fourth == RasterArg::App
+            let app = |value: Value| match value {
+                Value::Address(_) => Some(RasterArg::Location),
+                Value::Argument(_) | Value::Loaded { .. } => Some(RasterArg::App),
+                _ => None,
+            };
+            let path = calls
+                .iter()
+                .position(|call| call.arguments[..2] == [Value::Address(literal), Value::Constant(ASSET.len() as u64)])
+                .ok_or("asset not passed with its length")?;
+            let (source, construct, slot) = if app(calls[path].arguments[2]).is_some() {
+                (None, path, 2)
+            } else {
+                let built = calls[path].output;
+                let construct = next(path, built)
+                    .filter(|&at| calls[at].arguments[0] == built)
+                    .ok_or("image source not passed to a constructor")?;
+                (Some(calls[path].target), construct, 1)
+            };
+            let last = app(calls[construct].arguments[slot]).ok_or("constructor gets no app")?;
+            let mut stages = [construct; 4];
+            for stage in 1..stages.len() {
+                stages[stage] = next(stages[stage - 1], calls[stages[stage - 1]].output).ok_or("Img not passed on")?;
+            }
+            let [construct, width, height, add] = stages.map(|at| calls[at].target);
+            if last == RasterArg::App
                 && !ops::code(image, construct, construct + 0x60)
                     .iter()
                     .take_while(|insn| !matches!(insn.op, Op::Call(_)))
-                    .any(|insn| insn.reads & app.bit() != 0)
+                    .any(|insn| insn.reads & registers[slot].bit() != 0)
             {
                 return Err("constructor ignores the app".to_owned());
             }
@@ -257,10 +289,11 @@ impl Raster {
                 return Err("unsupported image layout".to_owned());
             }
             Ok(Self {
+                source,
                 construct,
                 add,
                 style_box,
-                fourth,
+                last,
                 object_fit: raster_object_fit(image, construct, extent),
             })
         })
@@ -2822,7 +2855,7 @@ pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, sv
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
-    use crate::utils::pins::{Id, Offset, Pins, Size};
+    use crate::utils::pins::{Address, Id, Offset, Pins, Size};
 
     const SIDEBAR_ICONS: [&str; 3] = ["icons/Settings.svg", "icons/Clock.svg", "icons/QrCode.svg"];
 
@@ -3383,6 +3416,7 @@ mod tests {
         ] {
             pins.pin(name, Offset(offset));
         }
+        pins.pin("raster.source", raster.source.map(|at| Address(at - image.base)));
         pins.pin("widgets.switch_size", Size(builders.switch_size));
         pins.pin("widgets.button_size", Size(builders.button_size));
         drop(pins);
@@ -3431,7 +3465,7 @@ mod tests {
         let Some((_memory, _image, builders)) = located("EQUICORD_TEST_PE") else {
             return;
         };
-        assert_eq!(builders.raster.map(|raster| raster.fourth), Ok(RasterArg::App));
+        assert_eq!(builders.raster.map(|raster| raster.last), Ok(RasterArg::App));
     }
 
     #[test]

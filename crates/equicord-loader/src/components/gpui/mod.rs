@@ -2326,11 +2326,11 @@ impl Gpui {
         let Ok(raster) = &controls.raster else {
             return layer;
         };
-        let fourth = match raster.fourth {
+        let last = match raster.last {
             RasterArg::Location => BASICS.get().unwrap().location,
             RasterArg::App => IMAGE_APP.load(Ordering::Relaxed),
         };
-        if fourth == 0 {
+        if last == 0 {
             if IMAGE_SKIP_LOGGED.set(()).is_ok() {
                 crate::log("settings: images skipped, no app outside a native render");
             }
@@ -2338,21 +2338,42 @@ impl Gpui {
         }
         let mut img = Svg([0; 0x600]);
         let mut out = Div([0; 0x88]);
-        // SAFETY: the decoded builders construct and consume the host Img. The constructor copies the path into the
-        // Img's own image source, so the path only has to live for the call. The last argument is what the balance
-        // card passes there: its Location, or the App.
+        // The source builder writes a 32 byte image source, the buffer leaves room for growth.
+        let mut source = [0usize; 8];
+        // SAFETY: the decoded builders construct and consume the host Img. The source builder, or the constructor on
+        // older builds, copies the path into the Img's own image source, so the path only has to live for the call.
+        // The constructor moves the source into the Img. The last argument is what the balance card passes there:
+        // its Location, or the App.
         unsafe {
             #[cfg(not(target_arch = "aarch64"))]
-            {
+            if let Some(build) = raster.source {
+                let build: extern "C" fn(*mut usize, *const u8, usize) = transmute(build);
+                build(source.as_mut_ptr(), asset.as_ptr(), asset.len());
+                let new: extern "C" fn(*mut u8, *const usize, usize) = transmute(raster.construct);
+                new(img.0.as_mut_ptr(), source.as_ptr(), last);
+            } else {
                 let new: extern "C" fn(*mut u8, *const u8, usize, usize) = transmute(raster.construct);
-                new(img.0.as_mut_ptr(), asset.as_ptr(), asset.len(), fourth);
+                new(img.0.as_mut_ptr(), asset.as_ptr(), asset.len(), last);
             }
             #[cfg(target_arch = "aarch64")]
-            arm64::call_sret(
-                raster.construct,
-                img.0.as_mut_ptr(),
-                [asset.as_ptr() as usize, asset.len(), fourth, 0, 0, 0, 0, 0],
-            );
+            if let Some(build) = raster.source {
+                arm64::call_sret(
+                    build,
+                    source.as_mut_ptr().cast(),
+                    [asset.as_ptr() as usize, asset.len(), 0, 0, 0, 0, 0, 0],
+                );
+                arm64::call_sret(
+                    raster.construct,
+                    img.0.as_mut_ptr(),
+                    [source.as_ptr() as usize, last, 0, 0, 0, 0, 0, 0],
+                );
+            } else {
+                arm64::call_sret(
+                    raster.construct,
+                    img.0.as_mut_ptr(),
+                    [asset.as_ptr() as usize, asset.len(), last, 0, 0, 0, 0, 0],
+                );
+            }
             #[cfg(all(windows, target_arch = "x86_64"))]
             if let (Some(id), Some(&(_, offset, ..))) = (_animation_id, DISMISS.get()) {
                 // Img and Div start with GPUI's Interactivity. A native Img needs an

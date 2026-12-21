@@ -185,6 +185,7 @@ gpui.builders.location = 0x1a1d3a50
 gpui.builders.push = 0x15d222e0
 gpui.builders.raster.add = 0x15895d25
 gpui.builders.raster.construct = 0x14b34aa0
+gpui.builders.raster.source = none
 gpui.builders.raster.style_box_offset = 0x448
 gpui.builders.style_mut = 0x15e8d6d0
 gpui.builders.svg.into_any = 0x14f6bab0
