@@ -31,7 +31,7 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |
 | UserSettingDefinitions | same as UserSettings |
-| UserSettings | README Needs Tested: updateSetting in a live client, whether Phoenix follows the change, and merging partial USER_SETTINGS_PROTO_UPDATE events. No useSetting (React hook); records keyed by group.name instead of Discord export names |
+| UserSettings | README Needs Tested: updateSetting in a live client, whether Phoenix follows the change, and merging partial USER_SETTINGS_PROTO_UPDATE events. No useSetting (React hook) |
 
 ## Plugins
 

@@ -6,14 +6,21 @@ export interface UserSettingDefinition<T> {
 }
 
 let cache: Record<string, UserSettingDefinition<any>> | undefined;
-const records = () => cache ??= Object.fromEntries(
-    equicord.userSettings.definitions().map(({ group, name }) => [`${group}.${name}`, {
-        getSetting: () => equicord.userSettings.getSetting(group, name),
-        updateSetting: value => equicord.userSettings.updateSetting(group, name, value),
-        userSettingDefinitionsAPIGroup: group,
-        userSettingDefinitionsAPIName: name,
-    } satisfies UserSettingDefinition<any>])
-);
+const records = () => {
+    if (cache) return cache;
+    cache = {};
+    for (const { group, name } of equicord.userSettings.definitions()) {
+        const record: UserSettingDefinition<any> = {
+            getSetting: () => equicord.userSettings.getSetting(group, name),
+            updateSetting: value => equicord.userSettings.updateSetting(group, name, value),
+            userSettingDefinitionsAPIGroup: group,
+            userSettingDefinitionsAPIName: name,
+        };
+        cache[`${group}.${name}`] = record;
+        cache[name.charAt(0).toUpperCase() + name.slice(1)] ??= record;
+    }
+    return cache;
+};
 
 export const UserSettingsDefinitions = new Proxy({} as Record<string, UserSettingDefinition<any>>, {
     get: (_, key) => records()[key as string],
