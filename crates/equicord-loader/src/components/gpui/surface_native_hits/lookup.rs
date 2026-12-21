@@ -276,18 +276,27 @@ pub(super) fn next_frame(image: &Image, entry: usize) -> Option<usize> {
                 if !matches!(ins, Ins::Bl(target) if locate::unwrap_arm64_call(image, pc, target) == Some(entry)) {
                     return None;
                 }
-                code[call.saturating_sub(8)..call]
-                    .iter()
-                    .rev()
-                    .find_map(|&(_, ins)| match ins {
-                        Ins::Add {
-                            rd: 1,
-                            imm,
-                            flags: false,
-                            ..
-                        } => usize::try_from(imm).ok(),
+                let setup = &code[call.saturating_sub(12)..call];
+                setup.iter().enumerate().rev().find_map(|(at, &(_, ins))| match ins {
+                    Ins::AddReg {
+                        rd: 1,
+                        rm,
+                        sub: false,
+                        flags: false,
+                        extended: false,
+                        ..
+                    } => setup[..at].iter().rev().find_map(|&(_, op)| match op {
+                        Ins::Mov { rd, imm } if rd == rm => usize::try_from(imm).ok(),
                         _ => None,
-                    })
+                    }),
+                    Ins::Add {
+                        rd: 1,
+                        imm,
+                        flags: false,
+                        ..
+                    } => usize::try_from(imm).ok(),
+                    _ => None,
+                })
             })
         } else {
             let code = x64_function(image, draw)?;
@@ -309,9 +318,7 @@ pub(super) fn next_frame(image: &Image, entry: usize) -> Option<usize> {
     frames.next().is_none().then_some(next)
 }
 
-pub(super) const CACHE_RANGE_END: usize = 0x50;
-
-fn observes_arm_cache_range(code: &[(usize, Ins)]) -> bool {
+fn observes_arm_cache_range(code: &[(usize, Ins)], end_offset: usize) -> bool {
     // GPUI takes the two indices from the start and end snapshots, then
     // subtracts them to count the hitboxes it is about to copy.
     let copies: Vec<u8> = code
@@ -350,14 +357,14 @@ fn observes_arm_cache_range(code: &[(usize, Ins)]) -> bool {
             })
             .collect()
     };
-    let (start, end) = (loaded(0), loaded(CACHE_RANGE_END));
+    let (start, end) = (loaded(0), loaded(end_offset));
     code.iter().any(|&(_, op)| {
         matches!(op, Ins::AddReg { rn, rm, sub: true, flags: true, .. }
         if end.contains(&rn) && start.contains(&rm))
     })
 }
 
-fn observes_x64_cache_range(code: &[Instruction], range_arg: Register) -> bool {
+fn observes_x64_cache_range(code: &[Instruction], range_arg: Register, end_offset: usize) -> bool {
     let Some(range) = code.iter().take(24).find_map(|ins| {
         (ins.mnemonic() == Mnemonic::Mov && ins.op0_register().is_gpr64() && ins.op1_register() == range_arg)
             .then_some(ins.op0_register())
@@ -370,12 +377,12 @@ fn observes_x64_cache_range(code: &[Instruction], range_arg: Register) -> bool {
             && end.mnemonic() == Mnemonic::Mov
             && state.mnemonic() == Mnemonic::Mov
             && x64_load(start, range, 8) == Some(0)
-            && x64_load(end, range, 8) == Some(CACHE_RANGE_END)
-            && x64_load(state, range, 4) == Some(CACHE_RANGE_END - 8)
+            && x64_load(end, range, 8) == Some(end_offset)
+            && x64_load(state, range, 4) == Some(end_offset - 8)
     })
 }
 
-pub(super) fn verifies_cached_hitboxes(image: &Image, entry: usize, next_pointer: usize) -> bool {
+pub(super) fn verifies_cached_hitboxes(image: &Image, entry: usize, next_pointer: usize, end_offset: usize) -> bool {
     // The cache appends hitboxes to the next Frame's vector. Verify the
     // destination pointer and the length write on that same Window.
     let next_length = next_pointer + size_of::<usize>();
@@ -383,7 +390,7 @@ pub(super) fn verifies_cached_hitboxes(image: &Image, entry: usize, next_pointer
         let Some(code) = arm_function(image, entry) else {
             return false;
         };
-        if !observes_arm_cache_range(&code) {
+        if !observes_arm_cache_range(&code, end_offset) {
             return false;
         }
         let Some(window) = code.iter().take(20).find_map(|&(_, ins)| match ins {
@@ -414,7 +421,7 @@ pub(super) fn verifies_cached_hitboxes(image: &Image, entry: usize, next_pointer
             return false;
         };
         let ([_, window_arg, range_arg, ..], _) = locate::abi(image);
-        if !observes_x64_cache_range(&code, range_arg) {
+        if !observes_x64_cache_range(&code, range_arg, end_offset) {
             return false;
         }
         let Some(window) = code.iter().take(24).find_map(|ins| {
