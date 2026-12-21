@@ -9420,6 +9420,28 @@ equicord.definePlugin({
 }
 
 #[test]
+fn hide_chat_buttons_toggles_the_wrapper_without_changing_other_buttons() {
+    let mut rig = Rig::new();
+    settings_model::put("plugins.HideChatButtons.open", json!(false));
+    settings_model::put("plugins.HideChatButtons.color", json!(true));
+    rig.builtin("TalkInReverse");
+    rig.builtin("HideChatButtons");
+    let visible = || crate::plugin_api::extensions::visible_for_slot("chat_button");
+    let toggle = || visible().into_iter().find(|e| e.owner == "HideChatButtons");
+    assert_eq!(toggle().unwrap().meta["chatBarButtonWrapper"]["open"], false);
+    assert!(visible().iter().any(|e| e.owner == "TalkInReverse"));
+    rig.click("chat_button", "HideChatButtons", "hide-chat-buttons", json!({}));
+    let open = toggle().unwrap();
+    assert_eq!(open.meta["chatBarButtonWrapper"]["open"], true);
+    assert_eq!(open.meta["color"], "danger");
+    rig.disable("HideChatButtons");
+    assert!(toggle().is_none());
+    assert!(visible().iter().any(|e| e.owner == "TalkInReverse"));
+    settings_model::remove("plugins.HideChatButtons.color");
+    settings_model::remove("plugins.HideChatButtons.open");
+}
+
+#[test]
 fn a_slot_button_with_on_context_menu_is_registered_as_right_clickable() {
     let mut rig = Rig::new();
     let body = r##"

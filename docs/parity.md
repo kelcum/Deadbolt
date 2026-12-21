@@ -17,7 +17,7 @@ Partial: Badges, MessageAccessories, MessageEvents.
 | API | Gaps and testing notes |
 | --- | --- |
 | Badges | Badge Directory integration is Windows x64 only. Without a profile id it shows your plugin badges. Needs Tested: directory placement and clicks, name, rarity, detail and obtainedAt on the profile tooltip |
-| ChatButtons | README Needs Tested: action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
+| ChatButtons | README Needs Tested: hiding and restoring native and plugin buttons on all platforms, action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | ATTACHMENT options and native option values not checked live |
 | ContextMenu | relabeling native rows and the native row id field not checked live |
 | MessageAccessories | Windows arm64 row argument check fails. Native accessory collection not located on Windows arm64 or Intel macOS 2.0.102057. No current Linux arm64 image. Needs Tested: Intel macOS row fallback |
@@ -103,7 +103,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | globalBadges | badges are built without description so they have no tooltip and no Copy Badge Name item; Join server button opens an external link instead of the invite modal; no CSP allow host notice |
 | guildPickerDumper | emoji and Lottie sticker URLs use cdn.discordapp.com instead of the media proxy |
 | hideAttachments | hidden messages fetched from history after start are not re-hidden (only cached messages and MESSAGE_CREATE or UPDATE are stripped); messages outside the cached last 50 of a channel show the button even without media |
-| hideChatButtons | only hides plugin chat bar buttons, native Discord buttons (gift, GIF, sticker, emoji, apps) stay visible |
+| hideChatButtons | the toggle still shows when the native action list is nonempty but every button is disabled |
 | hideMessages | Hide DM does not remove the DM from the DM list, it drops new messages and typing in it instead; no show or hide hidden DMs toggle by the Direct Messages header; hidden messages remain as a [Hidden Message] placeholder instead of disappearing; Hide DM still shows on pinned DMs when PinDMs is on |
 | hideServers | hiding strips the guild from READY so it only applies after a reconnect and unloads the whole server instead of hiding its icon, unhiding also needs a reconnect; folder row shows on servers inside a folder since the menu context has no folder; server list indicator opens a text dialog without per server unhide buttons |
 | hopOn | your own matching messages never trigger the URL, upstream triggers on them |

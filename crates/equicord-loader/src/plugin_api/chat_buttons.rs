@@ -286,16 +286,22 @@ fn composer_entries() -> Vec<ExtensionEntry> {
         .collect()
 }
 
-#[cfg(not(windows))]
-extern "C" fn prepend(parent: *mut Div, list: *const [usize; 3]) {
-    // SAFETY: the native append owns both its action list and its parent Div.
-    if !gpui::is_ready() || unsafe { (*list)[2] } == 0 {
-        return;
+fn split_wrappers(entries: Vec<ExtensionEntry>) -> (Option<Vec<ExtensionEntry>>, Vec<ExtensionEntry>) {
+    let (mut wrappers, buttons): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|entry| entry.meta["chatBarButtonWrapper"]["open"].is_boolean());
+    wrappers.sort_by(|a, b| {
+        let priority = |entry: &ExtensionEntry| entry.meta["chatBarButtonWrapper"]["priority"].as_f64().unwrap_or(0.0);
+        priority(a).total_cmp(&priority(b))
+    });
+    if let Some(index) = wrappers
+        .iter()
+        .rposition(|entry| entry.meta["chatBarButtonWrapper"]["open"] == false)
+    {
+        wrappers.drain(..index);
+        return (None, wrappers);
     }
-    let entries = composer_entries();
-    if !entries.is_empty() {
-        unsafe { parent.write(render_actions(&Gpui, parent.read(), &entries)) };
-    }
+    (Some(buttons), wrappers)
 }
 
 pub fn sync_menu() {
@@ -595,7 +601,6 @@ fn arm64_append(
 #[cfg(target_arch = "aarch64")]
 unsafe extern "C" {
     fn eq_composer_entry();
-    fn eq_chat_row_entry();
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -608,24 +613,8 @@ core::arch::global_asm!(
     "    adrp x16, {tramp}@PAGE",
     "    ldr x16, [x16, {tramp}@PAGEOFF]",
     "    br x16",
-    ".globl _eq_chat_row_entry",
-    ".p2align 2",
-    "_eq_chat_row_entry:",
-    "    stp x29, x30, [sp, #-48]!",
-    "    mov x29, sp",
-    "    stp x0, x1, [sp, #16]",
-    "    str x8, [sp, #32]",
-    "    bl {prepend}",
-    "    ldp x0, x1, [sp, #16]",
-    "    ldr x8, [sp, #32]",
-    "    ldp x29, x30, [sp], #48",
-    "    adrp x16, {append}@PAGE",
-    "    ldr x16, [x16, {append}@PAGEOFF]",
-    "    br x16",
     channel = sym COMPOSER_CHANNEL,
     tramp = sym COMPOSER_TRAMP,
-    prepend = sym prepend,
-    append = sym APPEND,
 );
 
 #[cfg(target_arch = "x86_64")]
@@ -642,42 +631,39 @@ extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b:
     built
 }
 
-#[cfg(target_arch = "x86_64")]
-type Append = unsafe extern "C-unwind" fn(*mut Div, *mut Div, *const [usize; 3]) -> *mut Div;
+type Append = unsafe extern "C-unwind" fn(*mut Div, *const [usize; 3]) -> Div;
 
-#[cfg(target_arch = "x86_64")]
-unsafe extern "C-unwind" fn append(out: *mut Div, parent: *mut Div, list: *const [usize; 3]) -> *mut Div {
-    // SAFETY: the original receives its native append operands unchanged.
+unsafe extern "C-unwind" fn append(parent: *mut Div, list: *const [usize; 3]) -> Div {
+    // SAFETY: the locator verifies a Div return (indirect in x8 on arm64) and the native action list.
     let original: Append = unsafe { std::mem::transmute(APPEND.load(Ordering::Acquire)) };
-    #[cfg(not(windows))]
-    {
-        prepend(parent, list);
-        unsafe { original(out, parent, list) }
+    if !gpui::is_ready() || unsafe { (*list)[2] } == 0 {
+        return unsafe { original(parent, list) };
     }
-    #[cfg(windows)]
-    {
-        // SAFETY: the caller owns the list header until the append consumes it.
-        if !gpui::is_ready() || unsafe { (*list)[2] } == 0 {
-            return unsafe { original(out, parent, list) };
-        }
-        let entries = composer_entries();
-        let collapse = entries
+    let (buttons, wrappers) = split_wrappers(composer_entries());
+    let g = Gpui;
+    let Some(buttons) = buttons else {
+        reset_actions();
+        let row = unsafe { original(parent, list) };
+        let hidden = g.style(row, |style| style.put(style.layout.display, 3u8));
+        return add_buttons(&g, g.child(g.flex(g.div()), hidden), &wrappers);
+    };
+    let collapse = cfg!(windows)
+        && buttons
             .iter()
             .any(|entry| collapsible_menu::matches(entry, collapsible_menu::COMPOSER));
-        if !collapse {
-            reset_actions();
-            if !entries.is_empty() {
-                // SAFETY: the native append still owns its initialized parent.
-                unsafe { parent.write(add_buttons(&Gpui, parent.read(), &entries)) };
-            }
-        }
-        let result = unsafe { original(out, parent, list) };
-        if collapse && result == out {
-            // SAFETY: the append initialized out, including the stock buttons to collapse.
-            unsafe { out.write(render_actions(&Gpui, out.read(), &entries)) };
-        }
-        result
+    if !collapse && !buttons.is_empty() {
+        // SAFETY: the native append still owns its initialized parent.
+        unsafe { parent.write(render_actions(&g, parent.read(), &buttons)) };
+    } else if buttons.is_empty() {
+        reset_actions();
     }
+    let row = unsafe { original(parent, list) };
+    let row = if collapse {
+        render_actions(&g, row, &buttons)
+    } else {
+        row
+    };
+    add_buttons(&g, row, &wrappers)
 }
 
 pub fn install(image: &Image) -> String {
@@ -687,12 +673,10 @@ pub fn install(image: &Image) -> String {
         Err(err) => return format!("chat_bar: {err}"),
     };
     #[cfg(target_arch = "aarch64")]
-    let (compose, append) = (
-        eq_composer_entry as *const () as usize,
-        eq_chat_row_entry as *const () as usize,
-    );
+    let compose = eq_composer_entry as *const () as usize;
     #[cfg(target_arch = "x86_64")]
-    let (compose, append) = (compose as *const () as usize, append as *const () as usize);
+    let compose = compose as *const () as usize;
+    let append = append as *const () as usize;
     // SAFETY: `row.caller` is the composer render's only caller. On x86-64 it reads the six arguments the
     // detour forwards, on arm64 `_eq_composer_entry` keeps every register.
     let hook = match unsafe { Hook::install(row.caller, compose, &COMPOSER_TRAMP) } {
@@ -723,6 +707,43 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use crate::utils::image::testing::load;
     use crate::utils::pins::Pins;
+
+    #[test]
+    fn a_closed_wrapper_hides_the_row_and_inner_wrappers() {
+        use serde_json::json;
+        let mut entries = [
+            ("outer", json!({"chatBarButtonWrapper": {"open": true, "priority": 1}})),
+            ("button", json!({})),
+            ("inner", json!({"chatBarButtonWrapper": {"open": true}})),
+            ("toggle", json!({"chatBarButtonWrapper": {"open": false}})),
+        ]
+        .into_iter()
+        .map(|(id, meta)| super::ExtensionEntry {
+            slot: "chat_button".into(),
+            target: String::new(),
+            owner: "Test".into(),
+            id: id.into(),
+            meta,
+            hidden: false,
+        })
+        .collect::<Vec<_>>();
+        let (buttons, wrappers) = super::split_wrappers(entries.clone());
+        assert!(buttons.is_none());
+        assert_eq!(
+            wrappers.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["toggle", "outer"]
+        );
+        entries[3].meta["chatBarButtonWrapper"]["open"] = json!(true);
+        let (buttons, wrappers) = super::split_wrappers(entries);
+        assert_eq!(
+            buttons.unwrap().iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["button"]
+        );
+        assert_eq!(
+            wrappers.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["inner", "toggle", "outer"]
+        );
+    }
 
     #[test]
     fn locates_the_composer_action_row() {
