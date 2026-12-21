@@ -1,19 +1,8 @@
 import { definePluginSettings } from "@api/Settings";
-import { listThemes, registerStyle } from "@api/Styles";
+import { listThemes } from "@api/Styles";
 import { getUserSettings } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
-
-const NO_FADE_CSS = `
-[class*="layer"],
-[class*="standardSidebarView"],
-[data-mana-component="layer-modal"] {
-    transition: none !important;
-    animation: none !important;
-}
-`;
-
-let removeFadeStyle: (() => void) | null = null;
 
 const settings = definePluginSettings({
     disableFade: {
@@ -45,15 +34,9 @@ definePlugin({
     settings,
 
     start() {
-        if (settings.store.disableFade) removeFadeStyle = registerStyle("better-settings-no-fade", NO_FADE_CSS);
         if (settings.store.eagerLoad) {
             getUserSettings();
             listThemes();
         }
-    },
-
-    stop() {
-        removeFadeStyle?.();
-        removeFadeStyle = null;
     },
 });

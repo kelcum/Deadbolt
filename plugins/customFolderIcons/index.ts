@@ -1,6 +1,5 @@
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { registerStyle } from "@api/Styles";
 import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
@@ -11,28 +10,11 @@ interface FolderIcon {
     size: number;
 }
 
-let removeStyle: (() => void) | null = null;
-
-function syncFolderStyles(): void {
-    const alpha = settings.store.solidIcon ? 1 : 0.4;
-    const rules: string[] = [`:root { --vc-cfi-bg-alpha: ${alpha}; }`];
-    for (const [folderId, entry] of Object.entries(settings.store.folderIcons)) {
-        if (!/^[a-zA-Z0-9_-]+$/.test(folderId) || !entry?.url) continue;
-        const safeUrl = entry.url.replace(/["\\()\r\n]/g, "");
-        rules.push(
-            `[data-list-item-id="guildsnav___folder-${folderId}"] [class*="folderIconWrapper"] { background-image: url("${safeUrl}"); background-size: ${entry.size ?? 100}%; background-position: center; background-repeat: no-repeat; }`,
-        );
-    }
-    removeStyle?.();
-    removeStyle = registerStyle("custom-folder-icons", rules.join("\n"));
-}
-
 const settings = definePluginSettings({
     solidIcon: {
         type: OptionType.BOOLEAN,
         default: false,
         description: "Use a solid background on the background of the image",
-        onChange: () => syncFolderStyles(),
     },
     folderIcons: {
         type: OptionType.CUSTOM,
@@ -74,12 +56,10 @@ function openImageModal(folderId: string): void {
                 size = Math.round(Number(value) || 100);
             } else if (action === "save") {
                 settings.store.folderIcons = { ...settings.store.folderIcons, [folderId]: { url, size } };
-                syncFolderStyles();
                 modal.close();
             } else if (action === "unset") {
                 if (settings.store.folderIcons[folderId]) {
                     settings.store.folderIcons = { ...settings.store.folderIcons, [folderId]: null };
-                    syncFolderStyles();
                 }
                 modal.close();
             }
@@ -110,14 +90,5 @@ definePlugin({
 
     contextMenus: {
         "guild-context": guildContextMenuPatch,
-    },
-
-    start() {
-        syncFolderStyles();
-    },
-
-    stop() {
-        removeStyle?.();
-        removeStyle = null;
     },
 });

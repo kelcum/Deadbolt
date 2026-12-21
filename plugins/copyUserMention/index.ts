@@ -1,16 +1,9 @@
-import { NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
-const UserContextMenuPatch: NavContextMenuPatchCallback = (children, { userId }) => {
-    if (!userId) return;
-    children.push({
-        id: "vc-copy-user-mention",
-        label: "Copy User Mention",
-        onClick: () => copyToClipboard?.(`<@${userId}>`),
-    });
-};
+let removeItem: (() => void) | undefined;
 
 definePlugin({
     name: "CopyUserMention",
@@ -18,7 +11,18 @@ definePlugin({
     tags: ["Chat", "Utility"],
     authors: [EquicordDevs.Cortex, Devs.castdrian],
 
-    contextMenus: {
-        "user-context": UserContextMenuPatch,
+    start() {
+        removeItem = addContextMenuItem("user-context", {
+            id: "vc-copy-user-mention",
+            label: "Copy User Mention",
+            icon: "icons/At.svg",
+            requires: "user",
+            onClick: ({ userId }) => userId && copyToClipboard?.(`<@${userId}>`),
+        });
+    },
+
+    stop() {
+        removeItem?.();
+        removeItem = undefined;
     },
 });

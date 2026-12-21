@@ -1,6 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { getDebugInfo } from "@utils/native";
+import { getDebugInfo, openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 let previewCompact = false;
@@ -284,6 +284,20 @@ definePlugin({
     tags: ["Appearance", "Customisation"],
     authors: [Devs.Rini, EquicordDevs.nvhhr, EquicordDevs.Suffocate, Devs.Obsidian],
     settings,
+    settingsAboutComponent: () => ({
+        type: "card",
+        gap: 8,
+        padding: 8,
+        bordered: true,
+        children: [
+            { type: "heading", title: "How to use:" },
+            { type: "row", children: [{ type: "button", id: "ct-moment-docs", label: "Moment.js formatting documentation", size: "small", action: "moment-docs" }] },
+            { type: "text", text: "Additionally you can use these in your inputs:\n[calendar] enables dynamic date formatting such as \"Today\" or \"Yesterday\".\n[relative] gives you times such as \"4 hours ago\"." },
+        ],
+    }),
+    onAboutAction(action: string) {
+        if (action === "moment-docs") openExternal?.("https://momentjs.com/docs/#/displaying/format/");
+    },
 
     stop() {
         previewCompact = false;

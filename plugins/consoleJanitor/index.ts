@@ -21,50 +21,9 @@ const DEFAULT_LEVELS: AllowLevels = {
 };
 
 const LEVEL_KEYS: readonly (keyof AllowLevels)[] = ["error", "warn", "trace", "log", "info", "debug"];
-const logAllow = new Set<string>();
 
 function loadAllowLevels(): AllowLevels {
     return { ...DEFAULT_LEVELS, ...settings.store.allowLevel };
-}
-
-function rebuildWhitelist(raw: string): void {
-    logAllow.clear();
-    for (const part of (raw || "").split(";")) {
-        const trimmed = part.trim();
-        if (trimmed) logAllow.add(trimmed);
-    }
-}
-
-function shouldLog(loggerName: string, level: keyof AllowLevels): boolean {
-    return logAllow.has(loggerName) || loadAllowLevels()[level] === true;
-}
-
-const NOISY_PATTERNS = [
-    'react-spring: The "interpolate" function is deprecated in v10',
-    "Window state not initialized",
-    "is not a valid locale.",
-    "AppCrashedFatalReport: getLastCrash not supported.",
-    "Tried getting Dispatch instance before instantiated",
-    "Unable to determine render window for element",
-    "[analytics] failed to send analytics events query:",
-    "Slow dispatch on",
-];
-
-type ConsoleMethod = keyof AllowLevels;
-let origConsole: Partial<Record<ConsoleMethod, (...args: unknown[]) => void>> | null = null;
-
-function formatArgsForFilter(args: unknown[]): string {
-    return args
-        .map(a => {
-            if (typeof a === "string") return a;
-            if (a instanceof Error) return a.message || String(a);
-            if (a && typeof a === "object" && "message" in a && typeof (a as { message?: unknown; }).message === "string") {
-                return (a as { message: string; }).message;
-            }
-            return "";
-        })
-        .filter(Boolean)
-        .join(" ");
 }
 
 const settings = definePluginSettings({
@@ -85,9 +44,6 @@ const settings = definePluginSettings({
         description: "Semicolon (;) separated list of loggers to allow even if others are hidden",
         default: "GatewaySocket; Routing/Utils",
         multiline: true,
-        onChange(newVal: string) {
-            rebuildWhitelist(newVal);
-        },
     },
     allowLevel: {
         type: OptionType.CUSTOM,
@@ -132,48 +88,4 @@ definePlugin({
     authors: [Devs.Nuckyz, Devs.sadan],
     isVencord: true,
     settings,
-
-    start() {
-        rebuildWhitelist(settings.store.whitelistedLoggers);
-        try {
-            const c = console as Record<string, unknown>;
-            const methods: ConsoleMethod[] = ["log", "info", "warn", "error", "debug", "trace"];
-            const saved: Partial<Record<ConsoleMethod, (...args: unknown[]) => void>> = {};
-            for (const method of methods) {
-                const fn = c[method];
-                if (typeof fn !== "function") continue;
-                saved[method] = fn as (...args: unknown[]) => void;
-                c[method] = (...args: unknown[]) => {
-                    const text = formatArgsForFilter(args);
-                    if (NOISY_PATTERNS.some(pattern => text.includes(pattern))) return;
-                    if (text.includes("EADDRINUSE") && text.includes("RPCServer:WSS")) return;
-                    if (settings.store.disableSpotifyLogger && /\bSpotify\b/.test(text)) return;
-                    if (settings.store.disableLoggers) {
-                        const tagMatch = /^\[([^\]]+)\]/.exec(text.trim());
-                        const loggerName = tagMatch?.[1] ?? "";
-                        if (!shouldLog(loggerName, method)) return;
-                    }
-                    (fn as (...a: unknown[]) => void).apply(console, args);
-                };
-            }
-            origConsole = saved;
-        } catch {
-            origConsole = null;
-        }
-    },
-
-    stop() {
-        if (origConsole) {
-            try {
-                const c = console as Record<string, unknown>;
-                for (const [method, fn] of Object.entries(origConsole) as [ConsoleMethod, (...args: unknown[]) => void][]) {
-                    if (fn) c[method] = fn;
-                }
-            } catch {
-                // ignore read-only console
-            }
-            origConsole = null;
-        }
-        logAllow.clear();
-    },
 });

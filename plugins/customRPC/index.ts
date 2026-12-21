@@ -398,59 +398,7 @@ const settings = definePluginSettings({
         render(): Equicord.UiNode {
             const profiles = getProfiles();
             const prof = getActiveProfile();
-            const children: Equicord.UiNode[] = [];
-
-            if (!settings.store.enablePresence) {
-                children.push({
-                    type: "card",
-                    gap: 8,
-                    padding: 12,
-                    bordered: true,
-                    children: [
-                        { type: "heading", title: "Custom RPC disabled" },
-                        { type: "text", text: "The \"Enable Presence\" setting is disabled, so your presence won't show. If this was unintentional, enable it below." },
-                        { type: "row", gap: 8, children: [{ type: "button", id: "rpc-enable-presence", label: "Enable Presence", variant: "primary", size: "small", action: "enable-presence" }] },
-                    ],
-                });
-            }
-
-            if (ShowCurrentGame.getSetting() === false) {
-                children.push({
-                    type: "card",
-                    gap: 8,
-                    padding: 12,
-                    bordered: true,
-                    children: [
-                        { type: "heading", title: "Activity Sharing disabled" },
-                        { type: "text", text: "Activity Sharing isn't enabled, so people won't be able to see your custom rich presence!" },
-                        { type: "row", gap: 8, children: [{ type: "button", id: "rpc-enable-sharing", label: "Enable Activity Sharing", variant: "primary", size: "small", action: "enable-activity-sharing" }] },
-                    ],
-                });
-            }
-
-            children.push(
-                {
-                    type: "card",
-                    gap: 4,
-                    padding: 12,
-                    bordered: true,
-                    children: [
-                        { type: "heading", title: "Images" },
-                        { type: "text", text: "To use an image link, you need to upload it to imgur first:\n1. Go to Imgur (https://imgur.com/upload) and upload your image.\n2. Once uploaded, right-click the image and click \"Copy image address\".\n3. Use the copied link as your image link." },
-                        { type: "text", text: "To use application assets:\n1. Go to the Discord Developer Portal (https://discord.com/developers/applications) to create an application and get the application ID.\n2. Navigate to the \"Rich Presence\" tab and upload your images." },
-                    ],
-                },
-                {
-                    type: "card",
-                    gap: 4,
-                    padding: 12,
-                    bordered: true,
-                    children: [
-                        { type: "heading", title: "Warning" },
-                        { type: "text", text: "You can't see your own buttons on your profile, but everyone else can see them fine." },
-                        { type: "text", text: "Some weird unicode text (\"fonts\" \u{1D591}\u{1D58E}\u{1D590}\u{1D58A} \u{1D599}\u{1D58D}\u{1D58E}\u{1D598}) may cause the rich presence to not show up, try using normal letters instead." },
-                    ],
-                },
+            const children: Equicord.UiNode[] = [
                 { type: "heading", title: "Profile" },
                 {
                     type: "select",
@@ -462,7 +410,7 @@ const settings = definePluginSettings({
                     ],
                     action: "select-profile",
                 },
-            );
+            ];
 
             if (prof) {
                 const actType = prof.type ?? ActivityType.PLAYING;
@@ -560,16 +508,6 @@ const settings = definePluginSettings({
             return { type: "stack", gap: 8, children };
         },
         onAction(action: string, value?: string) {
-            if (action === "enable-presence") {
-                settings.store.enablePresence = true;
-                startTimestampLoop();
-                pushPresence(false);
-                return;
-            }
-            if (action === "enable-activity-sharing") {
-                void ShowCurrentGame.updateSetting(true);
-                return;
-            }
             if (action === "select-profile" && value) {
                 for (const key of Object.keys(fieldErrors)) delete fieldErrors[key];
                 if (value !== "add") {
@@ -636,6 +574,75 @@ definePlugin({
     authors: [Devs.captain, Devs.AutumnVN, Devs.nin0dev, Devs.c0nnorgg],
     isVencord: true,
     settings,
+
+    settingsAboutComponent(): Equicord.UiNode {
+        const children: Equicord.UiNode[] = [];
+
+        if (!settings.store.enablePresence) {
+            children.push({
+                type: "card",
+                gap: 8,
+                padding: 12,
+                bordered: true,
+                children: [
+                    { type: "heading", title: "Custom RPC disabled" },
+                    { type: "text", text: "The \"Enable Presence\" setting is disabled, so your presence won't show. If this was unintentional, enable it below." },
+                    { type: "row", gap: 8, children: [{ type: "button", id: "rpc-enable-presence", label: "Enable Presence", variant: "primary", size: "small", action: "enable-presence" }] },
+                ],
+            });
+        }
+
+        if (ShowCurrentGame.getSetting() === false) {
+            children.push({
+                type: "card",
+                gap: 8,
+                padding: 12,
+                bordered: true,
+                children: [
+                    { type: "heading", title: "Activity Sharing disabled" },
+                    { type: "text", text: "Activity Sharing isn't enabled, so people won't be able to see your custom rich presence!" },
+                    { type: "row", gap: 8, children: [{ type: "button", id: "rpc-enable-sharing", label: "Enable Activity Sharing", variant: "primary", size: "small", action: "enable-activity-sharing" }] },
+                ],
+            });
+        }
+
+        children.push(
+            {
+                type: "card",
+                gap: 4,
+                padding: 12,
+                bordered: true,
+                children: [
+                    { type: "heading", title: "Images" },
+                    { type: "text", text: "To use an image link, you need to upload it to imgur first:\n1. Go to Imgur (https://imgur.com/upload) and upload your image.\n2. Once uploaded, right-click the image and click \"Copy image address\".\n3. Use the copied link as your image link." },
+                    { type: "text", text: "To use application assets:\n1. Go to the Discord Developer Portal (https://discord.com/developers/applications) to create an application and get the application ID.\n2. Navigate to the \"Rich Presence\" tab and upload your images." },
+                ],
+            },
+            {
+                type: "card",
+                gap: 4,
+                padding: 12,
+                bordered: true,
+                children: [
+                    { type: "heading", title: "Warning" },
+                    { type: "text", text: "You can't see your own buttons on your profile, but everyone else can see them fine." },
+                    { type: "text", text: "Some weird unicode text (\"fonts\" \u{1D591}\u{1D58E}\u{1D590}\u{1D58A} \u{1D599}\u{1D58D}\u{1D58E}\u{1D598}) may cause the rich presence to not show up, try using normal letters instead." },
+                ],
+            },
+        );
+
+        return { type: "stack", gap: 8, children };
+    },
+
+    onAboutAction(action: string) {
+        if (action === "enable-presence") {
+            settings.store.enablePresence = true;
+            startTimestampLoop();
+            pushPresence(false);
+        } else if (action === "enable-activity-sharing") {
+            void ShowCurrentGame.updateSetting(true);
+        }
+    },
 
     toolboxActions() {
         const actions: Record<string, () => void> = {

@@ -1,16 +1,9 @@
-import { NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { addContextMenuItem } from "@api/ContextMenu";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
-const UserContextMenuPatch: NavContextMenuPatchCallback = (children, { userId }) => {
-    if (!userId) return;
-    children.push({
-        id: "vc-copy-user-url",
-        label: "Copy User URL",
-        onClick: () => copyToClipboard?.(`<https://discord.com/users/${userId}>`),
-    });
-};
+let removeItem: (() => void) | undefined;
 
 definePlugin({
     name: "CopyUserURLs",
@@ -19,7 +12,18 @@ definePlugin({
     authors: [Devs.castdrian],
     isVencord: true,
 
-    contextMenus: {
-        "user-context": UserContextMenuPatch,
+    start() {
+        removeItem = addContextMenuItem("user-context", {
+            id: "vc-copy-user-url",
+            label: "Copy User URL",
+            icon: "icons/Link.svg",
+            requires: "user",
+            onClick: ({ userId }) => userId && copyToClipboard?.(`<https://discord.com/users/${userId}>`),
+        });
+    },
+
+    stop() {
+        removeItem?.();
+        removeItem = undefined;
     },
 });

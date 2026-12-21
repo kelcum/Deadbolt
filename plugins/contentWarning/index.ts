@@ -1,28 +1,13 @@
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { registerStyle } from "@api/Styles";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const WORDS_KEY = "ContentWarning_words";
 const LEGACY_WORDS_KEY = "ContentWarning_flaggedWords";
-const CONTENT_WARNING_CSS = `
-.vc-content-warning-container {
-    filter: blur(5px) brightness(30%);
-    transition: filter 0.2s ease-in-out;
-    cursor: pointer;
-}
-.vc-content-warning-enter {
-    filter: none;
-}
-.vc-content-warning-leave {
-    filter: blur(5px) brightness(30%);
-}
-`.trim();
 
 let flaggedWords: string[] = [];
 let draftWord = "";
-let removeStyle: (() => void) | null = null;
 let started = false;
 
 function persistWords(): void {
@@ -138,7 +123,6 @@ definePlugin({
 
     async start() {
         started = true;
-        removeStyle = registerStyle("content-warning", CONTENT_WARNING_CSS);
         const saved = await DataStore.get<string[]>(WORDS_KEY);
         const legacy = !saved ? await DataStore.get<string[]>(LEGACY_WORDS_KEY) : undefined;
         if (!started) return;
@@ -154,8 +138,6 @@ definePlugin({
 
     stop() {
         started = false;
-        removeStyle?.();
-        removeStyle = null;
         flaggedWords = [];
         draftWord = "";
     },
