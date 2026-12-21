@@ -29,7 +29,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 ### Input
 
-- Phoenix window key events outside Windows and Linux x64 remain unavailable for randomVoice, channelTabs and toggleVideoBind. keyboardNavigation, quickThemeSwitcher, quickReply and f8break have other blockers.
+- macOS supports passive key events only. randomVoice and channelTabs need cancellable keydown and text focus outside Windows and Linux x64. Windows and Linux arm64 also need passive events for toggleVideoBind. keyboardNavigation, quickThemeSwitcher, quickReply and f8break have other blockers.
 - Message targets on mouse up and aux click events: messageClickActions
 
 ### Composer

@@ -213,7 +213,7 @@ fn on_attach() {
     ));
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(image) = host.as_ref() {
-        status.push(patches::middle_click_tweaks::install_toolbox_input(image));
+        status.push(patches::middle_click_tweaks::install_keyboard(image));
     }
     status.push(host.as_ref().map_or_else(
         || "user_area: host image not found".to_owned(),
@@ -266,6 +266,8 @@ fn on_attach() {
         status.push(patches::gif_paste::install(host));
         status.push(patches::better_folders::install(host));
         status.push(patches::middle_click_tweaks::install(host));
+        #[cfg(target_os = "macos")]
+        status.push(patches::middle_click_tweaks::install_keyboard(host));
         status.push(patches::blur_nsfw::install(host));
         status.push(patches::better_gif_picker::install(host));
         #[cfg(all(windows, target_arch = "x86_64"))]

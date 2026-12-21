@@ -151,7 +151,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | onePingPerDM | repeat messages get the silent flag, which also drops their desktop notification instead of only the sound; alwaysPlaySound plays its own sound on top of Phoenix's instead of only when sounds are disabled; unread state not seeded from read state |
 | openInMpv | openOnClick not read, no Open in mpv hover button on video attachments; menu rows open the first media of the message, not the clicked video, since the menu context has no clicked link or image |
 | orbolayBridge | disconnect is sent as a raw gateway voice state op, unclear that Phoenix's own voice connection follows |
-| partyMode | Windows and Linux x64 typing confetti only, no native combo display, sounds or screen shake. Uses printable keys anywhere in Phoenix and a local combo timeout |
+| partyMode | Windows x64, Linux x64 and macOS arm64 typing confetti only, no native combo display, sounds or screen shake. Uses printable keys anywhere in Phoenix and a local combo timeout |
 | permissionsViewer | no right-click menu on roles and users in the modal (copy role ID, view as role, copy user ID); profile button opens the roles modal instead of the per-permission popout showing which role grants each permission, with its sort toggle and role details |
 | pictureInPicture | no picture in picture; the button opens the video in the external browser and copies its URL, loop not applied, button sits in the message popover instead of next to the video download button |
 | pinIcon | icon only for pinned messages seen over the gateway or cached at start (50 per channel, 200 total); messages loaded later from history get no icon (unclear) |
@@ -201,7 +201,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | timezones | Set Local Timezone has no timezone picker, it only takes a timezone from the clipboard or the system timezone; message header time has no hover tooltip with the full date; profile time is a profile section button with a dialog instead of the time drawn on the banner |
 | title | window title prefix only applied on macOS (NSWindow setTitle hook), nothing on Windows or Linux |
 | toastNotifications | the toast shows the author, place and plain text body with the avatar instead of the rendered message under a server or group icon header; right click dismisses without marking the message read; clicking does not open a voice channel's chat |
-| toggleVideoBind | key events require Windows or Linux x64. The bind can't be a right-side modifier (ShiftRight, ControlRight, AltRight, MetaRight), Pause, CapsLock, PrintScreen, ContextMenu, NumLock, ScrollLock or a numpad key, the keyboard API has no code for them |
+| toggleVideoBind | key events require Windows x64, Linux x64 or macOS. The bind can't be a right-side modifier (ShiftRight, ControlRight, AltRight, MetaRight), Pause, CapsLock, PrintScreen, ContextMenu, NumLock, ScrollLock or a numpad key, the keyboard API has no code for them |
 | toneIndicators | no inline tooltip on the indicator text, meanings shown as a message accessory instead; only live gateway messages are handled, not fetched history |
 | translate | the Translate context menu row translates the whole message, not the selected text |
 | unindent | received code blocks only unindented on live gateway messages, not in fetched history |

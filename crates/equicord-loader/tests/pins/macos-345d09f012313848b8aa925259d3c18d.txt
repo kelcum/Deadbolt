@@ -257,6 +257,7 @@ image.typing_location.function = 0xbacb2a8
 image.typing_location.lea = 0xbacb578
 image.typing_location.location = 0x19dc2e78
 limitless_screenshare.can_use_stream_quality = none
+mac_keyboard.dispatch_event = 0xa810980
 member_list.render = 0x2ec34c8
 member_list_decorators.dm_name = 0x1118898
 member_list_decorators.name = 0x6929448

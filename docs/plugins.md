@@ -108,7 +108,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Add icons after nicknames, sections to profiles or items to the member list | `addNicknameIcon` from `@api/NicknameIcons`, `renderProfileSection` in the manifest or `addProfileSection` from `@api/ProfileSections`, `addMemberListItem` from `@api/MemberList` | `plugins/ghosted`, `plugins/voiceStats`, `plugins/memberCount` |
 | Add icons and text after names in the member list and the DM list | `renderMemberListDecorator` in the manifest, or `addMemberListDecorator` from `@api/MemberListDecorators` | `plugins/platformIndicators` |
 | Add badges to the badge row of user profiles | `userProfileBadges` in the manifest, or `addProfileBadge` from `@api/Badges` | `plugins/friendshipRanks` |
-| Watch Phoenix window keys, check `event.textInputFocused` and prevent keydown | `addKeyListener` and `removeKeyListener` from `@api/Keyboard` | `plugins/recentDMSwitcher` |
+| Watch Phoenix window keys | `addKeyListener` and `removeKeyListener` from `@api/Keyboard`. On macOS use `{ passive: true }`. Text focus and keydown cancellation require Windows or Linux x64. | `plugins/partyMode`, `plugins/recentDMSwitcher` |
 | Know when the mouse wheel or a touchpad scrolls | the `equicord:wheel` event | `plugins/idleAutoRestart` |
 | Watch mouse buttons going up, and keep a release from Phoenix | the `equicord:mouseup` and `equicord:auxclick` events | `plugins/noMiddleClickPaste` |
 | Check which modifier keys were held on a click of a context menu row, chat bar button or message button | `shiftKey`, `ctrlKey`, `altKey`, `metaKey` on the click event | `plugins/repeatMessages` |
