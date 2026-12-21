@@ -17,7 +17,6 @@ use crate::utils::image::Image;
 static MAC_OPEN_URL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static PLATFORM_OPEN_URL_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(any(target_arch = "x86_64", target_os = "macos"))]
 static DISPATCH_EVENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static OPEN_URL_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -36,13 +35,10 @@ const SCROLL_WHEEL: u32 = 15;
 const BUTTON: usize = 0x18;
 #[cfg(target_arch = "x86_64")]
 const MIDDLE: u8 = 4;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 const LEFT: u8 = 2;
-#[cfg(any(target_arch = "x86_64", target_os = "macos"))]
 const KEY_DOWN: u32 = 7;
-#[cfg(any(target_arch = "x86_64", target_os = "macos"))]
 const KEY_UP: u32 = 8;
-#[cfg(any(target_arch = "x86_64", target_os = "macos"))]
 const MODIFIERS_CHANGED: u32 = 9;
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
@@ -348,7 +344,6 @@ pub fn install(image: &Image) -> String {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_os = "macos"))]
 static TEXT_FOCUS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
 #[cfg(any(test, target_arch = "x86_64"))]
@@ -419,10 +414,8 @@ fn text_focus_offset(image: &Image) -> Result<usize, String> {
     Ok(offset)
 }
 
-#[cfg(any(target_arch = "x86_64", target_os = "macos"))]
 type DispatchEvent = extern "Rust" fn(*mut c_void, *const u8, *mut c_void) -> (bool, bool);
 
-#[cfg(any(target_arch = "x86_64", target_os = "macos"))]
 extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
     window: *mut c_void,
     event: *const u8,
@@ -442,19 +435,19 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
             return original(window, event, cx);
         }
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     let toolbox = crate::plugins::equicord_toolbox::PLUGIN.enabled();
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     let surface_focus = crate::components::gpui::tracks_surface_focus_input();
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     if surface_focus && kind == MOUSE_DOWN {
         crate::components::gpui::note_surface_focus_input(window, false);
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     if surface_focus && matches!(kind, MOUSE_DOWN | MOUSE_UP) {
         crate::components::gpui::request_surface_popup(window, false);
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     if kind == KEY_DOWN && (surface_focus || toolbox) {
         // SAFETY: the validated dispatch entry receives a PlatformInput; key-down owns these String and modifier fields.
         let handled = std::panic::catch_unwind(|| unsafe {
@@ -611,7 +604,7 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
             }
         }
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     if kind == MOUSE_UP && unsafe { event.add(BUTTON).read() == LEFT } {
         use crate::plugin_api::surface_classes::{SurfaceEvent, event_mask};
 
@@ -646,19 +639,19 @@ extern "C-unwind" fn open_url_detour(platform: *const c_void, url_ptr: *const u8
     original(platform, url_ptr, url_len);
 }
 
-#[cfg(any(all(windows, target_arch = "x86_64"), target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_arch = "aarch64"))]
 pub(crate) fn install_keyboard(image: &Image) -> String {
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     let label = "toolbox keyboard";
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_arch = "aarch64"))]
     let label = "keyboard";
     if DISPATCH_EVENT_TRAMP.load(Ordering::Acquire) != 0 {
         return format!("{label}: ready");
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     let entry = locate_dispatch_event(image).and_then(|at| x86_entry(image, at, 3));
-    #[cfg(target_os = "macos")]
-    let entry = mac_keyboard_entry(image);
+    #[cfg(any(target_os = "macos", target_arch = "aarch64"))]
+    let entry = passive_keyboard_entry(image);
     let target = match entry {
         Ok(at) => at,
         Err(error) => return format!("{label}: {error}"),
@@ -667,7 +660,7 @@ pub(crate) fn install_keyboard(image: &Image) -> String {
     match unsafe {
         Hook::install(
             target,
-            dispatch_event_detour::<{ cfg!(target_os = "macos") }> as *const () as usize,
+            dispatch_event_detour::<{ cfg!(any(target_os = "macos", target_arch = "aarch64")) }> as *const () as usize,
             &DISPATCH_EVENT_TRAMP,
         )
     } {
@@ -728,13 +721,14 @@ pub fn install(image: &Image) -> String {
     }
 }
 
-#[cfg(any(test, target_os = "macos"))]
-fn mac_keyboard_entry(image: &Image) -> Result<usize, String> {
+#[cfg(any(test, target_os = "macos", target_arch = "aarch64"))]
+fn passive_keyboard_entry(image: &Image) -> Result<usize, String> {
     use crate::utils::arm64::{self, Ins};
     use crate::utils::ops::{self, Op, Operand, Reg, Target};
 
     let entry = locate_dispatch_event(image)?;
     let (_, end) = image.function_bounds(entry).ok_or("missing dispatch bounds")?;
+    let pe_or_elf_arm64 = image.arm64 && matches!(image.read(image.base, 2), Some(b"MZ" | b"\x7fE"));
     let args = if image.arm64 { [0, 1, 2] } else { [7, 6, 2] };
     let code = ops::code(image, entry, entry + 512);
     if !args.iter().all(|&r| {
@@ -745,6 +739,16 @@ fn mac_keyboard_entry(image: &Image) -> Result<usize, String> {
             .is_some_and(|ins| ins.reads & bit != 0)
     }) {
         return Err("missing dispatch arguments".into());
+    }
+    if pe_or_elf_arm64 {
+        crate::utils::arguments::forwards(image, entry, 3).map_err(|err| err.describe("dispatch_event"))?;
+        if !code
+            .iter()
+            .take_while(|ins| !matches!(ins.op, Op::Call(_)) && ins.writes & Reg(1).bit() == 0)
+            .any(|ins| matches!(ins.op, Op::Load { mem, size: 4, .. } if mem.base == Some(Reg(1)) && mem.offset == 0))
+        {
+            return Err("missing PlatformInput tag in second argument".into());
+        }
     }
     let first = Reg(args[0]);
     for (_, target) in image.calls_in(entry, end) {
@@ -763,9 +767,11 @@ fn mac_keyboard_entry(image: &Image) -> Result<usize, String> {
             continue;
         };
         let subtracts_key_down = if image.arm64 {
+            let Op::Load { dst, .. } = tag.op else { continue };
+            let at = tag.next() + if pe_or_elf_arm64 { 4 } else { 0 };
             matches!(
-                super::locate::read_u32(image, tag.next()).map(|word| arm64::decode(word, tag.next())),
-                Some(Ins::Add { imm: -7, .. })
+                super::locate::read_u32(image, at).map(|word| arm64::decode(word, at)),
+                Some(Ins::Add { rn, imm: -7, .. }) if !pe_or_elf_arm64 || rn == dst.0
             )
         } else {
             super::locate::x86_code(image, tag.next(), tag.next() + 12)
@@ -780,10 +786,15 @@ fn mac_keyboard_entry(image: &Image) -> Result<usize, String> {
             if !matches!(ins.op, Op::Add { dst, src, imm: 8 } if src == first && dst == first) {
                 continue;
             }
-            let Some(drop_key) = body[i + 1..].iter().take(2).find_map(|ins| match ins.op {
-                Op::Jump(Target::Direct(at)) => Some(at),
-                _ => None,
-            }) else {
+            let Some(drop_key) =
+                body[i + 1..]
+                    .iter()
+                    .take(if pe_or_elf_arm64 { 3 } else { 2 })
+                    .find_map(|ins| match ins.op {
+                        Op::Jump(Target::Direct(at)) => Some(at),
+                        _ => None,
+                    })
+            else {
                 continue;
             };
             let key = ops::code(image, drop_key, drop_key + 96);
@@ -808,7 +819,7 @@ mod tests {
         let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
-        let entry = mac_keyboard_entry(&image).unwrap();
+        let entry = passive_keyboard_entry(&image).unwrap();
         crate::utils::pins::Pins::open(&image, "mac_keyboard").address("dispatch_event", entry);
     }
 
@@ -823,12 +834,17 @@ mod tests {
     }
 
     #[test]
-    fn locates_the_x86_hooks() {
+    fn locates_windows_and_linux_hooks() {
         use crate::utils::pins::{Address, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
+            if image.arm64 {
+                let entry = passive_keyboard_entry(&image).unwrap();
+                Pins::open(&image, "middle_click_tweaks").address("dispatch_event", entry);
+                continue;
+            }
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "middle_click_tweaks");
             pins.pin(

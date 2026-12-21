@@ -266,7 +266,7 @@ fn on_attach() {
         status.push(patches::gif_paste::install(host));
         status.push(patches::better_folders::install(host));
         status.push(patches::middle_click_tweaks::install(host));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_arch = "aarch64"))]
         status.push(patches::middle_click_tweaks::install_keyboard(host));
         status.push(patches::blur_nsfw::install(host));
         status.push(patches::better_gif_picker::install(host));
