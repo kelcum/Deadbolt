@@ -18,17 +18,14 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - Settings tabs
   - IconViewer, ThemeLibrary and StartupTimings have native sidebar slots. On Windows the toolbox opens the same tab content in a GPUI modal. It cannot navigate the full settings window.
 
-- ServerList
-  - Questify: selected state, there is no Quests page signal to select it on
-
-- Notifications
-  - a desktop notification shows the image only when there is no icon, Phoenix's Windows toast and Linux image-path hint have one image slot
+- Badges
+  - the Badge Directory lists plugin badges on Windows x64 only. Without a profile id the list shows the signed-in user's badges
 
 - MessageEvents
   - when the outbox hook is missing, only JSON sends can be cancelled at the HTTP layer
   - send listeners do not get uploads or Discord's emoji validation results
-  - send and edit listeners can await queued promise jobs within the hook deadline. They cannot wait for timers or network requests
-  - clicks are left clicks only and not on Intel macOS, which has no pointer event layout. The event has no target, preventDefault and stopPropagation do nothing
+  - send and edit listeners can await queued promise jobs and new timers within the hook deadline. They cannot wait for network requests
+  - clicks are left clicks only and not on Intel macOS, which has no pointer event layout. The target identifies the row, not individual links or embeds
 
 - Modals
   - the code node has no syntax colors and its text cannot be selected. The markdown node only formats `<t:seconds:style>` tags, in en-US, and leaves the rest as plain text
@@ -74,8 +71,9 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - Account popout and DM sidebar coverage in Phoenix
 
 - ServerList
+  - selection while the Questify list is open, and nudgeOnClick on press and release
   - icon tiles drawn with the rail face on macOS arm64
-  - Windows arm64, the loader reads its image as x86-64, and Linux arm64, which has no current image to check
+  - Windows arm64 and Linux arm64, which has no current image to check
 
 - MediaEngineStore and VoiceActions
   - self mute and deafen toggles and the equicord:self-voice-state event in a live client
@@ -114,6 +112,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - Vencord Buttons submenu on Linux and macOS
 
 - Notifications
+  - icon and image side by side in the native image slot
   - desktop click and dismiss callbacks on Windows x64, Linux x64 and macOS arm64, window focus on Linux and macOS
   - timeout and log limit sliders
   - toasts in each corner, their opacity, stacking up to the limit, the icon and the timer pausing on hover
@@ -146,6 +145,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 
 - MessageEvents
   - replies, stickers and text to speech in send listeners
+  - preventDefault and stopPropagation on message rows
   - onMessageClick on Windows x64, Linux x64 and macOS arm64, including clicks on links, text and embeds in the row and double clicks
 
 - AudioPlayer PCM mixing
