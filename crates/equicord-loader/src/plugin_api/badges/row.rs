@@ -21,6 +21,7 @@ const ITEMS_ARGUMENTS: usize = 6;
 const ITEM_SIZE: usize = 0x140;
 const TOOLTIP_IMAGE: usize = 0x08;
 const TOOLTIP_TITLE: usize = 0x48;
+const TOOLTIP_HEADER: usize = 0x60;
 const TOOLTIP_INFO: usize = 0x78;
 const ITEM_NAME: usize = 0xd8;
 const ITEM_LINK: usize = 0xf0;
@@ -47,6 +48,9 @@ const DONOR_EMOJIS: [&str; 2] = [
     "https://cdn.discordapp.com/emojis/1026533090627174460.png",
 ];
 const TRANSLATOR: &str = "Equicord Translator";
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 // The settings card grid virtualizes against the settings scroll past 24 rows of two.
 const CARDS_PER_GRID: usize = 48;
 const MOST_PROFILES: usize = 64;
@@ -587,14 +591,34 @@ extern "C" fn eq_badge_items_pre(items: *mut RawVec, images: *mut RawVec) {
                     .cast::<SharedString>()
                     .write(SharedString::owned(badge.text("largeIconSrc").unwrap_or(url)));
                 item.add(0x44).write(2);
-                item.add(TOOLTIP_TITLE).cast::<SharedString>().write(name());
-                item.add(0x60).write(0xff);
-                match badge.text("infoLabel") {
-                    Some(info) => item
-                        .add(TOOLTIP_INFO)
-                        .cast::<SharedString>()
-                        .write(SharedString::owned(info)),
-                    None => item.add(TOOLTIP_INFO).write(0xff),
+                item.add(TOOLTIP_TITLE)
+                    .cast::<SharedString>()
+                    .write(SharedString::owned(
+                        badge.text("name").or(badge.text("description")).unwrap_or_default(),
+                    ));
+                let unlocked = badge.text("obtainedAt").and_then(|date| {
+                    let mut parts = date.get(..10)?.split('-').map(str::parse::<usize>);
+                    let (Some(Ok(year)), Some(Ok(month)), Some(Ok(day))) = (parts.next(), parts.next(), parts.next())
+                    else {
+                        return None;
+                    };
+                    Some(format!(
+                        "Unlocked on {} {day}, {year}",
+                        MONTHS.get(month.checked_sub(1)?)?
+                    ))
+                });
+                let info = match (badge.text("detail"), unlocked) {
+                    (Some(detail), Some(unlocked)) => Some(format!("{detail} · {unlocked}")),
+                    (detail, unlocked) => unlocked.or(detail.map(str::to_owned)),
+                };
+                for (field, text) in [
+                    (TOOLTIP_HEADER, badge.text("infoLabel").map(str::to_owned)),
+                    (TOOLTIP_INFO, info),
+                ] {
+                    match text {
+                        Some(text) => item.add(field).cast::<SharedString>().write(SharedString::owned(&text)),
+                        None => item.add(field).write(0xff),
+                    }
                 }
                 item.add(0x90).cast::<SharedString>().write(name());
                 item.add(0xa8).write(0xff);
@@ -1091,6 +1115,46 @@ mod tests {
             (profiles.slots[newcomer].0, profiles.slots[newcomer].1.as_str()),
             (u64::MAX, "")
         );
+    }
+
+    #[test]
+    fn an_injected_badge_tooltip_shows_its_name_label_and_unlock_date() {
+        let _guard = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let badge = json!({
+            "id": "duck",
+            "iconSrc": "https://example.com/a.png",
+            "description": "A duck",
+            "name": "Duck",
+            "infoLabel": "Equicord",
+            "obtainedAt": "2025-12-03T10:00:00Z",
+            "rarity": 5,
+        });
+        badges::register("TooltipPlugin", &json!({ "key": 1, "badge": badge })).unwrap();
+        let mut items = vec![0u64; ITEM_SIZE / 8];
+        let mut images = vec![0u64; IMAGE_SIZE / 8];
+        let mut item_list = RawVec {
+            capacity: 1,
+            data: items.as_mut_ptr().cast(),
+            len: 0,
+        };
+        let mut image_list = RawVec {
+            capacity: 1,
+            data: images.as_mut_ptr().cast(),
+            len: 0,
+        };
+        PROFILE.set(Some((PRISM, String::new())));
+        eq_badge_items_pre(&mut item_list, &mut image_list);
+        badges::clear_owner("TooltipPlugin");
+        assert_eq!(item_list.len, 1);
+        // SAFETY: the item was just filled with inline text at these fields.
+        let text = |field: usize| unsafe {
+            SharedString::bytes_at(items.as_ptr().cast::<u8>().add(field), 64).map(|bytes| bytes.to_vec())
+        };
+        assert_eq!(text(TOOLTIP_TITLE), Ok(b"Duck".to_vec()));
+        assert_eq!(text(TOOLTIP_HEADER), Ok(b"Equicord".to_vec()));
+        assert_eq!(text(TOOLTIP_INFO), Ok(b"Unlocked on Dec 3, 2025".to_vec()));
     }
 
     #[test]

@@ -14,7 +14,7 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 
 | Partial | Missing |
 | --- | --- |
-| Badges | name, detail, obtainedAt and rarity are never shown, upstream adds plugin badges to the Badge Directory and that needs live checks here |
+| Badges | rarity is never shown, name, detail and obtainedAt on the profile tooltip not checked live, upstream adds plugin badges to the Badge Directory and that needs live checks here |
 | ChatButtons | README Needs Tested: action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | ATTACHMENT options and native option values not checked live |
 | ContextMenu | relabeling native rows and the native row id field not checked live |
