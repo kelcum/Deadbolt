@@ -8,13 +8,12 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-7 at parity, 16 partial, 5 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
+8 at parity, 15 partial, 5 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
 
-At parity: DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings.
+At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings.
 
 | Partial | Missing |
 | --- | --- |
-| AudioPlayer | audioProcessorFunctions not exported |
 | Badges | name, detail, obtainedAt and rarity are never shown, upstream adds plugin badges to the Badge Directory and that needs live checks here |
 | ChatButtons | README Needs Tested: action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | Attachment files over 8 MiB cannot be read. ATTACHMENT options and native option values not checked live |

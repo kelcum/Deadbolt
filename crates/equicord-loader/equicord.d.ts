@@ -1490,6 +1490,7 @@ declare const equicord: {
         addAudioProcessor(key: string, processor: Equicord.AudioProcessor): void;
         removeAudioProcessor(key: string): void;
         defaultAudioNames(): string[];
+        readonly audioProcessorFunctions: Record<string, Equicord.AudioProcessor>;
     };
     /** Strict localhost-only UDP & RFC 6455 WebSocket client for desktop companion apps (XSOverlay, Orbolay, Tidal). */
     readonly localSocket: {

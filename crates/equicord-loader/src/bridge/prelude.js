@@ -29,7 +29,7 @@
     const noticeCallbacks = new Map();
     const notificationCallbacks = new Map();
     let notificationsListening = false;
-    const audioProcessors = new Map();
+    const audioProcessorFunctions = {};
     const audioPlayers = new Map();
     const audioRequests = new Map();
     const profileBadges = new Map();
@@ -2940,18 +2940,19 @@
                     return player;
                 },
                 identifyAudioType: audio => host.audioType(String(audio)),
+                audioProcessorFunctions,
                 defaultAudioNames: () => host.audioNames(),
                 addAudioProcessor(key, processor) {
                     if (typeof processor !== "function") throw new TypeError("expected a function");
-                    audioProcessors.set(String(key), processor);
+                    audioProcessorFunctions[String(key)] = processor;
                     processing ??= listen("before")("equicord:audio", data => {
-                        for (const [name, fn] of audioProcessors) guard(`audio processor ${name}`, () => fn(data));
+                        for (const [name, fn] of Object.entries(audioProcessorFunctions)) guard(`audio processor ${name}`, () => fn(data));
                         return data;
                     });
                 },
                 removeAudioProcessor(key) {
-                    audioProcessors.delete(String(key));
-                    if (audioProcessors.size || !processing) return;
+                    delete audioProcessorFunctions[String(key)];
+                    if (Object.keys(audioProcessorFunctions).length || !processing) return;
                     processing();
                     processing = null;
                 },
@@ -3282,7 +3283,7 @@
             liveSettings.clear();
             settingSeen.clear();
             settingsListening = false;
-            for (const key of [...audioProcessors.keys()]) equicord.audio.removeAudioProcessor(key);
+            for (const key of Object.keys(audioProcessorFunctions)) equicord.audio.removeAudioProcessor(key);
             audioPlayers.clear();
             audioRequests.clear();
             profileBadges.clear();

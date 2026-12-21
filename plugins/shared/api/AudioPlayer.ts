@@ -5,6 +5,7 @@ export const identifyAudioType = equicord.audio.identifyAudioType.bind(equicord.
 export const addAudioProcessor = equicord.audio.addAudioProcessor.bind(equicord.audio);
 export const removeAudioProcessor = equicord.audio.removeAudioProcessor.bind(equicord.audio);
 export const defaultAudioNames = equicord.audio.defaultAudioNames.bind(equicord.audio);
+export const audioProcessorFunctions = equicord.audio.audioProcessorFunctions;
 
 export type AudioType = Equicord.AudioType;
 export type AudioProcessor = Equicord.AudioProcessor;
