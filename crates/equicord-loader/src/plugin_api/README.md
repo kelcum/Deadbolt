@@ -1,4 +1,17 @@
+### Images
+
+`@api/Images` exposes `equicord.images`. All four calls return promises.
+
+- `decode(bytes)` reads a Uint8Array and returns RGBA frames with width, height, data and delay in milliseconds. GIF keeps its animation. PNG, JPEG and WebP return one frame.
+- `canvas(width, height, layers)` returns a transparent frame with each `{ image, x, y, width, height }` layer scaled with nearest-neighbor sampling, clipped and drawn over earlier layers.
+- `encodePng(frame)` and `encodeGif(frames)` return a Uint8Array. GIF frames need matching dimensions. Delay rounds to 10 ms and playback loops.
+
+Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited to 4096 pixels. A job accepts up to 120 frames or layers and 16,777,216 pixels in total, counted separately for source and scaled layers.
+
 ### Not Parity
+
+- Images
+  - no canvas text, paths, transforms or video decoding
 
 - Overlay
   - Windows x64 only. `viewport()` returns the last main window width, height and cursor x and y in logical pixels, or null before layout or while unfocused. `draw(items)` replaces the plugin's frame with up to 512 squares, circles, text labels or HTTPS sprite cells. An empty array clears it.
@@ -34,6 +47,9 @@
   - setLocalActivity rides on the presence Phoenix last sent. Before Phoenix sends one, it starts from the activities of your first gateway session, which can include another device's
 
 ### Needs Tested
+
+- Images
+  - GifMaker on a message attachment, including resizing and saving an animated GIF
 
 - Overlay
   - cursor alignment after resize and zoom, redraw while idle, clicks through the layer and sprite clipping on Windows x64

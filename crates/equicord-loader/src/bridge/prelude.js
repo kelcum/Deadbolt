@@ -6,6 +6,13 @@
     const handlers = { before: new Map(), after: new Map() };
     const timers = new Map();
     const requests = new Map();
+    function imageJob(op, items, width = 0, height = 0) {
+        return new Promise((resolve, reject) => {
+            const id = host.requestId();
+            host.image(id, op, items, width, height);
+            requests.set(id, { resolve, reject });
+        });
+    }
     const localWsCallbacks = new Map();
     const contextMenuHandlers = new Map();
     const contextMenuRenders = new Map();
@@ -1690,6 +1697,14 @@
                 const user = host.getUser(String(id));
                 return user ? JSON.parse(user) : undefined;
             },
+        }),
+        images: Object.freeze({
+            decode: bytes => imageJob("decode", [bytes]),
+            async canvas(width, height, layers = []) {
+                return (await imageJob("canvas", layers, width, height))[0];
+            },
+            encodePng: image => imageJob("png", [image]),
+            encodeGif: frames => imageJob("gif", frames, frames[0]?.width, frames[0]?.height),
         }),
         files: Object.freeze({
             pickJson() {
@@ -3469,6 +3484,12 @@
             if (timer.repeat < 0) timers.delete(id);
             else host.restartTimer(id, timer.repeat);
             guard("timer", () => timer.fn(...timer.args));
+        },
+        imageDone(id, error, result) {
+            const request = requests.get(id);
+            requests.delete(id);
+            if (error) request?.reject(new Error(error));
+            else request?.resolve(result);
         },
         settled(id, json) {
             const { resolve, reject, url, file, cloud } = requests.get(id) ?? {};

@@ -37,7 +37,7 @@ Partial: Badges, MessageAccessories, MessageEvents, Notifications, ProfileCollec
 
 ## Plugins
 
-362 plugins: 90 at parity, 170 partial, 99 stubs, 3 with no upstream.
+362 plugins: 90 at parity, 171 partial, 98 stubs, 3 with no upstream.
 
 ### At parity
 
@@ -89,7 +89,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | exitSounds | Set as global exit sound gets no sound id from the menu context, so it opens a manual entry modal instead of taking the right-clicked sound; server picked by typed ID rather than a searchable server list (unclear) |
 | experiments | only sets the staff flag on your user in READY/USER_UPDATE, unclear whether Phoenix then exposes experiments or dev menus; toolbarDevMenu never read; no experiment search, treatment override, server assignment or dev:// experiment link fixes |
 | exportMessages | openFileAfterExport setting never read (no show in folder API, file not shown after export) |
-| fakeNitro | disableEmbedPermissionCheck never read, the embed permission notice needs an async confirm before send which the sync send hook cannot wait for; APNG stickers not converted to GIF (no canvas or GIF encode); nitro client gradient themes and custom app icons not unlocked; picker unlocking of locked emojis/stickers unclear; fake emoji/sticker transform only on live MESSAGE_CREATE/UPDATE, not loaded history; fake notices on transformed items missing; GIF sticker upload goes through a link instead of an attachment |
+| fakeNitro | disableEmbedPermissionCheck never read, the embed permission notice needs an async confirm before send which the sync send hook cannot wait for; APNG stickers not converted to GIF (only the first PNG frame decodes); nitro client gradient themes and custom app icons not unlocked; picker unlocking of locked emojis/stickers unclear; fake emoji/sticker transform only on live MESSAGE_CREATE/UPDATE, not loaded history; fake notices on transformed items missing; GIF sticker upload goes through a link instead of an attachment |
 | fastDeleteChannels | no trash icon on channel rows shown while the keybind is held; keyBind, reqCtrl, reqShift, reqAlt never read; delete goes through a context menu item and a confirm dialog instead of one click |
 | favEmojiFirst | favorite emojis are not put first in emoji autocomplete (the plugin namesake); aliases are not offered in autocomplete, only expanded on send/edit; Set alias menu gets no clicked emoji from the menu context so it cannot label or place the row per emoji like upstream |
 | favoriteAnything | favorites kept in local DataStore instead of the synced Discord favorite GIFs protobuf; no per-attachment or per-embed star button, the message menu toggles every attachment at once; localThumbnails never read; Files tab in the expression picker and filtering favorites out of the GIF tab missing |
@@ -98,6 +98,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | followVoiceUser | moves by sending raw gateway op 4 instead of Phoenix voice channel selection, unclear whether Phoenix actually connects audio in the new channel (docs/plugin-api-needs.md marks it untested) |
 | gameActivityToggle | does not change the synced showCurrentGame user setting, only filters game activities from this client presence, so other clients and the Discord setting are unaffected |
 | ghosted | ghost icon is a nickname icon on the author instead of on the DM list entry and never shows for group DMs; ghosted users list is a text confirm dialog with only Clear All, no per DM clear button or click to open the DM |
+| gifMaker | Make GIF resizes and exports the first supported message image attachment. No video, embeds, GIF picker, image menu, captions, edited preview or send |
 | githubRepos | profile section is a generic button shown for every user instead of a repo preview with language icons; no GitHub profile tab |
 | globalBadges | badges are built without description so they have no tooltip and no Copy Badge Name item; Join server button opens an external link instead of the invite modal; no CSP allow host notice |
 | guildPickerDumper | emoji and Lottie sticker URLs use cdn.discordapp.com instead of the media proxy |
@@ -264,7 +265,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
 | gifCollections | collections never appear in the GIF picker so saved GIFs cannot be browsed or sent; no rename, move, collection or gif info, remove gif or delete collection items; onlyShowCollections and stopWarnings not read; Add To Collection shows on any message with attachments or embeds since the menu context has no clicked image |
-| gifMaker | settings only, no Make GIF or Edit GIF menu items, no editor modal, no captions, encoder, send or export; needs canvas and GIF encode which the API lacks |
 | greetStickerPicker | no list of welcome stickers to pick from, the message menu item only sends the default Wumpus sticker or IDs from hidden settings; not attached to the Wave to say hi button; no greet mode radio or Unholy Multi-Greet checkbox submenu |
 | homeTyping | name only, home button never shows a typing indicator |
 | imageFilename | settings only, no filename or URL tooltip on images |

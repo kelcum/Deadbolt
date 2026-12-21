@@ -214,6 +214,13 @@ declare namespace Equicord {
         onClick?: (event: UiClickEvent) => void;
     }
 
+    interface ImageFrame {
+        width: number;
+        height: number;
+        data: Uint8Array;
+        delay: number;
+    }
+
     /** What a context menu was opened on. */
     interface ContextMenuContext {
         navId: string;
@@ -1664,6 +1671,12 @@ declare const equicord: {
     /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
     readonly users: {
         get(id: string): Equicord.User | undefined;
+    };
+    readonly images: {
+        decode(bytes: Uint8Array): Promise<Equicord.ImageFrame[]>;
+        canvas(width: number, height: number, layers?: { image: Equicord.ImageFrame; x: number; y: number; width: number; height: number }[]): Promise<Equicord.ImageFrame>;
+        encodePng(image: Equicord.ImageFrame): Promise<Uint8Array>;
+        encodeGif(frames: Equicord.ImageFrame[]): Promise<Uint8Array>;
     };
     /** Native OS JSON file picker/saver dialogs. */
     readonly files: {

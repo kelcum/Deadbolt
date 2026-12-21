@@ -257,6 +257,101 @@ fn a_source_follows_its_header_and_stored_switch() {
 }
 
 #[test]
+fn gif_maker_offers_export_only_for_supported_image_attachments() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    rig.builtin("GifMaker");
+    for (id, filename) in [("1", "test.png"), ("2", "test.txt")] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({
+                "id": id, "channel_id": "3", "author": { "id": "1", "username": "nobody" },
+                "attachments": [{ "filename": filename, "url": "https://example.invalid/test.png" }]
+            })
+            .to_string(),
+        );
+        let menu = json!({
+            "navId": "message", "navIds": ["message"], "messageId": id,
+            "channelId": "3", "children": []
+        });
+        let verdict = rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &menu.to_string());
+        assert_eq!(
+            matches!(verdict, Some(Verdict::Replace(json)) if json.contains("Make GIF")),
+            id == "1"
+        );
+    }
+}
+
+#[test]
+fn image_layers_clip_and_round_trip_through_png_and_animated_gif() {
+    let mut rig = Rig::new();
+    rig.load("ImageTest", r#"
+        let result = {};
+        equicord.definePlugin({
+            gatewayBefore: { TEST: () => result },
+            async start() {
+                const { canvas, decode, encodeGif, encodePng } = equicord.images;
+                const red = { width: 1, height: 1, data: new Uint8Array([255, 0, 0, 255]), delay: 30 };
+                const blue = { ...red, data: new Uint8Array([0, 0, 255, 255]) };
+                const frame = await canvas(3, 1, [
+                    { image: red, x: -1, y: 0, width: 3, height: 1 },
+                    { image: blue, x: 1, y: 0, width: 1, height: 1 },
+                ]);
+                const [png] = await decode(await encodePng(frame));
+                const gif = await decode(await encodeGif([{ ...png, delay: 27 }, { ...frame, delay: 50 }]));
+                result = { pixels: [...png.data], delays: gif.map(f => f.delay), blue: gif[1].data[6], alpha: gif[0].data[11] };
+            },
+        });
+    "#);
+    for _ in 0..5 {
+        let task = rig.tasks.recv_timeout(Duration::from_secs(3)).unwrap();
+        rig.engine.handle(task);
+    }
+    let Some(Verdict::Replace(json)) = rig.before("TEST", "{}") else {
+        panic!()
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&json).unwrap(),
+        json!({
+            "pixels":[255,0,0,255,0,0,255,255,0,0,0,0], "delays":[30,50], "blue":255, "alpha":0
+        })
+    );
+}
+
+#[test]
+fn image_jobs_reject_bad_input_before_allocating_a_canvas() {
+    let mut rig = Rig::new();
+    rig.load(
+        "ImageLimits",
+        r#"
+        let failures = 0;
+        equicord.definePlugin({
+            gatewayBefore: { TEST: () => ({ failures }) },
+            async start() {
+                const { canvas, encodeGif, decode } = equicord.images;
+                const frame = { width: 1, height: 1, data: new Uint8Array(4), delay: 0 };
+                for (const job of [
+                    () => canvas(4097, 1),
+                    () => canvas(1, 0),
+                    () => encodeGif([]),
+                    () => encodeGif(Array(121).fill(frame)),
+                    () => encodeGif([frame, { ...frame, width: 2, data: new Uint8Array(8) }]),
+                    () => encodeGif([{ ...frame, data: new Uint8Array(3) }]),
+                    () => decode(new Uint8Array(8388609)),
+                    () => decode(new Uint8Array([1, 2, 3])),
+                ]) {
+                    try { await job(); } catch { failures++; }
+                }
+            },
+        });
+    "#,
+    );
+    let task = rig.tasks.recv_timeout(Duration::from_secs(3)).unwrap();
+    rig.engine.handle(task);
+    assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Replace(json)) if json == r#"{"failures":8}"#));
+}
+
+#[test]
 fn before_handlers_chain_across_plugins_and_stop_when_disabled() {
     let mut rig = Rig::new();
     rig.load(

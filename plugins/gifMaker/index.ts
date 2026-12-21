@@ -1,5 +1,10 @@
+import { saveBytes } from "@api/Files";
+import { canvas, decode, encodeGif } from "@api/Images";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
+import { MessageStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -64,4 +69,75 @@ definePlugin({
     tags: ["Emotes", "Media"],
     authors: [EquicordDevs.Leon135, EquicordDevs.benjii],
     settings,
+    contextMenus: {
+        message(children, { channelId, messageId }) {
+            if (!channelId || !messageId) return;
+            const message = MessageStore.getMessage(channelId, messageId);
+            const attachment = message?.attachments?.find((file: Record<string, string>) =>
+                /\.(png|jpe?g|webp|gif)$/i.test(file.filename),
+            );
+            const url = attachment?.proxy_url ?? attachment?.url;
+            if (!url) return;
+            children.push({
+                id: "vc-gifmaker",
+                label: "Make GIF",
+                async onClick() {
+                    try {
+                        const response = await fetch(url);
+                        if (!response.ok) throw new Error("Could not download the image.");
+                        const frames = await decode(await response.bytes());
+                        const source = frames[0];
+                        const scale = Math.min(1, settings.store.maxWidth / source.width, settings.store.maxHeight / source.height);
+                        let width = Math.max(1, Math.round(source.width * scale));
+                        let height = Math.max(1, Math.round(source.height * scale));
+                        let exporting = false;
+                        const modal = openModal({
+                            title: "Make GIF",
+                            body: {
+                                type: "stack",
+                                gap: 8,
+                                children: [
+                                    { type: "image", src: url, width: 320, height: 180 },
+                                    { type: "text", text: "Width" },
+                                    { type: "input", id: "width", value: String(width), action: "width" },
+                                    { type: "text", text: "Height" },
+                                    { type: "input", id: "height", value: String(height), action: "height" },
+                                ],
+                            },
+                            footer: [{ label: "Export", action: "export", variant: "primary" }],
+                            async onAction(action, value) {
+                                if (action === "width") width = Number(value);
+                                if (action === "height") height = Number(value);
+                                if (action !== "export" || exporting) return;
+                                const w = width, h = height;
+                                if (![w, h].every(n => Number.isInteger(n) && n > 0 && n <= 4096))
+                                    return showToast?.("Enter dimensions between 1 and 4096 pixels.", "critical");
+                                if (w * h * frames.length > 16777216)
+                                    return showToast?.("Use smaller dimensions for this animation.", "critical");
+                                exporting = true;
+                                try {
+                                    const output = [];
+                                    for (const image of frames) {
+                                        if (w === image.width && h === image.height) output.push(image);
+                                        else {
+                                            const frame = await canvas(w, h, [{ image, x: 0, y: 0, width: w, height: h }]);
+                                            frame.delay = image.delay;
+                                            output.push(frame);
+                                        }
+                                    }
+                                    if (await saveBytes("export.gif", await encodeGif(output))) modal.close();
+                                } catch (error) {
+                                    showToast?.(String(error), "critical");
+                                } finally {
+                                    exporting = false;
+                                }
+                            },
+                        });
+                    } catch (error) {
+                        showToast?.(String(error), "critical");
+                    }
+                },
+            });
+        },
+    },
 });

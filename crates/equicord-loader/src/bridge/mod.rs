@@ -103,6 +103,12 @@ pub enum Task {
         related: Option<crate::plugin_api::surface_classes::FocusTarget>,
     },
     Setting(String),
+    Image {
+        plugin: String,
+        id: u32,
+        result: Result<crate::plugin_api::images::Output, String>,
+        slot: crate::plugin_api::images::Slot,
+    },
     Settled {
         plugin: String,
         id: u32,

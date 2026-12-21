@@ -18,6 +18,7 @@ use crate::api::settings_model::{Choice, Choices, Literal, Setting};
 use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugin_api::audio_player;
+use crate::plugin_api::images::{Job, Output};
 use crate::plugin_api::message_accessories;
 use crate::plugin_api::settings as settings_api;
 use crate::plugins::{self, Plugin};
@@ -722,6 +723,30 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         json: payload.to_string(),
                     });
                 });
+            },
+        )?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "image",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, id: u32, op: String, args: rquickjs::Array<'js>, width: u32, height: u32| {
+                let (slot, job) = Job::read(&ctx, &op, args, width, height)?;
+                let plugin = owner.clone();
+                std::thread::Builder::new()
+                    .name("equicord-image".into())
+                    .spawn(move || {
+                        let result = job.run().map_err(|err| err.to_string());
+                        super::send(Task::Image {
+                            plugin,
+                            id,
+                            result,
+                            slot,
+                        });
+                    })
+                    .map_err(|err| rquickjs::Exception::throw_message(&ctx, &err.to_string()))?;
+                Ok::<_, rquickjs::Error>(())
             },
         )?,
     )?;
@@ -2275,6 +2300,41 @@ impl Engine {
                         log(&format!("plugins: reloaded {name}"));
                     }
                     None => log(&format!("plugins: unloaded {name}")),
+                }
+            }
+            Task::Image {
+                plugin,
+                id,
+                result,
+                slot,
+            } => {
+                drop(slot);
+                if let Some(index) = self
+                    .loaded
+                    .iter()
+                    .position(|loaded| loaded.running && loaded.plugin.name == plugin)
+                {
+                    self.call(index, TASK_LIMIT, |ctx, bridge| {
+                        let done = bridge.get::<_, Function>("imageDone")?;
+                        match result {
+                            Err(err) => done.call::<_, ()>((id, err)),
+                            Ok(Output::Bytes(bytes)) => done.call((id, (), TypedArray::new(ctx.clone(), bytes)?)),
+                            Ok(Output::Frames(frames)) => {
+                                let items = rquickjs::Array::new(ctx.clone())?;
+                                for (i, frame) in frames.into_iter().enumerate() {
+                                    let item = Object::new(ctx.clone())?;
+                                    let (ms, divisor) = frame.delay().numer_denom_ms();
+                                    item.set("delay", ms / divisor)?;
+                                    let image = frame.into_buffer();
+                                    item.set("width", image.width())?;
+                                    item.set("height", image.height())?;
+                                    item.set("data", TypedArray::new(ctx.clone(), image.into_raw())?)?;
+                                    items.set(i, item)?;
+                                }
+                                done.call((id, (), items))
+                            }
+                        }
+                    });
                 }
             }
             Task::Settled { plugin, id, json } => {

@@ -9,6 +9,7 @@ pub mod context_menu;
 pub mod extensions;
 pub mod frecency;
 pub mod header_bar;
+pub mod images;
 pub mod local_activity;
 pub mod member_list_decorators;
 pub(crate) mod message_accessories;
