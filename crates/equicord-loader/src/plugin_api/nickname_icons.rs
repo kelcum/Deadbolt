@@ -288,7 +288,7 @@ pub(crate) fn render_icons(g: &crate::components::gpui::Gpui, icons: &[Icon]) ->
 mod native {
     use std::cell::Cell;
     use std::collections::BTreeSet;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::super::{
         extensions::is_snowflake, message_decorations::append_nickname_icons, profile_sections::locate_profile_bodies,
@@ -313,11 +313,13 @@ mod native {
         site: usize,
         target: usize,
         mode_offset: usize,
+        card_last: bool,
     }
 
     static PROFILE_RENDER: AtomicUsize = AtomicUsize::new(0);
     static USERNAME_ROW: AtomicUsize = AtomicUsize::new(0);
     static USER_OFFSET: AtomicUsize = AtomicUsize::new(0);
+    static CARD_LAST: AtomicBool = AtomicBool::new(false);
     static MODE_OFFSET: AtomicUsize = AtomicUsize::new(0);
     static FULL_ROW: AtomicUsize = AtomicUsize::new(0);
 
@@ -388,39 +390,52 @@ mod native {
             return None;
         };
         entry
-            .contains(&Ins::MovReg { rd: card, rm: 0 })
+            .iter()
+            .any(|ins| matches!(ins, Ins::MovReg { rd, rm: 0 | 4 } if *rd == card))
             .then(|| usize::try_from(imm + offset).ok())
             .flatten()
     }
 
-    fn x86_mode(image: &Image, profile: usize, modal_site: usize, card: Register) -> Option<usize> {
+    fn x86_mode(image: &Image, profile: usize, modal_site: usize) -> Option<(usize, bool)> {
+        use crate::utils::{
+            flow::{self, Value},
+            ops,
+        };
+        use std::ops::ControlFlow;
         let bytes = image.read(profile, modal_site.checked_sub(profile)?)?;
         let code: Vec<_> = Decoder::with_ip(64, bytes, profile as u64, DecoderOptions::NONE)
             .into_iter()
             .collect();
-        if card == Register::R13 {
-            // Win64 saves the second argument (the profile card) in the mode field's base register.
-            let saved = code
-                .iter()
-                .find(|ins| ins.op0_register() == card && ins.mnemonic() == Mnemonic::Mov)?;
-            if saved.op1_register() != Register::RDX {
-                return None;
-            }
-        }
         let mode = code
             .iter()
             .rposition(|ins| ins.code() == Code::Cmp_AL_imm8 && ins.immediate8() == 1)?;
-        code[..mode]
-            .iter()
-            .rev()
-            .take(14)
-            .find(|ins| {
-                ins.code() == Code::Mov_r8_rm8
-                    && ins.op0_register() == Register::AL
-                    && ins.memory_base() == card
-                    && ins.memory_index() == Register::None
-            })
-            .map(|ins| ins.memory_displacement64() as usize)
+        let field = code[..mode].iter().rev().take(14).find(|ins| {
+            ins.code() == Code::Mov_r8_rm8
+                && ins.op0_register() == Register::AL
+                && ins.memory_base().is_gpr64()
+                && ins.memory_index() == Register::None
+        })?;
+        if abi(image).ok()? == Abi::SysV {
+            let saved = code
+                .iter()
+                .find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == field.memory_base())?;
+            if saved.op1_register() != Register::R9 {
+                return None;
+            }
+            return Some((field.memory_displacement64() as usize, true));
+        }
+        let reg = ops::x86_reg(field.memory_base())?;
+        let offset = field.memory_displacement64() as usize;
+        flow::walk(image, profile, field.next_ip() as usize, |ins, state| {
+            if ins.next() == field.next_ip() as usize {
+                return ControlFlow::Break(match state.value(reg) {
+                    Value::Argument(1) => Some((offset, false)),
+                    Value::Argument(5) => Some((offset, true)),
+                    _ => None,
+                });
+            }
+            ControlFlow::Continue(())
+        })?
     }
 
     fn setter_body(image: &Image, target: usize, abi: Abi) -> Option<usize> {
@@ -496,10 +511,9 @@ mod native {
             return Err("full-profile render call is not unique".to_owned());
         };
         // The profile renderer branches to the modal layout when its card mode equals one.
-        let mode_offset = match abi {
-            Abi::Win64 => x86_mode(image, profile, modal_site, Register::R13),
-            Abi::SysV => x86_mode(image, profile, modal_site, Register::R14),
-            Abi::Arm64 => arm_mode(image, profile, modal_site),
+        let (mode_offset, card_last) = match abi {
+            Abi::Win64 | Abi::SysV => x86_mode(image, profile, modal_site),
+            Abi::Arm64 => arm_mode(image, profile, modal_site).map(|offset| (offset, false)),
         }
         .ok_or("profile mode field is missing")?;
 
@@ -543,6 +557,7 @@ mod native {
             site,
             target,
             mode_offset,
+            card_last,
         })
     }
 
@@ -714,10 +729,7 @@ mod native {
         type Profile = extern "C-unwind" fn(*mut u8, usize, usize, usize, usize, usize) -> *mut u8;
         // SAFETY: the verified renderer's trampoline is initialized before the hook is installed.
         let original: Profile = unsafe { std::mem::transmute(PROFILE_RENDER.load(Ordering::Acquire)) };
-        #[cfg(windows)]
-        let profile_card = a as *const u8;
-        #[cfg(not(windows))]
-        let profile_card = last as *const u8;
+        let profile_card = if CARD_LAST.load(Ordering::Relaxed) { last } else { a } as *const u8;
         with_profile(profile_card, || original(out, a, b, c, cx, last))
     }
 
@@ -797,6 +809,7 @@ mod native {
         #[cfg(windows)]
         let expanded_site = expanded_card(image, sites.username_row);
         USER_OFFSET.store(sites.user_offset, Ordering::Relaxed);
+        CARD_LAST.store(sites.full.card_last, Ordering::Relaxed);
         MODE_OFFSET.store(sites.full.mode_offset, Ordering::Relaxed);
         let row_hook = (sites.username_row, username_row as *const () as usize, &USERNAME_ROW);
         #[cfg(target_arch = "x86_64")]
