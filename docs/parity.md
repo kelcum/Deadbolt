@@ -35,7 +35,7 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 
 ## Plugins
 
-362 plugins: 82 at parity, 169 partial, 108 stubs, 3 with no upstream.
+362 plugins: 82 at parity, 170 partial, 107 stubs, 3 with no upstream.
 
 ### At parity
 
@@ -195,6 +195,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | timezones | Set Local Timezone has no timezone picker, it only takes a timezone from the clipboard or the system timezone; message header time has no hover tooltip with the full date; profile time is a profile section button with a dialog instead of the time drawn on the banner |
 | title | window title prefix only applied on macOS (NSWindow setTitle hook), nothing on Windows or Linux |
 | toastNotifications | uses the plain Phoenix toast: no avatar or rich message card, no click to jump to the channel; position and opacity not read; timeout only used for counting, not the toast display time |
+| toggleVideoBind | key events are Windows only; the bind can't be a right-side modifier (ShiftRight, ControlRight, AltRight, MetaRight), Pause, CapsLock, PrintScreen, ContextMenu, NumLock, ScrollLock or a numpad key, the keyboard API has no code for them |
 | toneIndicators | no inline tooltip on the indicator text, meanings shown as a message accessory instead; only live gateway messages are handled, not fetched history |
 | translate | the Translate context menu row translates the whole message, not the selected text |
 | triviaAI | default Replace Chatbar Text mode does nothing with the answer, needs composer insert |
@@ -313,7 +314,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | snowfall | settings only, no snowfall overlay is drawn, typeOfSnow, maxSize, speed and flakesPerSecond not read |
 | themeAttributes | no per element attributes: no data-tab-id on tabs, no data-author-id, data-author-username or data-is-self on messages, no per avatar --avatar-url vars; only sets root CSS vars for your own user id, name and avatar |
 | themeLibrary | no Theme Library tab, no theme browsing, search, filters, previews, install or like, no info modal, no authorize flow; hideWarningCard unused; only token copy, deauthorize and removal link remain |
-| toggleVideoBind | settings only, no key listener, the keybind never toggles the webcam |
 | typingIndicator | settings only, no typing indicator on channels or threads, no avatars or dots, no tooltip |
 | typingTweaks | settings only, no avatars or role colors in the typing indicator, no alternative several-users formatting, no amITyping |
 | unreadBadgeCount | settings only, no unread count badge on channels or threads |

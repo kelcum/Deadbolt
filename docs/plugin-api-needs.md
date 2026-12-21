@@ -30,7 +30,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 ### Input
 
-- Whether a text input has focus (binds without a modifier are ignored): randomVoice, channelTabs number keys; key events are Windows only. Still blocked for other reasons: keyboardNavigation, quickThemeSwitcher, toggleVideoBind, quickReply, f8break
+- Whether a text input has focus (binds without a modifier are ignored): randomVoice, channelTabs number keys; key events are Windows only, which also limits toggleVideoBind. Still blocked for other reasons: keyboardNavigation, quickThemeSwitcher, quickReply, f8break
 - Mouse up and aux click events (the `base` surface only has mouse down): noMiddleClickPaste; messageClickActions also needs message targets
 - Wheel events (idle activity): idleAutoRestart
 
@@ -50,7 +50,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 ### Voice
 
-- Video toggle: toggleVideoBind
 - followVoiceUser and voiceRejoin join with gateway op 4, untested against Phoenix's voice connection
 
 ### Client state and actions

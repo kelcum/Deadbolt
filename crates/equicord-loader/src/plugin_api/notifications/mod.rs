@@ -43,6 +43,7 @@ extern "C-unwind" fn detour(app: *mut c_void) {
     if PENDING.load(Ordering::Relaxed) && PENDING.swap(false, Ordering::Acquire) {
         show_queued(app);
     }
+    super::self_video::watch(app);
     original(app);
     super::self_voice::watch(app);
 }

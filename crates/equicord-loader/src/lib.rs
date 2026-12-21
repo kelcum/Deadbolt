@@ -295,6 +295,7 @@ fn on_attach() {
         status.push(patches::open_channel::install(host));
         status.push(crate::plugin_api::streamer_mode::install(host));
         status.push(crate::plugin_api::composer::install(host));
+        status.push(crate::plugin_api::self_video::install(host));
         status.push(patches::anonymise_file_names::install(host));
         status.push(patches::auto_zipper::install(host));
     } else {

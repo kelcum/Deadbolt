@@ -57,6 +57,9 @@
 - MessagePopover
   - buttons in the hover bar on Linux x64 and macOS arm64
 
+- Self video (`selfVideo`, `toggleSelfVideo`)
+  - turning the camera on and off in a live call, and the state it reports, on Windows x64, Linux x64 and macOS arm64
+
 - UserSettings and UserSettingDefinitions
   - updateSetting in a live client, whether Phoenix follows the change, and merging partial USER_SETTINGS_PROTO_UPDATE events
 
