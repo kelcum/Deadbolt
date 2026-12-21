@@ -1,8 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
+use std::ops::ControlFlow;
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Instruction, OpKind};
 
-use crate::utils::arm64::{self, Ins};
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::image::{Arm64Jumps, Arm64Rule, Callees, Follow, Image, Own};
 use crate::utils::ops::{self, Op, Target};
 
@@ -56,15 +57,49 @@ pub(super) fn box_pool_make_mut(image: &Image) -> Option<(usize, Vec<usize>)> {
         .max_by_key(|(start, callers)| (callers.len(), *start))
 }
 
-pub(super) fn box_pool_click_field(image: &Image, callers: &[usize]) -> Result<usize, Vec<(usize, usize)>> {
+pub(super) fn box_pool_click_field(
+    image: &Image,
+    make_mut: usize,
+    callers: &[usize],
+) -> Result<usize, Vec<(usize, usize)>> {
     let mut fields: HashMap<usize, usize> = HashMap::new();
     for &site in callers {
-        let field = if image.arm64 {
-            arm_click_field(image, site)
-        } else {
-            x86_click_field(image, site)
-        };
-        if let Some(field) = field {
+        let mut field = None;
+        let mut mutable = if image.arm64 { None } else { Some(make_mut) };
+        let stored = flow::walk(image, site, site + 0x60, |insn, state| {
+            if let Op::Call(Target::Direct(callee)) = insn.op
+                && image.arm64
+                && state.argument(0) == Value::Returned(Some(make_mut))
+            {
+                mutable = Some(callee);
+            }
+            let (Op::Load { mem, size, .. } | Op::Store { mem, size, .. }) = insn.op else {
+                return ControlFlow::Continue(());
+            };
+            match (insn.op, field) {
+                (Op::Load { pair: None, .. }, None) => {
+                    if let Value::Loaded {
+                        from: Holder::Returned(Some(callee)),
+                        offset,
+                        ..
+                    } = state.load(mem, 0, size)
+                        && Some(callee) == mutable
+                    {
+                        field = Some(offset);
+                    }
+                }
+                (Op::Store { src, size: 8, .. }, Some(field))
+                    if field > 0
+                        && mem.accessed() == field + 8
+                        && (image.arm64 || matches!(state.operand(src), Value::Address(_))) =>
+                {
+                    return ControlFlow::Break(field as usize);
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        if let Some(field) = stored {
             *fields.entry(field).or_default() += 1;
         }
     }
@@ -75,57 +110,6 @@ pub(super) fn box_pool_click_field(image: &Image, callers: &[usize]) -> Result<u
         [(first, field)] if first > 2 => Ok(field),
         _ => Err(counted),
     }
-}
-
-fn arm_click_field(image: &Image, site: usize) -> Option<usize> {
-    let words: Vec<Ins> = (site..site + 0x60)
-        .step_by(4)
-        .filter_map(|pc| Some(arm64::decode(read_u32(image, pc)?, pc)))
-        .collect();
-    words
-        .iter()
-        .skip(1)
-        .take(3)
-        .find_map(|ins| match *ins {
-            Ins::Load {
-                rn: 0,
-                offset,
-                size: 8,
-                simd: false,
-                ..
-            } if offset > 0 => Some(offset as usize),
-            _ => None,
-        })
-        .filter(|&field| {
-            words.iter().any(
-                |ins| matches!(*ins, Ins::Store { offset, size: 8, simd: false, .. } if offset as usize == field + 8),
-            )
-        })
-}
-
-fn x86_click_field(image: &Image, site: usize) -> Option<usize> {
-    let bytes = image.read(site, 0x60)?;
-    let decode = || Decoder::with_ip(64, bytes, site as u64, DecoderOptions::NONE).into_iter();
-    let field = decode().skip(1).take(4).find_map(|next| {
-        (next.mnemonic() == Mnemonic::Mov
-            && next.op1_kind() == OpKind::Memory
-            && next.memory_base() == Register::RAX
-            && next.memory_index() == Register::None
-            && next.memory_displacement64() > 0)
-            .then(|| next.memory_displacement64() as usize)
-    })?;
-    let mut code = decode();
-    let mut previous = code.next()?;
-    code.any(|next| {
-        let first = std::mem::replace(&mut previous, next);
-        first.mnemonic() == Mnemonic::Lea
-            && first.is_ip_rel_memory_operand()
-            && next.mnemonic() == Mnemonic::Mov
-            && next.op0_kind() == OpKind::Memory
-            && next.op1_register() == first.op0_register()
-            && next.memory_displacement64() as usize == field + 8
-    })
-    .then_some(field)
 }
 
 /// Follow up to 3 unconditional tail-jump thunks.

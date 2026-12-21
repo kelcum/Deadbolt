@@ -308,7 +308,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         b"discord_desktop_channel_list_view::channel_permissions::PermsMsg",
     )?;
     let (make_mut, callers) = box_pool_make_mut(image).ok_or("AdvancedPermissions: no box_pool.rs make_mut")?;
-    let click = box_pool_click_field(image, &callers)
+    let click = box_pool_click_field(image, make_mut, &callers)
         .ok()
         .map(|field| (make_mut, field))
         .or_else(|| locate_click(image, make_mut, &callers).ok());

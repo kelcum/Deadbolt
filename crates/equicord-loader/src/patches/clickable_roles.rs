@@ -105,7 +105,7 @@ fn unique(found: BTreeSet<usize>, what: &str) -> Result<usize, String> {
 
 fn locate_click(image: &Image) -> Result<Click, String> {
     let (make_mut, callers) = box_pool_make_mut(image).ok_or("ClickableRoles: no box_pool.rs make_mut")?;
-    let field = box_pool_click_field(image, &callers)
+    let field = box_pool_click_field(image, make_mut, &callers)
         .map_err(|counted| format!("ClickableRoles: click field unclear {counted:x?}"))?;
     Ok(Click { make_mut, field })
 }
