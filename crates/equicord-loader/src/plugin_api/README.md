@@ -44,4 +44,3 @@
 - MessageEvents
 - UserSettingDefinitions
 - ProfileCollections
-- Styles

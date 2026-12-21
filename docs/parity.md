@@ -8,9 +8,9 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-9 at parity, 14 partial, 5 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
+10 at parity, 14 partial, 4 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
 
-At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings, SettingsSync.
+At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings, SettingsSync, Styles.
 
 | Partial | Missing |
 | --- | --- |
@@ -29,7 +29,7 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |
 
-Not ported: MessageEvents, ProfileCollections, Styles, UserSettingDefinitions, UserSettings. MessageEvents, Styles and UserSettings still have a reduced module in `plugins/shared/api` that plugins use, so a plugin built on one can be at parity.
+Not ported: MessageEvents, ProfileCollections, UserSettingDefinitions, UserSettings. MessageEvents and UserSettings still have a reduced module in `plugins/shared/api` that plugins use, so a plugin built on one can be at parity.
 
 ## Plugins
 
