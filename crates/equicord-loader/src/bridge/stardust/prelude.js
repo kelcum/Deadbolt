@@ -59,6 +59,22 @@ declareMethods("ui.userArea", "add list openMenu remove update");
 declareMethods("users", "get");
 declareMethods("userSettings", "definitions getSetting updateSetting get getAll getProto onChange update");
 
+equicord.PlainSettings = { plugins: {} };
+if (typeof host !== "undefined" && host.pluginName) {
+    equicord.PlainSettings.plugins[host.pluginName()] = pluginSettings.current;
+}
+
+if (typeof host !== "undefined" && host.userSettings) {
+    equicord.userSettings.get = (key, fallback) => host.userSettings("get", String(key)) ?? fallback;
+    equicord.userSettings.getAll = () => host.userSettings("getAll");
+    equicord.userSettings.getSetting = (group, name) => host.userSettings("getSetting", String(group), String(name)) ?? undefined;
+    equicord.userSettings.onChange = function (handler) {
+        const off = subscribe("gateway", "USER_SETTINGS_UPDATE", handler);
+        const offProto = subscribe("gateway", "USER_SETTINGS_PROTO_UPDATE", handler);
+        return () => { off(); offProto(); };
+    };
+}
+
 const savedKeys = Object.keys(pluginSettings.current);
 
 if (!equicord.log) {
@@ -78,6 +94,60 @@ if (!equicord.log) {
 }
 
 const extraHooks = { gateway: {}, gatewayBefore: {} };
+extraHooks.gatewayBefore["equicord:settings-bridge"] = function (request) {
+    const defs = this.settings?.def ?? {};
+    const key = request.key;
+    const item = key === "$tab" ? this.settingsTab : key ? defs[key] : this;
+    try {
+        if (request.op === "definitions") {
+            const definitions = [];
+            for (const name of Object.keys(defs)) {
+                const def = defs[name];
+                const slider = def.type === "slider";
+                const choices = slider
+                    ? (def.markers ?? []).map(value => ({ label: String(value), value }))
+                    : (def.options ?? []).map(option => ({ label: option.label, value: option.value }));
+                definitions.push({
+                    key: name, label: def.displayName ?? name, description: def.description ?? "",
+                    default: this.settings.defaults[name], choices, marks: slider,
+                    stick: slider && def.stickToMarkers !== false, custom: def.type === "custom",
+                    component: def.type === "component", restartNeeded: !!def.restartNeeded, hidden: def.hidden === true
+                });
+            }
+            return definitions;
+        }
+        if (request.op === "states") {
+            const states = {};
+            for (const name of Object.keys(defs)) {
+                const def = defs[name];
+                states[name] = {
+                    hidden: typeof def.hidden === "function" ? !!def.hidden() : !!def.hidden,
+                    disabled: typeof def.disabled === "function" ? !!def.disabled() : !!def.disabled,
+                    placeholder: def.placeholder, multiline: def.multiline, password: def.componentProps?.type === "password"
+                };
+            }
+            return JSON.stringify(states);
+        }
+        if (!item) return;
+        if (request.op === "check") {
+            if (typeof item.disabled === "function" ? item.disabled() : item.disabled) return "";
+            const value = item.type === "bigint" ? BigInt(JSON.parse(request.value)) : JSON.parse(request.value);
+            if ((item.min !== undefined && value < item.min) || (item.max !== undefined && value > item.max)) return "Value outside allowed range";
+            const answer = item.isValid?.(value) ?? true;
+            if (answer !== true) return typeof answer === "string" ? answer : "Invalid input";
+        } else if (request.op === "render") {
+            const tree = key ? item.render?.() : item.settingsAboutComponent?.();
+            if (tree) return JSON.stringify(tree);
+        } else if (request.op === "action") {
+            if (key) item.onAction?.(request.action, request.value);
+            else item.onAboutAction?.(request.action, request.value);
+        }
+    } catch (error) {
+        if (request.op === "check") return "Invalid input";
+        if (typeof host !== "undefined" && host.log) host.log("warn", String(error));
+    }
+};
+
 function subscribe(group, event, handler) {
     if (typeof event !== "string" || !event || typeof handler !== "function") throw "invalid gateway listener";
     const hooks = extraHooks[group];
@@ -103,6 +173,84 @@ function subscribe(group, event, handler) {
         if (listeners.delete(entry) && !listeners.size) hooks[event] = undefined;
     };
 }
+if (typeof host !== "undefined" && host.surface) {
+    const providers = new Map();
+    const events = ["onMouseDownCapture", "onMouseOverCapture", "onMouseOutCapture", "onFocusCapture", "onBlurCapture", "onMouseMoveCapture", "onMouseEnterCapture", "onMouseLeaveCapture"];
+    function publishSurface(id, entry) {
+        const props = entry.provider() ?? {};
+        const out = { observeEvents: 0 };
+        for (const key of Object.keys(props)) {
+            if (key === "style" || key.startsWith("data-")) out[key] = props[key];
+            const index = events.findIndex(name => name === key);
+            if (index >= 0 && typeof props[key] === "function") out.observeEvents |= 1 << index;
+        }
+        host.surface("publish", entry.surface, id, out);
+        entry.props = props;
+    }
+    equicord.SurfaceClasses.addSurfacePropsProvider = function (surface, provider) {
+        let id = 1;
+        while (providers.has(id)) id++;
+        if (id > 256) throw "too many surface providers";
+        const entry = { surface, provider };
+        publishSurface(id, entry);
+        providers.set(id, entry);
+        return () => {
+            if (providers.get(id) !== entry) return;
+            host.surface("remove", surface, id, null);
+            providers.delete(id);
+        };
+    };
+    equicord.SurfaceClasses.notifySurfaceClassesChanged = function (surface) {
+        for (const [id, entry] of providers) {
+            if (!surface || surface === entry.surface) publishSurface(id, entry);
+        }
+    };
+    subscribe("gatewayBefore", "equicord:surface-refresh", data => equicord.SurfaceClasses.notifySurfaceClassesChanged(data.surface));
+    subscribe("gatewayBefore", "equicord:surface-pointer", data => {
+        const entry = providers.get(data.provider);
+        const handler = entry?.props[data.property];
+        if (typeof handler !== "function") return;
+        let flags = data.flags;
+        handler({ ...data, preventDefault() { flags |= 1; }, stopPropagation() { flags |= 2; } });
+        return flags;
+    });
+}
+
+if (typeof host !== "undefined" && host.audio) {
+    const players = new Map();
+    equicord.audio.createAudioPlayer = function (source, options = {}) {
+        const audio = String(source).replace("https://github.com/Equicord/Equibored/raw/main/sounds/", "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/");
+        let id = 1;
+        while (players.has(id)) id++;
+        if (id > 512) throw "too many audio players";
+        const entry = { options, loaded: false };
+        players.set(id, entry);
+        function send(action) {
+            if (players.get(id) !== entry) return;
+            if (!entry.loaded && action !== "delete") {
+                host.audio("load", id, { audio, volume: options.volume ?? 100, speed: options.speed ?? 1 });
+                entry.loaded = true;
+            }
+            if (action !== "load" && entry.loaded) host.audio(action, id, null);
+            if (action === "delete") players.delete(id);
+        }
+        if (options.preload) send("load");
+        return {
+            play() { send("play"); },
+            restart() { send("restart"); },
+            pause() { send("pause"); },
+            stop() { send("stop"); },
+            delete() { send("delete"); }
+        };
+    };
+    subscribe("gateway", "equicord:audio-event", data => {
+        const player = players.get(data.id);
+        if (!player) return;
+        if (data.kind === "ended") player.options.onEnded?.();
+        if (data.kind === "error") player.options.onError?.(data.data);
+    });
+}
+
 if (!equicord.gateway.on) equicord.gateway.on = (event, handler) => subscribe("gateway", event, handler);
 if (!equicord.gateway.before) equicord.gateway.before = (event, handler) => subscribe("gatewayBefore", event, handler);
 
@@ -269,6 +417,7 @@ equicord.OptionType = Object.freeze({
 
 equicord.definePluginSettings = function (def) {
     const store = pluginSettings.current;
+    const defaults = {};
     const keys = Object.keys(def);
     for (let i = 0; i < keys.length; i++) {
         const key = keys[i];
@@ -284,9 +433,11 @@ equicord.definePluginSettings = function (def) {
         if (value === undefined) {
             value = ({ string: "", number: 0, boolean: false, slider: 0, bigint: "0" })[option.type] ?? null;
         }
+        if (option.type === "bigint") value = String(value);
+        defaults[key] = value;
         if (store[key] === undefined) store[key] = value;
     }
-    return { def, store, plain: store, withPrivateSettings() { return this; } };
+    return { def, defaults, store, plain: store, withPrivateSettings() { return this; } };
 };
 
 equicord.commands.ApplicationCommandType = Object.freeze({
@@ -301,3 +452,229 @@ equicord.commands.ApplicationCommandOptionType = Object.freeze({
 });
 equicord.badges.BadgePosition = Object.freeze({ START: 0, END: 1 });
 equicord.badges.BadgeRarity = Object.freeze({ COMMON: 1, RARE: 2, EPIC: 3, MYTHIC: 5 });
+if (typeof host !== "undefined" && host.extension) {
+    const owner = host.extension("owner", {});
+    equicord.ui.setHidden = function (slot, id, hidden, targetOwner) {
+        if (targetOwner && targetOwner !== owner) throw "cannot change another plugin's extension";
+        return host.extension("setHidden", { slot, id, hidden: Boolean(hidden) });
+    };
+    equicord.memberListDecorators.refresh = function (userId) { return host.extension("refreshMembers", { userId: userId ?? null }); };
+    const slots = {
+        chatBox: "chat_button", contextMenus: "context_menu", expressionPicker: "expression_picker",
+        gifPicker: "gif_picker", userArea: "user_area", memberList: "member_list", serverList: "server_list",
+        headerBar: "header_bar", messagePopover: "message_popover", messageAccessories: "message_accessory",
+        profileSections: "profile_section", messageDecorations: "message_decoration"
+    };
+    const callbacks = {
+        click: "onClick", context: "onContextMenu", aux: "onAuxClick", action: "onAction",
+        mouseenter: "onMouseEnter", mouseleave: "onMouseLeave", mousedown: "onMouseDown"
+    };
+    function serializable(value, depth = 0) {
+        if (!value || typeof value !== "object") return value;
+        if (depth > 24) throw "extension metadata is too deeply nested";
+        if (Array.isArray(value)) return value.map(item => serializable(item, depth + 1));
+        const result = {};
+        for (const key of Object.keys(value)) {
+            if (typeof value[key] === "function" || value[key] === undefined) continue;
+            result[key] = serializable(value[key], depth + 1);
+        }
+        if (typeof value.render === "function") result.render = true;
+        if (typeof value.onContextMenu === "function") result.contextMenu = true;
+        if (typeof value.onAuxClick === "function") result.auxClick = true;
+        if (typeof value.onMouseDown === "function") result.mouseDown = true;
+        if (typeof value.onMouseEnter === "function" || typeof value.onMouseLeave === "function") result.hover = true;
+        return result;
+    }
+    function localId(id) {
+        return id.slice(id.indexOf(":") + owner.length + 2);
+    }
+    function makeSlot(slot) {
+        const rows = new Map();
+        function remove(id, target = "") {
+            id = String(id);
+            target = String(target ?? "");
+            const key = JSON.stringify([target, id]);
+            const row = rows.get(key);
+            if (row) for (const dispose of row.listeners) dispose();
+            rows.delete(key);
+            return host.extension("unregister", { slot, id, target });
+        }
+        function add(id, meta = {}, target = "") {
+            id = String(id);
+            target = String(target ?? "");
+            const key = JSON.stringify([target, id]);
+            host.extension("register", { slot, id, target, meta: serializable(meta) });
+            const old = rows.get(key);
+            if (old) for (const dispose of old.listeners) dispose();
+            const row = { meta, listeners: [] };
+            rows.set(key, row);
+            if (typeof meta.render === "function" && slot === "context_menu") {
+                row.listeners.push(subscribe("gatewayBefore", "equicord:context-menu-open", data => {
+                    for (const item of data.rows) {
+                        if (item.owner !== owner || item.id !== id || item.target !== target) continue;
+                        const patch = row.meta.render(data);
+                        if (!data.answers[owner]) data.answers[owner] = {};
+                        row.shown = patch ? { ...row.meta, ...patch } : {};
+                        data.answers[owner][id] = patch ? serializable(patch) : null;
+                    }
+                    return data;
+                }));
+            }
+            if (slot === "context_menu") {
+                row.listeners.push(subscribe("gateway", "equicord:context-menu-click", data => {
+                    if (data.owner !== owner || (data.target && data.target !== target)) return;
+                    const shown = row.shown ?? row.meta;
+                    if (data.id === id) return shown.onClick?.(data);
+                    const items = [...(shown.children ?? [])];
+                    while (items.length) {
+                        const child = items.pop();
+                        if (String(child.id ?? child.label) === data.id) return child.onClick?.(data);
+                        if (child.children) items.push(...child.children);
+                    }
+                }));
+            } else {
+                for (const event of Object.keys(callbacks)) {
+                    const method = callbacks[event];
+                    if (typeof meta[method] !== "function") continue;
+                    row.listeners.push(subscribe("gateway", "equicord:extension-" + event, data => {
+                        if (data.owner !== owner || data.slot !== slot) return;
+                        if ((slot === "message_accessory" ? localId(data.id) : data.id) !== id) return;
+                        const match = data.target || data.messageId || data.userId || data.channelId || data.guildId;
+                        if (target && match && String(match) !== target) return;
+                        if (typeof row.meta[method] === "function") return row.meta[method](data);
+                    }));
+                }
+            }
+            return () => rows.get(key) === row && remove(id, target);
+        }
+        function update(id, patch = {}, target = "") {
+            id = String(id);
+            target = String(target ?? "");
+            const row = rows.get(JSON.stringify([target, id]));
+            const result = host.extension("update", { slot, id, target, meta: serializable(patch) });
+            if (result && row) {
+                row.meta = { ...row.meta, ...patch };
+                row.shown = null;
+            }
+            return result;
+        }
+        function list(target = "") {
+            return host.extension("list", { slot, target: String(target ?? "") });
+        }
+        function openMenu(id, items, target = "") {
+            id = String(id);
+            target = String(target ?? "");
+            const row = rows.get(JSON.stringify([target, id]));
+            if (!row) return false;
+            row.items = items;
+            if (!row.listening) {
+                row.listening = true;
+                row.listeners.push(subscribe("gateway", "equicord:extension-menu", async data => {
+                    if (data.owner !== owner || data.slot !== slot || data.id !== id || (data.target ?? "") !== target) return;
+                    const choices = typeof row.items === "function" ? row.items() : row.items;
+                    const item = choices.find(choice => String(choice.id) === data.item);
+                    if (item && !item.disabled && item.action) await item.action(data);
+                    if (data.open && typeof row.items === "function") openMenu(id, row.items, target);
+                }));
+            }
+            const choices = typeof items === "function" ? items() : items;
+            const menu = choices.filter(item => item && item.id != null).map(item => ({
+                ...item, id: String(item.id), label: String(item.label ?? item.id)
+            }));
+            return update(id, { menu: menu.length ? menu : null }, target);
+        }
+        return { add, update, remove, list, openMenu };
+    }
+    for (const name of Object.keys(slots)) {
+        const slot = makeSlot(slots[name]);
+        for (const key of Object.keys(slot)) equicord.ui[name][key] = slot[key];
+    }
+    equicord.ui.chatButtons = equicord.ui.chatBox;
+    const menus = equicord.ui.contextMenus;
+    const context = { ...menus };
+    let sequence = 0;
+    menus.add = (target, item) => context.add(item.id ?? String(target) + "-" + (++sequence), item, target);
+    menus.update = (target, id, patch) => context.update(id, patch, target);
+    menus.remove = (target, id) => context.remove(id, target);
+    const header = equicord.ui.headerBar;
+    const buttons = new Map();
+    const removeButton = header.remove;
+    header.remove = function (id, target) {
+        buttons.get(id)?.();
+        buttons.delete(id);
+        return removeButton(id, target);
+    };
+    for (const name of ["addHeaderBarButton", "addChannelToolbarButton"]) {
+        const location = name === "addHeaderBarButton" ? "headerbar" : "channeltoolbar";
+        header[name] = function (id, render, priority = 0) {
+            if (typeof render !== "function") return header.add(id, { location, ...render, priority });
+            buttons.get(id)?.();
+            const refresh = () => {
+                const view = render() ?? { visible: false };
+                header.add(id, { ...view, location, priority, render: true });
+            };
+            refresh();
+            const stop = subscribe("gateway", "equicord:render-header-bar", refresh);
+            buttons.set(id, stop);
+            return () => buttons.get(id) === stop && header.remove(id);
+        };
+    }
+    function uiNode(view) {
+        if (Array.isArray(view)) {
+            const children = view.map(uiNode).filter(Boolean);
+            return children.length ? { type: "stack", children } : null;
+        }
+        if (typeof view === "string" || typeof view === "number") return { type: "text", text: String(view) };
+        return typeof view?.type === "string" ? serializable(view) : null;
+    }
+    const profiles = equicord.ui.profileSections;
+    const sections = new Map();
+    profiles.addProfileSection = function (id, render, priority = 0) {
+        if (typeof render !== "function") return profiles.add(id, render, priority);
+        id = String(id);
+        host.extension("addProfileSection", { id, priority });
+        sections.get(id)?.();
+        const stop = subscribe("gateway", "equicord:render-profile-sections", async data => {
+            for (const entry of data.factories) {
+                if (entry[0] !== owner || localId(entry[1]) !== id || entry[2]) continue;
+                const node = uiNode(await render({ userId: data.userId, isSideBar: data.isSideBar }));
+                host.extension("profileSectionResult", { userId: data.userId, isSideBar: data.isSideBar, request: data.request, id: entry[1], isCollection: false, node });
+            }
+        });
+        sections.set(id, stop);
+        return () => sections.get(id) === stop && profiles.removeProfileSection(id);
+    };
+    profiles.removeProfileSection = function (id, target) {
+        id = String(id);
+        if (!sections.has(id)) return profiles.remove(id, target);
+        sections.get(id)();
+        sections.delete(id);
+        return host.extension("removeProfileSection", { id });
+    };
+    const accessories = equicord.ui.messageAccessories;
+    const factories = new Map();
+    accessories.addMessageAccessory = function (id, render, position, onAction) {
+        id = String(id);
+        accessories.add(id, { messageAccessoryFactory: true, position, onAction });
+        factories.get(id)?.();
+        const stop = subscribe("gateway", "equicord:render-message-accessories", async data => {
+            for (const entry of data.factories) {
+                if (entry[0] !== owner || localId(entry[1]) !== id) continue;
+                const channelId = data.channelId;
+                const messageId = data.messageId;
+                const message = { id: messageId, channel_id: channelId, content: data.renderedContent };
+                const send = (value, pending) => host.extension("messageAccessoryResult", { channelId, messageId, request: data.request, id: entry[1], pending, node: uiNode(value) });
+                const view = render({ channelId, messageId, message }, loading => send(loading, true));
+                send(await view, false);
+            }
+        });
+        factories.set(id, stop);
+        return () => factories.get(id) === stop && accessories.removeMessageAccessory(id);
+    };
+    accessories.removeMessageAccessory = function (id) {
+        id = String(id);
+        factories.get(id)?.();
+        factories.delete(id);
+        return accessories.remove(id);
+    };
+}

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 #[path = "stardust/host.rs"]
 mod host;
+#[path = "plugin_settings.rs"]
+mod plugin_settings;
 mod client {
     include!(concat!(env!("STARDUST_DIR"), "/src/worker.rs"));
 }
@@ -42,6 +44,38 @@ const TASK_LIMIT: Duration = Duration::from_secs(2);
 struct Loaded {
     source: Source,
     worker: Option<Worker>,
+    settings_loaded: bool,
+    cleanup: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Loaded {
+    fn retire(&mut self) {
+        let Some(worker) = self.worker.take() else { return };
+        let owner = self.source.name.clone();
+        match std::thread::Builder::new()
+            .name("stardust-cleanup".into())
+            .spawn(move || {
+                drop(worker);
+                host::release(&owner);
+            }) {
+            Ok(handle) => self.cleanup = Some(handle),
+            Err(_) => host::release(&self.source.name),
+        }
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(cleanup) = self.cleanup.take()
+            && cleanup.join().is_ok()
+        {
+            return;
+        }
+        if let Some(worker) = self.worker.take()
+            && let Err(err) = worker.stop(TASK_LIMIT)
+        {
+            log(&format!("{}: stop failed: {err}", self.source.name));
+        }
+        host::release(&self.source.name);
+    }
 }
 
 pub struct Engine {
@@ -83,19 +117,19 @@ impl Engine {
             ..plugins::Plugin::DEFAULT
         }));
         plugins::register(plugin);
-        self.loaded.push(Loaded { source, worker: None });
+        self.loaded.push(Loaded {
+            source,
+            worker: None,
+            settings_loaded: false,
+            cleanup: None,
+        });
         self.sync(self.loaded.len() - 1);
     }
 
     fn sync(&mut self, index: usize) {
         let loaded = &mut self.loaded[index];
+        loaded.shutdown();
         let source = &loaded.source;
-        if let Some(worker) = loaded.worker.take()
-            && let Err(err) = worker.stop(TASK_LIMIT)
-        {
-            log(&format!("{}: stop failed: {err}", source.name));
-        }
-        host::release(&source.name);
         if !source.enabled() {
             return;
         }
@@ -118,8 +152,11 @@ impl Engine {
                 let builtin = !source.userplugin
                     && matches!(
                         *method,
-                        "host.log"
+                        "host.pluginName"
+                            | "equicord.PluginManager.isPluginEnabled"
+                            | "host.log"
                             | "host.styleOp"
+                            | "host.extension"
                             | "equicord.audio.soundpacks"
                             | "host.readStorage"
                             | "host.writeStorage"
@@ -138,7 +175,37 @@ impl Engine {
             &grants,
             move |method, args| host::call(&owner, method, args),
         ) {
-            Ok(worker) => loaded.worker = Some(worker),
+            Ok(mut worker) => {
+                if !loaded.settings_loaded {
+                    let metadata = worker.before(
+                        "equicord:settings-bridge",
+                        &serde_json::json!({"op":"definitions"}),
+                        TASK_LIMIT,
+                    );
+                    match metadata {
+                        Ok(Some(defs))
+                            if defs.as_array().is_some_and(|a| !a.is_empty() && a.len() <= 512)
+                                && defs.to_string().len() <= 256 << 10 =>
+                        {
+                            if let Some(plugin) = plugins::all().into_iter().find(|p| p.name == source.name) {
+                                plugins::register(Box::leak(Box::new(plugins::Plugin {
+                                    settings: plugin_settings::settings(&source.name, &defs),
+                                    ..*plugin
+                                })));
+                            }
+                        }
+                        Err(err) => {
+                            log(&format!("{}: cannot load settings: {err}", source.name));
+                            loaded.worker = Some(worker);
+                            loaded.retire();
+                            return;
+                        }
+                        _ => {}
+                    }
+                    loaded.settings_loaded = true;
+                }
+                loaded.worker = Some(worker)
+            }
             Err(e) => {
                 host::release(&source.name);
                 log(&format!("{}: Stardust could not start the plugin: {e}", source.name))
@@ -153,6 +220,9 @@ impl Engine {
         let mut hooks = BTreeSet::new();
         for worker in self.loaded.iter().filter_map(|p| p.worker.as_ref()) {
             for event in &worker.before_events {
+                if event == "equicord:settings-bridge" {
+                    continue;
+                }
                 hooks.insert((true, event));
             }
             for event in &worker.after_events {
@@ -172,6 +242,9 @@ impl Engine {
     }
 
     fn dispatch(&mut self, event: &str, data: &str, deadline: Option<Instant>) -> Verdict {
+        if event == "equicord:settings-bridge" {
+            return Verdict::Pass;
+        }
         let Ok(mut payload) = serde_json::from_str::<Value>(data) else {
             return Verdict::Pass;
         };
@@ -217,8 +290,7 @@ impl Engine {
                 }
                 Err(e) => {
                     log(&format!("{}: Stardust stopped the plugin: {e}", loaded.source.name));
-                    loaded.worker = None;
-                    host::release(&loaded.source.name);
+                    loaded.retire();
                     refresh = true;
                 }
             }
@@ -232,6 +304,34 @@ impl Engine {
             Verdict::Replace(payload.to_string())
         } else {
             Verdict::Pass
+        }
+    }
+
+    fn deliver(&mut self, owner: &str, event: &str, data: Value, deadline: Option<Instant>) -> Option<Value> {
+        let loaded = self.loaded.iter_mut().find(|p| p.source.name == owner)?;
+        let worker = loaded.worker.as_mut()?;
+        let result = if let Some(end) = deadline {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            worker.before(event, &data, left)
+        } else {
+            worker.after(event, &data, TASK_LIMIT).map(|_| None)
+        };
+        match result {
+            Ok(value) => {
+                if worker.subscriptions_changed {
+                    self.subscribe();
+                }
+                value
+            }
+            Err(err) => {
+                log(&format!("{owner}: {event} failed: {err}"));
+                loaded.retire();
+                self.subscribe();
+                None
+            }
         }
     }
 
@@ -249,6 +349,16 @@ impl Engine {
                 super::after_taken();
                 self.dispatch(&event, &data, None);
             }
+            Task::AudioEvent { plugin, id, kind, data } => {
+                if let Ok(data) = serde_json::from_str::<Value>(&data) {
+                    self.deliver(
+                        &plugin,
+                        "equicord:audio-event",
+                        serde_json::json!({"id":id,"kind":kind,"data":data}),
+                        None,
+                    );
+                }
+            }
             Task::Setting(key) => {
                 if let Some((name, _)) = key
                     .strip_prefix("plugins.")
@@ -262,10 +372,7 @@ impl Engine {
             }
             Task::Reload { name, source } => {
                 if let Some(i) = self.loaded.iter().position(|p| p.source.name == name) {
-                    if let Some(worker) = self.loaded.remove(i).worker {
-                        let _ = worker.stop(TASK_LIMIT);
-                    }
-                    host::release(&name);
+                    self.loaded.remove(i).shutdown();
                     plugins::unregister(&name);
                 }
                 if let Some(source) = source {
@@ -273,25 +380,93 @@ impl Engine {
                 }
                 self.subscribe();
             }
-            Task::CheckSettings { reply, .. } | Task::RenderUi { reply, .. } => {
-                let _ = reply.send(None);
+            Task::CheckSettings {
+                plugin,
+                check,
+                deadline,
+                reply,
+            } => {
+                let data = match check {
+                    Some((key, value)) => serde_json::json!({"op":"check","key":key,"value":value}),
+                    None => serde_json::json!({"op":"states"}),
+                };
+                let answer = self
+                    .deliver(&plugin, "equicord:settings-bridge", data, Some(deadline))
+                    .and_then(|v| v.as_str().map(str::to_owned));
+                let _ = reply.try_send(answer);
             }
-            Task::UiAction { reply, .. } => {
+            Task::RenderUi {
+                plugin,
+                key,
+                deadline,
+                reply,
+            } => {
+                let data = serde_json::json!({"op":"render","key":key});
+                let answer = self
+                    .deliver(&plugin, "equicord:settings-bridge", data, Some(deadline))
+                    .and_then(|v| v.as_str().map(str::to_owned));
+                let _ = reply.try_send(answer);
+            }
+            Task::UiAction {
+                plugin,
+                key,
+                action,
+                value,
+                reply,
+            } => {
+                let data = serde_json::json!({"op":"action","key":key,"action":action,"value":value});
+                self.deliver(
+                    &plugin,
+                    "equicord:settings-bridge",
+                    data,
+                    Some(Instant::now() + TASK_LIMIT),
+                );
                 let _ = reply.send(());
             }
             #[cfg(any(
                 all(any(windows, target_os = "linux"), target_arch = "x86_64"),
                 all(target_os = "macos", target_arch = "aarch64")
             ))]
-            Task::RenderSurface { reply, .. } => {
+            Task::RenderSurface {
+                surface,
+                deadline,
+                reply,
+            } => {
+                for owner in crate::plugin_api::surface_classes::owners(surface) {
+                    self.deliver(
+                        &owner,
+                        "equicord:surface-refresh",
+                        serde_json::json!({"surface":surface}),
+                        Some(deadline),
+                    );
+                }
                 let _ = reply.send(());
             }
             #[cfg(any(
                 all(any(windows, target_os = "linux"), target_arch = "x86_64"),
                 all(target_os = "macos", target_arch = "aarch64")
             ))]
-            Task::SurfacePointer { reply, .. } => {
-                let _ = reply.send(0);
+            Task::SurfacePointer {
+                surface,
+                event,
+                input,
+                mut flags,
+                deadline,
+                reply,
+                ..
+            } => {
+                for (owner, provider) in crate::plugin_api::surface_classes::event_providers(surface, event) {
+                    let data = serde_json::json!({
+                        "provider":provider, "property":event.property(), "type":event.name(), "flags":flags,
+                        "clientX":input.position[0],"clientY":input.position[1],"button":input.button,
+                        "buttons":input.buttons,"detail":input.detail,"ctrlKey":input.modifiers & 1 != 0,
+                        "altKey":input.modifiers & 2 != 0,"shiftKey":input.modifiers & 4 != 0,"metaKey":input.modifiers & 8 != 0
+                    });
+                    if let Some(value) = self.deliver(&owner, "equicord:surface-pointer", data, Some(deadline)) {
+                        flags |= (value.as_u64().unwrap_or(0) as u8) & 3;
+                    }
+                }
+                let _ = reply.send(flags);
             }
             Task::Wake => super::clear_wake(),
             _ => {}
@@ -317,10 +492,7 @@ impl Drop for Engine {
             gateway::remove(id)
         }
         for loaded in &mut self.loaded {
-            if let Some(worker) = loaded.worker.take() {
-                let _ = worker.stop(TASK_LIMIT);
-            }
-            host::release(&loaded.source.name);
+            loaded.shutdown();
         }
     }
 }
@@ -390,6 +562,177 @@ fn workers_handle_bundled_events_and_unsubscribe() {
     assert!(host::call("StardustStorageTest", "host.writeStorage", &[json!("[]")]).is_err());
     engine.handle(Task::Reload {
         name: "StardustStorageTest".into(),
+        source: None,
+    });
+    use crate::plugin_api::extensions;
+    let mut ui = super::builtin("AlwaysAnimate").unwrap();
+    ui.name = "StardustUiTest".into();
+    ui.enabled = true;
+    ui.code = std::borrow::Cow::Borrowed(
+        r#"
+        let clicked = 0;
+        definePlugin({
+            start() {
+                equicord.ui.chatBox.add("button", { label: "Click", onClick() { clicked++; } });
+                equicord.ui.chatBox.openMenu("button", [{ id: "option", action() { clicked += 4; } }]);
+                equicord.ui.profileSections.addProfileSection("bio", async ({userId}) => {
+                    if (userId === "456") clicked += 8;
+                    return "profile";
+                });
+                equicord.ui.messageAccessories.addMessageAccessory("note", ({message}) => {
+                    if (message.content === "sample") clicked += 16;
+                    return "accessory";
+                });
+                equicord.ui.contextMenus.add("message", { id: "menu", render(data) {
+                    return { label: data.messageId, children: [{ id: "child", onClick() { clicked += 2; } }] };
+                } });
+            },
+            gatewayBefore: { READ() { return { clicked }; } }
+        });
+    "#,
+    );
+    engine.load(ui);
+    assert_eq!(engine.active_count(), 1);
+    assert!(
+        extensions::all_entries()
+            .iter()
+            .any(|entry| entry.owner == "StardustUiTest" && entry.meta["label"] == "Click")
+    );
+    for owner in ["OtherPlugin", "StardustUiTest"] {
+        let click = json!({"slot":"chat_button","id":"button","owner":owner});
+        engine.dispatch("equicord:extension-click", &click.to_string(), None);
+    }
+    let owner = "StardustUiTest";
+    let selection = json!({"slot":"chat_button","id":"button","owner":owner,"item":"option"});
+    engine.dispatch("equicord:extension-menu", &selection.to_string(), None);
+    let profile = json!({"userId":"456","isSideBar":false,"request":"1","factories":[[owner,format!("{}:{owner}:bio",owner.len()),false]]});
+    engine.dispatch("equicord:render-profile-sections", &profile.to_string(), None);
+    let accessory = json!({"channelId":"123","messageId":"456","renderedContent":"sample","request":"1","factories":[[owner,format!("{}:{owner}:note",owner.len())]]});
+    engine.dispatch("equicord:render-message-accessories", &accessory.to_string(), None);
+    let open =
+        json!({"answers": {}, "messageId":"123", "rows":[{"target":"message","owner":"StardustUiTest","id":"menu"}]});
+    let Verdict::Replace(result) = engine.dispatch(
+        "equicord:context-menu-open",
+        &open.to_string(),
+        Some(Instant::now() + TASK_LIMIT),
+    ) else {
+        panic!("missing menu answer")
+    };
+    let answer: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(answer["answers"]["StardustUiTest"]["menu"]["label"], "123");
+    let click = json!({"target":"message","owner":"StardustUiTest","id":"child"});
+    engine.dispatch("equicord:context-menu-click", &click.to_string(), None);
+    let Verdict::Replace(result) = engine.dispatch("READ", "{}", Some(Instant::now() + TASK_LIMIT)) else {
+        panic!("missing click result")
+    };
+    assert_eq!(result, r#"{"clicked":31}"#);
+    engine.handle(Task::Reload {
+        name: "StardustUiTest".into(),
+        source: None,
+    });
+    assert!(!extensions::all_entries().iter().any(|e| e.owner == "StardustUiTest"));
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a built worker and scratch profile"]
+fn bundled_worker_lifecycles() {
+    use serde_json::json;
+    let exe = PathBuf::from(std::env::var_os("STARDUST_TEST_WORKER").expect("set STARDUST_TEST_WORKER"));
+    let root = PathBuf::from(std::env::var_os("EQUICORD_HOME").expect("set EQUICORD_HOME"));
+    assert!(root.starts_with(PathBuf::from(env!("STARDUST_DIR")).join("target")));
+    let mut failures = Vec::new();
+    for &(label, code) in super::BUILTIN {
+        let source = super::parse_static(code).unwrap();
+        let owner = source.name.clone();
+        let result = Worker::start_with_host(
+            &exe,
+            &source.code,
+            &json!({}),
+            TASK_LIMIT,
+            include_str!("stardust/prelude.js"),
+            host::METHODS,
+            move |method, args| match method {
+                "equicord.stores.me" => Ok(json!({"id":"12345678912345678","username":"offline"})),
+                "equicord.notifications.show" => {
+                    assert!(args[0]["title"].is_string() || args[0]["body"].is_string());
+                    Ok(json!(1))
+                }
+                _ => host::call(&owner, method, args),
+            },
+        )
+        .and_then(|mut worker| {
+            worker.before("equicord:settings-bridge", &json!({"op":"definitions"}), TASK_LIMIT)?;
+            worker.stop(TASK_LIMIT)
+        });
+        host::release(&source.name);
+        if let Err(error) = result {
+            failures.push(format!("{label}: {error}"));
+        }
+    }
+    assert!(!super::BUILTIN.is_empty());
+    eprintln!("{} bundled workers, {} failures", super::BUILTIN.len(), failures.len());
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[cfg(test)]
+#[test]
+fn settings_round_trip_through_worker() {
+    use std::sync::mpsc::sync_channel;
+    let mut engine = Engine {
+        executable: std::env::var_os("STARDUST_TEST_WORKER").unwrap().into(),
+        loaded: Vec::new(),
+        owner: gateway::Owner::new(),
+        subscriptions: Vec::new(),
+    };
+    let mut source = super::builtin("AlwaysAnimate").unwrap();
+    source.name = "StardustSettingsTest".into();
+    source.enabled = true;
+    source.code = std::borrow::Cow::Borrowed(
+        r#"
+        let label = "one";
+        const settings = equicord.definePluginSettings({
+            count:{ type:"number", default:1, min:0, disabled:()=>false },
+            panel:{ type:"component", render(){return {type:"text",text:label}}, onAction(action,value){label=value} }
+        });
+        definePlugin({settings});
+    "#,
+    );
+    let plugin = source.name.clone();
+    engine.load(source);
+    assert_eq!(
+        plugins::all().iter().find(|p| p.name == plugin).unwrap().settings.len(),
+        2
+    );
+    let deadline = Instant::now() + TASK_LIMIT;
+    let (reply, rx) = sync_channel(1);
+    engine.handle(Task::CheckSettings {
+        plugin: plugin.clone(),
+        check: Some(("count".into(), "-1".into())),
+        deadline,
+        reply,
+    });
+    assert_eq!(rx.recv().unwrap().as_deref(), Some("Value outside allowed range"));
+    let (reply, rx) = sync_channel(1);
+    engine.handle(Task::UiAction {
+        plugin: plugin.clone(),
+        key: "panel".into(),
+        action: "change".into(),
+        value: Some("two".into()),
+        reply,
+    });
+    rx.recv().unwrap();
+    let (reply, rx) = sync_channel(1);
+    engine.handle(Task::RenderUi {
+        plugin: plugin.clone(),
+        key: "panel".into(),
+        deadline,
+        reply,
+    });
+    let tree: Value = serde_json::from_str(&rx.recv().unwrap().unwrap()).unwrap();
+    assert_eq!(tree["text"], "two");
+    engine.handle(Task::Reload {
+        name: plugin,
         source: None,
     });
 }

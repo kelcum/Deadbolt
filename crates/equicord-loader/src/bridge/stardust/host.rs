@@ -2,16 +2,28 @@ use crate::api::{datastore, state, styles};
 use crate::plugin_api::{audio_player, extensions, notifications};
 use serde_json::{Value, json};
 
+static SECTIONS: std::sync::Mutex<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 pub(super) const METHODS: &[&str] = &[
+    "host.pluginName",
+    "host.userSettings",
+    "host.surface",
+    "host.audio",
+    "equicord.PluginManager.isPluginEnabled",
+    "equicord.styles.listThemes",
+    "equicord.notifications.show",
     "host.log",
     "host.readStorage",
     "host.writeStorage",
     "host.readDataStore",
     "host.writeDataStore",
     "host.styleOp",
+    "host.extension",
     "equicord.audio.soundpacks",
     "equicord.stores.activeChannelId",
     "equicord.stores.windowFocused",
+    "equicord.stores.cachedDmSummaries",
     "equicord.stores.me",
     "equicord.stores.status",
     "equicord.stores.guilds",
@@ -28,7 +40,58 @@ pub(super) const METHODS: &[&str] = &[
 ];
 
 pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, String> {
+    use crate::plugin_api::{surface_classes, user_settings};
     match (method, args) {
+        ("host.pluginName", []) => return Ok(json!(owner)),
+        ("equicord.PluginManager.isPluginEnabled", [Value::String(name)]) => {
+            return Ok(json!(
+                crate::plugins::all().iter().any(|p| p.name == name && p.enabled())
+            ));
+        }
+        ("equicord.styles.listThemes", []) => return Ok(json!(styles::list_themes())),
+        ("equicord.notifications.show", [msg]) if msg.is_object() && msg.to_string().len() <= 8192 => {
+            return Ok(json!(notifications::show_rich(msg)));
+        }
+        ("host.userSettings", [Value::String(op)]) if op == "getAll" => return Ok(user_settings::get_all()),
+        ("host.userSettings", [Value::String(op), Value::String(key)]) if op == "get" => {
+            return Ok(user_settings::get(key));
+        }
+        ("host.userSettings", [Value::String(op), Value::String(group), Value::String(key)]) if op == "getSetting" => {
+            return Ok(user_settings::get_setting(group, key));
+        }
+        ("host.surface", [Value::String(action), Value::String(surface), id, props]) => {
+            let id = id
+                .as_u64()
+                .filter(|n| (1..=256).contains(n))
+                .ok_or("invalid surface provider")? as u32;
+            match action.as_str() {
+                "publish" if props.is_object() => surface_classes::publish(owner, surface, id, &props.to_string())?,
+                "remove" => surface_classes::remove(owner, surface, id),
+                _ => return Err("invalid surface action".into()),
+            }
+            return Ok(Value::Null);
+        }
+        ("host.audio", [Value::String(action), id, value]) => {
+            let id = id
+                .as_u64()
+                .filter(|n| (1..=512).contains(n))
+                .ok_or("invalid audio player")? as u32;
+            if action == "load" {
+                let url = value["audio"].as_str().ok_or("missing audio source")?;
+                if url.len() > 2048
+                    || !url.starts_with("https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/")
+                    || url.contains("..")
+                    || !url.bytes().all(|b| b.is_ascii_alphanumeric() || b":/_.-".contains(&b))
+                {
+                    return Err("unsupported audio source".into());
+                }
+            } else if !matches!(action.as_str(), "play" | "restart" | "pause" | "stop" | "delete") {
+                return Err("unsupported audio action".into());
+            }
+            let op = audio_player::Op::read(action, value).ok_or("invalid audio request")?;
+            audio_player::run(owner, id, op);
+            return Ok(Value::Null);
+        }
         ("host.readStorage" | "host.readDataStore", []) => {
             let key = format!(
                 "{owner}/{}",
@@ -60,6 +123,127 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
         {
             crate::log(&format!("{owner} {level}: {message:?}"));
             return Ok(Value::Null);
+        }
+        ("host.extension", [Value::String(action), payload]) => {
+            use crate::plugin_api::{message_accessories, profile_sections};
+            if action == "owner" {
+                return Ok(json!(owner));
+            }
+            if !payload.is_object() || payload.to_string().len() > 128 << 10 {
+                return Err("invalid extension payload".into());
+            }
+            if action == "refreshMembers" {
+                crate::plugin_api::member_list_decorators::refresh(
+                    payload["userId"].as_str().and_then(|id| id.parse().ok()),
+                );
+                return Ok(json!(true));
+            }
+            let id = payload["id"].as_str().unwrap_or_default();
+            let target = payload["target"].as_str().unwrap_or_default();
+            let slot = payload["slot"].as_str().unwrap_or_default();
+            if id.len() > 512 || target.len() > 512 || (action != "list" && id.trim().is_empty()) {
+                return Err("invalid extension ID or target".into());
+            }
+            let scoped = format!("{}:{owner}:{id}", owner.len());
+            match action.as_str() {
+                "addProfileSection" => {
+                    let mut sections = SECTIONS.lock().unwrap_or_else(|e| e.into_inner());
+                    let ids = sections.entry(owner.to_owned()).or_default();
+                    if ids.len() >= 128 && !ids.contains(id) {
+                        return Err("profile section limit reached".into());
+                    }
+                    ids.insert(id.to_owned());
+                    drop(sections);
+                    profile_sections::register(owner, &scoped, payload["priority"].as_f64().unwrap_or_default(), false);
+                    return Ok(json!(true));
+                }
+                "removeProfileSection" => {
+                    if let Some(ids) = SECTIONS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(owner) {
+                        ids.remove(id);
+                    }
+                    return Ok(json!(profile_sections::remove(&scoped, false)));
+                }
+                "profileSectionResult" => return Ok(json!(profile_sections::accept(owner, payload))),
+                "messageAccessoryResult" => {
+                    return Ok(json!(message_accessories::accept(
+                        message_accessories::ACCESSORY,
+                        owner,
+                        payload
+                    )));
+                }
+                _ => {}
+            }
+            if !extensions::VALID_SLOTS.contains(&slot) {
+                return Err("invalid extension slot".into());
+            }
+            let id = if slot == "message_accessory" {
+                scoped.as_str()
+            } else {
+                id
+            };
+            return match action.as_str() {
+                "setHidden" => {
+                    if !extensions::all_entries()
+                        .iter()
+                        .any(|e| e.owner == owner && e.slot == slot && e.id == id)
+                    {
+                        return Ok(json!(false));
+                    }
+                    extensions::set_hidden(
+                        slot,
+                        owner,
+                        id,
+                        payload["hidden"].as_bool().ok_or("expected a visibility flag")?,
+                    );
+                    Ok(json!(true))
+                }
+                "list" => {
+                    let mut entries = extensions::list(Some(slot), Some(target));
+                    if let Some(rows) = entries.as_array_mut() {
+                        rows.retain(|row| row["owner"] == owner);
+                        if slot == "message_accessory" {
+                            let prefix = format!("{}:{owner}:", owner.len());
+                            for row in rows {
+                                if let Some(id) = row["id"].as_str().and_then(|s| s.strip_prefix(&prefix)) {
+                                    row["id"] = json!(id);
+                                }
+                            }
+                        }
+                    }
+                    Ok(entries)
+                }
+                "register" | "update" if payload["meta"].is_object() => {
+                    let meta = payload["meta"].clone();
+                    let entries = extensions::all_entries();
+                    if action == "update" {
+                        let Some(existing) = entries
+                            .iter()
+                            .find(|e| e.owner == owner && e.slot == slot && e.target == target && e.id == id)
+                        else {
+                            return Ok(json!(false));
+                        };
+                        let mut merged = existing.meta.clone();
+                        if let (Some(dst), Some(src)) = (merged.as_object_mut(), meta.as_object()) {
+                            dst.extend(src.clone());
+                        }
+                        if merged.to_string().len() > 128 << 10 {
+                            return Err("extension metadata limit reached".into());
+                        }
+                        return Ok(json!(extensions::update(owner, slot, target, id, meta)));
+                    }
+                    if entries.iter().filter(|e| e.owner == owner).count() >= 256
+                        && !entries
+                            .iter()
+                            .any(|e| e.owner == owner && e.slot == slot && e.target == target && e.id == id)
+                    {
+                        return Err("extension limit reached".into());
+                    }
+                    extensions::register(owner, slot, target, id, meta)?;
+                    Ok(json!(true))
+                }
+                "unregister" => Ok(json!(extensions::unregister(owner, slot, target, id))),
+                _ => Err("invalid extension operation".into()),
+            };
         }
         ("host.styleOp", [Value::String(action), Value::String(raw)]) if raw.len() <= 256 << 10 => {
             let payload: Value = serde_json::from_str(raw).map_err(|_| "invalid style request")?;
@@ -106,7 +290,7 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
         .strip_prefix("equicord.stores.")
         .ok_or("unsupported host request")?;
     let (query, arg) = match (op, args) {
-        ("me" | "status" | "guilds" | "channels", []) | ("channels", [Value::Null]) => (op, ""),
+        ("me" | "status" | "guilds" | "channels" | "cachedDmSummaries", []) | ("channels", [Value::Null]) => (op, ""),
         ("friends", []) => ("relationships", "1"),
         ("blocked", []) => ("relationships", "2"),
         (
@@ -134,6 +318,7 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
     for record in records {
         let Some(fields) = record.as_object_mut() else { continue };
         let allowed: &[&str] = match query {
+            "cachedDmSummaries" => &["channel_id", "id", "authorId", "hasQuestion", "isBot", "group"],
             "me" | "user" => &[
                 "id",
                 "username",
@@ -198,5 +383,12 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
 }
 
 pub(super) fn release(owner: &str) {
+    audio_player::clear_owner(owner);
+    if !crate::plugin_api::surface_classes::release(owner).is_empty() {
+        crate::plugin_api::surface_classes::redraw();
+    }
     styles::clear_owner(owner);
+    extensions::clear_owner(owner);
+    SECTIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(owner);
+    crate::plugin_api::profile_sections::clear_owner(owner);
 }
