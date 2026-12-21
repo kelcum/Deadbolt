@@ -25,7 +25,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 ### Context menus
 
 - Row label color (only default, brand, danger): lastActive
-- The clicked role, emoji, sticker, image or activity in the menu context: showRolesInChat, betterRoleContext, expressionManager, copyEmojiMarkdown
+- Activity targets, role settings, expressions without a dynamic Copy ID row and images without a Copy Attachment ID row: showRolesInChat, betterRoleContext, expressionManager, copyEmojiMarkdown
 
 ### Input
 

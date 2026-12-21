@@ -8,18 +8,18 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-25 at parity, 3 partial. APIs that only need live testing count as parity. Gaps that need React, JSX, a DOM or Electron are left out. Testing notes are also in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md).
+24 at parity, 4 partial. APIs that only need live testing count as parity. Gaps that need React, JSX, a DOM or Electron are left out. Testing notes are also in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md).
 
-At parity: AudioPlayer, ChatButtons, Commands, ContextMenu, DataStore, HeaderBar, MemberListDecorators, MessageDecorations, MessagePopover, MessageUpdater, NicknameIcons, Notices, Notifications, PluginManager, ProfileCollections, ProfileSections, ServerList, Settings, SettingsSync, Styles, SurfaceClasses, Themes, UserArea, UserSettingDefinitions, UserSettings.
+At parity: AudioPlayer, ChatButtons, Commands, DataStore, HeaderBar, MemberListDecorators, MessageDecorations, MessagePopover, MessageUpdater, NicknameIcons, Notices, Notifications, PluginManager, ProfileCollections, ProfileSections, ServerList, Settings, SettingsSync, Styles, SurfaceClasses, Themes, UserArea, UserSettingDefinitions, UserSettings.
 
-Partial: Badges, MessageAccessories, MessageEvents.
+Partial: Badges, ContextMenu, MessageAccessories, MessageEvents.
 
 | API | Gaps and testing notes |
 | --- | --- |
 | Badges | Badge Directory integration is Windows x64 only. Without a profile id it shows your plugin badges. Needs Tested: round icons, directory placement and clicks, name, rarity, detail and obtainedAt on the profile tooltip |
 | ChatButtons | README Needs Tested: hiding and restoring native and plugin buttons on all platforms, action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | ATTACHMENT options and native option values not checked live |
-| ContextMenu | relabeling native rows and the native row id field not checked live |
+| ContextMenu | No activity or role settings target. Picker and attachment targets require dynamic Copy ID rows. Target IDs, native row IDs and relabeling need live testing |
 | MessageAccessories | Windows arm64 row argument check fails. Native accessory collection not located on Windows arm64 or Intel macOS 2.0.102057. No current Linux arm64 image. Needs Tested: Intel macOS row fallback |
 | MessageDecorations | README Needs Tested: Linux x64 and macOS arm64 |
 | MessageEvents | README Not Parity: send listeners lack uploads and Discord's emoji validation results. Promises cannot wait for network requests. No clicks on Intel macOS. Needs Tested: native click cancellation and clicks on Windows x64, Linux x64 and macOS arm64 |
@@ -37,7 +37,7 @@ Partial: Badges, MessageAccessories, MessageEvents.
 
 ## Plugins
 
-362 plugins: 90 at parity, 171 partial, 98 stubs, 3 with no upstream.
+362 plugins: 90 at parity, 173 partial, 96 stubs, 3 with no upstream.
 
 ### At parity
 
@@ -60,7 +60,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | betterInvites | preview (lurk) discoverable servers by clicking the name, clickable inviter avatar to open profile; info is shown as an extra rich embed on live gateway messages only, not in the invite card |
 | betterPlusReacts | emoji autocomplete after multiple plusses, unicode shortcodes like ++:smile: not resolved (only custom guild emoji names) |
 | betterPollDetails | native vote counts and percentages not shown; counts are appended to answer text only for live gateway messages and vote events, not for polls loaded from history |
-| betterRoleContext | items ask you to pick a role instead of acting on the right clicked role (no role id in the menu context), member list role header context menu (copy role id), Edit Role opens a discord:// link instead of server role settings (unclear), View Role Icon copies or opens in browser instead of the image modal, role members shown as text alert |
+| betterRoleContext | role settings and menus without a recognized Copy Role ID callback, member list role headers, native role settings, image modal and member list UI |
 | betterSessions | nothing changes in the real Devices panel (custom names, NEW badge, OS colored icon with platform badge, exact timestamp tooltip); these live in a plugin settings list instead; notification click does not open the sessions panel |
 | betterTimeMention | no @time autocomplete rows to pick the timestamp format, text is rewritten on send with a fixed format instead |
 | betterUploadButton | right click does not open the attach menu (single and double click are swapped instead) |
@@ -72,6 +72,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | clipsEnhancements | extra clip durations, resolutions and framerates not added to clips settings, Clips settings link only shows a toast; RPC tagging is applied at upload time (unclear Phoenix uploads carry is_clip) |
 | consoleShortcuts | channel, channelId, guild, guildId, messages follow the last gateway MESSAGE_CREATE or sent message instead of the selected channel (SelectedChannelStore unused); no find/findByProps/findStore/wp helpers, reload, restart, setExperiment, preEnable, fakeRender, testPatch, canonicalize helpers, switchBranch |
 | contentWarning | uses spoiler markup on live MESSAGE_CREATE/UPDATE only, so loaded history is not blurred; hover reveal and onClick setting not implemented (onClick never read); embeds and attachments of flagged messages not blurred |
+| copyEmojiMarkdown | only cached custom emoji with a dynamic Copy Emoji ID row work. Unicode emoji and other picker layouts are missing |
 | copyFileContents | single message popover button copies only the first text attachment, other text attachments on the same message cannot be copied; no per-attachment or preview modal button |
 | cursorBuddy | Windows x64 only, no Oneko recoloring or idle animations, no horse window shake |
 | customCommands | no MessageTags settings migration |
@@ -89,6 +90,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | exitSounds | Set as global exit sound gets no sound id from the menu context, so it opens a manual entry modal instead of taking the right-clicked sound; server picked by typed ID rather than a searchable server list (unclear) |
 | experiments | only sets the staff flag on your user in READY/USER_UPDATE, unclear whether Phoenix then exposes experiments or dev menus; toolbarDevMenu never read; no experiment search, treatment override, server assignment or dev:// experiment link fixes |
 | exportMessages | openFileAfterExport setting never read (no show in folder API, file not shown after export) |
+| expressionManager | only cached expressions with dynamic Copy ID rows work. Clone copies a URL, Upload as Emoji needs a matching attachment ID and opens a browser, Remove From Recents is unavailable. No forum tags or clone modal |
 | fakeNitro | disableEmbedPermissionCheck never read, the embed permission notice needs an async confirm before send which the sync send hook cannot wait for; APNG stickers not converted to GIF (only the first PNG frame decodes); nitro client gradient themes and custom app icons not unlocked; picker unlocking of locked emojis/stickers unclear; fake emoji/sticker transform only on live MESSAGE_CREATE/UPDATE, not loaded history; fake notices on transformed items missing; GIF sticker upload goes through a link instead of an attachment |
 | fastDeleteChannels | no trash icon on channel rows shown while the keybind is held; keyBind, reqCtrl, reqShift, reqAlt never read; delete goes through a context menu item and a confirm dialog instead of one click |
 | favEmojiFirst | favorite emojis are not put first in emoji autocomplete (the plugin namesake); aliases are not offered in autocomplete, only expanded on send/edit; Set alias menu gets no clicked emoji from the menu context so it cannot label or place the row per emoji like upstream |
@@ -176,7 +178,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | showHiddenChannels | no hidden channel lock screen (topic, last message, slowmode, allowed users and roles, permission details), channelStyle (muted) not read, lock and eye markers are emoji in the channel name instead of icons, hidden voice channel connected users unclear |
 | showHiddenThings | works by faking Moderate Members and Manage Server on every role, so whether timeout icons, the invites paused tooltip and mod view appear is unclear, and it also exposes moderator and server settings controls that upstream does not |
 | showMeYourName | names are rewritten into live gateway payloads only (history loaded over REST is not changed); per-name colors (custom, friend, nickname, display, username) not applied; searchAutocomplete, profilePopout, style* hover options, hideDefaultAtSign, ignoreFonts, ignoreEffects, animateEffects, alwaysAnimateEffects and gradientGlow not read; DM list, friends list and Active Now names unclear |
-| showRolesInChat | no right click menu on the role indicator (hide this role, unhide hidden roles), role and role settings menu rows cannot see the clicked role so they do nothing and always say Hide |
+| showRolesInChat | role indicator menu, role settings and menus without a recognized Copy Role ID callback |
 | showSongName | overwrites the Spotify activity state with the song name in every presence, so full activity cards lose the artist line instead of only the short status text changing |
 | showTimeoutDuration | Tooltip display style shows nothing, inline label is a static snapshot not a live countdown, only added to messages that arrive live (not history), not attached to the timeout icon tooltip |
 | silentTyping | the three hide-indicator options are not per location, any of them drops the whole TYPING_START event so indicators vanish everywhere (chat bar, member list and DM list together); textarea menu is hooked on x86-64 only |
@@ -240,7 +242,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | clipUpload | cannot upload a local video as a clip, no file picker outside command options and no binary upload; only sends a clipboard video URL as a plain message; no clip metadata modal (title, participants, game, thumbnail, date); no upload clip button on attachment previews |
 | commandPalette | no palette: hotkey never registered, no command list, search, navigation, status, theme, plugin management, custom commands or DM sending |
 | consoleJanitor | only wraps the plugin runtime QuickJS console, Discord native loggers, Spotify logger and the listed noisy Discord messages are not filtered |
-| copyEmojiMarkdown | expression-picker menu has no emoji in its context, so it guesses from message content or first reaction or shows an error; the right-clicked emoji is not copied; unicode shortcode conversion is a 25-entry table |
 | copyStatusUrls | metadata only, no right-click copy of activity button URLs |
 | crashHandler | listens for an APP_CRASH gateway event the loader never emits (unclear, nothing in Rust); no crash recovery: drafts, expression picker, context menus, modals, layers, devtools not reset, navigate-to-home setting does nothing, no update prompt |
 | customFolderIcons | icon is applied through a web DOM CSS selector (data-list-item-id, folderIconWrapper), unclear whether the Phoenix CSS engine exposes those on folders, so the icon likely never shows; menu is on guild-context with no folder id in its context; no URL input, size slider or preview modal (clipboard URL and confirm dialog instead) |
@@ -253,7 +254,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | discordDevBanner | format editor and preview only, no developer banner is shown in the client; build channel, number and hash are placeholders instead of the real Phoenix build |
 | dragFavoriteEmotes | metadata only, favorite emotes cannot be reordered by dragging |
 | dragify | settings only, dragging users, channels or servers into chat does nothing: no mention, link or invite insertion |
-| expressionManager | Clone only copies CDN URLs, nothing is uploaded to a server and there is no clone modal with server picker; Upload as Emoji opens the image in a browser; Remove From Recents only shows a toast; menus get no clicked emoji, sticker, media item or forum tag so rows guess the target from message content and cannot sit in upstream's favorite or save-image groups per target |
 | f8break | metadata only, F8 does not pause the client |
 | fakeProfileThemes | settings only: no decoding of 3y3 colors from bios into profile themes, no profile editor color pickers or copy-3y3 button, nitroFirst never read |
 | fileUpload | only re-hosts remote URLs via Catbox, Litterbox or ShareX; Zipline, Nest, EzHost, encrypting host, S3, 0x0, Gofile, PixelVault, PixelDrain, WebDAV not implemented; no local file upload (Choose File) and no Upload to Host submenu of draft attachments since composer uploads and a file picker are not exposed; no upload interception of attachments, paste auto-upload, Discord size limit bypass (setting only toggled), progress bar, autoSend/autoFormat, APNG to GIF |

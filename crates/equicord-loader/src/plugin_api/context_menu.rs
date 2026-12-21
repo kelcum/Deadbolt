@@ -140,9 +140,26 @@ static NAV_PATCHES: Mutex<Vec<(String, NavContextMenuPatchCallback)>> = Mutex::n
 static GLOBAL_PATCHES: Mutex<Vec<GlobalContextMenuPatchCallback>> = Mutex::new(Vec::new());
 static PATCH_ACTIONS: Mutex<Vec<(String, MenuRowCallback)>> = Mutex::new(Vec::new());
 
+#[derive(Clone, Default, PartialEq)]
+struct MenuDetails {
+    selection: Option<String>,
+    subject: Option<(&'static str, u64)>,
+}
+
+impl MenuDetails {
+    fn add_to(&self, payload: &mut serde_json::Value) {
+        if let Some(text) = &self.selection {
+            payload["selectedText"] = json!(text);
+        }
+        if let Some((field, id)) = self.subject {
+            payload[field] = json!(id.to_string());
+        }
+    }
+}
+
 struct Opening {
     ctx: [u64; 4],
-    selection: Option<String>,
+    details: MenuDetails,
     seen: Instant,
     answers: serde_json::Value,
 }
@@ -302,7 +319,7 @@ fn js_patch_menu(
     target: &str,
     entries: &mut Vec<MenuEntry>,
     ctx: &extensions::LiveUiContext,
-    selection: Option<&str>,
+    details: &MenuDetails,
 ) -> bool {
     if !gateway::has_before(PATCH_EVENT) {
         return false;
@@ -318,9 +335,7 @@ fn js_patch_menu(
         .get_or_insert_with(HashMap::new)
         .get_mut(target)
         .filter(|opening| {
-            opening.ctx == key
-                && opening.selection.as_deref() == selection
-                && now.duration_since(opening.seen) < OPENING_GAP
+            opening.ctx == key && opening.details == *details && now.duration_since(opening.seen) < OPENING_GAP
         })
         .map(|opening| {
             opening.seen = now;
@@ -348,9 +363,7 @@ fn js_patch_menu(
                 payload[name] = json!(id.to_string());
             }
         }
-        if let Some(text) = selection {
-            payload["selectedText"] = json!(text);
-        }
+        details.add_to(&mut payload);
         let layout = match gateway::local(PATCH_EVENT, payload.to_string()) {
             Some(Verdict::Replace(next)) => serde_json::from_str::<serde_json::Value>(&next)
                 .map(|mut next| next["children"].take())
@@ -367,7 +380,7 @@ fn js_patch_menu(
                 target.to_owned(),
                 Opening {
                     ctx: key,
-                    selection: selection.map(str::to_owned),
+                    details: details.clone(),
                     seen: now,
                     answers: answers.clone(),
                 },
@@ -796,7 +809,8 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
     {
         return Some("channel-attach");
     }
-    if has("Copy Emoji")
+    if has("Copy Emoji ID")
+        || has("Copy Emoji")
         || has("Open Emoji Image Link")
         || has("Copy Emoji Link")
         || has("Copy Sticker ID")
@@ -926,7 +940,7 @@ fn rendered_entries(
     target: &str,
     ctx: &extensions::LiveUiContext,
     items: Vec<extensions::ExtensionEntry>,
-    selection: Option<&str>,
+    details: &MenuDetails,
 ) -> Vec<extensions::ExtensionEntry> {
     if !items.iter().any(|ext| ext.meta["render"] == true) {
         return items;
@@ -939,9 +953,7 @@ fn rendered_entries(
         .get_or_insert_with(HashMap::new)
         .get_mut(target)
         .filter(|opening| {
-            opening.ctx == key
-                && opening.selection.as_deref() == selection
-                && now.duration_since(opening.seen) < OPENING_GAP
+            opening.ctx == key && opening.details == *details && now.duration_since(opening.seen) < OPENING_GAP
         })
         .map(|opening| {
             opening.seen = now;
@@ -964,9 +976,7 @@ fn rendered_entries(
                 payload[name] = json!(id.to_string());
             }
         }
-        if let Some(text) = selection {
-            payload["selectedText"] = json!(text);
-        }
+        details.add_to(&mut payload);
         let answers = match gateway::local(OPEN_EVENT, payload.to_string()) {
             Some(Verdict::Replace(next)) => serde_json::from_str::<serde_json::Value>(&next)
                 .map(|mut next| next["answers"].take())
@@ -981,7 +991,7 @@ fn rendered_entries(
                 target.to_owned(),
                 Opening {
                     ctx: key,
-                    selection: selection.map(str::to_owned),
+                    details: details.clone(),
                     seen: now,
                     answers: answers.clone(),
                 },
@@ -1723,8 +1733,11 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
             .into_iter()
             .filter(|ext| entry_matches_context(&ext.meta, &ctx, msg_ov.as_ref()))
             .collect();
-        let selection = take_selection(target, &ctx, &buf);
-        let items = rendered_entries(target, &ctx, items, selection.as_deref());
+        let details = MenuDetails {
+            selection: take_selection(target, &ctx, &buf),
+            subject: menu_subject(target, &buf, ROLE_CALLBACKS.get().map_or(&[], Vec::as_slice)),
+        };
+        let items = rendered_entries(target, &ctx, items, &details);
         // The server list menu already got these as leyline rows.
         #[cfg(target_arch = "x86_64")]
         let items: Vec<_> = items
@@ -1780,7 +1793,7 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
                 buf.push(entry);
             }
         }
-        let patched = patch_menu(target, &mut buf, &ctx) | js_patch_menu(target, &mut buf, &ctx, selection.as_deref());
+        let patched = patch_menu(target, &mut buf, &ctx) | js_patch_menu(target, &mut buf, &ctx, &details);
         (added || patched || is_deleted_message).then_some((target, buf))
     }))
     .ok()
@@ -1884,20 +1897,64 @@ extern "C" fn eq_transform_menu_extend(dst: *mut RawVecMenuEntry, src: *mut RawV
     }
 }
 
-unsafe fn read_selection(field: *const usize) -> Option<String> {
+unsafe fn read_string(field: *const usize, limit: usize) -> Option<String> {
     // SAFETY: the capacity precedes the pointer. An absent String leaves its pointer and length uninitialized.
     let cap = unsafe { *field.sub(1) };
     if cap > isize::MAX as usize {
         return None;
     }
-    // SAFETY: Phoenix borrows this String for the search URL while building the menu.
+    // SAFETY: the caller holds the String until the menu builder returns.
     let [ptr, len] = unsafe { field.cast::<[usize; 2]>().read() };
-    if !(1..=16 * 1024).contains(&len) || len > cap || !crate::utils::sys::is_plausible_ptr(ptr) {
+    if !(1..=limit).contains(&len) || len > cap || !crate::utils::sys::is_plausible_ptr(ptr) {
         return None;
     }
     // SAFETY: the live String owns at least len bytes until the builder returns.
     let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
     std::str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
+fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -> Option<(&'static str, u64)> {
+    if !matches!(
+        target,
+        "expression-picker" | "image-context" | "message" | "dev-context"
+    ) {
+        return None;
+    }
+    let mut subject = None;
+    for &entry in entries {
+        let child = MenuChild::read(entry);
+        let (field, raw) = match (target, child.label.as_deref()) {
+            ("dev-context", Some("Copy Role ID")) if entry.0[..8] == 2u64.to_ne_bytes() => {
+                let vt = usize::from_ne_bytes(entry.0[24..32].try_into().ok()?);
+                if !role_callbacks.contains(&vt) {
+                    return None;
+                }
+                let rc = usize::from_ne_bytes(entry.0[16..24].try_into().ok()?);
+                if !crate::utils::sys::is_plausible_ptr(rc) || rc % 8 != 0 {
+                    return None;
+                }
+                // SAFETY: the matched Copy Role ID callback owns a String after its two Rc counts.
+                let id = unsafe { read_string((rc + 24) as *const usize, 20) }?;
+                ("roleId", id)
+            }
+            ("expression-picker", Some("Copy Emoji ID")) => {
+                ("emojiId", child.id?.strip_prefix("devmode-copy-id-")?.to_owned())
+            }
+            ("expression-picker", Some("Copy Sticker ID")) => {
+                ("stickerId", child.id?.strip_prefix("devmode-copy-id-")?.to_owned())
+            }
+            ("image-context" | "message", Some("Copy Attachment ID")) => {
+                ("attachmentId", child.id?.strip_prefix("devmode-copy-id-")?.to_owned())
+            }
+            _ => continue,
+        };
+        let id = raw.parse().ok()?;
+        if !extensions::is_snowflake(id) || raw != id.to_string() || subject.is_some() {
+            return None;
+        }
+        subject = Some((field, id));
+    }
+    subject
 }
 
 fn take_selection(target: &str, ctx: &extensions::LiveUiContext, entries: &[MenuEntry]) -> Option<String> {
@@ -1928,7 +1985,7 @@ extern "C" fn record_chat_message_menu_ids(ctx_ptr: *const u8) {
                 let offset = SELECTION_OFFSET.load(Ordering::Acquire);
                 if offset != 0
                     // SAFETY: the locator checked the String field in the live message builder argument.
-                    && let Some(text) = unsafe { read_selection(ctx_ptr.add(offset).cast()) }
+                    && let Some(text) = unsafe { read_string(ctx_ptr.add(offset).cast(), 16 * 1024) }
                 {
                     MESSAGE_SELECTION.set(Some((ch_id, msg_id, text)));
                 }
@@ -2348,6 +2405,60 @@ const OUTSIDE_CODE_CALLS: Callees = Callees {
     own: Own::Dropped(Follow::Nothing),
     ..Callees::CODE_CALLS
 };
+
+static ROLE_CALLBACKS: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+
+fn locate_role_callbacks(image: &Image, item_new: usize) -> Result<Vec<usize>, String> {
+    let mut callbacks = Vec::new();
+    for site in image
+        .find(b"COPY_ID_ROLE")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+    {
+        let Some((start, end)) = image.function_bounds(site) else {
+            continue;
+        };
+        if end - start > 0x200 {
+            continue;
+        }
+        let mut pending = vec![(start, 0)];
+        let mut found = HashSet::new();
+        while let Some((at, depth)) = pending.pop() {
+            let Some((from, to)) = image.function_bounds(at) else {
+                continue;
+            };
+            if to - from > 0x200 {
+                continue;
+            }
+            let calls = image.callees(from, Callees::CODE_CALLS);
+            if calls.contains(&item_new) {
+                for (_, vt) in flow::addresses(image, from, to) {
+                    if image.read_uint(vt + 8, 8) == Some(24)
+                        && image.read_uint(vt + 16, 8) == Some(8)
+                        && image.slot(vt, Slots::InCode).is_some()
+                        && image.slot(vt + 24, Slots::InCode).is_some()
+                        && image.slot(vt + 32, Slots::InCode).is_some()
+                        && image.slot(vt + 32, Slots::InCode) == image.slot(vt + 40, Slots::InCode)
+                    {
+                        found.insert(vt);
+                    }
+                }
+            } else if depth < 2 {
+                pending.extend(calls.into_iter().map(|callee| (callee, depth + 1)));
+            }
+        }
+        if found.len() > 1 {
+            return Err("ambiguous Copy Role ID callback".into());
+        }
+        callbacks.extend(found);
+    }
+    callbacks.sort_unstable();
+    callbacks.dedup();
+    if callbacks.is_empty() {
+        return Err("no Copy Role ID callback".into());
+    }
+    Ok(callbacks)
+}
 
 fn locate_selection(image: &Image, message: usize) -> Result<usize, String> {
     const URL: &[u8] = b"https://www.google.com/search?q=";
@@ -3328,6 +3439,12 @@ pub fn install(image: &Image) -> String {
 
     let header = locate_header(image);
     let mut hooked = Vec::new();
+    match locate_role_callbacks(image, MENU_ITEM_NEW.load(Ordering::Relaxed)) {
+        Ok(callbacks) => {
+            let _ = ROLE_CALLBACKS.set(callbacks);
+        }
+        Err(err) => hooked.push(format!("role menu off: {err}")),
+    }
     for (label, target, detour, tramp) in [
         (
             "rows",
@@ -3632,7 +3749,7 @@ extern "C-unwind" fn eq_guild_menu_x86(out: usize, a1: usize, guild_id: u64, a3:
             .into_iter()
             .filter(|ext| entry_matches_context(&ext.meta, &ctx, None))
             .collect();
-        let items = rendered_entries("guild-context", &ctx, items, None);
+        let items = rendered_entries("guild-context", &ctx, items, &MenuDetails::default());
         if items.is_empty() {
             return;
         }
@@ -3774,7 +3891,7 @@ extern "C" fn guild_header_rows(out: Rows, guild: u64) {
             .into_iter()
             .filter(|ext| entry_matches_context(&ext.meta, &ctx, None))
             .collect();
-        let entries = rendered_entries("guild-header-popout", &ctx, entries, None);
+        let entries = rendered_entries("guild-header-popout", &ctx, entries, &MenuDetails::default());
         if entries.is_empty() {
             return;
         }
@@ -3996,6 +4113,12 @@ pub fn install(image: &Image) -> String {
         capture(guild, eq_guild_menu_capture)
     };
     let mut hooked = Vec::new();
+    match locate_role_callbacks(image, MENU_ITEM_NEW.load(Ordering::Relaxed)) {
+        Ok(callbacks) => {
+            let _ = ROLE_CALLBACKS.set(callbacks);
+        }
+        Err(err) => hooked.push(format!("role menu off: {err}")),
+    }
     if let Ok(at) = message {
         match locate_selection(image, at) {
             Ok(offset) => SELECTION_OFFSET.store(offset, Ordering::Release),
@@ -4132,6 +4255,61 @@ mod tests {
         entry
     }
 
+    #[test]
+    fn copy_id_rows_identify_only_one_subject_on_the_matching_menu() {
+        let action = |label: &str, id: &'static str| {
+            let mut entry = row("");
+            let at = ITEM_OFFSET + ITEM_LABEL_OFFSET;
+            entry.0[at] = label.len() as u8;
+            entry.0[at + 1..at + 1 + label.len()].copy_from_slice(label.as_bytes());
+            let at = ITEM_OFFSET + ITEM_ID_OFFSET;
+            entry.0[at..at + 8].copy_from_slice(&24usize.to_ne_bytes());
+            entry.0[at + 8..at + 16].copy_from_slice(&(id.as_ptr() as usize).to_ne_bytes());
+            entry.0[at + 16..at + 24].copy_from_slice(&id.len().to_ne_bytes());
+            entry
+        };
+        let text = "444444444444444444";
+        let callback = [1, 1, text.len(), text.as_ptr() as usize, text.len()];
+        let mut role = action("Copy Role ID", "");
+        role.0[16..24].copy_from_slice(&(callback.as_ptr() as usize).to_ne_bytes());
+        role.0[24..32].copy_from_slice(&123usize.to_ne_bytes());
+        assert_eq!(
+            menu_subject("dev-context", &[role], &[123]),
+            Some(("roleId", 444444444444444444))
+        );
+        assert_eq!(menu_subject("dev-context", &[role], &[456]), None);
+        let emoji = action("Copy Emoji ID", "devmode-copy-id-111111111111111111");
+        let sticker = action("Copy Sticker ID", "devmode-copy-id-222222222222222222");
+        let image = action("Copy Attachment ID", "devmode-copy-id-333333333333333333");
+        assert_eq!(
+            menu_subject("expression-picker", &[emoji], &[]),
+            Some(("emojiId", 111111111111111111))
+        );
+        assert_eq!(
+            menu_subject("expression-picker", &[sticker], &[]),
+            Some(("stickerId", 222222222222222222))
+        );
+        assert_eq!(
+            menu_subject("image-context", &[image], &[]),
+            Some(("attachmentId", 333333333333333333))
+        );
+        assert_eq!(menu_subject("expression-picker", &[emoji, sticker], &[]), None);
+        assert_eq!(menu_subject("message", &[emoji], &[]), None);
+        assert_eq!(
+            menu_subject("expression-picker", &[action("Copy Emoji ID", "copy-item-id")], &[]),
+            None
+        );
+        assert_eq!(
+            menu_subject(
+                "expression-picker",
+                &[action("Copy Emoji ID", "devmode-copy-id-1")],
+                &[]
+            ),
+            None
+        );
+        assert_eq!(menu_subject("dev-context", &[action("Copy Role ID", "")], &[]), None);
+    }
+
     fn ids(entries: &[MenuEntry]) -> Vec<String> {
         entries
             .iter()
@@ -4160,10 +4338,20 @@ mod tests {
             row("delete"),
         ];
         let ctx = extensions::LiveUiContext::default();
-        assert!(js_patch_menu("ts-test-menu", &mut entries, &ctx, None));
+        assert!(js_patch_menu(
+            "ts-test-menu",
+            &mut entries,
+            &ctx,
+            &MenuDetails::default()
+        ));
         assert_eq!(ids(&entries), ["copy-id", "-", "reply"]);
         assert_eq!(MenuChild::read(entries[2]).label.as_deref(), Some("Answer"));
-        assert!(js_patch_menu("ts-test-menu", &mut entries, &ctx, None));
+        assert!(js_patch_menu(
+            "ts-test-menu",
+            &mut entries,
+            &ctx,
+            &MenuDetails::default()
+        ));
         assert_eq!(ids(&entries), ["copy-id", "-", "reply"]);
         assert_eq!(MenuChild::read(entries[2]).label.as_deref(), Some("Answer"));
         gateway::remove(handler);
@@ -4392,7 +4580,10 @@ mod tests {
         ] {
             let field = [cap, text.as_ptr() as usize, len];
             // SAFETY: the fixture keeps the String alive through the read.
-            assert_eq!(unsafe { read_selection(field.as_ptr().add(1)) }.as_deref(), expected);
+            assert_eq!(
+                unsafe { read_string(field.as_ptr().add(1), 16 * 1024) }.as_deref(),
+                expected
+            );
         }
     }
 
@@ -4434,6 +4625,13 @@ mod tests {
                 locate_rows_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.address("rows.grow_one", grow_one);
             pins.address("rows.menu_item_new", menu_item_new);
+            for (i, callback) in locate_role_callbacks(&image, menu_item_new)
+                .unwrap()
+                .into_iter()
+                .enumerate()
+            {
+                pins.address(&format!("role_callback.{i}"), callback);
+            }
             pins.pin("rows.entry_size", Size(entry_size));
             let extend = locate_extend_x86(&image, message, entry_size)
                 .ok()
@@ -4559,6 +4757,13 @@ mod tests {
         pins.address("rows.join_menu_groups", found.join_menu_groups);
         pins.address("rows.grow_one", found.grow_one);
         pins.address("rows.menu_item_new", found.menu_item_new);
+        for (i, callback) in locate_role_callbacks(&image, found.menu_item_new)
+            .unwrap()
+            .into_iter()
+            .enumerate()
+        {
+            pins.address(&format!("role_callback.{i}"), callback);
+        }
         pins.pin("rows.entry_size", Size(found.entry_size));
         for (label, target) in [
             ("message", found.chat_message_menu),

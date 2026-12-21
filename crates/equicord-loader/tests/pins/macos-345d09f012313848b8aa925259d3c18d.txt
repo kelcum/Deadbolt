@@ -98,6 +98,7 @@ context_menu.header.reserve = 0x9a5eb1c
 context_menu.header.row_new = 0x90ac928
 context_menu.header.row_size = 0x4b0
 context_menu.header.rows = 0x5b56d0c
+context_menu.role_callback.0 = 0x1994f230
 context_menu.rows.entry_size = 0x220
 context_menu.rows.extend = none
 context_menu.rows.from_entries = 0x7151b50

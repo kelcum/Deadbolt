@@ -90,14 +90,6 @@ function getGuildMemberRoles(
     return { guild, roles };
 }
 
-function handleToggleRoleMenuClick(event: Equicord.UiClickEvent): void {
-    const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined);
-    const guild = guildId ? GuildStore.getGuild(String(guildId)) : undefined;
-    const roleId = event.target && /^\d{17,20}$/.test(event.target) ? event.target : "";
-    if (!roleId || !Array.isArray(guild?.roles) || !guild.roles.some((r: any) => String(r?.id) === roleId)) return;
-    toggleRole(roleId);
-}
-
 definePlugin({
     name: "ShowRolesInChat",
     description: "Shows a user's highest role next to their name in chat messages. Hide/show specific roles in their context menu (right-click).",
@@ -111,13 +103,13 @@ definePlugin({
                 icon: "icons/EyeSlash.svg",
                 id: "vc-toggle-role-chat",
                 label: "Hide Role in Chat",
-                onClick: handleToggleRoleMenuClick,
-            }),
-            addContextMenuItem("guild-settings-role-context", {
-                icon: "icons/EyeSlash.svg",
-                id: "vc-toggle-role-chat-settings",
-                label: "Hide Role in Chat",
-                onClick: handleToggleRoleMenuClick,
+                render({ roleId }) {
+                    if (!roleId) return null;
+                    return {
+                        label: getHiddenRoleIds().includes(roleId) ? "Show Role in Chat" : "Hide Role in Chat",
+                        onClick: () => toggleRole(roleId),
+                    };
+                },
             }),
         );
     },

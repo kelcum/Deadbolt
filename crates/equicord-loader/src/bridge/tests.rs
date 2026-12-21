@@ -8977,6 +8977,57 @@ fn a_shift_click_on_the_translate_button_toggles_auto_translate() {
 }
 
 #[test]
+fn menu_rows_use_only_the_current_role_or_expression() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": {"id":"1","username":"nobody"},
+            "guilds": [{"id":"g", "roles":[{"id":"r","color":123}],
+                "emojis":[{"id":"e","name":"example","animated":true}],
+                "stickers":[{"id":"s","name":"wave","format_type":1}]}]
+        })
+        .to_string(),
+    );
+    for (owner, nav, row, field, id) in [
+        (
+            "CopyEmojiMarkdown",
+            "expression-picker",
+            "vc-copy-emoji-markdown",
+            "emojiId",
+            "e",
+        ),
+        (
+            "ExpressionManager",
+            "expression-picker",
+            "vc-copy-sticker-link",
+            "stickerId",
+            "s",
+        ),
+        ("BetterRoleContext", "dev-context", "vc-copy-role-color", "roleId", "r"),
+        ("ShowRolesInChat", "dev-context", "vc-toggle-role-chat", "roleId", "r"),
+    ] {
+        rig.builtin(owner);
+        for value in [json!(id), Value::Null] {
+            let menu = json!({
+                "navId":nav, "guildId":"g", (field): value,
+                "rows":[{"owner":owner,"target":nav,"id":row}], "answers":{}
+            });
+            let Some(Verdict::Replace(data)) =
+                rig.before(crate::plugin_api::context_menu::OPEN_EVENT, &menu.to_string())
+            else {
+                panic!("{owner} did not answer");
+            };
+            let answer = &serde_json::from_str::<Value>(&data).unwrap()["answers"][owner][row];
+            assert_eq!(answer.is_object(), !value.is_null(), "{owner} {data}");
+        }
+        rig.disable(owner);
+    }
+    crate::api::state::reset();
+}
+
+#[test]
 fn stores_tell_whether_a_phoenix_window_is_in_the_foreground() {
     let mut rig = Rig::new();
     rig.load(

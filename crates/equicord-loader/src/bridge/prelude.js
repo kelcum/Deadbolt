@@ -2465,6 +2465,10 @@
                 const context = enrichClick({
                     navId: data.navId,
                     selectedText: data.selectedText,
+                    roleId: data.roleId,
+                    emojiId: data.emojiId,
+                    stickerId: data.stickerId,
+                    attachmentId: data.attachmentId,
                     channelId: data.channelId,
                     guildId: data.guildId,
                     userId: data.userId,
@@ -2495,6 +2499,10 @@
                 const context = enrichClick({
                     navId: data.navId,
                     selectedText: data.selectedText,
+                    roleId: data.roleId,
+                    emojiId: data.emojiId,
+                    stickerId: data.stickerId,
+                    attachmentId: data.attachmentId,
                     channelId: data.channelId,
                     guildId: data.guildId,
                     userId: data.userId,
