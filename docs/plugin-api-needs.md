@@ -58,7 +58,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 - Navigate the full settings window from the toolbox. IconViewer and ThemeLibrary open their tabs in a GPUI modal. How to open an Equicord page through `user_settings::OpenUserSettings` remains unverified.
 - Allow text selection in viewRaw code blocks.
-- Render the serverInfo owner as a native `<@id>` mention. Modal markdown formats timestamps. GPUI's `rich_text` can make text clickable, but the loader still needs a verified way to construct a Phoenix mention.
 - Full window overlay with cursor position on Linux, macOS and Windows arm64: snowfall, cursorBuddy, partyMode
 - Find a verified disabled state for native composer buttons. The chat bar hook checks the native action list length, which cannot tell hideChatButtons whether every button is disabled.
 

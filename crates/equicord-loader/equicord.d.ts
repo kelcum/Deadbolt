@@ -164,6 +164,7 @@ declare namespace Equicord {
         | { type: "text"; text: string; size?: number; weight?: number; color?: "text" | "muted" | "danger" | "positive" | "brand" | "link" | "warn" | string; width?: number; flexGrow?: number; }
         | { type: "dot"; color?: string; size?: number; }
         | { type: "badge"; text: string; color?: string; bg?: string; }
+        | { type: "user_mention"; userId: string; name?: string; }
         | { type: "avatar"; userId?: string; name?: string; size?: number; fallbackColor?: string; }
         | { type: "perm_icon"; state: "allowed" | "denied"; }
         | { type: "info_icon"; id?: string; tooltip?: string; }

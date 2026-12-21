@@ -772,6 +772,10 @@ unsafe fn eq_call_pair(arg: *const [u64; 2], target: usize, out: *mut [u64; 2]) 
     *out = [pair.0 as u64, pair.1 as u64];
 }
 
+fn profile_action(user: u64) -> ([usize; 3], &'static CallbackVtable) {
+    ([user as usize, 0, 0], &PROFILE_CALLBACK)
+}
+
 unsafe extern "C-unwind" fn on_profile(
     action: *const usize,
     _event: *const c_void,
@@ -4148,6 +4152,12 @@ impl Gpui {
         Some(out)
     }
 
+    pub fn user_mention(&self, id: &'static str, name: &str, user: u64) -> Option<Div> {
+        PROFILE.get()?;
+        let (action, callback) = profile_action(user);
+        Some(self.any_button(self.div(), id, &format!("@{name}"), 1, action, callback))
+    }
+
     // Shows the user's name as a tooltip and opens their profile on click.
     pub fn profile_button(&self, parent: impl FnOnce() -> Div, id: &'static str, text: &str, user: u64) -> Option<Div> {
         let &(tooltip, position) = TOOLTIP.get()?;
@@ -4192,11 +4202,8 @@ impl Gpui {
             button.0[position] = 0;
             button.0[builders.button_variant] = 3;
             button.0[controls.button_scale] = 1;
-            self.callback(
-                button.0.as_mut_ptr().add(builders.button_click),
-                [user as usize, 0, 0],
-                &PROFILE_CALLBACK,
-            );
+            let (action, callback) = profile_action(user);
+            self.callback(button.0.as_mut_ptr().add(builders.button_click), action, callback);
             let mut parent = parent();
             #[cfg(not(target_arch = "aarch64"))]
             {
@@ -5032,6 +5039,13 @@ mod tests {
                 entities: 0x28
             })
         );
+    }
+
+    #[test]
+    fn profile_click_keeps_the_full_user_id() {
+        let (action, callback) = profile_action(1_000_000_000_000_000_003);
+        assert_eq!(action[0], 1_000_000_000_000_000_003);
+        assert_eq!(callback.call, on_profile as *const c_void);
     }
 
     #[test]

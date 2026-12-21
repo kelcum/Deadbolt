@@ -1033,6 +1033,18 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
             });
             g.child(pill, g.text(text, 12.0, 500.0, fg))
         }
+        "user_mention" => {
+            let id = node["userId"].as_str().unwrap_or_default();
+            let name = node["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+            if let Ok(user) = id.parse()
+                && crate::plugin_api::extensions::is_snowflake(user)
+                && let Some(place) = place(PlaceKind::Button, id)
+                && let Some(mention) = g.user_mention(place, name, user)
+            {
+                return mention;
+            }
+            g.text(name, 14.0, 600.0, TEXT)
+        }
         "avatar" => {
             let uid: u64 = node["userId"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
             let name = node["name"].as_str().unwrap_or("?");

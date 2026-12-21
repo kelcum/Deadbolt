@@ -229,7 +229,9 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                                 flexGrow: 1,
                                 children: [
                                     { type: "text", text: "Server Owner", size: 12, weight: 600, color: "muted" },
-                                    { type: "text", text: ownerId ? `${ownerName} (${ownerId})` : ownerName, size: 14, weight: 600, color: "text" },
+                                    ownerId
+                                        ? { type: "user_mention", userId: ownerId, name: ownerName }
+                                        : { type: "text", text: ownerName, size: 14, weight: 600, color: "text" },
                                 ],
                             },
                         ],

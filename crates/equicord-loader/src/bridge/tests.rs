@@ -177,7 +177,7 @@ fn assert_valid_ui_node(node: &Value, ctx: &str) {
                 assert_valid_ui_node(child, &format!("{ctx}.scroll[{i}]"));
             }
         }
-        "divider" | "heading" | "text" | "notice" | "icon" | "info_icon" | "tabs" | "avatar" => {}
+        "divider" | "heading" | "text" | "notice" | "icon" | "info_icon" | "tabs" | "avatar" | "user_mention" => {}
         "image" => assert!(node["src"].as_str().is_some(), "{ctx}: `image` missing `src`: {node}"),
         "code" | "markdown" => assert!(
             node["text"].as_str().is_some(),
@@ -11197,9 +11197,10 @@ fn modal_plugins_open_code_image_and_markdown_nodes() {
     crate::api::rest::set_test_mock(Some(move |req: &Value| {
         let text = match req["path"].as_str().unwrap_or_default() {
             path if path.starts_with("/guilds/") => {
-                json!({ "id": guild, "name": "Test Guild", "icon": "a_1f", "banner": "2e", "description": "About" })
+                json!({ "id": guild, "name": "Test Guild", "icon": "a_1f", "banner": "2e", "description": "About", "owner_id": "1000000000000000003" })
                     .to_string()
             }
+            "/users/1000000000000000003/profile" => json!({ "user": { "global_name": "Alice" } }).to_string(),
             path if path.starts_with("/streams/") => json!({ "url": "https://media.example/preview.jpg" }).to_string(),
             _ => "{}".to_owned(),
         };
@@ -11253,6 +11254,12 @@ fn modal_plugins_open_code_image_and_markdown_nodes() {
     rig.pump();
     let mut images = Vec::new();
     let body = last_opened();
+    let mut mentions = Vec::new();
+    nodes(&body, "user_mention", &mut mentions);
+    assert_eq!(
+        mentions,
+        [&json!({ "type": "user_mention", "userId": "1000000000000000003", "name": "Alice" })]
+    );
     nodes(&body, "image", &mut images);
     let images: Vec<_> = images
         .iter()

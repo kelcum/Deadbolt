@@ -79,6 +79,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - the password setting's reveal button, multiline input parts in the settings page and in modals, and the about slot in a live client
 
 - Modals
+  - click the custom user_mention in ServerInfo and check that the server owner’s full profile opens
   - the code node's gg sans mono font, JSON colors and wrapping in viewRaw, image nodes sized by width and height or by height alone, and markdown timestamps in a live client
 
 - ProfileSections

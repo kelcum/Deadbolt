@@ -176,6 +176,8 @@ Call `migrateSettingFromStorage(key, storageKey, accepts)` from `@api/Settings` 
 
 `openModal({ title, size, body, footer, onAction, onClose })` from `@utils/modal` shows Phoenix's modal and returns a handle with `update(next)` and `close()`. `body` is a tree of parts like a `COMPONENT` setting returns, `footer` is a list of buttons, and clicks and input in either go to `onAction(action, value)`. `size` is `sm`, `md`, `lg` or `xl`.
 
+`{ type: "user_mention", userId, name }` shows a custom GPUI @mention that opens the full profile. Pass the ID as a string. The name defaults to the ID. If profile opening is unavailable, the name appears as plain text.
+
 `{ type: "plugin_card", name, isNew: true }` shows a plugin card with a NEW badge. Omit `isNew` to hide the badge. The settings button sends `settings:<name>` to `onAction`. Use `{ type: "plugin_settings", name }` to show that plugin's settings in the modal.
 
 Besides the setting parts, a body can hold `{ type: "code", text }` for monospace lines on a code background, `{ type: "markdown", text }` for text whose `<t:seconds:style>` tags show as Discord shows them, and `{ type: "image", src }` with `size` for a square, `width` and `height` to fit the image in that box, or `height` alone to fill the width and crop.
