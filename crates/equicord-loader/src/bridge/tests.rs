@@ -609,6 +609,47 @@ fn disabled_plugin_metadata_probes_have_separate_contexts() {
 }
 
 #[test]
+fn voice_and_hotkey_migrate_once_and_keep_explicit_defaults() {
+    let mut rig = Rig::new();
+    let dir = rig.home.join("plugins-data");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, old, key, value, default) in [
+        ("VcNarrator", "selectedVoice", "voice", json!("Alex"), json!("")),
+        (
+            "KeyboardNavigation",
+            "hotkey",
+            "hotkey",
+            json!(["Alt", "K"]),
+            json!(["Control", "Shift", "P"]),
+        ),
+    ] {
+        let path = format!("plugins.{name}.{key}");
+        settings_model::remove(&path);
+        let file = dir.join(format!("{name}.json"));
+        let legacy = json!({ (old): value, "other": 42 }).to_string();
+        std::fs::write(&file, &legacy).unwrap();
+        rig.builtin(name);
+        assert_eq!(settings_model::value(&path), Some(value));
+        assert_eq!(rig.storage(name), json!({ "other": 42 }));
+
+        settings_model::put(&path, default.clone());
+        let enabled = format!("plugins.{name}.enabled");
+        for restart in 0..2 {
+            settings_model::set(&enabled, false);
+            rig.engine.handle(Task::Setting(enabled.clone()));
+            if restart == 0 {
+                std::fs::write(&file, &legacy).unwrap();
+            }
+            settings_model::set(&enabled, true);
+            rig.engine.handle(Task::Setting(enabled.clone()));
+            assert_eq!(settings_model::value(&path), Some(default.clone()));
+            assert_eq!(rig.storage(name), json!({ "other": 42 }));
+        }
+        settings_model::remove(&path);
+    }
+}
+
+#[test]
 fn bundled_plugins_cache_unused_migrations_and_execute_real_ones() {
     let mut rig = Rig::new();
     let existing_cursor_settings = settings_model::with_read(|values| {

@@ -1,4 +1,4 @@
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migrateSettingFromStorage } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -60,3 +60,6 @@ definePlugin({
     authors: [Devs.Ethan],
     settings,
 });
+
+migrateSettingFromStorage("hotkey", "hotkey", keys =>
+    Array.isArray(keys) && keys.length > 0 && keys.every(key => typeof key === "string" && key.trim().length > 0));

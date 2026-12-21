@@ -904,6 +904,12 @@
     });
 
     const storedSettings = name => settingsOp("stored", `plugins.${name}`).value;
+    const migrateSettingFromStorage = (key, storageKey, accepts) => {
+        const value = storage.get(storageKey);
+        if (value === undefined || !accepts(value)) return;
+        if (!storedSettings(manifest.name).includes(key) && !host.setSetting(key, JSON.stringify(value), false)) return;
+        storage.delete(storageKey);
+    };
     const moveSetting = (from, fromKey, to, toKey) => {
         if (storedSettings(from).includes(fromKey) && !storedSettings(to).includes(toKey)) {
             settingsOp("move", `plugins.${from}.${fromKey}`, `plugins.${to}.${toKey}`);
@@ -1598,6 +1604,7 @@
         PlainSettings,
         SettingsStore,
         migratePluginSettings,
+        migrateSettingFromStorage,
         migratePluginSetting,
         migratePluginToSettings,
         migrateSettingToPlugin,

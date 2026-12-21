@@ -1,4 +1,4 @@
-import { definePluginSettings, migrateSettingsFromPlugin } from "@api/Settings";
+import { definePluginSettings, migrateSettingFromStorage, migrateSettingsFromPlugin } from "@api/Settings";
 import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { speak } from "@utils/native";
@@ -361,3 +361,5 @@ definePlugin({
         },
     },
 });
+
+migrateSettingFromStorage("voice", "selectedVoice", voice => typeof voice === "string");

@@ -1239,6 +1239,7 @@ declare const equicord: {
     readonly PlainSettings: any;
     readonly SettingsStore: Equicord.SettingsStore;
     migratePluginSettings(name: string, ...oldNames: string[]): void;
+    migrateSettingFromStorage(key: string, storageKey: string, accepts: (value: unknown) => boolean): void;
     migratePluginSetting(pluginName: string, newSetting: string, oldSetting: string): void;
     migratePluginToSettings(deleteOldSettings: boolean, newName: string, oldName: string, ...settingNames: string[]): void;
     migrateSettingToPlugin(newName: string, oldName: string, settingName: string): void;

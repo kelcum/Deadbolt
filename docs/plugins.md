@@ -157,6 +157,8 @@ Phoenix has no React, so a `COMPONENT` returns a tree of parts from `render()` i
 
 `Settings`, `PlainSettings`, `SettingsStore` and the `migratePlugin...` functions come from `@api/Settings` as in Equicord. A key that is not in the definitions is stored too, as with `withPrivateSettings`. `@api/SettingsSync/offline`, `cloudSync` and `cloudSetup` have Equicord's backups as text or files, and the cloud.
 
+Call `migrateSettingFromStorage(key, storageKey, accepts)` from `@api/Settings` after `definePlugin` to move an old storage value into a setting. The predicate checks the old value. A saved setting wins, even when it equals the default. The helper removes the old key once the setting exists.
+
 `@api/PluginManager` has `plugins`, `isPluginEnabled` and the setting checks. A plugin starts and stops with its enabled setting, so there is no `startPlugin` or `stopPlugin`, and an entry in `plugins` has the manifest and `started`, not the plugin's code.
 
 ## Modals
