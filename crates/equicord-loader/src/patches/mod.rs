@@ -18,6 +18,8 @@ pub mod color_sighted;
 #[cfg(windows)]
 pub mod ctrl_q;
 pub mod declared;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod declutter;
 pub mod disable_call_idle;
 pub mod font_loader;
 pub mod force_owner_crown;

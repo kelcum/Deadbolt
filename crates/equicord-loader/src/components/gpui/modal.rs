@@ -178,6 +178,17 @@ struct Inputs {
     input_child: usize,
 }
 static INPUTS: OnceLock<Inputs> = OnceLock::new();
+struct PasswordInput {
+    editor_at: usize,
+    set_masked: usize,
+}
+static PASSWORD_INPUT: OnceLock<PasswordInput> = OnceLock::new();
+
+enum InputKind {
+    Text,
+    Area,
+    Password { masked: bool },
+}
 // TextArea::new and its Div child. The TextArea takes the same FieldState as TextInput.
 static AREAS: OnceLock<[usize; 2]> = OnceLock::new();
 static PLACEHOLDER: OnceLock<usize> = OnceLock::new();
@@ -2313,6 +2324,100 @@ fn prepare_placeholder(image: &Image, inputs: &Inputs) -> Result<usize, String> 
     }
 }
 
+fn prepare_password_input(image: &Image, inputs: &Inputs) -> Result<PasswordInput, String> {
+    // The visibility action's callback table carries the same editor toggle in two forms.
+    let tables = image
+        .find(b"AUTH_PASSWORD_VISIBLE")
+        .into_iter()
+        .flat_map(|label| image.lea_refs(label))
+        .filter_map(|site| image.function_start(site).map(|start| (start, site)))
+        .flat_map(|(start, end)| flow::addresses(image, start, end))
+        .filter_map(|(_, table)| {
+            if image.read_uint(table + 16, 8) != Some(8) {
+                return None;
+            }
+            Some([
+                image.slot(table + 24, Slots::InImage)?,
+                image.slot(table + 32, Slots::InImage)?,
+            ])
+        });
+    let mut setters = Vec::new();
+    for [once, shared] in tables {
+        let calls = |target| {
+            let (start, end) = image.function_bounds(target)?;
+            (start == target && end - start < 0x300)
+                .then(|| direct_calls(image, start, end - start, false).ok())
+                .flatten()
+        };
+        let (Some(once), Some(shared)) = (calls(once), calls(shared)) else {
+            continue;
+        };
+        setters.extend(once.into_iter().filter(|&target| {
+            shared.contains(&target)
+                && flow::walk(image, target, target + 0x80, |insn, state| {
+                    if let Op::Store { src, mem, size: 1, .. } = insn.op
+                        && state.operand(src) == Value::Argument(1)
+                        && matches!(state.address(mem, 0), Value::Offset { from: Holder::Argument(0), offset } if offset > 0)
+                    {
+                        return ControlFlow::Break(());
+                    }
+                    ControlFlow::Continue(())
+                })
+                .is_some()
+        }));
+    }
+    setters.sort_unstable();
+    setters.dedup();
+    let [set_masked] = setters.as_slice() else {
+        return Err(format!(
+            "editor visibility setter not unique ({} matches)",
+            setters.len()
+        ));
+    };
+
+    // FieldState::new initializes its text and moves the 32-byte editor entity in next to it.
+    let (state_new, _, _) = input_field_anchors(image)?;
+    let mut constructors = direct_calls(image, state_new, 0x40, false)?;
+    constructors.push(state_new);
+    let editor_at = inputs.value_at + size_of::<SharedString>();
+    if editor_at + 0x20 > inputs.field_size
+        || !constructors.into_iter().any(|target| {
+            let Some((start, end)) = image.function_bounds(target) else {
+                return false;
+            };
+            if target != start || end - start > 0x2000 {
+                return false;
+            }
+            let (mut text, mut editor) = (false, 0u32);
+            flow::walk_outlined(image, flow::Returns::ThroughOutput, start, end, |insn, state| {
+                if let Op::Store { mem, size, pair, .. } = insn.op
+                    && let Value::Offset {
+                        from: Holder::Output,
+                        offset,
+                    } = state.address(mem, 0)
+                {
+                    let offset = offset as usize;
+                    let bytes = usize::from(size) * if pair.is_some() { 2 } else { 1 };
+                    text |= offset == inputs.value_at;
+                    if let Some(offset) = offset.checked_sub(editor_at)
+                        && offset + bytes <= 32
+                    {
+                        editor |= (u32::MAX >> (32 - bytes)) << offset;
+                    }
+                }
+                ControlFlow::<()>::Continue(())
+            });
+            text && editor == u32::MAX
+        })
+    {
+        return Err("FieldState editor entity missing".to_owned());
+    }
+    Ok(PasswordInput {
+        editor_at,
+        set_masked: *set_masked,
+    })
+}
+
 fn output_size(image: &Image, function: usize, len: usize) -> Option<usize> {
     let (mut copied, mut written) = (None, 0);
     flow::walk_outlined(
@@ -3770,6 +3875,12 @@ fn prepare_text_inputs(image: &Image, lookup: EntityLookup) -> Result<(), String
         }
         Err(err) => crate::log(&format!("settings: multiline inputs unavailable: {err}")),
     }
+    match prepare_password_input(image, &inputs) {
+        Ok(password) => {
+            let _ = PASSWORD_INPUT.set(password);
+        }
+        Err(err) => crate::log(&format!("settings: masked text inputs unavailable: {err}")),
+    }
     INPUTS
         .set(inputs)
         .map_err(|_| "text inputs already prepared".to_owned())
@@ -4116,15 +4227,19 @@ impl Gpui {
         placeholder: &'static str,
         edited: fn(&'static str, &str),
     ) -> Option<Div> {
-        let inputs = INPUTS.get()?;
-        self.field_input(
-            parent,
-            id,
-            value,
-            placeholder,
-            edited,
-            [inputs.input_new, inputs.input_child],
-        )
+        self.field_input(parent, id, value, placeholder, edited, InputKind::Text)
+    }
+
+    pub fn password_input(
+        &self,
+        parent: impl FnOnce() -> Div,
+        id: &'static str,
+        value: &str,
+        placeholder: &'static str,
+        edited: fn(&'static str, &str),
+        masked: bool,
+    ) -> Option<Div> {
+        self.field_input(parent, id, value, placeholder, edited, InputKind::Password { masked })
     }
 
     pub fn text_area(
@@ -4135,7 +4250,7 @@ impl Gpui {
         placeholder: &'static str,
         edited: fn(&'static str, &str),
     ) -> Option<Div> {
-        self.field_input(parent, id, value, placeholder, edited, *AREAS.get()?)
+        self.field_input(parent, id, value, placeholder, edited, InputKind::Area)
     }
 
     fn field_input(
@@ -4145,9 +4260,17 @@ impl Gpui {
         value: &str,
         placeholder: &'static str,
         edited: fn(&'static str, &str),
-        [element_new, element_child]: [usize; 2],
+        kind: InputKind,
     ) -> Option<Div> {
         let inputs = INPUTS.get()?;
+        let password = match kind {
+            InputKind::Password { masked } => Some((PASSWORD_INPUT.get()?, masked)),
+            InputKind::Text | InputKind::Area => None,
+        };
+        let [element_new, element_child] = match kind {
+            InputKind::Area => *AREAS.get()?,
+            InputKind::Text | InputKind::Password { .. } => [inputs.input_new, inputs.input_child],
+        };
         let (app, window) = (
             RENDER_APP.load(Ordering::Relaxed),
             RENDER_WINDOW.load(Ordering::Relaxed),
@@ -4203,6 +4326,27 @@ impl Gpui {
             }
             if !fields.contains_key(id) {
                 fields.insert(id, create_field(inputs, app, window, value, placeholder)?);
+            }
+            if let Some((password, masked)) = password {
+                let field_state = state(&fields[id].handle);
+                if field_state.is_null() {
+                    return None;
+                }
+                // SAFETY: FieldState::new put this strong editor handle at the located offset.
+                // The setter borrows the editor and a Context with its app and weak handle.
+                let handle = field_state
+                    .add(password.editor_at)
+                    .cast::<[u8; 0x20]>()
+                    .read_unaligned();
+                let editor = state(&handle);
+                if editor.is_null() {
+                    return None;
+                }
+                let mut context = [0usize; 5];
+                context[0] = app;
+                std::ptr::copy_nonoverlapping(handle.as_ptr(), context.as_mut_ptr().add(1).cast(), handle.len());
+                let set_masked: extern "C" fn(*mut u8, bool, *mut usize) = transmute(password.set_masked);
+                set_masked(editor, masked, context.as_mut_ptr());
             }
             let mut input = InputBuffer([0; 0x400]);
             let mut parent = parent();

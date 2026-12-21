@@ -6,6 +6,7 @@ mod plugin_api;
 mod plugins;
 #[cfg(windows)]
 mod proxy;
+mod sqlite;
 #[cfg(windows)]
 mod taskbar_icon;
 mod utils;
@@ -270,6 +271,8 @@ fn on_attach() {
         #[cfg(all(windows, target_arch = "x86_64"))]
         status.push(components::gif_picker::install(host));
         status.push(patches::cleaner_channel_groups::install(host));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        status.push(patches::declutter::install(host));
         status.push(patches::plain_folder_icon::install(host));
         status.push(patches::color_sighted::install(host));
         status.push(patches::no_role_headers::install(host));

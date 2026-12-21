@@ -103,6 +103,7 @@ static ARMED_DISABLE: AtomicBool = AtomicBool::new(false);
 static MODAL_PLUGIN: Mutex<Option<&'static str>> = Mutex::new(None);
 // What a plugin said about the last value entered, by setting key.
 static ERRORS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+static REVEALED_INPUT: Mutex<Option<&'static str>> = Mutex::new(None);
 static SEARCH: Mutex<String> = Mutex::new(String::new());
 static STATUS: Mutex<&'static str> = Mutex::new(SHOW_ALL);
 static TAGS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -302,6 +303,7 @@ fn open_link(url: &'static str) {
 
 // A rejected entry and its error do not outlive the dialog they were typed in.
 pub(crate) fn forget_rejected() {
+    mask_component_input();
     for key in std::mem::take(&mut *ERRORS.lock().unwrap_or_else(|err| err.into_inner())).into_keys() {
         forget_text_inputs(&key);
     }
@@ -1016,11 +1018,26 @@ fn maybe_mark_component_restart(plugin: &str, key: &str) {
 }
 
 fn component_button(token: &'static str) {
+    mask_component_input();
     let mut parts = token.split('\x1f');
     if let (Some(plugin), Some(key), Some(action)) = (parts.next(), parts.next(), parts.next()) {
         bridge::ui_action(plugin, key, action, None);
         maybe_mark_component_restart(plugin, key);
     }
+}
+
+pub(crate) fn mask_component_input() {
+    if let Some(token) = REVEALED_INPUT.lock().unwrap_or_else(|err| err.into_inner()).take() {
+        forget_text_inputs(token);
+    }
+}
+
+fn toggle_component_input(token: &'static str) {
+    {
+        let mut revealed = REVEALED_INPUT.lock().unwrap_or_else(|err| err.into_inner());
+        *revealed = (*revealed != Some(token)).then_some(token);
+    }
+    let _ = redraw_view();
 }
 
 fn component_input(token: &'static str, text: &str) {
@@ -1536,19 +1553,61 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
             let action = node["action"].as_str().unwrap_or_default();
             let value = node["value"].as_str().unwrap_or_default();
             let disabled = node["disabled"].as_bool().unwrap_or(false);
+            let sensitive = node["sensitive"].as_bool().unwrap_or(false);
+            let masked = if value.is_empty() { "Not set" } else { "********" };
             let placeholder =
                 interned_placeholder(node["placeholder"].as_str().unwrap_or_default()).unwrap_or_default();
             let token = node_token(plugin, key, action, node);
             let (false, Ok(token)) = (disabled, token) else {
-                return g.text(value, 13.0, 0.0, MUTED);
+                return g.text(if sensitive { masked } else { value }, 13.0, 0.0, MUTED);
             };
             let holder = || {
                 g.style(g.div(), |style| {
                     style.flex_grow(1.0);
                 })
             };
-            g.text_input(holder, token, value, placeholder, component_input)
-                .unwrap_or_else(|| g.text(value, 13.0, 0.0, MUTED))
+            if !sensitive {
+                return g
+                    .text_input(holder, token, value, placeholder, component_input)
+                    .unwrap_or_else(|| g.text(value, 13.0, 0.0, MUTED));
+            }
+            let revealed = *REVEALED_INPUT.lock().unwrap_or_else(|err| err.into_inner()) == Some(token);
+            let field = g
+                .password_input(holder, token, value, placeholder, component_input, !revealed)
+                .or_else(|| {
+                    revealed
+                        .then(|| g.text_input(holder, token, value, placeholder, component_input))
+                        .flatten()
+                })
+                .unwrap_or_else(|| g.child(holder(), g.text(masked, 13.0, 0.0, MUTED)));
+            let (label, icon) = if revealed {
+                ("Hide", "icons/EyeSlash.svg")
+            } else {
+                ("Reveal", "icons/Eye.svg")
+            };
+            let eye = g.style(g.flex(g.div()), |style| {
+                style.put(style.layout.position, 1u8);
+                style.px::<1>(style.layout.inset, 0.0);
+                style.px::<1>(style.layout.inset + 8, 4.0);
+                style.px::<1>(style.layout.inset + 16, 0.0);
+                style.put(style.layout.align_items, CENTER);
+            });
+            let eye = g.child(
+                eye,
+                g.slot_icon_button(
+                    token,
+                    label,
+                    icon,
+                    24.0,
+                    16.0,
+                    4.0,
+                    MUTED,
+                    TEXT,
+                    None,
+                    toggle_component_input,
+                ),
+            );
+            g.child(g.child(g.div(), field), eye)
         }
         "slider" => {
             let action = node["action"].as_str().unwrap_or_default();

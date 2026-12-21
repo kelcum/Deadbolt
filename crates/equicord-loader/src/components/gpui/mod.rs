@@ -2458,6 +2458,9 @@ impl Gpui {
     }
 
     pub fn has_icon(&self, path: &str) -> bool {
+        if path.starts_with("equicord/") && path.ends_with(".svg") {
+            return crate::components::artwork::has(path);
+        }
         if !(path.starts_with("icons/") && path.ends_with(".svg")) {
             return false;
         }

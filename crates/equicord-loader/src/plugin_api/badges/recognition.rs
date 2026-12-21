@@ -1,4 +1,7 @@
-use core::ffi::{CStr, c_char, c_void};
+use crate::sqlite::Db;
+use core::ffi::CStr;
+#[cfg(windows)]
+use core::ffi::c_void;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 #[cfg(windows)]
 use std::ffi::OsString;
@@ -12,28 +15,6 @@ static FLAGS: AtomicU8 = AtomicU8::new(0);
 static USER: AtomicU64 = AtomicU64::new(0);
 const DONORS_REFRESH: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
-#[cfg_attr(windows, link(name = "winsqlite3"))]
-#[cfg_attr(
-    target_os = "linux",
-    link(name = "libsqlite3.so.0", kind = "dylib", modifiers = "+verbatim")
-)]
-#[cfg_attr(target_os = "macos", link(name = "sqlite3"))]
-unsafe extern "C" {
-    fn sqlite3_open_v2(path: *const c_char, db: *mut *mut c_void, flags: i32, vfs: *const c_char) -> i32;
-    fn sqlite3_close(db: *mut c_void) -> i32;
-    fn sqlite3_prepare_v2(
-        db: *mut c_void,
-        sql: *const c_char,
-        len: i32,
-        stmt: *mut *mut c_void,
-        tail: *mut *const c_char,
-    ) -> i32;
-    fn sqlite3_bind_text(stmt: *mut c_void, index: i32, text: *const c_char, len: i32, destroy: *const c_void) -> i32;
-    fn sqlite3_step(stmt: *mut c_void) -> i32;
-    fn sqlite3_column_int64(stmt: *mut c_void, index: i32) -> i64;
-    fn sqlite3_finalize(stmt: *mut c_void) -> i32;
-}
-
 #[cfg(windows)]
 #[link(name = "urlmon")]
 unsafe extern "system" {
@@ -45,45 +26,6 @@ unsafe extern "system" {
         reserved: u32,
         callback: *mut c_void,
     ) -> i32;
-}
-
-struct Db(*mut c_void);
-
-impl Drop for Db {
-    fn drop(&mut self) {
-        // SAFETY: this wrapper owns the SQLite connection.
-        unsafe { sqlite3_close(self.0) };
-    }
-}
-
-impl Db {
-    fn open(path: &CStr, flags: i32) -> Option<Self> {
-        let mut db = std::ptr::null_mut();
-        // SAFETY: the SQLite output slot and NUL-terminated path live through the call.
-        let result = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db, flags, std::ptr::null()) };
-        let connection = Self(db);
-        (result == 0).then_some(connection)
-    }
-
-    fn int(&self, sql: &CStr, args: &[&[u8]]) -> Option<i64> {
-        const SQLITE_ROW: i32 = 100;
-        let mut stmt = std::ptr::null_mut();
-        // SAFETY: the arguments outlive the statement since it is finalized here.
-        unsafe {
-            if sqlite3_prepare_v2(self.0, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) != 0 {
-                return None;
-            }
-            let bound = args.iter().enumerate().all(|(i, value)| {
-                let Ok(len) = i32::try_from(value.len()) else {
-                    return false;
-                };
-                sqlite3_bind_text(stmt, i as i32 + 1, value.as_ptr().cast(), len, std::ptr::null()) == 0
-            });
-            let result = (bound && sqlite3_step(stmt) == SQLITE_ROW).then(|| sqlite3_column_int64(stmt, 0));
-            sqlite3_finalize(stmt);
-            result
-        }
-    }
 }
 
 fn local_flags(root: PathBuf, memory: &Db) -> Option<(u64, u8)> {

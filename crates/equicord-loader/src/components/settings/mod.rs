@@ -89,6 +89,18 @@ fn write_section_table(table: &SectionTable, location: &str) {
                 suffix,
             );
         }
+        if table.entry == size_of_val(&table.eq_entry)
+            && crate::api::settings_model::get_or("plugins.Declutter.enabled", false)
+            && crate::api::settings_model::get_or("plugins.Declutter.removeBillingSettings", true)
+            && let Some(billing) = table.native_ids.iter().position(|id| id == "BILLING")
+            && billing < count
+        {
+            // The last word is the page slice length. Keep the native entry and its id intact.
+            let slot = billing + usize::from(billing >= index);
+            dst.add((slot + 1) * table.entry - size_of::<usize>())
+                .cast::<usize>()
+                .write_unaligned(0);
+        }
     }
 }
 
