@@ -40,7 +40,7 @@ function formatEmojiAssets(emojis: any[]): DumpedAsset[] {
             name,
             ext,
             filename: `${name}_${id}.${ext}`,
-            url: `https://cdn.discordapp.com/emojis/${id}.${ext}?size=512&quality=lossless`,
+            url: `https://media.discordapp.net/emojis/${id}.${ext}?size=512&quality=lossless`,
         });
     }
     return out;
@@ -54,9 +54,7 @@ function formatStickerAssets(stickers: any[]): DumpedAsset[] {
         const formatType = Number(s.format_type);
         const ext = STICKER_EXT[formatType] ?? "png";
         const name = sanitizeName(s.name, "sticker");
-        const url = formatType === 3
-            ? `https://cdn.discordapp.com/stickers/${id}.json`
-            : `https://media.discordapp.net/stickers/${id}.${formatType === 2 ? "png" : ext}?size=4096&lossless=true`;
+        const url = `https://media.discordapp.net/stickers/${id}.${formatType === 2 ? "png" : ext}?size=4096&lossless=true`;
         out.push({
             kind: "sticker",
             id,

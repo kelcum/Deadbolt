@@ -70,11 +70,11 @@ definePlugin({
     authors: [EquicordDevs.Leon135, EquicordDevs.benjii],
     settings,
     contextMenus: {
-        message(children, { channelId, messageId }) {
+        message(children, { channelId, messageId, attachmentId }) {
             if (!channelId || !messageId) return;
             const message = MessageStore.getMessage(channelId, messageId);
             const attachment = message?.attachments?.find((file: Record<string, string>) =>
-                /\.(png|jpe?g|webp|gif)$/i.test(file.filename),
+                (!attachmentId || file.id === attachmentId) && /\.(png|jpe?g|webp|gif)$/i.test(file.filename),
             );
             const url = attachment?.proxy_url ?? attachment?.url;
             if (!url) return;

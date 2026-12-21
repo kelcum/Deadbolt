@@ -1,4 +1,5 @@
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import definePlugin from "@utils/types";
 
 let search = "";
@@ -8,6 +9,16 @@ definePlugin({
     description: "Adds a new tab to settings to preview all icons.",
     tags: ["Developers"],
     authors: [Devs.iamme],
+    settingsAboutComponent() {
+        return {
+            type: "stack", gap: 6, children: [
+                { type: "heading", title: "Features" },
+                { type: "text", text: "Preview icons" },
+                { type: "heading", title: "Special thanks" },
+                { type: "text", text: "krystalskullofficial._.\ndavr1\nsuffocate" },
+            ],
+        };
+    },
     toolboxActions: {
         "Open Icons Tab": () => equicord.openSettingsTab(),
     },
@@ -23,16 +34,23 @@ definePlugin({
             for (const icon of icons) {
                 const name = icon.replace(/^icons\//, "").replace(/\.svg$/, "");
                 if (!words.every(word => name.toLowerCase().includes(word))) continue;
-                matches.push({
-                    type: "row", gap: 12, align: "center",
-                    children: [{ type: "icon", icon, size: 24 }, { type: "text", text: name }],
-                });
+                matches.push({ type: "button", id: icon, label: name, icon, action: icon, variant: "secondary" });
                 if (matches.length === 64) break;
             }
             return { type: "stack", gap: 10, children: [...children, ...matches] };
         },
         onAction(action, value) {
             if (action === "search") search = value ?? "";
+            else if (equicord.iconNames().includes(action)) {
+                openModal({
+                    title: action.replace(/^icons\//, "").replace(/\.svg$/, ""),
+                    size: "md",
+                    body: {
+                        type: "row", gap: 12, align: "center",
+                        children: [64, 12, 16, 20, 24, 32].map(size => ({ type: "icon", icon: action, size })),
+                    },
+                });
+            }
         },
     },
 });
