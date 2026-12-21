@@ -59,6 +59,7 @@ const VALID_TASK_TYPES = new Set([
 
 let running = false;
 let searchQuery = "";
+let questList: Equicord.CustomModalHandle | undefined;
 let removeBtn: (() => void) | null = null;
 const cleanups: (() => void)[] = [];
 let fetchTimer: number | null = null;
@@ -314,6 +315,7 @@ function syncQuestButton(unclaimedCount?: number): void {
         iconSize: 26,
         label: "Quests",
         tooltip: "Quests",
+        selected: !!questList,
         badge: indicator === "badge" || indicator === "both" ? count : 0,
         badgeColor: Number.isFinite(badgeColor) ? `#${badgeColor.toString(16).padStart(6, "0")}` : undefined,
         badgeTextColor: Number.isFinite(badgeColor)
@@ -1002,7 +1004,21 @@ async function fetchQuestsAndRenderModal(): Promise<void> {
             showToast?.("Questify: no active Quests available.", "info");
             return;
         }
-        showAlert(`Active Discord Quests (${count})`, lines.join("\n"));
+        if (!running || questList) return;
+        const title = `Active Discord Quests (${count})`;
+        const modal = openModal({
+            title,
+            size: "md",
+            body: { type: "scroll", id: "questify-active", height: 320, children: lines.map(text => ({ type: "text", text })) },
+            footer: [{ id: "close", label: "Close", action: "__eq_close__" }],
+            onClose() {
+                questList = undefined;
+                syncQuestButton();
+            },
+        });
+        if (!modal.native) return void showAlert(title, lines.join("\n"));
+        questList = modal;
+        syncQuestButton();
     } catch {
         showToast?.("Questify: failed to fetch quests.", "danger");
     }
@@ -1209,6 +1225,8 @@ definePlugin({
 
     stop() {
         running = false;
+        questList?.close();
+        questList = undefined;
         stopAlertPlayer();
         stopAllAutoCompletes(true);
         while (cleanups.length) cleanups.pop()?.();
