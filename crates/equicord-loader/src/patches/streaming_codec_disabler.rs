@@ -4,15 +4,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind};
 
-use super::locate::{read_u32, x86_body, x86_entry};
+use super::locate::{x86_code, x86_entry};
 use crate::api::settings_model;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
-use crate::utils::arm64::Ins;
-use crate::utils::flow::{self, Holder, Value};
+use crate::utils::flow::{self, Holder, Test, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
-use crate::utils::ops::{Op, Operand};
 
 static CODEC_OFFERS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static H264_FORCED_BIT: AtomicUsize = AtomicUsize::new(0);
@@ -72,71 +70,42 @@ pub fn locate_streaming_codec_disabler(image: &Image) -> Result<CodecOffers, Str
     let [build] = builders[..] else {
         return Err(format!("build_codec_offers not unique ({} matches)", builders.len()));
     };
-    let (h264_forced_bit, flags_by_reference) = if image.arm64 {
-        let (start, end) = image.function_bounds(build).ok_or("build_codec_offers has no bounds")?;
-        let words: Vec<Ins> = (start..end)
-            .step_by(4)
-            .filter_map(|pc| Some(crate::utils::arm64::decode(read_u32(image, pc)?, pc)))
-            .collect();
-        let flags = words
-            .iter()
-            .find_map(|ins| match *ins {
-                Ins::MovReg { rd, rm: 1 } => Some(rd),
-                _ => None,
-            })
-            .ok_or("build_codec_offers does not keep its flags argument")?;
-        words
-            .iter()
-            .find_map(|ins| match *ins {
-                Ins::Load {
-                    rn,
-                    offset,
-                    size: 1,
-                    simd: false,
-                    ..
-                } if rn == flags && (0..16).contains(&offset) => Some(offset as usize * 8),
-                _ => None,
-            })
-            .map(|bit| (bit, true))
-            .ok_or("build_codec_offers reads no forced H264 flag")?
+    let (start, end) = image.function_bounds(build).ok_or("build_codec_offers has no bounds")?;
+    let bt = if image.arm64 {
+        None
     } else {
-        let ((start, end), body) = x86_body(image, build).ok_or("build_codec_offers has no bounds")?;
-        if let Some(bit) = body
+        x86_code(image, start, end)
             .iter()
             .find(|ins| ins.mnemonic() == Mnemonic::Bt && ins.op1_kind() == OpKind::Immediate8)
             .map(|ins| ins.immediate8() as usize)
             .filter(|&bit| bit < 64)
-        {
-            (bit, false)
-        } else {
-            let h264 = i64::from(u32::from_le_bytes(*b"H264"));
-            let mut flag = None;
-            let bit = flow::walk(image, start, end, |insn, state| {
-                match insn.op {
-                    Op::Compare {
-                        lhs: Operand::Mem(mem),
-                        rhs: Operand::Imm(0),
-                    } => {
-                        if let Value::Loaded {
-                            from: Holder::Argument(2),
+    };
+    let (h264_forced_bit, flags_by_reference) = if let Some(bit) = bt {
+        (bit, false)
+    } else {
+        let h264 = u64::from(u32::from_le_bytes(*b"H264"));
+        let mut flag = None;
+        let bit = flow::walk_with_output(image, start, end, |insn, state| {
+            match state.test(insn) {
+                Some(Test {
+                    lhs:
+                        Value::Loaded {
+                            from: Holder::Argument(1),
                             offset: offset @ 0..16,
                             size: 1,
-                        } = state.load(mem, 0, 1)
-                        {
-                            flag = Some(offset as usize * 8);
-                        }
-                    }
-                    Op::Compare {
-                        rhs: Operand::Imm(name),
-                        ..
-                    } if name == h264 => return flag.map_or(ControlFlow::Continue(()), ControlFlow::Break),
-                    _ => {}
-                }
-                ControlFlow::Continue(())
-            })
-            .ok_or("build_codec_offers tests no forced H264 bit")?;
-            (bit, true)
-        }
+                        },
+                    ..
+                }) => flag = Some(offset as usize * 8),
+                Some(Test {
+                    rhs: Value::Constant(name),
+                    ..
+                }) if name == h264 => return flag.map_or(ControlFlow::Continue(()), ControlFlow::Break),
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        })
+        .ok_or("build_codec_offers tests no forced H264 bit")?;
+        (bit, true)
     };
     Ok(CodecOffers {
         build: x86_entry(image, build, 3)?,
