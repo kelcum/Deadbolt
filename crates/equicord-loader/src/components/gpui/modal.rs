@@ -2045,8 +2045,6 @@ fn input_field_anchors(image: &Image) -> Result<(usize, usize, usize), String> {
     let [placeholder, drop, ..] = direct_calls(image, app_id, 0x40, false)?[..] else {
         return Err("app ID field setters missing".to_owned());
     };
-    // The perk ID field calls the constructor and value setter before setting that placeholder. On arm64 each crate
-    // keeps its own copy of the setter, the same size as the app ID field's.
     let size = |function: usize| image.function_bounds(function).map(|(start, end)| end - start);
     let mut fields: Vec<_> = image
         .find(b"Perk ID")
@@ -2054,8 +2052,21 @@ fn input_field_anchors(image: &Image) -> Result<(usize, usize, usize), String> {
         .flat_map(|literal| image.lea_refs(literal))
         .filter_map(|site| {
             let setter = *direct_calls(image, site, 0x28, false).ok()?.first()?;
-            if setter != placeholder && (!image.arm64 || size(setter) != size(placeholder)) {
-                return None;
+            if setter != placeholder {
+                let len = size(placeholder)?;
+                if size(setter)? != len {
+                    return None;
+                }
+                if !image.arm64 {
+                    let instructions = |at| {
+                        code(image, at, len)
+                            .ok()
+                            .map(|body| body.into_iter().map(|ins| ins.code()))
+                    };
+                    if !instructions(setter)?.eq(instructions(placeholder)?) {
+                        return None;
+                    }
+                }
             }
             let start = image.function_start(site)?;
             let calls = direct_calls(image, start, site - start, false).ok()?;
