@@ -2688,7 +2688,17 @@ fn ping_notifications_bypass_status_and_toast_notifications_route_toasts() {
         })
         .to_string(),
     );
+    for (channel, state) in [("c1", "SENDING"), ("unknown", "SENT")] {
+        rig.after(
+            "MESSAGE_CREATE",
+            &json!({
+                "channel_id": channel, "state": state, "author": {"id": "200"}, "mentions": [{"id": "100"}]
+            })
+            .to_string(),
+        );
+    }
     let pings = crate::plugin_api::notifications::log_entries();
+    assert_eq!(pings.as_array().unwrap().len(), 1);
     assert_eq!(pings[0]["title"], "alice in general", "{pings}");
     assert_eq!(pings[0]["body"], "hey @me");
     plugins::unregister("PingNotifications");
