@@ -31,6 +31,7 @@ struct Sites {
     retention: Option<Retention>,
 }
 
+static MASKS: OnceLock<Option<MaskStack>> = OnceLock::new();
 static SITES: OnceLock<Sites> = OnceLock::new();
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
@@ -246,7 +247,7 @@ pub(in crate::components::gpui) unsafe fn use_viewport(window: usize, clip: Opti
     if window == 0 || !scaling_ready() {
         return None;
     }
-    let masks = SITES.get()?.masks?;
+    let masks = MASKS.get().copied().flatten()?;
     // SAFETY: the caller borrows Window for the lifetime of the mask scope.
     unsafe { masks.use_viewport(window, clip) }
 }
@@ -255,12 +256,13 @@ pub(in crate::components::gpui) unsafe fn viewport_size(window: usize) -> Option
     if window == 0 {
         return None;
     }
-    let masks = SITES.get()?.masks?;
+    let masks = MASKS.get().copied().flatten()?;
     // SAFETY: the caller borrows Window during native layout or prepaint.
     unsafe { masks.viewport_size(window) }
 }
 
 pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &ComputedFields) -> Result<(), String> {
+    let masks = *MASKS.get_or_init(|| MaskStack::resolve(image));
     let replay = Replay::locate(image).ok_or("native paint replay unavailable")?;
     if replay.operation_size != OPERATION_SIZE {
         return Err("native paint operation size changed".into());
@@ -270,7 +272,6 @@ pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &Comput
     crate::utils::arguments::forwards(image, sprites.insertion, 2)
         .map_err(|error| error.describe("GPUI sprite insert"))?;
     let insertion = sprites.insertion;
-    let masks = MaskStack::locate(image, insertion);
     if masks.is_none() {
         crate::log("surface classes: native content mask stack unavailable");
     }
