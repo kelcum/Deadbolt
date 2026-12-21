@@ -444,6 +444,7 @@ declare namespace Equicord {
         /** Only { id } when equicord.stores does not know the channel. */
         channel: Record<string, any> & { id: string; };
         guild?: Record<string, any>;
+        readonly messageReference?: OutgoingMessage["messageReference"];
     }
 
     type CommandReturnValue = void | { content: string; };

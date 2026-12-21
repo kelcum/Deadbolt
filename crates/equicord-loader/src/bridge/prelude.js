@@ -1285,7 +1285,11 @@
             });
         }
         const channel = stores.channel(message.channelId) ?? { id: message.channelId };
-        const ctx = { channel, guild: channel.guild_id ? stores.guild(channel.guild_id) : undefined };
+        const ctx = {
+            channel,
+            guild: channel.guild_id ? stores.guild(channel.guild_id) : undefined,
+            messageReference: message.messageReference,
+        };
         if (command.predicate && !command.predicate(ctx)) return { cancel: false };
         let target = command;
         let args;

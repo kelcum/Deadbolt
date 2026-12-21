@@ -3301,7 +3301,18 @@ fn command_plugins_google_that_friend_invites_custom_commands_more_commands_and_
     assert_valid_ui_node(&tree, "CustomCommands.tagComponent");
     assert!(tree.to_string().contains("/greet"), "{tree}");
     assert_eq!(rig.send("/greet"), "Hello world!\nWelcome.");
-    assert_eq!(rig.send("/greet Alice"), "Hello Alice!\nWelcome.");
+    let send_reply = |rig: &mut Rig, command: &str, expected: &str| {
+        let mut message = json!({
+            "channelId": "1", "content": command, "nonce": "2",
+            "messageReference": { "channel_id": "1", "message_id": "3" }
+        });
+        let Some(Verdict::Replace(result)) = rig.before("equicord:send", &message.to_string()) else {
+            panic!("{command} did not replace the original send");
+        };
+        message["content"] = json!(expected);
+        assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), message);
+    };
+    send_reply(&mut rig, "/greet Alice", "Hello Alice!\nWelcome.");
     rig.ui_action("CustomCommands", "tagComponent", "delete:greet", None);
     assert_eq!(rig.send("/greet"), "/greet");
     settings_model::put("plugins.CustomCommands.tagsList", json!({}));
@@ -3346,9 +3357,10 @@ fn command_plugins_google_that_friend_invites_custom_commands_more_commands_and_
         })
         .to_string(),
     );
-    assert_eq!(
-        rig.send("/track"),
-        "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
+    send_reply(
+        &mut rig,
+        "/track",
+        "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
     );
     assert_eq!(
         rig.send("/album"),
@@ -5363,6 +5375,31 @@ fn shared_stores_commands_registry_and_send_bot_message_work_end_to_end() {
         .handle(Task::Setting("plugins.TestBackendStoresAndCmds.enabled".to_owned()));
     assert_eq!(crate::plugin_api::commands::list(), json!([]));
     crate::api::state::reset();
+}
+
+#[test]
+fn commands_see_only_the_current_sends_reply_target() {
+    let mut rig = Rig::new();
+    rig.load(
+        "ReplyTarget",
+        r#"equicord.definePlugin({
+            commands: [{
+                name: "target",
+                execute(_, { messageReference }) {
+                    return { content: messageReference?.message_id ?? "none" };
+                },
+            }],
+        });"#,
+    );
+    let message = json!({
+        "channelId": "1", "content": "/target", "nonce": "2",
+        "messageReference": { "channel_id": "1", "message_id": "3" }
+    });
+    let Some(Verdict::Replace(result)) = rig.before("equicord:send", &message.to_string()) else {
+        panic!("missing command result");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["content"], "3");
+    assert_eq!(rig.send("/target"), "none");
 }
 
 #[test]

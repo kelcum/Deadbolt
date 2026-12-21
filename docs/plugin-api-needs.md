@@ -35,7 +35,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 ### Composer
 
 - Read the uploads waiting in the composer: previewMessage
-- Pending reply: spotifyShareCommands, customCommands, quickReply
+- Read, set and clear the reply target and mention toggle before sending: quickReply
 - Async `onBeforeMessageSend` (the port cancels and resends): translate
 - Drop a cancelled send without leaving a failed message: messageBurst
 

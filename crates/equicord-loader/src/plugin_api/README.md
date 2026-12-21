@@ -31,6 +31,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - the code node has no syntax colors and its text cannot be selected. The markdown node only formats `<t:seconds:style>` tags, in en-US, and leaves the rest as plain text
 
 - Composer
+  - commands can read the reply target at send time. Plugins cannot read, set or clear it while composing
   - uploads staged in the chat input are not read
   - insertText and setDraft edit the chat input of the current channel, or the last one drawn, through Phoenix's own replace path, so undo, mentions and the typing indicator behave as when you type. Not on arm64
 
@@ -146,6 +147,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - setRelativeTimeFloor in a live client: `<t:...:R>` timestamps and the inbox round down, and update when the shown count changes
 
 - Composer
+  - send a Spotify link and a custom tag as replies with mentions on and off. Check that the reply bar clears after each send
   - saved drafts on Linux and macOS, and before opening a channel on arm64
   - getDraft, getDrafts and equicord:draft-change in a live client while typing, switching channels and with the thread sidebar open
   - insertText and setDraft on Windows x64 and Linux x64, at the cursor and with a selection, undo and the typing indicator, and that a closed input is refused

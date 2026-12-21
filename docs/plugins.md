@@ -90,6 +90,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Show a notice banner at the top of the window | `showNotice` from `@api/Notices` | `plugins/customIdle` |
 | Add rows, checkboxes and submenus to right click menus | `addContextMenuItem` from `@api/ContextMenu` | `plugins/cleanChannelName` |
 | Read selected message text | `context.selectedText` in message menu patches and row renders | `plugins/replaceGoogleSearch` |
+| Read a slash command's reply target | `ctx.messageReference` in `execute(args, ctx)` | `plugins/spotifyShareCommands` keeps the target by returning content |
 | Add slash commands, with replies only you see | `commands` in the manifest, or `registerCommand` from `@api/Commands` | `plugins/betterCommands` |
 | Add buttons to the chat input bar | `addChatBarButton` from `@api/ChatButtons` | `plugins/silentMessageToggle` |
 | Wrap the native and plugin chat buttons | Pass `chatBarButtonWrapper: { open, priority? }` to `addChatBarButton` or `updateChatBarButton`. Higher priorities wrap lower ones. The default is zero. | `plugins/hideChatButtons` |
@@ -206,6 +207,8 @@ A row is `{ id, label, onClick(event) }`, and `event` has the `messageId`, `chan
 `addContextMenuPatch(navId, patch)`, or `contextMenus: { [navId]: patch }` in the plugin, works like Equicord's on a list of groups of rows, with a line between groups. It runs once per opening, like `render`, and gets the same `context`. The rows already in the menu carry `native` and can be moved or removed but not changed, rows you add are the rows above. `findGroupChildrenByChildId(id, children)` returns the group that holds a row, and `addGlobalContextMenuPatch(patch)` gets every menu with its `navId` first.
 
 ## Slash commands
+
+When a command is sent as a reply, `ctx.messageReference` contains `channel_id` and `message_id` if the send hook can read them. Return `{ content }` synchronously to keep the original send and its reply settings. An async result sends a separate message.
 
 The API is Vencord's: `commands: [{ name, description, options, inputType, predicate, execute(args, ctx) }]`, or `registerCommand`, with `findOption`, `sendBotMessage`, `generateId` and the option types from `@api/Commands`. Commands show in Phoenix's command picker with their options, all as text. A message that starts with `/name` is cancelled before it is sent and the command runs with the options parsed from the text: `/name 3 some text` or `/name count:3 text:"some text"`. Words fill the required options first, and a string option with only optional ones after it takes the rest of the text. Content that `execute` returns is sent in place of the command, unless `inputType` is `BUILT_IN`. An error is shown as a bot message. `sendBotMessage` and the removal of the cancelled message go through `dispatchGatewayEvent`, so they show within half a second.
 
