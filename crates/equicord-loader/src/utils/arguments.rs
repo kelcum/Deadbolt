@@ -203,16 +203,7 @@ pub fn stack_probe(image: &Image, abi: Abi) -> impl Fn(usize) -> bool + '_ {
                 Some(arm64::decode(word, pc))
             };
             let target = match (decode(at), decode(at + 4), decode(at + 8)) {
-                (
-                    Some(Ins::Adrp { rd: 16, page }),
-                    Some(Ins::Add {
-                        rd: 16,
-                        rn: 16,
-                        imm,
-                        flags: false,
-                    }),
-                    Some(Ins::Br(16)),
-                ) => page.wrapping_add_signed(imm as isize),
+                (Some(first), Some(second), Some(third)) => arm64::veneer(first, second, third).unwrap_or(at),
                 _ => at,
             };
             matches!(

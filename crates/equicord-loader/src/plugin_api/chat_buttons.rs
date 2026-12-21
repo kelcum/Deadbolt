@@ -521,22 +521,10 @@ mod native {
         let mut child = *calls.last().ok_or("Settings row builders missing")?;
         if image.arm64
             && let Some(code) = arm64_code(image, child, child + 12)
-            && let [
-                (_, _, Ins::Adrp { rd: 16, page }),
-                (
-                    _,
-                    _,
-                    Ins::Add {
-                        rd: 16,
-                        rn: 16,
-                        imm,
-                        flags: false,
-                    },
-                ),
-                (_, _, Ins::Br(16)),
-            ] = code[..]
+            && let [(_, _, first), (_, _, second), (_, _, third)] = code[..]
+            && let Some(dest) = super::arm64::veneer(first, second, third)
         {
-            child = page.wrapping_add_signed(imm as isize);
+            child = dest;
         }
         let conversion = locate::direct_calls(image, child, 0x80, true)?;
         let [into_any, _, ..] = conversion[..] else {

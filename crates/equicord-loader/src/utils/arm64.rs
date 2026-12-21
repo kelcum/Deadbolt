@@ -338,6 +338,20 @@ pub fn writes_gpr(word: u32, reg: u8) -> bool {
     }
 }
 
+pub fn veneer(first: Ins, second: Ins, third: Ins) -> Option<usize> {
+    let Ins::Adrp { rd: 16, page } = first else { return None };
+    let Ins::Add {
+        rd: 16,
+        rn: 16,
+        imm,
+        flags: false,
+    } = second
+    else {
+        return None;
+    };
+    (third == Ins::Br(16)).then(|| page.wrapping_add_signed(imm as isize))
+}
+
 fn signed(value: u32, bits: u32) -> i64 {
     ((value as i64) << (64 - bits)) >> (64 - bits)
 }
@@ -642,6 +656,24 @@ mod tests {
     use super::{
         Addressing, Ins, decode, encode_add_imm, encode_adrp, encode_b, encode_cmp_imm, writes_gpr, writes_sp,
     };
+
+    #[test]
+    fn windows_veneer_branches_through_the_address_in_x16() {
+        let page = Ins::Adrp { rd: 16, page: 0x1000 };
+        let add = Ins::Add {
+            rd: 16,
+            rn: 16,
+            imm: 0x798,
+            flags: false,
+        };
+        assert_eq!(super::veneer(page, add, Ins::Br(16)), Some(0x1798));
+        assert_eq!(super::veneer(page, add, Ins::Br(17)), None);
+        assert_eq!(super::veneer(page, add, Ins::Blr(16)), None);
+        assert_eq!(
+            super::veneer(Ins::Adrp { rd: 17, page: 0x1000 }, add, Ins::Br(16)),
+            None
+        );
+    }
 
     #[test]
     fn decodes_operands() {

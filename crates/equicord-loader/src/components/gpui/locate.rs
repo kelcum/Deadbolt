@@ -575,6 +575,13 @@ pub(super) fn unwrap_arm64_call(image: &Image, caller: usize, mut target: usize)
             return None;
         }
         let insns = decode_arm64(image, target, 40).ok()?;
+        if let [(_, first), (_, second), (_, third), ..] = insns[..]
+            && let Some(dest) = arm64::veneer(first, second, third)
+            && image.read(image.base, 2) == Some(b"MZ")
+        {
+            target = dest;
+            continue;
+        }
         let mut followed = None;
         let mut mutates_mem = false;
         let mut uses_caller_frame = false;
@@ -3211,6 +3218,26 @@ mod tests {
         let mut other = windows;
         other[21] = 8;
         assert_eq!(row_last_section_tests(&decoded(0x1000, &other)), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn locates_windows_arm64_div_style() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        if !image.arm64 {
+            return;
+        }
+        let basics = basics(&image).unwrap();
+        let (interactivity, style) =
+            super::super::surface_resolver::div_style_access(&image, basics.style_mut).unwrap();
+        let mut pins = Pins::open(&image, "gpui.div");
+        pins.address("new", basics.div_new);
+        pins.address("location", basics.location);
+        pins.address("style_mut", basics.style_mut);
+        pins.pin("interactivity_offset", Offset(interactivity));
+        pins.pin("style_offset", Offset(style));
+        pins.pin("children_offset", Offset(basics.children));
     }
 
     fn located(variable: &str) -> Option<(Vec<u64>, Image, Builders)> {
