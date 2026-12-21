@@ -3,19 +3,22 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::{Code, InstructionInfoFactory, Mnemonic, OpKind, Register};
+use iced_x86::{Code, Mnemonic, Register};
 
 use crate::components::gpui::{self, Gpui};
 use crate::patches::better_activities;
 use crate::plugin_api::extensions::{self, ExtensionEntry};
 use crate::utils::arguments::{self, Abi};
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Image, Slots};
+use crate::utils::ops::{Mem, Op, Target};
 
 use super::super::popover_bar;
 use super::super::{
@@ -516,96 +519,54 @@ unsafe fn place_widgets(scope: &mut RowScope, capture: *const u8) {
     scope.controls = Some(controls);
 }
 
-fn observer_uses_entity_id(image: &Image, observer: usize) -> bool {
-    // This vtable slot subscribes through an App helper. The Win64 thunk
-    // passes the carrier in RDX. Before the helper's first call it must only
+fn observer_uses_entity_id(image: &Image, observer: usize) -> Option<Target> {
+    // This vtable slot subscribes through an App helper. The thunk passes
+    // the carrier in argument 1. Before the helper's first call it must only
     // read the two words of EntityId, without storing the carrier pointer.
-    let Some(thunk) = instructions(image, observer, 32) else {
-        return false;
+    let body = flow::walk(image, observer, observer + 32, |insn, state| match insn.op {
+        Op::Jump(target) => ControlFlow::Break((state.argument(1) == Value::Argument(0)).then_some(target)),
+        _ => ControlFlow::Continue(()),
+    })??;
+    let body = match body {
+        Target::Direct(at) => at,
+        Target::Slot(slot) => image.slot(slot, Slots::InImage)?,
+        _ => return None,
     };
-    let Some(jump) = thunk.iter().find(|ins| ins.mnemonic() == Mnemonic::Jmp) else {
-        return false;
-    };
-    if jump.code() != Code::Jmp_rel32_64
-        || !thunk.iter().take_while(|ins| ins.ip() < jump.ip()).any(|ins| {
-            matches!(ins.code(), Code::Mov_rm64_r64 | Code::Mov_r64_rm64)
-                && ins.op0_register() == Register::RDX
-                && ins.op1_kind() == OpKind::Register
-                && ins.op1_register() == Register::RCX
-        })
-    {
-        return false;
-    }
-    let Some(body) = instructions(image, jump.near_branch_target() as usize, 112) else {
-        return false;
-    };
-    let mut info = InstructionInfoFactory::new();
-    let mut offsets = Vec::new();
-    for ins in body.iter().take_while(|ins| ins.mnemonic() != Mnemonic::Call) {
-        if !info
-            .info(ins)
-            .used_registers()
-            .iter()
-            .any(|used| used.register().full_register() == Register::RDX)
-        {
-            continue;
+    let mut reads = Vec::new();
+    let call = flow::walk(image, body, body + 112, |insn, state| {
+        let carrier = |mem: Mem| mem.base.is_some_and(|base| state.value(base) == Value::Argument(1));
+        match insn.op {
+            Op::Call(target) => return ControlFlow::Break(Some(target)),
+            Op::Load { mem, pair, size, .. } if carrier(mem) => {
+                reads.push(state.load(mem, 0, size));
+                reads.extend(pair.map(|_| state.load(mem, i64::from(size), size)));
+            }
+            Op::Store { src, .. } if state.operand(src) == Value::Argument(1) => return ControlFlow::Break(None),
+            _ if insn.mem.is_some_and(carrier) => return ControlFlow::Break(None),
+            _ => {}
         }
-        if ins.code() != Code::Mov_r32_rm32
-            || ins.memory_base() != Register::RDX
-            || ins.memory_index() != Register::None
-        {
-            return false;
-        }
-        offsets.push(ins.memory_displacement64());
-    }
-    offsets.as_slice() == [0, 4]
+        ControlFlow::Continue(())
+    })??;
+    let entity = |offset| Value::Loaded {
+        from: Holder::Argument(1),
+        offset,
+        size: 4,
+    };
+    (reads == [entity(0), entity(4)]).then_some(call)
 }
 
 fn unix_observer_accepts_empty_weak(image: &Image, observer: usize, abi: Abi) -> bool {
+    let Some(clone_target) = observer_uses_entity_id(image, observer).and_then(|call| match call {
+        Target::Direct(at) => Some(at),
+        Target::Slot(slot) => image.slot(slot, Slots::InImage),
+        _ => None,
+    }) else {
+        return false;
+    };
     if abi == Abi::Arm64 {
-        return arm64_observer_accepts_empty_weak(image, observer);
+        return arm64_observer_accepts_empty_weak(image, clone_target);
     }
-    let Some(thunk) = instructions(image, observer, 32) else {
-        return false;
-    };
-    let Some(jump) = thunk.iter().find(|ins| ins.mnemonic() == Mnemonic::Jmp) else {
-        return false;
-    };
-    let Some(target) = image.branch_target(jump, Slots::InImage) else {
-        return false;
-    };
-    if !thunk.iter().take_while(|ins| ins.ip() < jump.ip()).any(|ins| {
-        ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RSI && ins.op1_register() == Register::RDI
-    }) {
-        return false;
-    }
-    let Some(body) = instructions(image, target, 112) else {
-        return false;
-    };
-    let Some(call) = body.iter().find(|ins| ins.mnemonic() == Mnemonic::Call) else {
-        return false;
-    };
-    let mut info = InstructionInfoFactory::new();
-    let reads = body
-        .iter()
-        .take_while(|ins| ins.ip() < call.ip())
-        .filter(|ins| {
-            info.info(ins)
-                .used_registers()
-                .iter()
-                .any(|reg| reg.register().full_register() == Register::RSI)
-        })
-        .collect::<Vec<_>>();
-    if !matches!(reads.as_slice(), [low, high] if [low, high].into_iter().zip([0, 4]).all(|(ins, offset)| {
-        ins.code() == Code::Mov_r32_rm32 && ins.memory_base() == Register::RSI
-            && ins.memory_index() == Register::None && ins.memory_displacement64() == offset
-    })) {
-        return false;
-    }
-    let Some(clone) = image
-        .branch_target(call, Slots::InImage)
-        .and_then(|target| instructions(image, target, 60))
-    else {
+    let Some(clone) = instructions(image, clone_target, 60) else {
         return false;
     };
     let frame = match clone.as_slice() {
@@ -643,59 +604,18 @@ fn unix_observer_accepts_empty_weak(image: &Image, observer: usize, abi: Abi) ->
         && copy.memory_base() == Register::RDI
 }
 
-fn arm64_observer_accepts_empty_weak(image: &Image, observer: usize) -> bool {
-    use crate::utils::arm64::{Addressing, Ins, decode};
+fn arm64_observer_accepts_empty_weak(image: &Image, clone_target: usize) -> bool {
+    use crate::utils::arm64::{Ins, decode};
 
-    let code = |start, bytes| {
-        Some(
-            image
-                .read(start, bytes)?
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .enumerate()
-                .map(|(index, &word)| decode(u32::from_le_bytes(word), start + index * 4))
-                .collect::<Vec<_>>(),
-        )
-    };
-    let Some(thunk) = code(observer, 32) else { return false };
-    let Some(branch) = thunk.iter().position(|ins| matches!(ins, Ins::B(_))) else {
-        return false;
-    };
-    let Ins::B(target) = thunk[branch] else { return false };
-    if !thunk[..branch].contains(&Ins::MovReg { rd: 1, rm: 0 }) {
-        return false;
-    }
-    let Some(body) = code(target, 112) else { return false };
-    let Some(call_index) = body.iter().position(|ins| matches!(ins, Ins::Bl(_))) else {
-        return false;
-    };
-    let Ins::Bl(clone_target) = body[call_index] else {
-        return false;
-    };
-    if !matches!(
-        body.get(call_index.wrapping_sub(3)..call_index),
-        Some([
-            Ins::LoadPair {
-                rn: 1,
-                offset: 0,
-                size: 4,
-                mode: Addressing::Offset,
-                simd: false,
-                ..
-            },
-            Ins::Add {
-                rd: 8,
-                rn: 31,
-                flags: false,
-                ..
-            },
-            Ins::MovReg { rd: 0, rm: 1 },
-        ])
-    ) {
-        return false;
-    }
-    let Some(clone) = code(clone_target, 56) else {
+    let Some(clone) = image.read(clone_target, 56).map(|bytes| {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(index, &word)| decode(u32::from_le_bytes(word), clone_target + index * 4))
+            .collect::<Vec<_>>()
+    }) else {
         return false;
     };
     let [
@@ -913,7 +833,7 @@ fn prepare(image: &Image) -> Result<(usize, Targets), String> {
         *slot = usize::from_le_bytes(*word);
     }
     let empty_weak = match abi {
-        Abi::Win64 if observer_uses_entity_id(image, native[5]) => 0,
+        Abi::Win64 if observer_uses_entity_id(image, native[5]).is_some() => 0,
         Abi::SysV | Abi::Arm64 if unix_observer_accepts_empty_weak(image, native[5], abi) => usize::MAX,
         _ => return Err("native accessory observer requires an unsupported entity handle".to_owned()),
     };
