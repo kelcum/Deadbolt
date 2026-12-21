@@ -33,7 +33,7 @@ impl Records {
             } else {
                 let code = x64_function(image, entry)?;
                 if win64 {
-                    x64_windows_vector(&code)
+                    x64_windows_vector(image, &code)
                 } else {
                     x64_vector(&code)
                 }
@@ -151,7 +151,7 @@ fn x64_load(ins: &Instruction, base: Register, width: usize) -> Option<usize> {
         .then_some(ins.memory_displacement64() as usize)
 }
 
-fn x64_windows_vector(code: &[Instruction]) -> Option<(usize, usize)> {
+fn x64_windows_vector(image: &Image, code: &[Instruction]) -> Option<(usize, usize)> {
     let window = code
         .iter()
         .take(20)
@@ -208,6 +208,14 @@ fn x64_windows_vector(code: &[Instruction]) -> Option<(usize, usize)> {
             }))
         .then_some((storage, stride))
     });
+    let first = matches.next()?;
+    let Some(second) = matches.next() else {
+        return Some(first);
+    };
+    let mut matches = [first, second]
+        .into_iter()
+        .chain(matches)
+        .filter(|&(storage, _)| lookup::find(image, storage).is_some());
     let layout = matches.next()?;
     matches.next().is_none().then_some(layout)
 }

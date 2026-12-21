@@ -1,7 +1,10 @@
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 
 use super::{Addressing, Image, Ins, arm_function, locate, x64_function, x64_load};
+use crate::utils::flow::{self, Holder, Value};
+use crate::utils::ops::Op;
 
 pub(super) fn find(image: &Image, storage: usize) -> Option<(usize, usize)> {
     // Platform input reaches the common mouse dispatcher. That dispatcher
@@ -40,42 +43,50 @@ fn x64_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
         (ins.mnemonic() == Mnemonic::Mov && ins.op0_register().is_gpr64() && ins.op1_register() == window_arg)
             .then_some(ins.op0_register())
     })?;
-    let mut entries =
-        code.windows(5).take(42).filter_map(|ops| {
-            let [frame, x, y, output, call] = ops else { return None };
-            let out_ok = match output.mnemonic() {
-                Mnemonic::Mov => matches!(output.op1_register(), Register::RBP | Register::RSP),
-                Mnemonic::Lea => matches!(output.memory_base(), Register::RBP | Register::RSP),
-                _ => false,
-            };
-            let x_field = x64_load(x, window, size_of::<f32>())?;
-            let y_field = x64_load(y, window, size_of::<f32>())?;
-            if !out_ok
-                || output.op0_register() != window_arg
-                || frame.mnemonic() != Mnemonic::Lea
-                || frame.op0_register() != frame_arg
-                || frame.memory_base() != window
-                || frame.memory_index() != Register::None
-                || x.mnemonic() != Mnemonic::Movss
-                || y.mnemonic() != Mnemonic::Movss
-                || x.op0_register() != horizontal
-                || y.op0_register() != vertical
-                || x_field.checked_add(size_of::<f32>()) != Some(y_field)
+    let mut entries = code.windows(5).take(42).filter_map(|ops| {
+        let [frame, x, y, output, call] = ops else { return None };
+        let out_ok = match output.mnemonic() {
+            Mnemonic::Mov => matches!(output.op1_register(), Register::RBP | Register::RSP),
+            Mnemonic::Lea => matches!(output.memory_base(), Register::RBP | Register::RSP),
+            _ => false,
+        };
+        let x_field = x64_load(x, window, size_of::<f32>())?;
+        let y_field = x64_load(y, window, size_of::<f32>())?;
+        if !out_ok
+            || output.op0_register() != window_arg
+            || frame.mnemonic() != Mnemonic::Lea
+            || frame.op0_register() != frame_arg
+            || frame.memory_base() != window
+            || frame.memory_index() != Register::None
+            || x.mnemonic() != Mnemonic::Movss
+            || y.mnemonic() != Mnemonic::Movss
+            || x.op0_register() != horizontal
+            || y.op0_register() != vertical
+            || x_field.checked_add(size_of::<f32>()) != Some(y_field)
+        {
+            return None;
+        }
+        let entry = locate::call_target(image, call)?;
+        let lookup = x64_function(image, entry)?;
+        let frame_offset = frame.memory_displacement64() as usize;
+        let pointer = storage.checked_sub(frame_offset)?;
+        let length = pointer.checked_add(size_of::<usize>())?;
+        let end = lookup.iter().take(45).next_back()?.next_ip() as usize;
+        flow::walk(image, entry, end, |ins, state| {
+            if let Op::Load { mem, size: 8, .. } = ins.op
+                && let Value::Loaded {
+                    from: Holder::Argument(1),
+                    offset,
+                    size: 8,
+                } = state.load(mem, 0, 8)
+                && offset == length as i64
             {
-                return None;
+                return ControlFlow::Break(());
             }
-            let entry = locate::call_target(image, call)?;
-            let lookup = x64_function(image, entry)?;
-            let frame_offset = frame.memory_displacement64() as usize;
-            let pointer = storage.checked_sub(frame_offset)?;
-            let length = pointer.checked_add(size_of::<usize>())?;
-            if !lookup.iter().take(45).any(|ins| {
-                ins.mnemonic() == Mnemonic::Mov && x64_load(ins, frame_arg, size_of::<usize>()) == Some(length)
-            }) {
-                return None;
-            }
-            x64_hitbox_fields(&lookup, pointer).then_some((entry, frame_offset))
-        });
+            ControlFlow::Continue(())
+        })?;
+        x64_hitbox_fields(&lookup, pointer).then_some((entry, frame_offset))
+    });
     entries.next().filter(|_| entries.next().is_none())
 }
 
@@ -136,28 +147,8 @@ fn arm_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
     })?;
     let mut entries = code.windows(5).take(38).filter_map(|ops| {
         let [
-            (
-                _,
-                Ins::Load {
-                    rt: 0,
-                    rn: x,
-                    offset: x_field,
-                    size: 4,
-                    mode: Addressing::Offset,
-                    simd: true,
-                },
-            ),
-            (
-                _,
-                Ins::Load {
-                    rt: 1,
-                    rn: y,
-                    offset: y_field,
-                    size: 4,
-                    mode: Addressing::Offset,
-                    simd: true,
-                },
-            ),
+            (_, first),
+            (_, second),
             (
                 _,
                 Ins::Add {
@@ -181,7 +172,39 @@ fn arm_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
         else {
             return None;
         };
-        if frame != window || x != y || x_field.checked_add(4) != Some(y_field) {
+        let coordinates = match (first, second) {
+            (
+                _,
+                Ins::LoadPair {
+                    rt: 0,
+                    rt2: 1,
+                    size: 4,
+                    mode: Addressing::Offset,
+                    simd: true,
+                    ..
+                },
+            ) => true,
+            (
+                Ins::Load {
+                    rt: 0,
+                    rn: x,
+                    offset: x_field,
+                    size: 4,
+                    mode: Addressing::Offset,
+                    simd: true,
+                },
+                Ins::Load {
+                    rt: 1,
+                    rn: y,
+                    offset: y_field,
+                    size: 4,
+                    mode: Addressing::Offset,
+                    simd: true,
+                },
+            ) => x == y && x_field.checked_add(4) == Some(y_field),
+            _ => false,
+        };
+        if frame != window || !coordinates {
             return None;
         }
         let entry = locate::unwrap_arm64_call(image, pc, target)?;
