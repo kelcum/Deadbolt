@@ -1,11 +1,10 @@
-import { sendGatewayPayload } from "@api/Gateway";
 import { connectWs } from "@api/LocalSocket";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { PresenceStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
-import { showToast } from "@utils/native";
+import { setLocalActivity, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { md5Hex } from "./md5";
 
@@ -30,10 +29,21 @@ const SERVICE_TABS: ReadonlyArray<{ key: ServiceKey; label: string; enableKey: k
     { key: "px", label: "Plex", enableKey: "px_enabled" },
 ];
 
+const SOCKET_IDS: Record<ServiceKey, string> = {
+    abs: "RichPresence_ABS",
+    tosu: "RichPresence_Tosu",
+    sfm: "RichPresence_SFM",
+    jf: "RichPresence_JF",
+    gr: "RichPresence_GR",
+    nd: "RichPresence_Navidrome",
+    px: "RichPresence_Plex",
+};
+
 let selectedTab: ServiceKey = "abs";
 let running = false;
 let pollTimer: number | null = null;
 let lastActivitySummary = "";
+const activitySummaries = new Map<ServiceKey, string>();
 let absToken: string | null = null;
 type CoverCache = { key: string; expires: number; asset: Promise<string | undefined>; };
 let absCover: CoverCache | undefined;
@@ -48,7 +58,6 @@ let tosuReconnectTimer: number | null = null;
 let tosuThrottleTimer: number | null = null;
 let tosuIdleTimer: number | null = null;
 let tosuInThrottle = false;
-let tosuLatestActivity: Record<string, any> | null = null;
 
 function formatDurationMs(ms: number): string {
     const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -75,25 +84,19 @@ function normalizeUrl(raw: string): string | null {
     }
 }
 
-function sendPresenceActivity(activity: Record<string, any> | null): void {
-    const status = PresenceStore.getStatus()?.status || "online";
-    if (!activity) {
-        sendGatewayPayload(3, { since: null, activities: [], status, afk: false });
-        lastActivitySummary = "";
-        return;
+function sendPresenceActivity(service: ServiceKey, activity: Record<string, any> | null): void {
+    setLocalActivity?.(SOCKET_IDS[service], activity);
+    if (activity) {
+        const detail = [activity.details, activity.state].filter(Boolean).join(" - ");
+        activitySummaries.set(service, detail ? `${activity.name}: ${detail}` : String(activity.name || "RichPresence"));
+    } else {
+        activitySummaries.delete(service);
     }
-    sendGatewayPayload(3, {
-        since: null,
-        activities: [activity],
-        status,
-        afk: false,
-    });
-    const detail = [activity.details, activity.state].filter(Boolean).join(" - ");
-    lastActivitySummary = detail ? `${activity.name}: ${detail}` : String(activity.name || "RichPresence");
+    lastActivitySummary = [...activitySummaries.values()].join(" | ");
 }
 
 function clearPresence(): void {
-    sendPresenceActivity(null);
+    for (const service of Object.keys(SOCKET_IDS) as ServiceKey[]) sendPresenceActivity(service, null);
 }
 
 async function resolveExternalAsset(appId: string, url: string): Promise<string | undefined> {
@@ -786,7 +789,7 @@ function stopTosu(): void {
         tosuIdleTimer = null;
     }
     tosuInThrottle = false;
-    tosuLatestActivity = null;
+    sendPresenceActivity("tosu", null);
     if (tosuSocket) {
         try { tosuSocket.close(); } catch { /* ignore */ }
         tosuSocket = null;
@@ -805,13 +808,8 @@ function startTosu(): void {
                 tosuInThrottle = true;
                 tosuThrottleTimer = setTimeout(() => { tosuInThrottle = false; }, 3000);
                 if (tosuIdleTimer !== null) clearTimeout(tosuIdleTimer);
-                tosuIdleTimer = setTimeout(() => {
-                    tosuLatestActivity = null;
-                    clearPresence();
-                }, 6000);
-                const act = parseTosuMessage(data);
-                tosuLatestActivity = act;
-                sendPresenceActivity(act);
+                tosuIdleTimer = setTimeout(() => sendPresenceActivity("tosu", null), 6000);
+                sendPresenceActivity("tosu", parseTosuMessage(data));
             },
             onError() {
                 tosuSocket?.close();
@@ -871,38 +869,32 @@ function syncServices(): void {
 async function pollActiveService(notify: boolean): Promise<void> {
     if (!running || !settings.store.servicesEnabled) return;
 
-    const pollers: Array<{ enabled: boolean; fn: () => Promise<Record<string, any> | null>; }> = [
-        { enabled: settings.store.abs_enabled, fn: () => pollAudioBookShelf(false) },
-        { enabled: settings.store.sfm_enabled, fn: pollStatsFm },
-        { enabled: settings.store.jf_enabled, fn: pollJellyfin },
-        { enabled: settings.store.px_enabled, fn: pollPlex },
-        { enabled: settings.store.nd_enabled, fn: pollNavidrome },
-        { enabled: settings.store.gr_enabled, fn: pollGensokyoRadio },
+    const pollers: Array<{ key: ServiceKey; enabled: boolean; fn: () => Promise<Record<string, any> | null>; }> = [
+        { key: "abs", enabled: settings.store.abs_enabled, fn: () => pollAudioBookShelf(false) },
+        { key: "sfm", enabled: settings.store.sfm_enabled, fn: pollStatsFm },
+        { key: "jf", enabled: settings.store.jf_enabled, fn: pollJellyfin },
+        { key: "px", enabled: settings.store.px_enabled, fn: pollPlex },
+        { key: "nd", enabled: settings.store.nd_enabled, fn: pollNavidrome },
+        { key: "gr", enabled: settings.store.gr_enabled, fn: pollGensokyoRadio },
     ];
 
-    for (const poller of pollers) {
-        if (!poller.enabled) continue;
+    await Promise.all(pollers.map(async poller => {
+        if (!poller.enabled) {
+            sendPresenceActivity(poller.key, null);
+            return;
+        }
         try {
             const activity = await poller.fn();
             if (!running || !settings.store.servicesEnabled) return;
-            if (activity) {
-                sendPresenceActivity(activity);
-                if (notify) showToast?.(`RPC: ${lastActivitySummary}`, "success");
-                return;
-            }
+            sendPresenceActivity(poller.key, activity);
         } catch {
-            // ignore transient network errors and try next enabled service
+            sendPresenceActivity(poller.key, null);
         }
-    }
+    }));
 
-    if (settings.store.tosu_enabled && tosuLatestActivity) {
-        sendPresenceActivity(tosuLatestActivity);
-        if (notify) showToast?.(`RPC: ${lastActivitySummary}`, "success");
-        return;
+    if (notify) {
+        showToast?.(lastActivitySummary ? `RPC: ${lastActivitySummary}` : "RichPresence: no active track from enabled services", lastActivitySummary ? "success" : "info");
     }
-
-    if (lastActivitySummary) clearPresence();
-    if (notify) showToast?.("RichPresence: no active track from enabled services", "info");
 }
 
 function renderTabFields(tab: ServiceKey): Equicord.UiNode[] {

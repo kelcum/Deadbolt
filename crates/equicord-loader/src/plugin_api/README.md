@@ -26,6 +26,8 @@
 - UserProfileStore
   - getUserProfile and getGuildMemberProfile return only profiles Phoenix saved in its cache database, a profile it fetched but has not saved yet reads as null
   - profiles carry userId, accentColor, badges, banner, bio, pronouns, profileEffectId and themeColors, and user profiles also premiumType, premiumSince, premiumGuildSince and legacyUsername
+- Local activity
+  - setLocalActivity rides on the presence Phoenix last sent. Before Phoenix sends one, it starts from the activities of your first gateway session, which can include another device's
 
 ### Needs Tested
 
@@ -65,6 +67,9 @@
 
 - FrecencyStore
   - load fetching `/users/@me/settings-proto/2`, and partial USER_SETTINGS_PROTO_UPDATE events of type 2 keeping favoriteGifs current, in a live client
+
+- Local activity
+  - setLocalActivity showing in a live client with Phoenix's own games, music and custom status kept, and clearing cleanly on plugin stop
 
 - MessageStore
   - getMessage and getMessages for history on screen, read from Phoenix's cache database, on Windows, Linux and macOS, including how soon a fetched page reaches the cache

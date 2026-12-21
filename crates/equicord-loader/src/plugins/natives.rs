@@ -558,6 +558,7 @@ pub fn register_os() {
     register("listPluginSettings", list_plugin_settings);
     register("resolveTimeZone", resolve_time_zone);
     register("getSpotifyState", get_spotify_state);
+    register("setLocalActivity", crate::plugin_api::local_activity::set);
     register("setMusicLyrics", set_music_lyrics);
     register("setExternalMusicState", set_external_music_state);
     #[cfg(any(windows, target_os = "macos"))]

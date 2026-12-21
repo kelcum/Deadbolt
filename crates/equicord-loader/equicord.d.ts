@@ -803,6 +803,9 @@ declare namespace Equicord {
         streamerMode?(): boolean | null;
         /** Turns streamer mode on or off the way Phoenix's settings toggle does. */
         setStreamerMode?(enabled: boolean): boolean;
+        /** Adds, replaces or with null removes your activity under `id`. It goes out with Phoenix's own activities in
+         * every presence update. */
+        setLocalActivity?(id: string, activity: Record<string, any> | null): boolean;
         /** Rounds relative times like "3 days ago" down instead of to the nearest unit. */
         setRelativeTimeFloor?(enabled: boolean): boolean;
         /** Your own self mute and self deafen settings, null before Phoenix has a voice client. `equicord.gateway.on`
