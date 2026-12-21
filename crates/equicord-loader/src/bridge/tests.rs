@@ -6286,6 +6286,76 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
 }
 
 #[test]
+fn command_attachments_larger_than_one_chunk_are_read_whole() {
+    let mut rig = Rig::new();
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    rig.load(
+        "TestBigUpload",
+        r#"const { ApplicationCommandOptionType: T, ApplicationCommandInputType, sendBotMessage } = equicord.commands;
+        equicord.definePlugin({
+            commands: [{
+                name: "bigfile",
+                description: "Reads an attachment",
+                options: [{ name: "file", description: "File", type: T.ATTACHMENT, required: true }],
+                inputType: ApplicationCommandInputType.BUILT_IN,
+                async execute(args, ctx) {
+                    const upload = equicord.commands.uploads.getUpload(ctx.channel.id, "file", equicord.commands.DraftType.SlashCommand);
+                    const bytes = new Uint8Array(await upload.item.file.arrayBuffer());
+                    let sum = 0;
+                    for (let i = 0; i < bytes.length; i += 4099) sum = (sum + bytes[i] * (i % 251)) % 1000003;
+                    sendBotMessage(ctx.channel.id, { content: `read ${bytes.length} ${sum}` });
+                },
+            }],
+        })"#,
+    );
+    std::fs::create_dir_all(&rig.home).unwrap();
+    let path = rig.home.join("big.bin");
+    let size = 20 * 1024 * 1024 + 5;
+    let bytes: Vec<u8> = (0..size).map(|i| (i % 253) as u8).collect();
+    std::fs::write(&path, &bytes).unwrap();
+    let sum = (0..size)
+        .step_by(4099)
+        .fold(0, |sum, i| (sum + usize::from(bytes[i]) * (i % 251)) % 1000003);
+    crate::plugin_api::commands::UPLOADS
+        .lock()
+        .unwrap()
+        .push((900, "TestBigUpload".to_owned(), path));
+    crate::plugin_api::commands::set_native_args(
+        "/bigfile big.bin".to_owned(),
+        json!([{ "name": "file", "value": "big.bin", "upload": { "id": 900, "filename": "big.bin", "size": size } }]),
+    );
+    let message = json!({ "channelId": "1", "content": "/bigfile big.bin", "nonce": "2" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &message), Some(Verdict::Drop)));
+    let (sender, tasks) = channel();
+    *TASKS.lock().unwrap() = Some(sender);
+    let started = Instant::now();
+    let close = std::thread::spawn(move || {
+        while started.elapsed() < Duration::from_secs(30)
+            && !TOASTS.lock().unwrap().iter().any(|toast| toast.contains("read "))
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        *TASKS.lock().unwrap() = None;
+    });
+    rig.engine.run(&tasks);
+    close.join().unwrap();
+    let expected = format!("read {size} {sum}");
+    assert!(
+        TOASTS.lock().unwrap().iter().any(|toast| toast.contains(&expected)),
+        "{:?}",
+        *TOASTS.lock().unwrap()
+    );
+}
+
+#[test]
 fn better_commands_refresh_cancels_the_send() {
     let mut rig = Rig::new();
     rig.builtin("BetterCommands");

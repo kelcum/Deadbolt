@@ -1204,15 +1204,25 @@
     });
     // Files picked for a command's ATTACHMENT options, by channel, under the option name as upstream's upload id.
     const commandUploads = new Map();
-    const readUpload = id => new Promise((resolve, reject) => {
+    const readUpload = (id, offset) => new Promise((resolve, reject) => {
         const request = host.requestId();
         requests.set(request, { resolve, reject, file: "upload" });
-        host.readUpload(request, id);
+        host.readUpload(request, id, offset);
     });
     const imageTypes = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp" };
     const cloudUpload = (option, { id, filename, size }) => {
         const mimeType = imageTypes[filename.split(".").pop().toLowerCase()] ?? "application/octet-stream";
-        const bytes = () => readUpload(id);
+        const bytes = async () => {
+            let out;
+            for (let offset = 0; !out || offset < out.length;) {
+                const { size, chunk } = await readUpload(id, offset);
+                out ??= new Uint8Array(size);
+                if (!chunk.length) return out.slice(0, offset);
+                out.set(chunk.subarray(0, out.length - offset), offset);
+                offset += chunk.length;
+            }
+            return out;
+        };
         const file = Object.freeze({
             name: filename, size, type: mimeType, lastModified: Date.now(),
             bytes, arrayBuffer: async () => (await bytes()).buffer, text: async () => new (getCodecApis().TextDecoder)().decode(await bytes()),
@@ -3402,7 +3412,7 @@
                 if (file === "pickFiles") {
                     return resolve(parsed.cancelled ? null : parsed.files.map(({ name, bytesBase64 }) => ({ name, bytes: base64ToBytes(bytesBase64) })));
                 }
-                if (file === "upload") return resolve(base64ToBytes(parsed.bytesBase64));
+                if (file === "upload") return resolve({ size: parsed.size, chunk: host.takeUploadChunk(id) });
                 return resolve(Boolean(parsed.saved));
             }
             if (error !== undefined) return reject(new Error(error));

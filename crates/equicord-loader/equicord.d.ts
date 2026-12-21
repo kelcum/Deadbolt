@@ -1431,7 +1431,7 @@ declare const equicord: {
             readonly ScheduledMessage: 8;
         };
         /** Files picked for ATTACHMENT options, kept per channel under DraftType.SlashCommand until the next command or
-         * clearAll. The upload id is the option name. Files over 8 MiB cannot be read. */
+         * clearAll. The upload id is the option name. */
         readonly uploads: {
             getUpload(channelId: string, uploadId: string, draftType: number): Equicord.CloudUpload | undefined;
             getUploads(channelId: string, draftType: number): Equicord.CloudUpload[];

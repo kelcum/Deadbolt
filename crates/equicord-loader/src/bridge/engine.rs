@@ -1,13 +1,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::LazyLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use rquickjs::context::EvalOptions;
-use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runtime, Value as JsValue};
+use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runtime, TypedArray, Value as JsValue};
 use serde_json::{Value, json};
 
 use super::prelude_bytecode::PreludeBytecode;
@@ -26,11 +27,13 @@ use crate::{home, log};
 
 const PRELUDE: &str = include_str!(concat!(env!("OUT_DIR"), "/prelude.min.js"));
 static PRELUDE_HASH: LazyLock<u64> = LazyLock::new(|| fnv1a_64(FNV1A_64_OFFSET, PRELUDE.as_bytes()));
+static UPLOAD_CHUNKS: Mutex<BTreeMap<(String, u32), Vec<u8>>> = Mutex::new(BTreeMap::new());
 const TASK_LIMIT: Duration = Duration::from_secs(2);
 // How long past a time limit the jobs still queued keep being run. Each one is
 // interrupted at its next check, so this only has to outlast a long queue.
 const FLUSH_LIMIT: Duration = TASK_LIMIT;
 const MEMORY_LIMIT: usize = 256 << 20;
+const UPLOAD_CHUNK: u64 = 4 << 20;
 const STACK_LIMIT: usize = 1 << 20;
 // A plugin that keeps hitting the time limit is stopped.
 const MAX_STRIKES: u32 = 3;
@@ -627,7 +630,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     let owner = name.to_owned();
     host.set(
         "readUpload",
-        Function::new(ctx.clone(), move |id: u32, upload: u32| {
+        Function::new(ctx.clone(), move |id: u32, upload: u32, offset: f64| {
             let plugin = owner.clone();
             let path = crate::plugin_api::commands::UPLOADS
                 .lock()
@@ -636,14 +639,25 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                 .find(|(at, owner, _)| *at == u64::from(upload) && *owner == plugin)
                 .map(|(_, _, path)| path.clone());
             std::thread::spawn(move || {
-                let payload = match path.map(|path| (std::fs::metadata(&path).map(|meta| meta.len()), path)) {
+                let chunk = path.map(|path| {
+                    std::fs::File::open(path).and_then(|mut file| {
+                        let size = file.metadata()?.len();
+                        file.seek(SeekFrom::Start(offset as u64))?;
+                        let mut chunk = Vec::new();
+                        file.take(UPLOAD_CHUNK).read_to_end(&mut chunk)?;
+                        Ok((size, chunk))
+                    })
+                });
+                let payload = match chunk {
                     None => json!({ "file": true, "error": "the upload is gone" }),
-                    Some((Ok(len), _)) if len > 8 << 20 => json!({ "file": true, "error": "file is too large" }),
-                    Some((Err(err), _)) => json!({ "file": true, "error": err.to_string() }),
-                    Some((Ok(_), path)) => match std::fs::read(path) {
-                        Ok(bytes) => json!({ "file": true, "bytesBase64": b64_encode(&bytes) }),
-                        Err(err) => json!({ "file": true, "error": err.to_string() }),
-                    },
+                    Some(Ok((size, chunk))) => {
+                        UPLOAD_CHUNKS
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert((plugin.clone(), id), chunk);
+                        json!({ "file": true, "size": size })
+                    }
+                    Some(Err(err)) => json!({ "file": true, "error": err.to_string() }),
                 };
                 super::send(Task::Settled {
                     plugin,
@@ -651,6 +665,18 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     json: payload.to_string(),
                 });
             });
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "takeUploadChunk",
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, id: u32| {
+            let chunk = UPLOAD_CHUNKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&(owner.clone(), id))
+                .unwrap_or_default();
+            TypedArray::<u8>::new(ctx, chunk)
         })?,
     )?;
     let owner = name.to_owned();
@@ -1773,6 +1799,10 @@ impl Engine {
             });
         }
         self.release(self.loaded[index].plugin.name);
+        UPLOAD_CHUNKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(owner, _), _| owner != self.loaded[index].plugin.name);
         if self.loaded[index].live.take().is_some() {
             self.trim_memory();
         }
