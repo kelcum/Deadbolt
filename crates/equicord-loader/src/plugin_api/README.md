@@ -46,6 +46,9 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 
 ### Needs Tested
 
+- NewPluginsManager
+  - Check card descriptions, the NEW badge, required switches, settings and Back in Phoenix. Continue should save the reviewed plugins and settings.
+
 - Images
   - GifMaker on a message attachment, including resizing and saving an animated GIF
 

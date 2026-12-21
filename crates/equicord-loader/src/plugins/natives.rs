@@ -214,14 +214,13 @@ fn read_clipboard(_args: &Value) -> Result<Value, String> {
     Ok(Value::String(text.unwrap_or_default()))
 }
 
-fn list_plugin_settings(_args: &Value) -> Result<Value, String> {
+pub(crate) fn list_plugin_settings(_args: &Value) -> Result<Value, String> {
     let catalog = crate::plugins::all()
         .into_iter()
         .map(|plugin| {
             let settings: Vec<_> = plugin
                 .settings
                 .iter()
-                .filter(|setting| !setting.hidden)
                 .filter_map(|setting| setting.key.rsplit_once('.').map(|(_, key)| key))
                 .collect();
             (plugin.name.to_owned(), serde_json::json!(settings))

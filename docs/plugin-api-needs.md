@@ -52,13 +52,12 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 ### Client state and actions
 
 - Open the Quick Switcher: serverSearch
-- List every plugin with its setting definitions: newPluginsManager
 - OAuth2 authorize modal: reviewDB, themeLibrary, streaks
 
 ### UI
 
 - Navigate the full settings window from the toolbox. IconViewer and ThemeLibrary open the same tab content in a GPUI modal.
-- Settings nodes: color picker popout (the color node is a swatch and hex field), plugin card (newPluginsManager)
+- Settings nodes: color picker popout (the color node is a swatch and hex field)
 - Modal nodes: selectable text and syntax colors in the code node (viewRaw), Phoenix's markdown renderer for mentions (serverInfo owner)
 - Badge style, badge context menu, invite modal: friendshipRanks, globalBadges
 - Full window overlay with cursor position on Linux, macOS and Windows arm64: snowfall, cursorBuddy, partyMode

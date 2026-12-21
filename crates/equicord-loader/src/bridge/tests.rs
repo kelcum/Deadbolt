@@ -7366,6 +7366,62 @@ fn batch7_chat_commands_aliases_translate_and_media_plugins() {
 }
 
 #[test]
+fn new_plugins_manager_tracks_disabled_plugins_and_setting_keys() {
+    use crate::api::datastore;
+    use crate::components::plugin_modal::OPENED;
+
+    let mut rig = Rig::new();
+    plugins::natives::register("listPluginSettings", plugins::natives::list_plugin_settings);
+    datastore::set(None, "NewPluginsManager_knownPlugins".into(), json!(["TestRemoved"])).unwrap();
+    rig.engine.load(
+        parse(
+            r#"// @name TestExisting
+        const settings = equicord.definePluginSettings({
+            flag: { type: equicord.OptionType.BOOLEAN, default: false },
+            note: { type: equicord.OptionType.STRING, hidden: true },
+        });
+        equicord.definePlugin({ settings });
+    "#,
+            false,
+        )
+        .unwrap(),
+    );
+    rig.builtin("NewPluginsManager");
+    OPENED.lock().unwrap().clear();
+    rig.after("READY", "{}");
+    rig.pump();
+    assert!(OPENED.lock().unwrap().is_empty());
+    let key = "NewPluginsManager_knownSettings";
+    let mut known = datastore::get(None, key).unwrap();
+    assert_eq!(known["TestRemoved"], json!([]));
+    assert_eq!(known["TestExisting"], json!(["flag", "note"]));
+    known["TestExisting"] = json!(["flag"]);
+    datastore::set(None, key.into(), known).unwrap();
+
+    rig.engine
+        .load(parse("// @name TestNew\nequicord.definePlugin({});", false).unwrap());
+    for name in ["TestExisting", "TestNew"] {
+        assert!(!plugins::all().into_iter().find(|p| p.name == name).unwrap().enabled());
+    }
+    for enabled in [false, true] {
+        let key = "plugins.NewPluginsManager.enabled";
+        settings_model::set(key, enabled);
+        rig.engine.handle(Task::Setting(key.into()));
+    }
+    rig.after("READY", "{}");
+    rig.pump();
+    let opened = OPENED.lock().unwrap();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(
+        opened[0]["children"][1]["children"],
+        json!([
+            { "type": "plugin_card", "name": "TestNew", "isNew": true },
+            { "type": "plugin_card", "name": "TestExisting", "isNew": false }
+        ])
+    );
+}
+
+#[test]
 fn batch7_rest_and_navigation_plugins_husk_dms_and_newplugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
