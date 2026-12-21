@@ -17,6 +17,9 @@ import { calculate } from "./calculator";
 
 type Usage = Record<string, { last: number; count: number; }>;
 let usage: Usage = {};
+let pins: string[] = [];
+let aliases: Record<string, string> = {};
+let hotkeys: Record<string, string[]> = {};
 
 function fuzzyScore(query: string, text: string) {
     const target = text.toLowerCase();
@@ -43,7 +46,7 @@ const saved = Storage.get<string>("hotkey", "").toLowerCase().split("+").map(key
 const statuses = [["online", "Online"], ["idle", "Idle"], ["dnd", "Do Not Disturb"], ["invisible", "Invisible"]];
 const themes = [["light", "Light"], ["darker", "Ash"], ["dark", "Dark"], ["midnight", "Onyx"]];
 let palette: Equicord.CustomModalHandle | undefined;
-let handlePaletteKey: ((key: string) => boolean) | undefined;
+let handlePaletteKey: ((key: string, combo: string[]) => boolean) | undefined;
 
 function closePalette() {
     palette?.close();
@@ -100,21 +103,29 @@ const settings = definePluginSettings({
 });
 
 function onKeyDown(event: KeyboardEvent) {
-    if (!event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && handlePaletteKey?.(event.key)) {
+    const key = event.key.toLowerCase();
+    if (["meta", "control", "shift", "alt"].includes(key)) return;
+    const keys = [];
+    if (event.metaKey) keys.push("meta");
+    if (event.ctrlKey) keys.push("ctrl");
+    if (event.shiftKey) keys.push("shift");
+    if (event.altKey) keys.push("alt");
+    keys.push(key === " " ? "space" : key);
+    if (handlePaletteKey?.(event.key, keys)) {
         event.preventDefault();
         return;
     }
     if (event.repeat || (event.textInputFocused && !event.ctrlKey && !event.metaKey && !event.altKey)) return;
-    const keys = [event.key === " " ? "space" : event.key.toLowerCase()];
-    if (event.ctrlKey) keys.push("ctrl");
-    if (event.metaKey) keys.push("meta");
-    if (event.shiftKey) keys.push("shift");
-    if (event.altKey) keys.push("alt");
-    if (keys.sort().join("+") !== [...settings.store.hotkey].sort().join("+")) return;
-    event.preventDefault();
-    if (palette) {
-        closePalette();
-        return;
+    const combo = keys.sort().join("+");
+    const toggle = combo === [...settings.store.hotkey].sort().join("+");
+    const shortcut = !toggle && Object.keys(hotkeys).find(id => [...hotkeys[id]].sort().join("+") === combo);
+    if (!toggle && !shortcut) return;
+    if (toggle) {
+        event.preventDefault();
+        if (palette) {
+            closePalette();
+            return;
+        }
     }
 
     const items: Item[] = [];
@@ -209,7 +220,26 @@ function onKeyDown(event: KeyboardEvent) {
 
     const home = { placeholder: "Search for commands...", items };
     let page = home;
+    let title = "Equicord";
+    if (shortcut) {
+        const item = items.find(entry => entry.id === shortcut);
+        if (!item) return;
+        event.preventDefault();
+        usage[shortcut] = { count: (usage[shortcut]?.count ?? 0) + 1, last: Date.now() };
+        void DataStore.set("CommandPalette_frecency", usage);
+        if (!item.page) {
+            void Promise.resolve(item.run?.()).catch(() => {});
+            return;
+        }
+        closePalette();
+        title = item.label;
+        page = item.page();
+    }
     let selected = 0;
+    let expanded = page !== home;
+    let actions = false;
+    let alias: string | undefined;
+    let recording = false;
     let query = "";
     let results: Item[] = [];
     let recipient: Item | undefined;
@@ -217,6 +247,17 @@ function onKeyDown(event: KeyboardEvent) {
     let submitting = false;
     const files: { name: string; bytes: Uint8Array; }[] = [];
     function render(): Equicord.UiNode {
+        const command = results[selected];
+        if (command?.id && alias !== undefined) {
+            return {
+                type: "stack", gap: 6, children: [
+                    { type: "text", text: "Alias for " + command.label },
+                    { type: "input", id: "alias", action: "alias", placeholder: "Leave empty to remove", value: alias },
+                    { type: "button", id: "save-alias", action: "save-alias", label: "Save Alias" },
+                ],
+            };
+        }
+        if (recording) return { type: "text", text: "Press a key combo, Backspace to clear, Esc to cancel" };
         if (recipient) {
             return {
                 type: "stack", gap: 6,
@@ -237,6 +278,14 @@ function onKeyDown(event: KeyboardEvent) {
             };
         }
         const search = query.toLowerCase().trim();
+        if (page === home && !expanded && !search) {
+            results = [];
+            return {
+                type: "stack", children: [
+                    { type: "input", id: "search", value: query, placeholder: page.placeholder, action: "search" },
+                ],
+            };
+        }
         const ranked = page.items.map(item => {
             const entry = item.id && usage[item.id];
             const days = entry ? (Date.now() - entry.last) / 86400000 : Infinity;
@@ -245,16 +294,43 @@ function onKeyDown(event: KeyboardEvent) {
             if (!search) return { item, score: bonus };
             const score = Math.max(
                 fuzzyScore(search, item.label),
+                item.id ? fuzzyScore(search, aliases[item.id] ?? "") * 1.3 : 0,
                 fuzzyScore(search, item.section ?? "") * 0.3,
                 fuzzyScore(search, item.sublabel ?? "") * 0.5,
                 ...(item.keywords?.split(" ") ?? []).map(word => fuzzyScore(search, word) * 0.7),
             );
-            return { item, score: score && score + bonus };
+            return { item, score: score && score + bonus + (item.id && pins.includes(item.id) ? 40 : 0) };
         }).filter(match => !search || match.score).sort((a, b) => b.score - a.score);
         results = ranked.map(match => match.item);
+        if (page === home) {
+            const sections = new Map<string, Item[]>();
+            if (!search) {
+                const pinned = pins.flatMap(id => items.filter(item => item.id === id));
+                const suggested = results.filter(item => item.id && usage[item.id] && !pinned.includes(item)).slice(0, 6);
+                sections.set("Pinned", pinned);
+                sections.set("Suggestions", suggested);
+                results = items.filter(item => !pinned.includes(item) && !suggested.includes(item));
+            }
+            for (const item of results) {
+                const section = item.section ?? "";
+                if (!sections.has(section)) sections.set(section, []);
+                sections.get(section)!.push(item);
+            }
+            results = [...sections].flatMap(([section, entries]) => entries.map(item => ({ ...item, section })));
+        }
         const answer = page === home && calculate(query);
         if (answer) {
             results.unshift({ label: answer.formatted, answer: answer.plain });
+        }
+        const id = results[selected]?.id;
+        const footer: Equicord.UiNode[] = [];
+        if (id && page === home) {
+            footer.push({ type: "button", id: "actions", action: "actions", label: "Actions", variant: "secondary" });
+            if (actions) footer.push(
+                { type: "button", id: "pin", action: "pin", label: pins.includes(id) ? "Unpin Command" : "Pin Command" },
+                { type: "button", id: "set-alias", action: "set-alias", label: "Set Alias" },
+                { type: "button", id: "hotkey", action: "hotkey", label: hotkeys[id] ? "Change Hotkey" : "Record Hotkey" },
+            );
         }
         return {
             type: "stack",
@@ -264,7 +340,7 @@ function onKeyDown(event: KeyboardEvent) {
                 results.length ? {
                     type: "scroll",
                     maxHeight: 360,
-                    children: results.map(({ label, plugin, answer }, index) => {
+                    children: results.map(({ id, label, plugin, answer, section }, index): Equicord.UiNode => {
                         if (answer) return {
                             type: "row", gap: 6, wrap: true, align: "center",
                             children: [
@@ -274,7 +350,16 @@ function onKeyDown(event: KeyboardEvent) {
                                 { type: "button", id: "details", action: "details", label: "Open Details", variant: "secondary" },
                             ],
                         };
-                        if (!plugin) return { type: "button", id: String(index), action: String(index), active: selected === index, label, variant: "secondary" };
+                        if (!plugin) {
+                            const button: Equicord.UiNode = { type: "button", id: String(index), action: String(index), active: selected === index, label, variant: "secondary" };
+                            if (!id) return button;
+                            const children: Equicord.UiNode[] = [];
+                            if (section && results[index - 1]?.section !== section) children.push({ type: "text", text: section, weight: 600 });
+                            children.push(button);
+                            if (aliases[id]) children.push({ type: "text", text: aliases[id], color: "muted" });
+                            if (hotkeys[id]) children.push({ type: "text", text: hotkeys[id].join("+"), color: "muted" });
+                            return { type: "stack", gap: 4, children };
+                        }
                         return {
                             type: "row", gap: 6, wrap: true, align: "center",
                             children: [
@@ -285,11 +370,34 @@ function onKeyDown(event: KeyboardEvent) {
                         };
                     }),
                 } : { type: "text", text: "No results" },
+                ...footer,
             ],
         };
     }
 
     async function onAction(action: string, value?: string) {
+        const id = results[selected]?.id;
+        if (id && page === home && ["actions", "pin", "set-alias", "alias", "save-alias", "hotkey", "cancel"].includes(action)) {
+            if (action === "alias") {
+                alias = value ?? "";
+                return;
+            }
+            actions = action === "actions" && !actions;
+            recording = action === "hotkey";
+            if (action === "pin") {
+                pins = pins.includes(id) ? pins.filter(pin => pin !== id) : [...pins, id];
+                void DataStore.set("CommandPalette_pins", pins);
+            }
+            if (action === "save-alias" && alias !== undefined) {
+                if (alias.trim()) aliases[id] = alias.trim();
+                else delete aliases[id];
+                void DataStore.set("CommandPalette_aliases", aliases);
+            }
+            alias = action === "set-alias" ? aliases[id] ?? "" : undefined;
+            palette?.update({ title: alias === undefined ? "Equicord" : "Set Alias", body: render() });
+            return;
+        }
+        actions = false;
         if (recipient) {
             const current = palette;
             if (submitting || !current) return;
@@ -418,7 +526,7 @@ function onKeyDown(event: KeyboardEvent) {
     }
 
     palette = openModal({
-        title: "Equicord",
+        title,
         body: render(),
         onAction,
         onClose() {
@@ -430,14 +538,41 @@ function onKeyDown(event: KeyboardEvent) {
         palette = undefined;
         return;
     }
-    handlePaletteKey = key => {
+    handlePaletteKey = (key, combo) => {
         if (recipient) return false;
-        if (key === "ArrowDown" || key === "ArrowUp") {
+        const id = results[selected]?.id;
+        if (id && recording) {
+            if (key === "Backspace") delete hotkeys[id];
+            else if (key !== "Escape" && combo.length > 1) hotkeys[id] = combo;
+            else if (key !== "Escape") return true;
+            if (key !== "Escape") void DataStore.set("CommandPalette_hotkeys", hotkeys);
+            void onAction("cancel");
+            return true;
+        }
+        if (alias !== undefined) {
+            if (key !== "Escape" && key !== "Enter") return false;
+            void onAction(key === "Escape" ? "cancel" : "save-alias");
+            return true;
+        }
+        if (id && combo.length === 2 && combo[0] === DEFAULT_HOTKEY[0] && combo[1] === "k") {
+            void onAction("actions");
+            return true;
+        }
+        if (combo.length > 1) return false;
+        if (actions && key === "Escape") {
+            void onAction("cancel");
+            return true;
+        }
+        if (key === "ArrowDown" && page === home && !expanded && !query.trim()) {
+            expanded = true;
+            palette?.update({ body: render() });
+        } else if (key === "ArrowDown" || key === "ArrowUp") {
             selected = Math.max(0, Math.min(results.length - 1, selected + (key === "ArrowDown" ? 1 : -1)));
             palette?.update({ body: render() });
         } else if (key === "Enter") {
             onAction(String(selected));
         } else if (key === "Escape" && query) {
+            expanded = false;
             onAction("search", "");
         } else if ((key === "Escape" || (key === "Backspace" && !query)) && page !== home) {
             files.length = 0;
@@ -460,6 +595,9 @@ definePlugin({
     authors: [EquicordDevs.justjxke],
     settings,
     start() {
+        void DataStore.get<string[]>("CommandPalette_pins").then(saved => pins = saved ?? []);
+        void DataStore.get<Record<string, string>>("CommandPalette_aliases").then(saved => aliases = saved ?? {});
+        void DataStore.get<Record<string, string[]>>("CommandPalette_hotkeys").then(saved => hotkeys = saved ?? {});
         void DataStore.get<Usage>("CommandPalette_frecency").then(saved => {
             usage = saved ?? {};
         });

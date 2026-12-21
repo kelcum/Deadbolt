@@ -7890,7 +7890,8 @@ fn batch8_tools_palette_themes_search_and_media_plugins() {
         .cloned()
         .unwrap();
     assert_valid_ui_node(&palette, "CommandPalette");
-    assert!(palette.to_string().contains("Toggle Mute"));
+    assert_eq!(palette["children"][0]["placeholder"], "Search for commands...");
+    assert_eq!(palette["children"].as_array().unwrap().len(), 1);
     assert_valid_ui_node(
         &rig.render_ui("FileUpload", "settingsComponent").unwrap(),
         "FileUpload.settingsComponent",
