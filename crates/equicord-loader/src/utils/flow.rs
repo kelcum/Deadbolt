@@ -45,6 +45,7 @@ pub enum Holder {
     SecondReturned(Option<usize>),
     /// Whatever this register held when nothing better is known.
     Register(Reg),
+    Stack,
     Loaded {
         from: Root,
         offset: i64,
@@ -58,6 +59,7 @@ pub enum Root {
     Output,
     SecondReturned(Option<usize>),
     Register(Reg),
+    Stack,
 }
 
 impl From<Root> for Holder {
@@ -68,6 +70,7 @@ impl From<Root> for Holder {
             Root::Output => Holder::Output,
             Root::SecondReturned(callee) => Holder::SecondReturned(callee),
             Root::Register(reg) => Holder::Register(reg),
+            Root::Stack => Holder::Stack,
         }
     }
 }
@@ -296,7 +299,13 @@ impl State {
             return Value::Static(offset as usize);
         };
         let from = match self.value(base) {
-            Value::Stack(at) => return self.slots.get(&(at + offset)).copied().unwrap_or(Value::Unknown),
+            Value::Stack(at) => {
+                return self.slots.get(&(at + offset)).copied().unwrap_or(Value::Loaded {
+                    from: Holder::Stack,
+                    offset: at + offset,
+                    size,
+                });
+            }
             Value::Address(at) => return Value::Static(at.wrapping_add(offset as usize)),
             Value::Offset { from, offset: by } => {
                 return Value::Loaded {
@@ -609,6 +618,7 @@ fn holder(value: Value) -> Option<Holder> {
                 Holder::Output => Root::Output,
                 Holder::SecondReturned(callee) => Root::SecondReturned(callee),
                 Holder::Register(reg) => Root::Register(reg),
+                Holder::Stack => Root::Stack,
                 Holder::Loaded { .. } => return None,
             },
             offset,
@@ -1434,6 +1444,56 @@ mod tests {
             Value::Offset {
                 from: through,
                 offset: 0x18
+            }
+        );
+    }
+
+    #[test]
+    fn a_stack_slot_the_walk_does_not_know_reads_as_that_slot() {
+        // ASM: sub rsp, 0x28, mov rcx, [rsp+0x10], mov rdx, [rcx+8], mov r8d, [rsp+0x20], call +0
+        let code = [
+            0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x4c, 0x24, 0x10, 0x48, 0x8b, 0x51, 0x08, 0x44, 0x8b, 0x44, 0x24, 0x20,
+            0xe8, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let (_memory, x86) = image(&code, PE, false);
+        let (_, call) = states(&x86).pop().unwrap();
+        assert_eq!(
+            call.argument(0),
+            Value::Loaded {
+                from: Holder::Stack,
+                offset: -0x18,
+                size: 8
+            }
+        );
+        assert_eq!(
+            call.argument(1),
+            Value::Loaded {
+                from: Holder::Loaded {
+                    from: Root::Stack,
+                    offset: -0x18
+                },
+                offset: 8,
+                size: 8
+            }
+        );
+        assert_eq!(
+            call.argument(2),
+            Value::Loaded {
+                from: Holder::Stack,
+                offset: -8,
+                size: 4
+            }
+        );
+        // ASM: sub sp, sp, #0x20, ldr x1, [sp, #8], bl +0
+        let code = words(&[0xd100_83ff, 0xf940_07e1, 0x9400_0000]);
+        let (_memory, arm) = image(&code, &[], true);
+        let (_, call) = states(&arm).pop().unwrap();
+        assert_eq!(
+            call.argument(1),
+            Value::Loaded {
+                from: Holder::Stack,
+                offset: -0x18,
+                size: 8
             }
         );
     }
