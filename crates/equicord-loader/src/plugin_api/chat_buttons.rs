@@ -286,10 +286,17 @@ fn composer_entries() -> Vec<ExtensionEntry> {
         .collect()
 }
 
-fn split_wrappers(entries: Vec<ExtensionEntry>) -> (Option<Vec<ExtensionEntry>>, Vec<ExtensionEntry>) {
+fn split_wrappers(entries: Vec<ExtensionEntry>, disabled: bool) -> (Option<Vec<ExtensionEntry>>, Vec<ExtensionEntry>) {
     let (mut wrappers, buttons): (Vec<_>, Vec<_>) = entries
         .into_iter()
         .partition(|entry| entry.meta["chatBarButtonWrapper"]["open"].is_boolean());
+    if disabled
+        && buttons
+            .iter()
+            .all(|entry| entry.meta["disabled"] == true && !entry.meta["node"].is_object())
+    {
+        wrappers.retain(|entry| entry.meta["chatBarButtonWrapper"]["hideWhenDisabled"] != true);
+    }
     wrappers.sort_by(|a, b| {
         let priority = |entry: &ExtensionEntry| entry.meta["chatBarButtonWrapper"]["priority"].as_f64().unwrap_or(0.0);
         priority(a).total_cmp(&priority(b))
@@ -340,6 +347,188 @@ pub fn toggle(owner: &str) {
     let hide = entries.iter().any(|e| !e.hidden);
     for entry in entries {
         extensions::set_hidden("chat_button", owner, &entry.id, hide);
+    }
+}
+
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+mod native {
+    use super::{Image, Row};
+    use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, Register};
+
+    pub(super) struct Actions {
+        pub(super) send: usize,
+        pub(super) disabled: usize,
+        pub(super) divider: (usize, usize),
+    }
+
+    pub(super) fn locate(image: &Image, row: &Row) -> Result<Actions, String> {
+        let decode = |start: usize, end: usize| {
+            let bytes = image.read(start, end - start)?;
+            Some(
+                Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut renderers = image
+            .find(b"Send MessageSEND_MESSAGE")
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .filter_map(|site| image.function_bounds(site))
+            .filter_map(|(start, end)| {
+                let code = decode(start, end)?;
+                let load = code.iter().take(20).find(|i| {
+                    i.code() == Code::Mov_r8_rm8
+                        && i.memory_base() == Register::R8
+                        && i.memory_index() == Register::None
+                })?;
+                let flag = load.op0_register();
+                let (index, pair) = code.windows(2).enumerate().find(|(_, pair)| {
+                    pair[0].mnemonic() == Mnemonic::Mov
+                        && pair[0].op0_register() != Register::None
+                        && pair[0].op1_register() == flag
+                        && pair[1].code() == Code::Xor_rm8_imm8
+                        && pair[1].op0_register() == pair[0].op0_register()
+                        && pair[1].immediate8() == 1
+                })?;
+                let enabled = pair[0].op0_register();
+                let mut tail = code[index + 2..].iter();
+                tail.find(|i| {
+                    i.code() == Code::Mov_rm8_r8 && i.memory_base() == Register::R8 && i.op1_register() == enabled
+                })?;
+                let click = tail.find(|i| i.mnemonic() == Mnemonic::Call)?;
+                if click.code() != Code::Call_rel32_64 {
+                    return None;
+                }
+                let (a, b) = image.function_bounds(click.near_branch_target() as usize)?;
+                let handler = decode(a, b)?;
+                let gate = handler.windows(2).find(|ops| {
+                    ops[0].code() == Code::Cmp_rm8_imm8
+                        && ops[0].memory_base() == Register::R8
+                        && ops[0].immediate8() == 0
+                        && ops[1].mnemonic() == Mnemonic::Je
+                })?;
+                let installs = handler.iter().any(|i| {
+                    i.ip() > gate[1].ip()
+                        && i.ip() < gate[1].near_branch_target()
+                        && i.code() == Code::Mov_rm64_r64
+                        && i.memory_displacement64() == 0x2f8
+                });
+                installs.then_some((start, load.memory_displacement64() as usize))
+            });
+        let (send, disabled) = renderers
+            .next()
+            .filter(|_| renderers.next().is_none())
+            .ok_or("Send click guard not unique")?;
+        crate::utils::arguments::forwards(image, send, 5).map_err(|err| err.describe("Send renderer"))?;
+        let into_any = crate::components::gpui::locate::basics(image)?.into_any;
+        let code = decode(row.render, row.site).ok_or("composer code unavailable")?;
+        let mut dividers = code.iter().enumerate().filter_map(|(index, i)| {
+            if i.code() != Code::Call_rel32_64
+                || !code[index + 1..]
+                    .iter()
+                    .take(14)
+                    .any(|op| op.mnemonic() == Mnemonic::Shl && op.immediate8() == 5)
+            {
+                return None;
+            }
+            let target = i.near_branch_target() as usize;
+            let jump = Decoder::with_ip(64, image.read(target, 5)?, target as u64, DecoderOptions::NONE).decode();
+            (target == into_any || jump.code() == Code::Jmp_rel32_64 && jump.near_branch_target() as usize == into_any)
+                .then_some((i.ip() as usize, target))
+        });
+        let divider = dividers
+            .next()
+            .filter(|_| dividers.next().is_none())
+            .ok_or("composer divider not unique")?;
+        Ok(Actions {
+            send,
+            disabled,
+            divider,
+        })
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) use hooks::{ELEMENTS, install};
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    mod hooks {
+        use super::{Image, Row, locate};
+        use crate::components::gpui::Div;
+        use crate::utils::hook::{Hook, replace_direct_call};
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        thread_local! {
+            pub(crate) static ELEMENTS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+        }
+        static SEND: AtomicUsize = AtomicUsize::new(0);
+        static DISABLED: AtomicUsize = AtomicUsize::new(0);
+        static DIVIDER: AtomicUsize = AtomicUsize::new(0);
+
+        type SendButton = unsafe extern "C-unwind" fn(*mut usize, usize, *const u8, usize, usize) -> *mut usize;
+        unsafe extern "C-unwind" fn send(
+            out: *mut usize,
+            pane: usize,
+            state: *const u8,
+            window: usize,
+            cx: usize,
+        ) -> *mut usize {
+            // SAFETY: The renderer reads this byte from its third argument and gates the click handler on its inverse.
+            let disabled = unsafe { *state.add(DISABLED.load(Ordering::Relaxed)) } == 1;
+            // SAFETY: The trampoline returns the initialized Option<AnyElement> in out, with zero for None.
+            unsafe {
+                let original: SendButton = std::mem::transmute(SEND.load(Ordering::Acquire));
+                let result = original(out, pane, state, window, cx);
+                ELEMENTS.set((if disabled { *out } else { 0 }, 0));
+                result
+            }
+        }
+
+        type IntoAny = unsafe extern "C-unwind" fn(*mut usize, *mut Div) -> *mut usize;
+        unsafe extern "C-unwind" fn divider(out: *mut usize, div: *mut Div) -> *mut usize {
+            // SAFETY: The call targets Div::into_any and initializes the element before we record its pointer.
+            unsafe {
+                let original: IntoAny = std::mem::transmute(DIVIDER.load(Ordering::Acquire));
+                let result = original(out, div);
+                ELEMENTS.set((ELEMENTS.get().0, *out));
+                result
+            }
+        }
+
+        pub(crate) fn install(image: &Image, row: &Row) -> Result<(), String> {
+            let actions = locate(image, row)?;
+            DISABLED.store(actions.disabled, Ordering::Relaxed);
+            // SAFETY: The composer calls the Send renderer with an output slot and four inputs.
+            let hook = unsafe { Hook::install(actions.send, send as *const () as usize, &SEND) }?;
+            let (site, target) = actions.divider;
+            if let Err(err) = replace_direct_call(image, site, target, divider as *const () as usize, || {
+                DIVIDER.store(target, Ordering::Release);
+                Ok(())
+            }) {
+                // SAFETY: We installed the Send hook above and no other patch touched its entry.
+                if !unsafe { hook.remove() } {
+                    return Err(format!("{err}, Send hook left installed"));
+                }
+                return Err(err);
+            }
+            std::mem::forget(hook);
+            Ok(())
+        }
+    }
+
+    pub(super) fn only_disabled_send((send, divider): (usize, usize), ids: impl Iterator<Item = usize>) -> bool {
+        send != 0 && ids.eq([divider, send].into_iter().filter(|id| *id != 0))
+    }
+
+    #[test]
+    fn a_disabled_send_may_have_a_divider_but_no_other_actions() {
+        assert!(only_disabled_send((7, 0), [7].into_iter()));
+        assert!(only_disabled_send((7, 9), [9, 7].into_iter()));
+        assert!(!only_disabled_send((0, 0), [7].into_iter()));
+        assert!(!only_disabled_send((7, 0), [8].into_iter()));
+        assert!(!only_disabled_send((7, 9), [8, 7].into_iter()));
+        assert!(!only_disabled_send((7, 9), [8, 9, 7].into_iter()));
     }
 }
 
@@ -622,10 +811,14 @@ type Compose = extern "C-unwind" fn(usize, usize, u64, usize, usize, usize) -> u
 
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b: usize, c: usize) -> usize {
+    #[cfg(windows)]
+    let previous = native::ELEMENTS.replace((0, 0));
     COMPOSER_CHANNEL.store(channel, Ordering::Relaxed);
     // SAFETY: set before the entry is patched.
     let original: Compose = unsafe { std::mem::transmute(COMPOSER_TRAMP.load(Ordering::Acquire)) };
     let built = original(out, pane, channel, a, b, c);
+    #[cfg(windows)]
+    native::ELEMENTS.set(previous);
     // SAFETY: Phoenix built the composer from this pane and its Context, the last argument, on the main thread.
     let _ = std::panic::catch_unwind(|| unsafe { super::composer::remember(pane, channel, c) });
     built
@@ -639,7 +832,18 @@ unsafe extern "C-unwind" fn append(parent: *mut Div, list: *const [usize; 3]) ->
     if !gpui::is_ready() || unsafe { (*list)[2] } == 0 {
         return unsafe { original(parent, list) };
     }
-    let (buttons, wrappers) = split_wrappers(composer_entries());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let disabled = {
+        // SAFETY: The locator checks the 32-byte stride. Only the initialized element pointer is read.
+        unsafe {
+            let [_, data, len] = *list;
+            let elements = data as *const [usize; 4];
+            native::only_disabled_send(native::ELEMENTS.take(), (0..len).map(|i| (*elements.add(i))[0]))
+        }
+    };
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let disabled = false;
+    let (buttons, wrappers) = split_wrappers(composer_entries(), disabled);
     let g = Gpui;
     let Some(buttons) = buttons else {
         reset_actions();
@@ -695,6 +899,10 @@ pub fn install(image: &Image) -> String {
         return format!("chat_bar: {err}");
     }
     std::mem::forget(hook);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Err(err) = native::install(image, &row) {
+        crate::log(&format!("chat_bar: disabled Send detection unavailable, {err}"));
+    }
     sync_menu();
     format!(
         "chat_bar: native composer action row at {:#x}, render at {:#x}",
@@ -727,14 +935,14 @@ mod tests {
             hidden: false,
         })
         .collect::<Vec<_>>();
-        let (buttons, wrappers) = super::split_wrappers(entries.clone());
+        let (buttons, wrappers) = super::split_wrappers(entries.clone(), false);
         assert!(buttons.is_none());
         assert_eq!(
             wrappers.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
             ["toggle", "outer"]
         );
         entries[3].meta["chatBarButtonWrapper"]["open"] = json!(true);
-        let (buttons, wrappers) = super::split_wrappers(entries);
+        let (buttons, wrappers) = super::split_wrappers(entries, false);
         assert_eq!(
             buttons.unwrap().iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
             ["button"]
@@ -745,6 +953,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_toggle_does_not_count_itself_as_an_enabled_button() {
+        use serde_json::json;
+        let mut entries = [
+            (
+                "toggle",
+                json!({"chatBarButtonWrapper": {"open": false, "hideWhenDisabled": true}}),
+            ),
+            ("other", json!({"chatBarButtonWrapper": {"open": true}})),
+            ("button", json!({"disabled": true})),
+        ]
+        .into_iter()
+        .map(|(id, meta)| super::ExtensionEntry {
+            slot: "chat_button".into(),
+            target: String::new(),
+            owner: "Test".into(),
+            id: id.into(),
+            meta,
+            hidden: false,
+        })
+        .collect::<Vec<_>>();
+        assert!(super::split_wrappers(entries.clone(), false).0.is_none());
+        let (buttons, wrappers) = super::split_wrappers(entries.clone(), true);
+        assert_eq!(buttons.unwrap()[0].id, "button");
+        assert_eq!(wrappers.len(), 1);
+        assert_eq!(wrappers[0].id, "other");
+        entries[2].meta = json!({});
+        assert!(super::split_wrappers(entries.clone(), true).0.is_none());
+        entries.pop();
+        entries[0].meta["chatBarButtonWrapper"]["open"] = json!(true);
+        assert_eq!(super::split_wrappers(entries, true).1.len(), 1);
+    }
     #[test]
     fn locates_the_composer_action_row() {
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
@@ -757,6 +997,13 @@ mod tests {
             pins.address("caller", row.caller);
             pins.address("action_row", row.site);
             pins.address("append", row.append);
+            if variable == "EQUICORD_TEST_PE" {
+                let actions = super::native::locate(&image, &row).unwrap();
+                pins.address("send", actions.send);
+                pins.pin("send_disabled_offset", crate::utils::pins::Offset(actions.disabled));
+                pins.address("divider_site", actions.divider.0);
+                pins.address("divider", actions.divider.1);
+            }
         }
     }
 }

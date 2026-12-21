@@ -9668,6 +9668,7 @@ fn hide_chat_buttons_toggles_the_wrapper_without_changing_other_buttons() {
     rig.click("chat_button", "HideChatButtons", "hide-chat-buttons", json!({}));
     let open = toggle().unwrap();
     assert_eq!(open.meta["chatBarButtonWrapper"]["open"], true);
+    assert_eq!(open.meta["chatBarButtonWrapper"]["hideWhenDisabled"], true);
     assert_eq!(open.meta["color"], "danger");
     rig.disable("HideChatButtons");
     assert!(toggle().is_none());

@@ -1070,7 +1070,7 @@ declare namespace Equicord {
         location?: "headerbar" | "channeltoolbar";
         /** chatBox: only the main chat ("main"), or the main chat and the thread sidebar ("any"). Every composer when unset. */
         chat?: "main" | "any";
-        chatBarButtonWrapper?: { open: boolean; priority?: number; };
+        chatBarButtonWrapper?: { open: boolean; priority?: number; hideWhenDisabled?: boolean; };
         /** userArea: colors the icon like a muted button (redGlow) or in Discord's warning orange (orangeGlow). */
         redGlow?: boolean;
         orangeGlow?: boolean;

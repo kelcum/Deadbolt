@@ -1015,7 +1015,7 @@ pub fn install(image: &Image) -> Result<(), String> {
         .map_err(|_| "GPUI builders already located".to_owned())
 }
 
-pub(super) fn basics(image: &Image) -> Result<Basics, String> {
+pub(crate) fn basics(image: &Image) -> Result<Basics, String> {
     let sign_in = anchor(image, b"phoenix-updates-sign-in")?;
     let token = anchor(image, b"External token")?;
     let divs: Vec<usize> = image

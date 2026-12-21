@@ -30,7 +30,7 @@ let buttonsVisible = false;
 
 function buttonState() {
     return {
-        chatBarButtonWrapper: { open: buttonsVisible },
+        chatBarButtonWrapper: { open: buttonsVisible, hideWhenDisabled: true },
         icon: buttonsVisible ? "icons/EyeSlash.svg" : "icons/Eye.svg",
         tooltip: buttonsVisible ? "Close" : "Open",
         color: buttonsVisible && settings.store.color ? "danger" : "default",

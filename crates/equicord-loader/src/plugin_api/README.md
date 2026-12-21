@@ -126,6 +126,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - removeButtonTooltips on Linux and macOS
 
 - ChatButtons
+  - hideWhenDisabled on Windows x64 with only disabled Send, with and without an enabled plugin button
   - chatBarButtonWrapper hiding and restoring the native and plugin buttons on Windows, Linux and macOS, including with CollapsibleUI enabled
   - action row on Linux and macOS
   - chat: "any" in a thread side pane, and whether a forum channel's post composer counts as the main chat
