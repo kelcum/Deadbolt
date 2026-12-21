@@ -1,5 +1,5 @@
 import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, Settings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -58,7 +58,7 @@ function refreshButton(silentOverride?: boolean) {
 }
 
 function consumeSilentFlag(): number {
-    if (!settings.store.silent) return 0;
+    if (!settings.store.silent || Settings.uiElements.chatBarButtons.SilentMessageToggle?.enabled === false) return 0;
     if (settings.store.autoDisable) reset();
     return SUPPRESS_NOTIFICATIONS;
 }

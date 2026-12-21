@@ -4,7 +4,8 @@ import { findGroupChildrenByChildId } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { setSilentTyping, showToast } from "@utils/native";
+import { openModal } from "@utils/modal";
+import { setSilentTyping } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -254,7 +255,7 @@ function performAction(action: string, channelId?: string, guildId?: string) {
             break;
         }
         case "settings":
-            showToast?.("Open Equicord Settings > SilentTyping to edit plugin options.", "info");
+            openModal({ title: "SilentTyping", size: "lg", body: { type: "plugin_settings", name: "SilentTyping" } });
             break;
     }
 }
