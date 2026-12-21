@@ -4,13 +4,17 @@ pub(super) mod template;
 pub(super) use runtime::{enter_layout, install, remember};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 
 use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
 use super::{locate, surface_resolver::x64_function};
 use crate::utils::{
+    arguments::{self, Abi},
     arm64::{self, Addressing, Ins},
+    flow::{self, Holder, Returns, Value},
     image::{self, Image, Survivors},
+    ops::{Op, Operand},
 };
 
 const LAYOUT_ERROR: &[u8] = b"we should avoid taffy layout errors by construction if possible";
@@ -66,12 +70,9 @@ impl GridConversion {
                 Scale::Field(_) => x64_copied_templates(image, style, templates),
             }
             .ok_or("grid templates not copied from a GPUI Style")?;
-            let (allocate, deallocate) = if image.arm64 {
-                arm64_grid_allocator(image, repeat).zip(arm64_grid_deallocator(image, repeat))
-            } else {
-                x64_grid_allocator(image, repeat).zip(x64_grid_deallocator(image, repeat))
-            }
-            .ok_or("no grid repetition allocator")?;
+            let (allocate, deallocate) = grid_allocator(image, repeat)
+                .zip(grid_deallocator(image, repeat))
+                .ok_or("no grid repetition allocator")?;
             let entries = [style, repeat, allocate, deallocate];
             if entries.into_iter().collect::<BTreeSet<_>>().len() != entries.len()
                 || entries
@@ -194,58 +195,7 @@ fn x64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2], Sca
         )?),
         _ => return None,
     };
-    let mut found = BTreeSet::new();
-    let mut previous = None;
-    for section in body.split_inclusive(|ins| ins.mnemonic() == Mnemonic::Call) {
-        let Some(call) = section.last().and_then(|ins| locate::call_target(image, ins)) else {
-            continue;
-        };
-        let template = section
-            .iter()
-            .rposition(|ins| {
-                ins.mnemonic() == Mnemonic::Cmp
-                    && ins.op0_kind() == OpKind::Register
-                    && ins.op0_register().size() == 1
-                    && ins.op1_kind() == OpKind::Immediate8
-                    && ins.immediate8() == u8::MAX
-            })
-            .filter(|&at| section.len() - at <= 8)
-            .and_then(|at| {
-                let flag = section[at].op0_register().full_register();
-                let load = section[..at]
-                    .iter()
-                    .rev()
-                    .find(|ins| ins.op0_kind() == OpKind::Register && ins.op0_register().full_register() == flag)?;
-                if load.mnemonic() != Mnemonic::Movzx
-                    || load.op1_kind() != OpKind::Memory
-                    || load.memory_index() != Register::None
-                    || load.memory_size().size() != 1
-                {
-                    return None;
-                }
-                let base = load.memory_base();
-                let offset = (load.memory_displacement64() as usize).checked_sub(2)?;
-                section[at..]
-                    .iter()
-                    .any(|ins| {
-                        ins.op1_kind() == OpKind::Memory
-                            && ins.memory_base() == base
-                            && ins.memory_index() == Register::None
-                            && ins.memory_displacement64() as usize == offset
-                            && (2..=4).contains(&ins.memory_size().size())
-                    })
-                    .then_some((base, offset))
-            });
-        if let (Some((before, base, first)), Some((same, second))) = (previous, template)
-            && before == call
-            && base == same
-            && from_input(base)
-        {
-            found.insert((call, [first, second]));
-        }
-        previous = template.map(|(base, offset)| (call, base, offset));
-    }
-    let (repeat, templates) = sole(found)?;
+    let (repeat, templates) = repeat_templates(image, style, 1)?;
     Some((repeat, templates, scale))
 }
 
@@ -335,67 +285,62 @@ fn arm64_conversion(image: &Image, style: usize) -> Option<(usize, [usize; 2], S
         ),
         _ => return None,
     };
-    let mut found = BTreeSet::new();
-    let mut previous = None;
-    for section in body.split_inclusive(|&(_, ins)| matches!(ins, Ins::Bl(_))) {
-        let Some(&(pc, Ins::Bl(target))) = section.last() else {
-            continue;
-        };
-        let Some(call) = locate::unwrap_arm64_call(image, pc, target) else {
-            continue;
-        };
-        let template = section
-            .iter()
-            .rposition(|&(_, ins)| {
-                matches!(
-                    ins,
-                    Ins::Add {
-                        rd: 31,
-                        imm: -0xff,
-                        flags: true,
-                        ..
-                    }
-                )
-            })
-            .filter(|&at| section.len() - at <= 8)
-            .and_then(|at| {
-                let (_, Ins::Add { rn: flag, .. }) = section[at] else {
-                    return None;
-                };
-                let (base, offset) = section[..at].iter().rev().find_map(|&(_, ins)| match ins {
-                    Ins::Load {
-                        rt,
-                        rn,
-                        offset,
-                        size,
-                        simd: false,
-                        ..
-                    } if rt == flag => Some((size == 1).then_some((rn, offset.checked_sub(2)?))),
-                    Ins::MovReg { rd, .. } | Ins::Mov { rd, .. } | Ins::Add { rd, .. } if rd == flag => Some(None),
-                    _ => None,
-                })??;
-                section[at..]
-                    .iter()
-                    .any(|&(_, ins)| {
-                        matches!(ins, Ins::Load { rn, offset: field, size: 2..=4, simd: false, .. }
-                            if rn == base && field == offset)
-                    })
-                    .then_some((base, usize::try_from(offset).ok()?))
-            });
-        if let (Some((before, base, first)), Some((same, second))) = (previous, template)
-            && before == call
-            && base == same
-            && (base == input
-                || body
-                    .iter()
-                    .any(|&(_, ins)| ins == (Ins::MovReg { rd: base, rm: input })))
-        {
-            found.insert((call, [first, second]));
-        }
-        previous = template.map(|(base, offset)| (call, base, offset));
-    }
-    let (repeat, templates) = sole(found)?;
+    let (repeat, templates) = repeat_templates(image, style, input)?;
     Some((repeat, templates, scale))
+}
+
+fn repeat_templates(image: &Image, style: usize, input: u8) -> Option<(usize, [usize; 2])> {
+    let (start, end) = image.function_bounds(style)?;
+    let mut found = BTreeSet::new();
+    let (mut previous, mut tested, mut index) = (None, None, 0);
+    flow::walk::<()>(image, start, end, |insn, state| {
+        index += 1;
+        match insn.op {
+            Op::Compare {
+                lhs: Operand::Reg(flag),
+                rhs: Operand::Imm(0xff),
+            } => {
+                tested = Some(match state.value(flag) {
+                    Value::Loaded { from, offset, size: 1 } => Some((from, offset.checked_sub(2), index, false)),
+                    _ => None,
+                });
+            }
+            Op::Load { mem, size: 2..=4, .. } => {
+                if let Some(Some((from, offset, _, loaded))) = &mut tested
+                    && let Value::Loaded {
+                        from: base,
+                        offset: field,
+                        ..
+                    } = state.load(mem, 0, 8)
+                    && base == *from
+                    && Some(field) == *offset
+                {
+                    *loaded = true;
+                }
+            }
+            Op::Call(_) => {
+                let template = tested
+                    .take()
+                    .flatten()
+                    .filter(|&(_, _, at, loaded)| loaded && index - at <= 7)
+                    .and_then(|(from, offset, _, _)| Some((from, usize::try_from(offset?).ok()?)));
+                let Some(call) = locate::callee(image, insn) else {
+                    return ControlFlow::Continue(());
+                };
+                if let (Some((before, base, first)), Some((same, second))) = (previous, template)
+                    && before == call
+                    && base == same
+                    && base == Holder::Argument(input)
+                {
+                    found.insert((call, [first, second]));
+                }
+                previous = template.map(|(base, offset)| (call, base, offset));
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+    sole(found)
 }
 
 // A converter that takes a copied input is called from the layout request,
@@ -562,121 +507,54 @@ fn arm64_copied_templates(image: &Image, conversion: usize, templates: [usize; 2
 
 // The repeat constructor allocates the component and its initial track using
 // the same Rust allocator. Require both independent call sites before using it.
-fn x64_grid_allocator(image: &Image, repeat: usize) -> Option<usize> {
-    let body = x64_function(image, repeat)?;
-    let (_, args) = locate::abi(image);
-    let sites = body.windows(3).filter_map(|code| {
-        let [size, alignment, call] = code else { return None };
-        for (ins, register) in [(size, args[0]), (alignment, args[1])] {
-            if ins.mnemonic() != Mnemonic::Mov
-                || ins.op0_register() != register
-                || ins.op1_kind() != OpKind::Immediate32
-            {
-                return None;
+fn grid_allocator(image: &Image, repeat: usize) -> Option<usize> {
+    let (start, end) = image.function_bounds(repeat)?;
+    let mut sites = Vec::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let Value::Constant(size) = state.argument(0)
+            && state.argument(1) == Value::Constant(ALIGNMENT.into())
+            && let Ok(size) = u32::try_from(size)
+            && let Some(call) = locate::callee(image, insn)
+        {
+            sites.push((size, call));
+        }
+        ControlFlow::Continue(())
+    });
+    agreed_allocator(sites.into_iter())
+}
+
+// On PE the compiler emits the cleanup in consecutive unwind funclets.
+// The three sizing branches each free the same partially initialized repeat.
+fn grid_deallocator(image: &Image, repeat: usize) -> Option<usize> {
+    let function = image.function_bounds(repeat)?;
+    let mut funclets = Vec::new();
+    if arguments::abi(image).ok()? == Abi::Win64 {
+        let mut end = function.1;
+        for _ in 0..3 {
+            let funclet = (end..end.checked_add(16)?)
+                .find_map(|pc| image.function_bounds(pc).filter(|&(start, _)| start == pc))?;
+            funclets.push(funclet);
+            end = funclet.1;
+        }
+    }
+    let mut frees = BTreeSet::new();
+    flow::walk_funclets::<()>(image, Returns::InRegister, function, &funclets, |insn, state| {
+        if state.argument(1) == Value::Constant(REPETITION_SIZE.into())
+            && state.argument(2) == Value::Constant(ALIGNMENT.into())
+            && let Some(free) = locate::callee(image, insn)
+        {
+            let funclet = funclets
+                .iter()
+                .position(|&(start, end)| (start..end).contains(&insn.at));
+            if funclets.is_empty() || funclet.is_some() {
+                frees.insert((funclet, free));
             }
         }
-        if alignment.immediate32() != ALIGNMENT {
-            return None;
-        }
-        Some((size.immediate32(), locate::call_target(image, call)?))
+        ControlFlow::Continue(())
     });
-    agreed_allocator(sites)
-}
-
-fn arm64_grid_allocator(image: &Image, repeat: usize) -> Option<usize> {
-    let (start, end) = image.function_bounds(repeat)?;
-    let body = locate::decode_arm64(image, repeat, end.checked_sub(start)?).ok()?;
-    let sites = body.windows(3).filter_map(|code| {
-        let [
-            (_, Ins::Mov { rd: 0, imm: size }),
-            (_, Ins::Mov { rd: 1, imm: alignment }),
-            (pc, Ins::Bl(target)),
-        ] = code
-        else {
-            return None;
-        };
-        if *alignment != u64::from(ALIGNMENT) {
-            return None;
-        }
-        Some((
-            u32::try_from(*size).ok()?,
-            locate::unwrap_arm64_call(image, *pc, *target)?,
-        ))
-    });
-    agreed_allocator(sites)
-}
-
-fn x64_grid_deallocator(image: &Image, repeat: usize) -> Option<usize> {
-    let (args, args32) = locate::abi(image);
-    let is_windows = args[0] == Register::RCX;
-    let body = x64_function(image, repeat)?;
-    let cleanup = |body: &[Instruction]| {
-        body.windows(4)
-            .filter_map(|code| {
-                let load = &code[2];
-                if load.mnemonic() != Mnemonic::Mov || load.op0_register() != args[0] {
-                    return None;
-                }
-                if is_windows && (load.op1_kind() != OpKind::Memory || load.memory_base() != Register::RBP) {
-                    return None;
-                }
-                for (index, value) in [REPETITION_SIZE, ALIGNMENT].into_iter().enumerate() {
-                    let ins = &code[index];
-                    if ins.mnemonic() != Mnemonic::Mov
-                        || ins.op0_register() != args32[index + 1]
-                        || ins.op1_kind() != OpKind::Immediate32
-                        || ins.immediate32() != value
-                    {
-                        return None;
-                    }
-                }
-                locate::call_target(image, &code[3])
-            })
-            .collect::<BTreeSet<_>>()
-    };
-    if !is_windows {
-        return sole(cleanup(&body));
-    }
-
-    // On PE the compiler emits the cleanup in consecutive unwind funclets.
-    // The three sizing branches each free the same partially initialized repeat.
-    let (_, mut end) = image.function_bounds(repeat)?;
-    let mut common = None;
-    for _ in 0..3 {
-        let (next, next_end) =
-            (end..end.checked_add(16)?).find_map(|pc| image.function_bounds(pc).filter(|&(start, _)| start == pc))?;
-        let free = sole(cleanup(&x64_function(image, next)?))?;
-        if common.is_some_and(|seen| seen != free) {
-            return None;
-        }
-        common = Some(free);
-        end = next_end;
-    }
-    common
-}
-
-fn arm64_grid_deallocator(image: &Image, repeat: usize) -> Option<usize> {
-    let (start, end) = image.function_bounds(repeat)?;
-    let body = locate::decode_arm64(image, repeat, end.checked_sub(start)?).ok()?;
-    sole(
-        body.windows(4)
-            .filter_map(|code| {
-                let [
-                    (_, Ins::MovReg { rd: 0, .. }),
-                    (_, Ins::Mov { rd: 1, imm: size }),
-                    (_, Ins::Mov { rd: 2, imm: align }),
-                    (pc, Ins::Bl(target)),
-                ] = code
-                else {
-                    return None;
-                };
-                if *size != u64::from(REPETITION_SIZE) || *align != u64::from(ALIGNMENT) {
-                    return None;
-                }
-                locate::unwrap_arm64_call(image, *pc, *target)
-            })
-            .collect(),
-    )
+    let count = frees.len();
+    let free = sole(frees.into_iter().map(|(_, free)| free).collect())?;
+    (count == funclets.len().max(1)).then_some(free)
 }
 
 fn agreed_allocator(sites: impl Iterator<Item = (u32, usize)>) -> Option<usize> {
