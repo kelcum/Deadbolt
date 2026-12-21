@@ -8,9 +8,9 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-8 at parity, 15 partial, 5 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
+9 at parity, 14 partial, 5 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
 
-At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings.
+At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings, SettingsSync.
 
 | Partial | Missing |
 | --- | --- |
@@ -25,7 +25,6 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 | Notifications | README Not Parity: desktop notifications Windows x64 only, onClose never called, image shown only when there is no icon. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
 | ProfileSections | README Needs Tested: placement under Member Since in the popout and the DM sidebar on Linux and macOS |
 | ServerList | README Not Parity: Questify selected state. Needs Tested: rail face icon tiles on macOS arm64; Windows arm64 and Linux arm64 not checked. nudgeOnClick does nothing since Phoenix's own icons do not move when pressed |
-| SettingsSync | logger export missing |
 | SurfaceClasses | box-shadow in style not checked live |
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |
