@@ -950,13 +950,10 @@ fn leyline_render_callback_offset(image: &Image, method: usize) -> Option<usize>
     use crate::utils::ops::{Cond, Op, Reg, Target};
 
     let (start, end) = image.function_bounds(method).filter(|&(start, _)| start == method)?;
-    if image.arm64 {
-        return arm64_render_callback_offset(image, start, end);
-    }
     // A null callback writes None to the result, else it is called directly or through the guard dispatch in rax.
     let callback = |value| match value {
         Value::Loaded {
-            from: Holder::Argument(1),
+            from: Holder::Argument(0),
             offset,
             size: 8,
         } => Some(offset),
@@ -964,7 +961,7 @@ fn leyline_render_callback_offset(image: &Image, method: usize) -> Option<usize>
     };
     let (mut tested, mut empty, mut called) = (Vec::new(), Vec::new(), Vec::new());
     let mut watching = None;
-    flow::walk(image, start, end, |insn, state| {
+    flow::walk_with_output(image, start, end, |insn, state| {
         if let Some(&(_, offset)) = tested.iter().find(|&&(target, _)| target == insn.at) {
             watching = Some(offset);
         }
@@ -983,7 +980,7 @@ fn leyline_render_callback_offset(image: &Image, method: usize) -> Option<usize>
                     && size == 8
                     && state.operand(src) == Value::Constant(0)
                     && mem.accessed() == 0
-                    && mem.base.is_some_and(|base| state.value(base) == Value::Argument(0))
+                    && mem.base.is_some_and(|base| state.value(base) == Value::Output)
                 {
                     empty.push(offset);
                 }
@@ -1007,61 +1004,6 @@ fn leyline_render_callback_offset(image: &Image, method: usize) -> Option<usize>
         [offset] => usize::try_from(offset).ok(),
         _ => None,
     }
-}
-
-fn arm64_render_callback_offset(image: &Image, start: usize, end: usize) -> Option<usize> {
-    use crate::utils::arm64::{Addressing, Ins, decode};
-
-    let code: Vec<_> = image
-        .read(start, end - start)?
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-        .map(|(index, &bytes)| decode(u32::from_le_bytes(bytes), start + index * 4))
-        .collect();
-    // The concrete view arrives in x0 and GPUI's result storage in x8.
-    let out = code.iter().take(16).find_map(|ins| match *ins {
-        Ins::MovReg { rd, rm: 8 } if (19..=28).contains(&rd) => Some(rd),
-        _ => None,
-    })?;
-    for (index, ins) in code.iter().enumerate().take(20) {
-        let Ins::Load {
-            rt,
-            rn: 0,
-            offset,
-            size: 8,
-            mode: Addressing::Offset,
-            simd: false,
-        } = *ins
-        else {
-            continue;
-        };
-        let Some(empty) = code[index + 1..].iter().take(14).find_map(|ins| match *ins {
-            Ins::Cbz {
-                rt: tested,
-                nonzero: false,
-                target,
-            } if tested == rt => Some(target),
-            _ => None,
-        }) else {
-            continue;
-        };
-        let Some(empty_index) = empty
-            .checked_sub(start)
-            .map(|bytes| bytes / 4)
-            .filter(|index| *index < code.len())
-        else {
-            continue;
-        };
-        if empty_index > index
-            && code[index + 1..empty_index].contains(&Ins::Blr(rt))
-            && matches!(code[empty_index], Ins::Store { rt: 31, rn, offset: 0, size: 8, simd: false, .. } if rn == out)
-        {
-            return usize::try_from(offset).ok();
-        }
-    }
-    None
 }
 
 #[test]
