@@ -320,6 +320,8 @@ declare namespace Equicord {
         headerBarButton?: Equicord.HeaderBarButtonData;
         /** Added near Member Since in user profiles. Higher priorities render first. */
         renderProfileSection?: { render: Equicord.ProfileSectionFactory; priority?: number; };
+        /** Added after the profile sections. Higher priorities render first. */
+        renderProfileCollection?: { render: Equicord.ProfileCollectionFactory; priority?: number; };
     }
 
     /** Values of equicord.commands.ApplicationCommandOptionType: SUB_COMMAND 1, STRING 3, INTEGER 4, BOOLEAN 5,
@@ -1073,6 +1075,19 @@ declare namespace Equicord {
         removeProfileSection(id: string, target?: string): boolean;
     }
 
+    interface ProfileCollectionProps {
+        readonly user: Record<string, any> & { readonly id: string; };
+        readonly isSideBar: boolean;
+    }
+
+    type ProfileCollectionFactory = (props: ProfileCollectionProps) => ProfileSection | Promise<ProfileSection>;
+
+    interface ProfileCollectionRegistry {
+        /** Higher priorities render first. The default is zero. */
+        addProfileCollection(id: string, render: ProfileCollectionFactory, priority?: number): void;
+        removeProfileCollection(id: string): boolean;
+    }
+
     interface AppNotice {
         readonly id: string;
         readonly owner: string;
@@ -1297,6 +1312,7 @@ declare const equicord: {
         readonly serverList: Equicord.UiSlotRegistry;
         readonly nicknameIcons: Equicord.NicknameIconRegistry;
         readonly profileSections: Equicord.ProfileSectionRegistry;
+        readonly profileCollections: Equicord.ProfileCollectionRegistry;
         readonly modals: {
             alert(title: string | { title: string; body?: string; message?: string; }, body?: string): boolean;
             confirm(options: string | { title?: string; body?: string; message?: string; confirmText?: string; onConfirm?: (event: { id: number; owner: string; }) => void; }): { id: number; native: boolean; };

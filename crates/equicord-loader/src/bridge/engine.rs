@@ -958,11 +958,15 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         &owner,
                         payload["id"].as_str().unwrap_or_default(),
                         priority,
+                        payload["isCollection"].as_bool() == Some(true),
                     );
                     json!({ "ok": true })
                 }
                 "removeProfileSection" => json!({
-                    "ok": crate::plugin_api::profile_sections::remove(payload["id"].as_str().unwrap_or_default())
+                    "ok": crate::plugin_api::profile_sections::remove(
+                        payload["id"].as_str().unwrap_or_default(),
+                        payload["isCollection"].as_bool() == Some(true),
+                    )
                 }),
                 "profileSectionResult" => json!({
                     "ok": crate::plugin_api::profile_sections::accept(&owner, &payload)

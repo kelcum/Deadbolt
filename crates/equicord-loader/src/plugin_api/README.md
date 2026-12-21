@@ -8,6 +8,8 @@
 
 ### Needs Tested
 
+  - Collections after the profile sections in the popout and the DM sidebar
+
 - ProfileSections
   - Sections under Member Since in the popout and the DM sidebar on Linux and macOS
 
@@ -43,4 +45,3 @@
 - UserSettings
 - MessageEvents
 - UserSettingDefinitions
-- ProfileCollections

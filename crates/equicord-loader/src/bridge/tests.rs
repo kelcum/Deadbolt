@@ -9710,6 +9710,7 @@ fn profile_sections_render_per_user_and_side_in_priority_order() {
                     addProfileSection("broken", () => { throw Error("fixture"); }, 20);
                     addProfileSection("absent", () => null);
                     addProfileSection("button", { label: "Legacy" });
+                    ui.profileCollections.addProfileCollection("high", ({ user, isSideBar }) => `collection:${user.id}:${isSideBar}`, 50);
                 },
                 gateway: {
                     REMOVE_TEST_PROFILE_SECTION: () => removeProfileSection("high"),
@@ -9719,10 +9720,10 @@ fn profile_sections_render_per_user_and_side_in_priority_order() {
     );
 
     let user = 848339671629299742;
-    let texts = |sections: &[(String, String, Value)]| {
+    let texts = |sections: &[(String, String, Value, bool)]| {
         sections
             .iter()
-            .map(|(_, id, node)| {
+            .map(|(_, id, node, _)| {
                 format!(
                     "{id}={}",
                     node["text"]
@@ -9736,7 +9737,12 @@ fn profile_sections_render_per_user_and_side_in_priority_order() {
     rig.pump();
     assert_eq!(
         texts(&test_sections(user, true)),
-        ["high=stack", "TestProfileSections=side:848339671629299742", "low=low"]
+        [
+            "high=stack",
+            "TestProfileSections=side:848339671629299742",
+            "low=low",
+            "high=collection:848339671629299742:true"
+        ]
     );
     assert!(test_sections(user, false).is_empty());
     rig.pump();
@@ -9756,7 +9762,11 @@ fn profile_sections_render_per_user_and_side_in_priority_order() {
     test_age_sections(user, true, std::time::Duration::from_secs(1));
     assert_eq!(
         texts(&test_sections(user, true)),
-        ["TestProfileSections=side:848339671629299742", "low=low"]
+        [
+            "TestProfileSections=side:848339671629299742",
+            "low=low",
+            "high=collection:848339671629299742:true"
+        ]
     );
 
     rig.disable("TestProfileSections");
