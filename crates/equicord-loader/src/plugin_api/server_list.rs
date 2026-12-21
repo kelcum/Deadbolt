@@ -1242,7 +1242,11 @@ mod tests {
                     .ok()
                     .map(|at| Address(at - image.base))
             };
-            pins.pin("item_renderer", found(b"rail-home", super::ITEM_ARGUMENTS));
+            let item = found(b"rail-home", super::ITEM_ARGUMENTS);
+            if image.arm64 && variable != "EQUICORD_TEST_MACHO" {
+                assert!(item.is_some(), "{variable}: missing main window capture");
+            }
+            pins.pin("item_renderer", item);
             pins.pin("renderer", found(b"rail-add-menu", super::ADD_ARGUMENTS));
             let list = super::list(&image).ok();
             pins.pin("list_offset", list.map(|list| Offset(list.field)));

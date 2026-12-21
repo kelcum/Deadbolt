@@ -109,6 +109,10 @@ static OVERLAY_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static OVERLAY_THEMED: AtomicBool = AtomicBool::new(false);
 // The roots of the windows that drew the overlay. An EntityId is never handed out twice.
 static OVERLAY_ROOTS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+const INDEPENDENT_ROOT: bool = cfg!(any(
+    all(target_os = "macos", target_arch = "x86_64"),
+    all(any(windows, target_os = "linux"), target_arch = "aarch64")
+));
 // The component moved from gpui_base to mana_root in 2.0.101605.
 const ROOT_NAMES: [&[u8]; 2] = [b"gpui_base::root::Root", b"mana_root::root::Root"];
 const OVERLAY_NAMES: [&[u8]; 1] = [b"discord_desktop_overlay::overlay::OverlayView"];
@@ -1257,8 +1261,7 @@ fn add_backdrop(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
             g.into_any(g.push_any(root, layer), element.cast());
         });
     }
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    if CURRENT_TRAMP.load(Ordering::Acquire) == 0 {
+    if INDEPENDENT_ROOT && CURRENT_TRAMP.load(Ordering::Acquire) == 0 {
         return;
     }
     let mut cached = BACKDROP.lock().unwrap_or_else(|e| e.into_inner());
@@ -1449,6 +1452,8 @@ pub fn locate_view_render(image: &Image, names: &[&[u8]]) -> Result<usize, Strin
 
 fn hook_backdrop(image: &Image) -> Result<(), String> {
     let target = locate_view_render(image, &ROOT_NAMES)?;
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "aarch64"))]
+    crate::utils::arguments::forwards(image, target, 3).map_err(|refusal| refusal.describe("the root view render"))?;
     let viewport = card::locate_viewport(image)?;
     WINDOW_SIZE.store(viewport, Ordering::Relaxed);
     #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -1471,8 +1476,7 @@ fn hook_backdrop(image: &Image) -> Result<(), String> {
 }
 
 pub fn install(image: &Image) -> String {
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    if let Err(err) = hook_backdrop(image) {
+    if INDEPENDENT_ROOT && let Err(err) = hook_backdrop(image) {
         crate::log(&format!("background images and overlays off: {err}"));
     }
     let targets = match locate_theme_engine(image) {
@@ -1511,8 +1515,7 @@ pub fn install(image: &Image) -> String {
                 Ok(names) => _ = TOKEN_NAMES.set(names),
                 Err(err) => msg.push_str(&format!(" - tokens off: {err}")),
             }
-            #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
-            if let Err(err) = hook_backdrop(image) {
+            if !INDEPENDENT_ROOT && let Err(err) = hook_backdrop(image) {
                 msg.push_str(&format!(" - background images off: {err}"));
             }
             OVERLAY_THEMED.store(settings_model::get(styles::OVERLAY_KEY), Ordering::Relaxed);
@@ -1736,11 +1739,17 @@ mod tests {
     }
 
     #[test]
-    fn locates_overlay_root_windows_arm64() {
-        if let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE")
-            && image.arm64
-        {
-            locate_view_render(&image, &ROOT_NAMES).expect("root view render");
+    fn locates_overlay_root_arm64() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_mem, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            if !image.arm64 {
+                continue;
+            }
+            let root = locate_view_render(&image, &ROOT_NAMES).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            crate::utils::arguments::forwards(&image, root, 3).unwrap();
+            Pins::open(&image, "theme_engine").address("root_render", root);
         }
     }
 
@@ -1809,6 +1818,9 @@ mod tests {
             let Some((_mem, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
+            if image.arm64 {
+                continue;
+            }
             let targets = locate_theme_engine(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let names = locate_token_names(&image, targets.layout.color_count())
                 .unwrap_or_else(|err| panic!("{variable}: {err}"));
