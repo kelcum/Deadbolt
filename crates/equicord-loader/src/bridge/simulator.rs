@@ -508,6 +508,7 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
         "READY",
         json!({
             "user": { "id": "100", "username": "jake_lab", "premium_type": 0 },
+            "user_settings_proto": "WgoKCAoGb25saW5l",
             "sessions": [{
                 "status": "online",
                 "activities": [{
@@ -776,10 +777,10 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
             .lock()
             .unwrap()
             .iter()
-            .filter(|r| r["method"] == "PATCH" && r["path"] == "/users/@me/settings")
-            .filter_map(|r| r["body"]["status"].as_str().map(str::to_owned))
+            .filter(|r| r["method"] == "PATCH" && r["path"] == "/users/@me/settings-proto/1")
+            .filter_map(|r| r["body"]["settings"].as_str().map(str::to_owned))
             .collect();
-        assert_eq!(status_patches, ["dnd", "online"]);
+        assert_eq!(status_patches, ["WgcKBQoDZG5k", "WgoKCAoGb25saW5l"]);
     }
 
     // 9. Verify the shared Rust `api::state` store stayed hydrated across the full 115-plugin session:

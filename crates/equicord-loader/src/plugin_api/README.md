@@ -40,8 +40,9 @@
 - MessagePopover
   - buttons in the hover bar on Linux x64 and macOS arm64
 
+- UserSettings and UserSettingDefinitions
+  - updateSetting in a live client, whether Phoenix follows the change, and merging partial USER_SETTINGS_PROTO_UPDATE events
+
 ### Not Ported
 
-- UserSettings
 - MessageEvents
-- UserSettingDefinitions

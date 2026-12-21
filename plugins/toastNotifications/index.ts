@@ -1,6 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, PresenceStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
-import { getUserSetting } from "@api/UserSettings";
+import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -216,7 +216,7 @@ definePlugin({
     start() {
         ignoredUsers = parseIdList(settings.store.ignoreUsers);
         notifyFor = parseIdList(settings.store.notifyFor);
-        streamerModeEnabled = Boolean(getUserSetting("streamer_mode", false));
+        streamerModeEnabled = Boolean(getLegacyUserSetting("streamer_mode", false));
         activeToastExpiries = [];
         const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") selfId = me.id;
@@ -323,7 +323,7 @@ definePlugin({
             if (ignoredUsers.includes(msg.author.id)) return;
             const currentStatus = selfStatus || PresenceStore.getStatus()?.status || "online";
             if (settings.store.respectDoNotDisturb && currentStatus === "dnd") return;
-            if (settings.store.disableInStreamerMode && (streamerModeEnabled || Boolean(getUserSetting("streamer_mode", false)))) return;
+            if (settings.store.disableInStreamerMode && (streamerModeEnabled || Boolean(getLegacyUserSetting("streamer_mode", false)))) return;
 
             const cachedStoreCh = ChannelStore.getChannel(msg.channel_id);
             const ch: ChannelInfo = channels.get(msg.channel_id) ?? (cachedStoreCh

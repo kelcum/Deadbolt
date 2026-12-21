@@ -3085,6 +3085,7 @@ fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_tim
     let rest = rig.record_rest();
     settings_model::put("plugins.StatusWhileActive.statusToSet", json!("dnd"));
     rig.builtin("StatusWhileActive");
+    crate::plugin_api::user_settings::ingest("READY", &json!({ "user_settings_proto": "WgoKCAoGb25saW5l" }));
     rig.after("READY", r#"{"user":{"id":"100"},"sessions":[{"status":"online"}]}"#);
     rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc1"}"#);
     rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
@@ -3093,11 +3094,11 @@ fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_tim
         let calls = rest.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0]["method"], "PATCH");
-        assert_eq!(calls[0]["path"], "/users/@me/settings");
-        assert_eq!(calls[0]["body"]["status"], "dnd");
+        assert_eq!(calls[0]["path"], "/users/@me/settings-proto/1");
+        assert_eq!(calls[0]["body"]["settings"], "WgcKBQoDZG5k");
         assert_eq!(calls[1]["method"], "PATCH");
-        assert_eq!(calls[1]["path"], "/users/@me/settings");
-        assert_eq!(calls[1]["body"]["status"], "online");
+        assert_eq!(calls[1]["path"], "/users/@me/settings-proto/1");
+        assert_eq!(calls[1]["body"]["settings"], "WgoKCAoGb25saW5l");
     }
     plugins::unregister("StatusWhileActive");
 }
@@ -3590,6 +3591,7 @@ fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
     let rest = rig.record_rest();
     settings_model::put("plugins.AutoDNDWhilePlaying.statusToSet", json!("dnd"));
     rig.builtin("AutoDNDWhilePlaying");
+    crate::plugin_api::user_settings::ingest("READY", &json!({ "user_settings_proto": "WgoKCAoGb25saW5l" }));
     rig.after(
         "READY",
         r#"{"user":{"id":"100"},"sessions":[{"status":"online","activities":[]}]}"#,
@@ -3606,8 +3608,8 @@ fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
     {
         let calls = rest.lock().unwrap();
         assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0]["body"]["status"], "dnd");
-        assert_eq!(calls[1]["body"]["status"], "online");
+        assert_eq!(calls[0]["body"]["settings"], "WgcKBQoDZG5k");
+        assert_eq!(calls[1]["body"]["settings"], "WgoKCAoGb25saW5l");
     }
     plugins::unregister("AutoDNDWhilePlaying");
 }
@@ -7760,6 +7762,126 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
     assert_eq!(mle_logs[1]["kind"], "deleted");
 
     crate::plugin_api::notifications::clear_log();
+    crate::api::state::reset();
+}
+
+#[test]
+fn user_settings_proto_get_update_and_ingest() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let rest_log = rig.record_rest();
+    let b64 = crate::api::local_net::base64_encode;
+    let status = |text: &str| {
+        [
+            &[
+                0x5a,
+                text.len() as u8 + 4,
+                0x0a,
+                text.len() as u8 + 2,
+                0x0a,
+                text.len() as u8,
+            ],
+            text.as_bytes(),
+        ]
+        .concat()
+    };
+    crate::api::state::ingest(
+        "READY",
+        &json!({ "user_settings_proto": b64(&[status("online"), vec![0x6a, 2, 0x10, 1], vec![0xf8, 6, 7]].concat()) })
+            .to_string(),
+    );
+
+    rig.load(
+        "UserSettingsTester",
+        r#"
+        const { definePlugin, userSettings, storage } = equicord;
+        definePlugin({
+            name: "UserSettingsTester",
+            description: "Tests proto user settings",
+            start() {
+                storage.set("status", userSettings.getSetting("status", "status"));
+                storage.set("dev", userSettings.getSetting("appearance", "developerMode"));
+                storage.set("compact", userSettings.getSetting("textAndImages", "messageDisplayCompact"));
+                storage.set("unknown", userSettings.getSetting("status", "nope") === undefined);
+                storage.set("listed", userSettings.definitions().some(d => d.group === "voiceAndVideo" && d.name === "disableStreamPreviews"));
+                void userSettings.updateSetting("status", "status", old => old === "online" ? "dnd" : "idle");
+                storage.set("after", userSettings.getSetting("status", "status"));
+                userSettings.updateSetting("status", "nope", 1).catch(e => storage.set("error", e.message));
+            }
+        });
+        "#,
+    );
+    rig.pump();
+
+    let st = rig.storage("UserSettingsTester");
+    assert_eq!(st["status"], "online");
+    assert_eq!(st["dev"], true);
+    assert_eq!(st["compact"], false);
+    assert_eq!(st["unknown"], true);
+    assert_eq!(st["listed"], true);
+    assert_eq!(st["after"], "dnd");
+    assert_eq!(st["error"], "Unknown user setting status.nope");
+    {
+        let calls = rest_log.lock().unwrap();
+        assert!(
+            calls.iter().any(|r| r["method"] == "PATCH"
+                && r["path"] == "/users/@me/settings-proto/1"
+                && r["body"]["settings"] == b64(&status("dnd"))),
+            "{calls:?}"
+        );
+    }
+    let proto = crate::plugin_api::user_settings::get_proto();
+    assert_eq!(
+        crate::bridge::b64_decode(proto.as_str().unwrap()),
+        [status("dnd"), vec![0x6a, 2, 0x10, 1], vec![0xf8, 6, 7]].concat()
+    );
+
+    crate::api::state::ingest(
+        "USER_SETTINGS_PROTO_UPDATE",
+        &json!({ "settings": { "type": 1, "proto": b64(&[0x6a, 0]) }, "partial": true }).to_string(),
+    );
+    crate::api::state::ingest(
+        "USER_SETTINGS_PROTO_UPDATE",
+        &json!({ "settings": { "type": 2, "proto": b64(&[0x0a, 0]) }, "partial": false }).to_string(),
+    );
+    assert_eq!(
+        crate::plugin_api::user_settings::get_setting("appearance", "developerMode"),
+        false
+    );
+    assert_eq!(crate::plugin_api::user_settings::get_setting("status", "status"), "dnd");
+
+    crate::api::rest::set_test_mock(Some(|_: &Value| {
+        Ok(crate::api::rest::Response {
+            status: 429,
+            headers: std::collections::BTreeMap::new(),
+            text: "{}".to_owned(),
+            bytes: b"{}".to_vec(),
+        })
+    }));
+    rig.load(
+        "UserSettingsFailure",
+        r#"
+        const { definePlugin, userSettings, storage } = equicord;
+        definePlugin({
+            name: "UserSettingsFailure",
+            description: "Tests a refused update",
+            start() {
+                userSettings.updateSetting("appearance", "developerMode", true).catch(e => storage.set("error", e.message));
+                storage.set("during", userSettings.getSetting("appearance", "developerMode"));
+            }
+        });
+        "#,
+    );
+    rig.pump();
+    let st = rig.storage("UserSettingsFailure");
+    assert_eq!(st["during"], true);
+    assert_eq!(st["error"], "request failed with status 429");
+    assert_eq!(
+        crate::plugin_api::user_settings::get_setting("appearance", "developerMode"),
+        false
+    );
+
+    crate::api::rest::set_test_mock(None::<fn(&Value) -> Result<crate::api::rest::Response, String>>);
     crate::api::state::reset();
 }
 

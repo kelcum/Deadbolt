@@ -2847,6 +2847,24 @@
                 host.userSettingsOp("applyPatch", JSON.stringify({ patch: body }));
                 return equicord.RestAPI.patch({ url: "/users/@me/settings", body });
             },
+            definitions() {
+                return JSON.parse(host.userSettingsOp("definitions", "{}")).value ?? [];
+            },
+            getSetting(group, name) {
+                return JSON.parse(host.userSettingsOp("getSetting", JSON.stringify({ group: String(group), name: String(name) }))).value ?? undefined;
+            },
+            async updateSetting(group, name, value) {
+                const op = next => JSON.parse(host.userSettingsOp("updateSetting", JSON.stringify({ group: String(group), name: String(name), value: next ?? null })));
+                const old = equicord.userSettings.getSetting(group, name);
+                const res = op(typeof value === "function" ? value(old) : value);
+                if (res.error !== undefined) throw new Error(res.error);
+                try {
+                    await equicord.RestAPI.patch({ url: "/users/@me/settings-proto/1", body: { settings: res.settings } });
+                } catch (e) {
+                    op(old);
+                    throw e;
+                }
+            },
             onChange(handler) {
                 const off1 = listen("after")("USER_SETTINGS_UPDATE", data => handler(data, "USER_SETTINGS_UPDATE"));
                 const off2 = listen("after")("USER_SETTINGS_PROTO_UPDATE", data => handler(data, "USER_SETTINGS_PROTO_UPDATE"));

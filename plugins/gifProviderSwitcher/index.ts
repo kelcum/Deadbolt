@@ -3,7 +3,7 @@ import { addGifPickerButton, updateGifPickerButton } from "@api/GifPicker";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { getUserSetting } from "@api/UserSettings";
+import { getLegacyUserSetting } from "@api/UserSettings";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
@@ -80,7 +80,7 @@ function reportProviderFailure(provider: Provider, error: unknown): void {
 }
 
 function getLocale(): string {
-    return String(getUserSetting("locale", "en-US") || "en-US");
+    return String(getLegacyUserSetting("locale", "en-US") || "en-US");
 }
 
 function getTenorLocale(): string {

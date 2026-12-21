@@ -4,7 +4,7 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { PresenceStore } from "@api/Stores";
-import { getUserSetting, updateUserSettings } from "@api/UserSettings";
+import { getUserSettingLazy } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
 import { showToast } from "@utils/native";
@@ -62,6 +62,7 @@ const ACTIVITY_TYPE_LABELS: Record<number, string> = {
 };
 
 const resolvedAssetCache = new Map<string, string>();
+const ShowCurrentGame = getUserSettingLazy<boolean>("status", "showCurrentGame")!;
 let startTimestamp = Date.now();
 let loopInterval: number | undefined;
 let loopAnchor = 0;
@@ -378,7 +379,7 @@ const settings = definePluginSettings({
                 );
             }
 
-            if (getUserSetting<boolean>("show_current_game", true) === false) {
+            if (ShowCurrentGame.getSetting() === false) {
                 children.push(
                     {
                         type: "notice",
@@ -543,7 +544,7 @@ const settings = definePluginSettings({
                 return;
             }
             if (action === "enable-activity-sharing") {
-                void updateUserSettings({ show_current_game: true })
+                void ShowCurrentGame.updateSetting(true)
                     .then(() => showToast?.("Activity Sharing enabled.", "success"))
                     .catch(() => showToast?.("Failed to enable Activity Sharing.", "danger"));
                 return;

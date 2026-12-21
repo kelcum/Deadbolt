@@ -1505,6 +1505,9 @@ declare const equicord: {
         getAll(): Record<string, any>;
         getProto(): string | null;
         update(patch: Record<string, any>): Promise<Equicord.Response>;
+        definitions(): { group: string; name: string; }[];
+        getSetting<T = any>(group: string, name: string): T;
+        updateSetting<T = any>(group: string, name: string, value: T | ((old: T) => T)): Promise<void>;
         onChange(handler: (data: Record<string, any>, event: string) => void): () => void;
     };
     readonly audio: {

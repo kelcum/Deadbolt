@@ -1,7 +1,7 @@
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { registerStyle, unregisterStyle } from "@api/Styles";
-import { getUserSetting, updateUserSettings } from "@api/UserSettings";
+import { getLegacyUserSetting, updateUserSettings } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -140,7 +140,7 @@ const settings = definePluginSettings({
         description: "Client theme base hex color",
         render(): Equicord.UiNode {
             const currentHex = getStoredColor();
-            const currentTheme = String(getUserSetting<string>("theme", "dark") || "dark");
+            const currentTheme = String(getLegacyUserSetting<string>("theme", "dark") || "dark");
             const isLightTheme = currentTheme === "light";
             const oppositeTheme = isLightTheme ? "Dark" : "Light";
             const oppositeValue = isLightTheme ? "dark" : "light";

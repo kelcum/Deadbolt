@@ -2,7 +2,7 @@ import { addContextMenuItem } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { registerStyle } from "@api/Styles";
-import { getUserSetting } from "@api/UserSettings";
+import { getLegacyUserSetting } from "@api/UserSettings";
 import { readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { confirmAction, showAlert } from "@utils/modal";
@@ -90,7 +90,7 @@ const settings = definePluginSettings({
 
 function resolveFolderKey(event: Equicord.UiClickEvent): string {
     if (event.guildId) {
-        const folders = getUserSetting<any[]>("guild_folders", []);
+        const folders = getLegacyUserSetting<any[]>("guild_folders", []);
         if (Array.isArray(folders)) {
             const match = folders.find(
                 f => f?.id != null && Array.isArray(f.guild_ids) && f.guild_ids.map(String).includes(String(event.guildId)),

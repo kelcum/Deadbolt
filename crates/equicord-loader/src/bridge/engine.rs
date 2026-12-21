@@ -1122,6 +1122,18 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                 }
                 "getAll" => json!({ "value": crate::plugin_api::user_settings::get_all() }),
                 "getProto" => json!({ "value": crate::plugin_api::user_settings::get_proto() }),
+                "definitions" => json!({ "value": crate::plugin_api::user_settings::definitions() }),
+                "getSetting" => json!({
+                    "value": crate::plugin_api::user_settings::get_setting(
+                        payload["group"].as_str().unwrap_or_default(),
+                        payload["name"].as_str().unwrap_or_default()
+                    )
+                }),
+                "updateSetting" => crate::plugin_api::user_settings::update_setting(
+                    payload["group"].as_str().unwrap_or_default(),
+                    payload["name"].as_str().unwrap_or_default(),
+                    &payload["value"],
+                ),
                 "applyPatch" => {
                     crate::plugin_api::user_settings::apply_local_patch(&payload["patch"]);
                     json!({ "ok": true })

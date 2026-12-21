@@ -2,7 +2,7 @@ import { findGroupChildrenByChildId } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { RelationshipStore, UserStore } from "@api/Stores";
-import { getUserSetting } from "@api/UserSettings";
+import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
@@ -253,7 +253,7 @@ function resolveAuthorNameParts(
     isWebhook = false,
 ): RenderedPart[] | null {
     if (!author || typeof author.username !== "string") return null;
-    const streamerMode = Boolean(getUserSetting("streamer_mode", false));
+    const streamerMode = Boolean(getLegacyUserSetting("streamer_mode", false));
     const userId = String(author.id ?? "");
     const isBot = Boolean(author.bot);
     const hasBotDisc = isBot && author.discriminator && !isNaN(Number(author.discriminator)) && Number(author.discriminator) !== 0;

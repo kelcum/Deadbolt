@@ -8,7 +8,7 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-10 at parity, 15 partial, 3 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
+10 at parity, 17 partial, 1 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
 
 At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings, SettingsSync, Styles.
 
@@ -29,8 +29,10 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 | SurfaceClasses | box-shadow in style not checked live |
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |
+| UserSettingDefinitions | same as UserSettings |
+| UserSettings | README Needs Tested: updateSetting in a live client, whether Phoenix follows the change, and merging partial USER_SETTINGS_PROTO_UPDATE events. No useSetting (React hook); records keyed by group.name instead of Discord export names |
 
-Not ported: MessageEvents, UserSettingDefinitions, UserSettings. MessageEvents and UserSettings still have a reduced module in `plugins/shared/api` that plugins use, so a plugin built on one can be at parity.
+Not ported: MessageEvents. It still has a reduced module in `plugins/shared/api` that plugins use, so a plugin built on it can be at parity.
 
 ## Plugins
 

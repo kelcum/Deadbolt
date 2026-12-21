@@ -3,7 +3,7 @@ import { addServerListElement, updateServerListElement } from "@api/ServerList";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { GuildStore } from "@api/Stores";
-import { getUserSetting } from "@api/UserSettings";
+import { getLegacyUserSetting } from "@api/UserSettings";
 import { EquicordDevs } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
 import { showToast } from "@utils/native";
@@ -29,7 +29,7 @@ function loadHidden(): string[] {
 }
 
 function getGuildFolders(): GuildFolder[] {
-    const raw = getUserSetting<unknown>("guild_folders", []);
+    const raw = getLegacyUserSetting<unknown>("guild_folders", []);
     if (!Array.isArray(raw)) return [];
     const out: GuildFolder[] = [];
     for (const f of raw) {

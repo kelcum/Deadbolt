@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { getUserSetting, onUserSettingsChange } from "@api/UserSettings";
+import { getLegacyUserSetting, onUserSettingsChange } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import { openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -81,7 +81,7 @@ function mapDiscordStatus(discordStatus: string): SteamStatusValue | "" {
 
 function syncToSteam(discordStatus: string, showCurrentGame?: boolean): void {
     const activityHidden = showCurrentGame === false
-        || (showCurrentGame === undefined && getUserSetting<boolean>("show_current_game", true) === false);
+        || (showCurrentGame === undefined && getLegacyUserSetting<boolean>("show_current_game", true) === false);
 
     let target: SteamStatusValue | "";
     if (settings.store.goInvisibleIfActivityIsHidden && activityHidden) {
@@ -105,7 +105,7 @@ definePlugin({
     start() {
         stopSettingsListener = onUserSettingsChange(data => {
             if (!data || typeof data !== "object") return;
-            const status = typeof data.status === "string" ? data.status : getUserSetting<string>("status", "");
+            const status = typeof data.status === "string" ? data.status : getLegacyUserSetting<string>("status", "");
             const showGame = typeof data.show_current_game === "boolean" ? data.show_current_game : undefined;
             if (status || showGame !== undefined) {
                 syncToSteam(status, showGame);
