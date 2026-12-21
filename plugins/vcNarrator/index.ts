@@ -60,6 +60,20 @@ function narrate(text: string): void {
 
 const SAMPLE_TYPES = ["join", "leave", "move", "mute", "unmute", "deafen", "undeafen"] as const;
 
+function handleAction(action: string, value?: string) {
+    if (action === "setVoice") {
+        settings.store.voice = (value ?? "").trim();
+    } else if (action.startsWith("sample:")) {
+        const key = `${action.slice("sample:".length)}Message` as keyof typeof settings.store;
+        const tmpl = settings.store[key];
+        if (typeof tmpl === "string") {
+            const me = UserStore.getCurrentUser();
+            const uname = me?.username || "Equicord";
+            narrate(formatTemplate(tmpl, uname, "general", me?.global_name || uname, uname));
+        }
+    }
+}
+
 const settings = definePluginSettings({
     voice: {
         type: OptionType.COMPONENT,
@@ -68,37 +82,11 @@ const settings = definePluginSettings({
             type: "stack",
             gap: 8,
             children: [
-                { type: "text", text: "You can customise the spoken messages below. You can disable specific messages by setting them to nothing" },
-                { type: "text", text: "The special placeholders {{USER}}, {{DISPLAY_NAME}}, {{NICKNAME}} and {{CHANNEL}} will be replaced with the user's name (nothing if it's yourself), the user's display name, the user's nickname on current server and the channel's name respectively" },
-                { type: "heading", title: "Play Example Sounds" },
-                {
-                    type: "row",
-                    gap: 6,
-                    wrap: true,
-                    children: SAMPLE_TYPES.map((t): Equicord.UiNode => ({
-                        type: "button",
-                        id: `vcn-sample-${t}`,
-                        label: t.charAt(0).toUpperCase() + t.slice(1),
-                        action: `sample:${t}`,
-                    })),
-                },
                 { type: "heading", title: "Voice" },
                 { type: "input", id: "vcn-voice", value: settings.store.voice, placeholder: "Select a voice", action: "setVoice" },
             ],
         }),
-        onAction: (action, value) => {
-            if (action === "setVoice") {
-                settings.store.voice = (value ?? "").trim();
-            } else if (action.startsWith("sample:")) {
-                const key = `${action.slice("sample:".length)}Message` as keyof typeof settings.store;
-                const tmpl = settings.store[key];
-                if (typeof tmpl === "string") {
-                    const me = UserStore.getCurrentUser();
-                    const uname = me?.username || "Equicord";
-                    narrate(formatTemplate(tmpl, uname, "general", me?.global_name || uname, uname));
-                }
-            }
-        },
+        onAction: handleAction,
     },
     volume: {
         type: OptionType.SLIDER,
@@ -235,6 +223,28 @@ definePlugin({
     isVencord: true,
     tags: ["Voice", "Accessibility"],
     settings,
+    settingsAboutComponent(): Equicord.UiNode {
+        return {
+            type: "stack", gap: 8,
+            children: [
+                { type: "text", text: "You can customise the spoken messages below. You can disable specific messages by setting them to nothing" },
+                { type: "text", text: "The special placeholders {{USER}}, {{DISPLAY_NAME}}, {{NICKNAME}} and {{CHANNEL}} will be replaced with the user's name (nothing if it's yourself), the user's display name, the user's nickname on current server and the channel's name respectively" },
+                { type: "heading", title: "Play Example Sounds" },
+                {
+                    type: "row",
+                    gap: 6,
+                    wrap: true,
+                    children: SAMPLE_TYPES.map((t): Equicord.UiNode => ({
+                        type: "button",
+                        id: `vcn-sample-${t}`,
+                        label: t.charAt(0).toUpperCase() + t.slice(1),
+                        action: `sample:${t}`,
+                    })),
+                },
+            ],
+        };
+    },
+    onAboutAction: handleAction,
 
     start() {
         const me = UserStore.getCurrentUser();

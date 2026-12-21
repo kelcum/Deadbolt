@@ -101,10 +101,6 @@ async function translateTextWithMeta(text: string, from: string, to: string): Pr
     return googleTranslateWithMeta(text, from, to);
 }
 
-async function translateText(text: string, from: string, to: string): Promise<string> {
-    return (await translateTextWithMeta(text, from, to)).text;
-}
-
 async function googleTranslateWithMeta(text: string, from: string, to: string): Promise<TranslationResult> {
     const sl = from || "auto";
     const tl = to || "en";
@@ -367,21 +363,6 @@ async function translateMessage(event: Equicord.UiClickEvent) {
     }
 }
 
-async function translateAndSend(channelId: string, text: string, message: Equicord.OutgoingMessage, target: string, fallback: boolean) {
-    let content: string;
-    try {
-        content = await translateText(text, settings.store.sentInput, target);
-    } catch (error) {
-        showTranslationError(error);
-        if (!fallback) return;
-        content = text;
-    }
-    await RestAPI.post({
-        url: `/channels/${channelId}/messages`,
-        body: { content, flags: message.flags ?? 0, ...(message.nonce ? { nonce: message.nonce } : {}) },
-    });
-}
-
 definePlugin({
     name: "Translate",
     description: "Translate messages with Google Translate, DeepL or Kagi.",
@@ -454,14 +435,26 @@ definePlugin({
         },
     },
 
-    onBeforeMessageSend(channelId, message) {
+    onBeforeMessageSend(channelId, message, options) {
         if (!settings.store.autoTranslate || !message.content.trim() || message.content.startsWith("/")) return;
         if (settings.store.showAutoTranslateTooltip) {
             updateChatBarButton(BUTTON_ID, { tooltip: "Auto Translate Enabled" });
             clearTimeout(tooltipTimer);
             tooltipTimer = setTimeout(refreshButton, 2000);
         }
-        void translateAndSend(channelId, message.content, message, settings.store.sentOutput, true).catch(showTranslationError);
+        const translated = translateTextWithMeta(message.content, settings.store.sentInput, settings.store.sentOutput);
+        if (options.uploads.length || options.messageReference || options.stickerIds.length || message.tts) {
+            return translated.then(result => {
+                message.content = result.text;
+            }).catch(showTranslationError);
+        }
+        void translated.catch(error => {
+            showTranslationError(error);
+            return { text: message.content };
+        }).then(({ text }) => RestAPI.post({
+            url: `/channels/${channelId}/messages`,
+            body: { content: text, flags: message.flags ?? 0, ...(message.nonce ? { nonce: message.nonce } : {}) },
+        })).catch(showTranslationError);
         return { cancel: true };
     },
 });
