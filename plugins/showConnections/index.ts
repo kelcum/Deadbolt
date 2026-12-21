@@ -1,11 +1,7 @@
-import { addProfileSection, updateProfileSection } from "@api/ProfileSections";
-import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { MessageStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
-import { showToast } from "@utils/native";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const Spacing = {
@@ -14,28 +10,7 @@ const Spacing = {
     ROOMY: 2,
 } as const;
 
-let running = false;
-let removeSection: (() => void) | null = null;
 const githubOrgsCache = new Map<string, string[]>();
-
-function getEffectiveIconSize(override?: number): number {
-    return Math.max(1, Number(override ?? settings.store.iconSize) || 32);
-}
-
-function syncSection(override?: {
-    iconSize?: number;
-    iconSpacing?: number;
-    showGithubOrgs?: boolean;
-    showOnModal?: boolean;
-}): void {
-    if (!removeSection) return;
-    updateProfileSection("show-connections", {
-        iconSize: getEffectiveIconSize(override?.iconSize),
-        iconSpacing: override?.iconSpacing ?? settings.store.iconSpacing,
-        showGithubOrgs: override?.showGithubOrgs ?? settings.store.showGithubOrgs,
-        showOnModal: override?.showOnModal ?? settings.store.showOnModal,
-    });
-}
 
 function getPlatformUrl(account: Record<string, any>): string | null {
     const type = String(account?.type ?? "").toLowerCase();
@@ -58,7 +33,7 @@ function getPlatformUrl(account: Record<string, any>): string | null {
         case "soundcloud": return name ? `https://soundcloud.com/${name}` : null;
         case "roblox": return id ? `https://www.roblox.com/users/${id}/profile` : null;
         case "xbox": return name ? `https://www.xbox.com/en-US/play/user/${name}` : null;
-        case "domain": return account?.name ? `https://${String(account.name)}` : null;
+        case "domain": return /^[\w.-]+$/.test(account.name) ? `https://${account.name}` : null;
         default: return null;
     }
 }
@@ -67,6 +42,7 @@ async function fetchGithubOrgs(username: string): Promise<string[]> {
     const key = username.toLowerCase();
     const cached = githubOrgsCache.get(key);
     if (cached) return cached;
+    githubOrgsCache.set(key, []);
     try {
         const response = await fetch(`https://api.github.com/users/${encodeURIComponent(username)}/orgs`);
         if (!response.ok) return [];
@@ -79,39 +55,17 @@ async function fetchGithubOrgs(username: string): Promise<string[]> {
     }
 }
 
-async function formatConnections(list: any[]): Promise<string[]> {
-    const lines: string[] = [];
-    for (const account of list) {
-        const url = getPlatformUrl(account);
-        const verified = account?.verified ? " ✓" : "";
-        lines.push(`${account.type} · ${account.name}${verified}${url ? ` (${url})` : ""}`);
-        if (settings.store.showGithubOrgs && account?.type === "github" && account?.name) {
-            const orgs = await fetchGithubOrgs(String(account.name));
-            if (orgs.length) {
-                lines.push(`  GitHub orgs: ${orgs.join(", ")}`);
-            }
-        }
-    }
-    return lines;
-}
-
 const settings = definePluginSettings({
     iconSize: {
         type: OptionType.NUMBER,
         description: "Icon size (px)",
         default: 32,
-        onChange(val: number) {
-            syncSection({ iconSize: val });
-        },
         min: 1,
     },
     iconSpacing: {
         type: OptionType.SELECT,
         description: "Icon margin",
         default: Spacing.COZY,
-        onChange(val: number) {
-            syncSection({ iconSpacing: val });
-        },
         options: [
             { label: "Compact", value: Spacing.COMPACT },
             { label: "Cozy", value: Spacing.COZY },
@@ -122,17 +76,11 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show GitHub organizations the user is a member of",
         default: true,
-        onChange(val: boolean) {
-            syncSection({ showGithubOrgs: val });
-        },
     },
     showOnModal: {
         type: OptionType.BOOLEAN,
         description: "Show connected accounts in the full-size profile modal",
         default: true,
-        onChange(val: boolean) {
-            syncSection({ showOnModal: val });
-        },
     },
 });
 
@@ -144,62 +92,52 @@ definePlugin({
     isVencord: true,
     settings,
 
-    start() {
-        running = true;
-        removeSection = addProfileSection("show-connections", {
-            icon: "icons/Link.svg",
-            label: "Connected Accounts",
-            tooltip: "Show connected accounts",
-            iconSize: getEffectiveIconSize(),
-            iconSpacing: settings.store.iconSpacing,
-            showGithubOrgs: settings.store.showGithubOrgs,
-            showOnModal: settings.store.showOnModal,
-            onClick(event) {
-                const msg = event.channelId && event.messageId
-                    ? MessageStore.getMessage(event.channelId, event.messageId)
-                    : undefined;
-                const userId = event.userId || msg?.author?.id || UserStore.getCurrentUser()?.id || "";
-                if (!userId) {
-                    showToast?.("ShowConnections: no user selected.", "warning");
-                    return;
-                }
-                const user = UserStore.getUser(userId);
-                const displayName = user?.global_name || user?.username || userId;
-                void RestAPI.get<any>({
-                    url: `/users/${userId}/profile`,
-                    query: event.guildId ? { guild_id: event.guildId } : undefined,
-                })
-                    .then(async res => {
-                        if (!running) return;
-                        const list: any[] = Array.isArray(res.body?.connected_accounts) ? res.body.connected_accounts : [];
-                        if (!list.length) {
-                            showToast?.(`No public connections for ${displayName}.`, "info");
-                            return;
-                        }
-                        const lines = await formatConnections(list);
-                        if (!running) return;
-                        confirmAction({
-                            title: `Connected Accounts - ${displayName}`,
-                            body: lines.join("\n"),
-                            confirmText: "Copy List",
-                            onConfirm() {
-                                copyToClipboard?.(lines.join("\n"));
-                                showToast?.(`Copied ${list.length} connection(s) for ${displayName}.`, "success");
-                            },
+    renderProfileSection: {
+        async render({ userId }) {
+            const accounts = equicord.stores.profile(userId)?.connected_accounts;
+            if (!Array.isArray(accounts) || !accounts.length) return null;
+            const children: Equicord.UiNode[] = [];
+            for (const account of accounts) {
+                if (!account?.name || !account.type) continue;
+                const url = getPlatformUrl(account);
+                const image = ["spotify", "youtube", "soundcloud"].includes(account.type)
+                    ? `equicord/songlink/${account.type}.png` : undefined;
+                const github = account.type === "github";
+                children.push({
+                    type: "button", id: "connection-" + children.length,
+                    label: github ? "" : account.type,
+                    tooltip: account.name + (account.verified ? " ✓" : ""),
+                    image, icon: github ? "equicord/settings/github.svg" : undefined,
+                    action: url ?? "copy:" + account.name,
+                    variant: "secondary",
+                });
+                if (github && settings.store.showGithubOrgs) {
+                    for (const org of await fetchGithubOrgs(account.name)) {
+                        children.push({
+                            type: "button", id: "connection-" + children.length, label: "",
+                            icon: "equicord/settings/github.svg", tooltip: org,
+                            action: "https://github.com/" + encodeURIComponent(org),
                         });
-                    })
-                    .catch(() => {
-                        if (!running) return;
-                        showToast?.(`ShowConnections: could not fetch profile for ${displayName}.`, "danger");
-                    });
-            },
-        });
+                    }
+                }
+            }
+            if (!children.length) return null;
+            return { type: "row", wrap: true, gap: 4 + settings.store.iconSpacing * 2, children };
+        },
+    },
+
+    gateway: {
+        "equicord:extension-click"({ slot, owner, action }: Equicord.UiClickEvent) {
+            if (slot !== "profile_section" || owner !== "ShowConnections" || !action) return;
+            if (action.startsWith("https://")) openExternal?.(action);
+            else if (action.startsWith("copy:") && copyToClipboard) {
+                copyToClipboard(action.slice(5));
+                showToast?.("Copied to clipboard!", "success");
+            }
+        },
     },
 
     stop() {
-        running = false;
-        removeSection?.();
-        removeSection = null;
         githubOrgsCache.clear();
     },
 });

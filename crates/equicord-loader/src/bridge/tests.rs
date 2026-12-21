@@ -7976,7 +7976,13 @@ fn batch9_server_profile_tone_color_and_quote_plugins() {
 fn batch9_gateway_and_rest_plugins_watching_typing_unreads_friends_connections_and_profilesets() {
     let mut rig = Rig::new();
     crate::api::state::reset();
-    let rest_log = rig.record_rest();
+    let _rest = rig.record_rest();
+    static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    OPENED.lock().unwrap().clear();
+    plugins::natives::register("openExternal", |args| {
+        OPENED.lock().unwrap().push(args[0].as_str().unwrap().to_owned());
+        Ok(Value::Null)
+    });
 
     crate::api::state::ingest(
         "READY",
@@ -8019,19 +8025,13 @@ fn batch9_gateway_and_rest_plugins_watching_typing_unreads_friends_connections_a
     rig.click(
         "profile_section",
         "ShowConnections",
-        "show-connections",
-        json!({ "userId": "200" }),
+        "ShowConnections",
+        json!({ "userId": "200", "action": "https://github.com/alice" }),
     );
     rig.after("MESSAGE_ACK", r#"{"channel_id":"c1"}"#);
     rig.pump();
 
-    let calls = rest_log.lock().unwrap();
-    assert!(
-        calls
-            .iter()
-            .any(|r| r["method"] == "GET" && r["path"] == "/users/200/profile"),
-        "{calls:?}"
-    );
+    assert_eq!(*OPENED.lock().unwrap(), ["https://github.com/alice"]);
     crate::api::state::reset();
 }
 
