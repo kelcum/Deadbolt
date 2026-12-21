@@ -54,6 +54,11 @@ fn switch(image: &Image, start: usize, end: usize) -> Option<Switch> {
                     let event = match from {
                         Holder::Argument(n) => Value::Argument(n),
                         Holder::Register(reg) => state.value(reg),
+                        Holder::Loaded { from, offset } => Value::Loaded {
+                            from: from.into(),
+                            offset,
+                            size: 8,
+                        },
                         _ => Value::Unknown,
                     };
                     niche = Some((-imm, event));

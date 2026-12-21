@@ -45,6 +45,31 @@ pub enum Holder {
     SecondReturned(Option<usize>),
     /// Whatever this register held when nothing better is known.
     Register(Reg),
+    Loaded {
+        from: Root,
+        offset: i64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root {
+    Argument(u8),
+    Returned(Option<usize>),
+    Output,
+    SecondReturned(Option<usize>),
+    Register(Reg),
+}
+
+impl From<Root> for Holder {
+    fn from(root: Root) -> Holder {
+        match root {
+            Root::Argument(n) => Holder::Argument(n),
+            Root::Returned(callee) => Holder::Returned(callee),
+            Root::Output => Holder::Output,
+            Root::SecondReturned(callee) => Holder::SecondReturned(callee),
+            Root::Register(reg) => Holder::Register(reg),
+        }
+    }
 }
 
 /// What a conditional branch or select tests, see `ops::Compared` and `ops::Cond`.
@@ -273,18 +298,14 @@ impl State {
         let from = match self.value(base) {
             Value::Stack(at) => return self.slots.get(&(at + offset)).copied().unwrap_or(Value::Unknown),
             Value::Address(at) => return Value::Static(at.wrapping_add(offset as usize)),
-            Value::Argument(n) => Holder::Argument(n),
-            Value::Returned(callee) => Holder::Returned(callee),
-            Value::Output => Holder::Output,
-            Value::SecondReturned(callee) => Holder::SecondReturned(callee),
             Value::Offset { from, offset: by } => {
                 return Value::Loaded {
                     from,
-                    offset: offset + by,
+                    offset: offset.wrapping_add(by),
                     size,
                 };
             }
-            _ => Holder::Register(base),
+            value => holder(value).unwrap_or(Holder::Register(base)),
         };
         Value::Loaded { from, offset, size }
     }
@@ -564,16 +585,36 @@ fn offset_by(value: Value, by: i64) -> Value {
         Value::Offset { from, offset } => {
             return Value::Offset {
                 from,
-                offset: offset + by,
+                offset: offset.wrapping_add(by),
             };
         }
+        value => match holder(value) {
+            Some(from) => from,
+            None => return Value::Unknown,
+        },
+    };
+    Value::Offset { from, offset: by }
+}
+
+fn holder(value: Value) -> Option<Holder> {
+    Some(match value {
         Value::Argument(n) => Holder::Argument(n),
         Value::Returned(callee) => Holder::Returned(callee),
         Value::SecondReturned(callee) => Holder::SecondReturned(callee),
         Value::Output => Holder::Output,
-        _ => return Value::Unknown,
-    };
-    Value::Offset { from, offset: by }
+        Value::Loaded { from, offset, size: 8 } => Holder::Loaded {
+            from: match from {
+                Holder::Argument(n) => Root::Argument(n),
+                Holder::Returned(callee) => Root::Returned(callee),
+                Holder::Output => Root::Output,
+                Holder::SecondReturned(callee) => Root::SecondReturned(callee),
+                Holder::Register(reg) => Root::Register(reg),
+                Holder::Loaded { .. } => return None,
+            },
+            offset,
+        },
+        _ => return None,
+    })
 }
 
 fn truncated(value: u64, size: u8) -> u64 {
@@ -1331,6 +1372,68 @@ mod tests {
                 from: Holder::SecondReturned(callee),
                 offset: 0x18,
                 size: 8
+            }
+        );
+    }
+
+    #[test]
+    fn a_pointer_loaded_from_a_field_keeps_where_it_was_loaded_from() {
+        let through = Holder::Loaded {
+            from: Root::Argument(0),
+            offset: 8,
+        };
+        // ASM: mov rax, [rcx+8], mov rdx, [rax+0x10], lea r8, [rax+0x18], mov r9, [rdx+8], call +0
+        let code = [
+            0x48, 0x8b, 0x41, 0x08, 0x48, 0x8b, 0x50, 0x10, 0x4c, 0x8d, 0x40, 0x18, 0x4c, 0x8b, 0x4a, 0x08, 0xe8, 0x00,
+            0x00, 0x00, 0x00,
+        ];
+        let (_memory, x86) = image(&code, PE, false);
+        let (_, call) = states(&x86).pop().unwrap();
+        assert_eq!(
+            call.argument(1),
+            Value::Loaded {
+                from: through,
+                offset: 0x10,
+                size: 8
+            }
+        );
+        assert_eq!(
+            call.argument(2),
+            Value::Offset {
+                from: through,
+                offset: 0x18
+            }
+        );
+        assert_eq!(
+            call.argument(3),
+            Value::Loaded {
+                from: Holder::Register(Reg(2)),
+                offset: 8,
+                size: 8
+            }
+        );
+        // ASM: ldr x8, [x0, #8], ldr x1, [x8, #0x10], add x2, x8, #0x18, bl +0
+        let code = words(&[
+            0xf940_0408,
+            0xf940_0901,
+            arm64::encode_add_imm(2, 8, 0x18).unwrap(),
+            0x9400_0000,
+        ]);
+        let (_memory, arm) = image(&code, &[], true);
+        let (_, call) = states(&arm).pop().unwrap();
+        assert_eq!(
+            call.argument(1),
+            Value::Loaded {
+                from: through,
+                offset: 0x10,
+                size: 8
+            }
+        );
+        assert_eq!(
+            call.argument(2),
+            Value::Offset {
+                from: through,
+                offset: 0x18
             }
         );
     }

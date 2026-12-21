@@ -97,13 +97,10 @@ pub(super) fn locate_button(image: &Image) -> Result<Button, String> {
         };
         let held = |value: Value| match value {
             Value::Loaded {
-                from: Holder::Register(reg),
+                from: Holder::Loaded { from, offset },
                 offset: 0,
                 ..
-            } => match state.value(reg) {
-                Value::Loaded { from, offset, size: 8 } if from == closure => Some(offset),
-                _ => None,
-            },
+            } if Holder::from(from) == closure => Some(offset),
             _ => None,
         };
         match (state.argument(id), state.argument(id + 1), state.argument(id + 2)) {
