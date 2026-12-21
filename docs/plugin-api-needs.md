@@ -70,7 +70,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 - Toast position, opacity, image and onClick: toastNotifications
 - Full window overlay with cursor position: snowfall, cursorBuddy, partyMode
 - `chatBarButtonWrapper`: hideChatButtons
-- Dynamic toolbox labels: idleAutoRestart
 - Async re-render of accessories and image icons on buttons: songLink
 
 ### Audio

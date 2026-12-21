@@ -104,7 +104,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | hideMessages | Hide DM does not remove the DM from the DM list, it drops new messages and typing in it instead; no show or hide hidden DMs toggle by the Direct Messages header; hidden messages remain as a [Hidden Message] placeholder instead of disappearing; Hide DM still shows on pinned DMs when PinDMs is on |
 | hideServers | hiding strips the guild from READY so it only applies after a reconnect and unloads the whole server instead of hiding its icon, unhiding also needs a reconnect; folder row shows on servers inside a folder since the menu context has no folder; server list indicator opens a text dialog without per server unhide buttons |
 | hopOn | your own matching messages never trigger the URL, upstream triggers on them |
-| idleAutoRestart | no toolbox enable or disable item; scroll wheel does not count as activity |
+| idleAutoRestart | scroll wheel does not count as activity |
 | ignoreActivities | no toggle button on embedded activities in the app launcher; registered game menu context has no clicked game so the row cannot be the upstream Enable Activity checkbox and falls back to a picker of current activities; Import CustomRPC reads the live presence or clipboard instead of the CustomRPC app ID; does not re-enable game detection when un-ignoring |
 | ignoreCalls | no Ignore button on the incoming call popup to dismiss a single ring |
 | iLoveSpam | only clears the spammer flag on gateway events, messages and users fetched over REST (channel history, search, profiles) keep it; unclear whether that is enough for Phoenix to show them |

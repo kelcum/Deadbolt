@@ -1031,9 +1031,6 @@
     const definePlugin = definition => {
         if (plugin) throw new Error("definePlugin was already called");
         plugin = definition;
-        for (const [label, run] of Object.entries(definition.toolboxActions ?? {})) {
-            if (label.trim() && typeof run === "function") toolboxActions.set(label, run);
-        }
         const settings = Object.entries(definition.settings?.def ?? {}).map(([key, def]) => ({
             key,
             label: def.displayName ?? key.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()),
@@ -3234,7 +3231,14 @@
     defineLazy("Intl", buildIntl);
 
     return {
-        toolboxLabels: () => [...toolboxActions.keys()],
+        toolboxLabels() {
+            const { toolboxActions: source } = plugin ?? {};
+            toolboxActions.clear();
+            for (const [label, run] of Object.entries((typeof source === "function" ? source() : source) ?? {})) {
+                if (label.trim() && typeof run === "function") toolboxActions.set(label, run);
+            }
+            return [...toolboxActions.keys()];
+        },
         toolboxClick: (label) => toolboxActions.get(label)?.(),
         ready: () => plugin !== null,
         refreshSurface,

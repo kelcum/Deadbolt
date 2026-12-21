@@ -325,6 +325,50 @@ fn plugins_cannot_see_each_other() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn toolbox_labels_from_a_function_are_read_again_after_a_click_and_on_refresh() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestToolbox",
+        r#"let on = true;
+        equicord.definePlugin({
+            toolboxActions() {
+                return { [on ? "Disable" : "Enable"]() { on = !on; } };
+            },
+            start() { equicord.gateway.on("TEST_TOOLBOX_FLIP", () => { on = !on; }); },
+        })"#,
+    );
+    let plugin = plugins::all()
+        .into_iter()
+        .find(|plugin| plugin.name == "TestToolbox")
+        .unwrap();
+    assert_eq!(&*toolbox_labels(plugin), ["Disable"]);
+
+    toolbox_click(plugin, "Disable");
+    rig.pump();
+    assert_eq!(&*toolbox_labels(plugin), ["Enable"]);
+
+    toolbox_click(plugin, "Disable");
+    rig.pump();
+    assert_eq!(&*toolbox_labels(plugin), ["Enable"]);
+
+    rig.after("TEST_TOOLBOX_FLIP", "{}");
+    assert_eq!(&*toolbox_labels(plugin), ["Enable"]);
+    rig.engine.handle(Task::ToolboxRefresh);
+    assert_eq!(&*toolbox_labels(plugin), ["Disable"]);
+
+    rig.load(
+        "TestToolboxStatic",
+        r#"equicord.definePlugin({ toolboxActions: { Run() {} } })"#,
+    );
+    let fixed = plugins::all()
+        .into_iter()
+        .find(|plugin| plugin.name == "TestToolboxStatic")
+        .unwrap();
+    assert_eq!(&*toolbox_labels(fixed), ["Run"]);
+}
+
 #[test]
 fn a_plugin_that_fails_to_load_is_removed() {
     let mut rig = Rig::new();

@@ -109,7 +109,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Let the user pick files and read their bytes | `pickFiles` from `@api/Files` | `plugins/customSounds` |
 | Save bytes or a zip to a file the user picks | `saveBytes` and `zipSync` from `@api/Files` | `plugins/downloadAllAttachments` |
 | Talk to a desktop app on localhost | `connectWs` and `sendUdp` from `@api/LocalSocket` | `plugins/musicControls` |
-| Add quick actions to Equicord Toolbox | `toolboxActions` in the manifest | `plugins/globalBadges` |
+| Add quick actions to Equicord Toolbox | `toolboxActions` in the manifest, or a function returning them to change labels each time the toolbox opens | `plugins/globalBadges`, `plugins/idleAutoRestart` |
 | Call into Rust | `@utils/native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 

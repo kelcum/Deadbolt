@@ -76,3 +76,6 @@
 
 - MessageEvents
   - onMessageClick on Windows x64, Linux x64 and macOS arm64, including clicks on links, text and embeds in the row and double clicks
+
+- EquicordToolbox
+  - toolboxActions as a function: labels read again on open and after a click, the menu redraws once they arrive

@@ -316,8 +316,8 @@ declare namespace Equicord {
         renderMessageDecoration?: Equicord.MessageDecorationFactory;
         /** Adds a button to the hover bar of each message. render returns null to skip that message. */
         messagePopoverButton?: { render: Equicord.MessagePopoverButtonFactory; icon?: string };
-        /** Labelled quick actions shown in Equicord Toolbox. */
-        toolboxActions?: Record<string, () => void>;
+        /** Labelled quick actions shown in Equicord Toolbox. A function is called again each time the toolbox opens. */
+        toolboxActions?: Record<string, () => void> | (() => Record<string, () => void> | null | undefined);
         /** Runs before any Discord REST request is sent. Mutate request.body to rewrite JSON, return { cancel: true } to cancel. */
         onBeforeRestRequest?(request: Equicord.OutgoingRestRequest): void | Equicord.Cancel;
         /** Declarative slash commands registered automatically while the plugin is running. */

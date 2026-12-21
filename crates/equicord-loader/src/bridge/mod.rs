@@ -43,6 +43,8 @@ pub enum Task {
         owner: &'static plugins::Plugin,
         label: &'static str,
     },
+    #[cfg(windows)]
+    ToolboxRefresh,
     Before {
         event: String,
         data: String,
@@ -201,6 +203,11 @@ pub(crate) fn toolbox_click(owner: &'static plugins::Plugin, label: &'static str
     if toolbox_labels(owner).contains(&label) {
         send(Task::ToolboxClick { owner, label });
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn refresh_toolbox() {
+    send(Task::ToolboxRefresh);
 }
 
 #[cfg(any(
