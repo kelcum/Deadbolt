@@ -134,6 +134,7 @@ impl Engine {
             &source.code,
             &settings,
             TASK_LIMIT,
+            include_str!("stardust/prelude.js"),
             &grants,
             move |method, args| host::call(&owner, method, args),
         ) {
