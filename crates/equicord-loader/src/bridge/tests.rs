@@ -10287,3 +10287,27 @@ fn prepare_option_fills_display_names_down_to_the_choices() {
     assert_eq!(command["options"][1]["displayName"], json!("message"));
     rig.disable("PrepareOptionTest");
 }
+
+#[test]
+fn preview_message_shows_its_button_only_while_the_draft_has_text() {
+    let mut rig = Rig::new();
+    plugins::natives::register("getDraft", |_| Ok(json!("")));
+    rig.builtin("PreviewMessage");
+    rig.builtin("DraftNavigator");
+    rig.pump();
+    let shown = |owner: &str| {
+        crate::plugin_api::extensions::list(Some("chat_button"), None)
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| entry["owner"] == owner))
+    };
+    assert!(!shown("PreviewMessage"));
+    assert!(shown("DraftNavigator"));
+    rig.after("equicord:draft-change", r#"{"channelId":"1","draft":"hello"}"#);
+    rig.pump();
+    assert!(shown("PreviewMessage"));
+    rig.after("equicord:draft-change", r#"{"channelId":"2","draft":""}"#);
+    rig.pump();
+    assert!(!shown("PreviewMessage"));
+    rig.disable("PreviewMessage");
+    rig.disable("DraftNavigator");
+}

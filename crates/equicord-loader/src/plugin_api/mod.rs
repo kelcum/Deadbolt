@@ -4,6 +4,7 @@ pub mod button_menu;
 pub mod chat_buttons;
 pub(crate) mod collapsible_menu;
 pub mod commands;
+pub mod composer;
 pub mod context_menu;
 pub mod extensions;
 pub mod header_bar;

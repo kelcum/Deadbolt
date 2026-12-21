@@ -292,7 +292,8 @@ declare namespace Equicord {
          * "equicord:keydown" and "equicord:keyup" are sent with a KeyEvent, "equicord:modifiers" with Modifiers.
          * "equicord:streamer-mode" is sent with { enabled: boolean } when streamer mode turns on or off.
          * "equicord:speaking" is sent with { userId: string, speakingFlags: number } when someone in your call, you
-         * included, starts or stops speaking. */
+         * included, starts or stops speaking.
+         * "equicord:draft-change" is sent with { channelId: string, draft: string } when a chat input's text changes. */
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
         gatewayBefore?: Record<string, Interceptor>;
@@ -1521,6 +1522,13 @@ declare const equicord: {
         onBeforeRequest(handler: (request: Equicord.OutgoingRestRequest) => void | Equicord.Cancel): () => void;
     };
     readonly native: Equicord.Natives;
+    /** The chat input's text by channel. Off on arm64. */
+    readonly composer: {
+        /** "" when that channel's chat input was not drawn since Phoenix started. */
+        getDraft(channelId: string): string;
+        /** Drafts that are not empty, timestamp in ms of the last change. */
+        getDrafts(): { channelId: string; draft: string; timestamp: number }[];
+    };
     readonly messages: {
         /** Runs before a message is sent. Keep it fast, the send waits at most 100 ms. Returns a function that removes it. */
         onBeforeSend(

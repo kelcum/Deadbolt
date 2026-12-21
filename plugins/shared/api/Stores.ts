@@ -14,6 +14,10 @@ export const PresenceStore = Object.freeze({ getPresence: stores.presence, getSt
 export const MessageStore = Object.freeze({ getMessage: stores.message, getMessages: stores.messages });
 export const StreamerModeStore = Object.freeze({ get enabled() { return equicord.native.streamerMode?.() === true; } });
 export const { DraftType } = equicord.commands;
+export const DraftStore = Object.freeze({
+    getDraft: (channelId: string, draftType: number) => draftType === DraftType.ChannelMessage ? equicord.composer.getDraft(channelId) : "",
+    getDrafts: equicord.composer.getDrafts,
+});
 export const UploadAttachmentStore = Object.freeze({
     getUpload: equicord.commands.uploads.getUpload,
     getUploads: equicord.commands.uploads.getUploads,

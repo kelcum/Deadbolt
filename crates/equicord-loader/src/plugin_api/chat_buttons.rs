@@ -636,7 +636,10 @@ extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b:
     COMPOSER_CHANNEL.store(channel, Ordering::Relaxed);
     // SAFETY: set before the entry is patched.
     let original: Compose = unsafe { std::mem::transmute(COMPOSER_TRAMP.load(Ordering::Acquire)) };
-    original(out, pane, channel, a, b, c)
+    let built = original(out, pane, channel, a, b, c);
+    // SAFETY: Phoenix built the composer from this pane and its Context, the last argument, on the main thread.
+    let _ = std::panic::catch_unwind(|| unsafe { super::composer::remember(pane, channel, c) });
+    built
 }
 
 #[cfg(target_arch = "x86_64")]

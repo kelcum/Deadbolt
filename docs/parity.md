@@ -245,7 +245,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | disableCallIdle | only keeps outgoing presence non-idle while in voice; the client-side 3 minute DM call idle timeout and the client idle move to the AFK channel are not disabled (unclear whether presence rewriting affects either) |
 | discordDevBanner | format editor and preview only, no developer banner is shown in the client; build channel, number and hash are placeholders instead of the real Phoenix build |
 | dontRoundMyTimestamps | metadata only, relative timestamps are not rounded down |
-| draftNavigator | metadata only, no toolbox action or modal to search, preview and jump to unsent drafts |
+| draftNavigator | lists only drafts of channels whose chat input was drawn since Phoenix started, not on arm64, no button on the settings page |
 | dragFavoriteEmotes | metadata only, favorite emotes cannot be reordered by dragging |
 | dragify | settings only, dragging users, channels or servers into chat does nothing: no mention, link or invite insertion |
 | expressionManager | Clone only copies CDN URLs, nothing is uploaded to a server and there is no clone modal with server picker; Upload as Emoji opens the image in a browser; Remove From Recents only shows a toast; menus get no clicked emoji, sticker, media item or forum tag so rows guess the target from message content and cannot sit in upstream's favorite or save-image groups per target |
@@ -292,7 +292,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | permissionFreeWill | settings only; permission lockout and onboarding checks not bypassed, lockout and onboarding not read |
 | petpet | no implementation, no /petpet command |
 | pinDms | pins and categories are only stored, the DM list is not reordered or split into categories; no category create, edit, delete or move menu, no collapsible DM section, canCollapseDmSection, dmSectionCollapsed and friendsSidebarGroupDms not read |
-| previewMessage | previews the clipboard text instead of the composer draft, no attachment preview, button shows even when the draft is empty |
+| previewMessage | no attachment preview, not on arm64, the button follows the chat input that changed last rather than each one |
 | profileSets | only lists stored presets in an alert from a profile button; no settings tab, cannot save, load, update, rename, delete, reorder, export or import presets, no server section picker, no toolbox action |
 | quickMention | no implementation, no mention button in the message actions bar; needs inserting text into the chat input, which the API does not have |
 | quickReply | no implementation, no ctrl+up/down reply or ctrl+shift+up/down edit keybinds, shouldMention and ignoreBlockedAndIgnored not read |

@@ -11,6 +11,9 @@
   - send and edit listeners run synchronously, a returned promise is ignored
   - clicks are left clicks only and not on Intel macOS, which has no pointer event layout. The event has no target, preventDefault and stopPropagation do nothing
 
+- Composer
+  - drafts are read from the chat input as it is drawn, so a channel's draft is known only once its chat input was drawn since Phoenix started. Not on arm64, uploads are not read
+
 ### Needs Tested
 
   - Collections after the profile sections in the popout and the DM sidebar
@@ -56,6 +59,9 @@
 
 - StreamerMode
   - state, change event and setStreamerMode in a live client, x86-64 only
+
+- Composer
+  - getDraft, getDrafts and equicord:draft-change in a live client while typing, switching channels and with the thread sidebar open
 
 - MessageEvents
   - onMessageClick on Windows x64, Linux x64 and macOS arm64, including clicks on links, text and embeds in the row and double clicks

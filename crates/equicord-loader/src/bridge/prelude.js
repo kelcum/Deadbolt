@@ -1638,6 +1638,10 @@
             }),
         }),
         native: Object.freeze(native),
+        composer: Object.freeze({
+            getDraft: channelId => native.getDraft?.(String(channelId)) ?? "",
+            getDrafts: () => native.getDrafts?.() ?? [],
+        }),
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {
                 const { channelId, content } = message;
