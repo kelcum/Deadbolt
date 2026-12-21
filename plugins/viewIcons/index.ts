@@ -2,9 +2,8 @@ import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
-import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
+import { openModal } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -55,12 +54,11 @@ function showAsset(title: string, url?: string) {
         showToast?.(`${title} is unavailable.`, "info");
         return;
     }
-    const copied = copyToClipboard?.(url);
-    confirmAction({
-        title,
-        body: copied ? `${url}\n\nCopied to clipboard.` : url,
-        confirmText: "Open Image",
-        onConfirm: () => openExternal?.(url),
+    openModal({
+        size: "xl",
+        body: { type: "image", src: url, width: 720, height: 720 },
+        footer: [{ label: "Open in Browser", variant: "secondary", action: "open" }],
+        onAction: action => action === "open" && openExternal?.(url.replace(/(?<=[?&]size=)\d+/, "4096")),
     });
 }
 
