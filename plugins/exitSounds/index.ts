@@ -2,15 +2,11 @@ import { playAudio } from "@api/AudioPlayer";
 import { sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import * as Storage from "@api/Storage";
 import { GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
-
-const GUILD_KEY = "soundGuildId";
-const SOUND_KEY = "soundId";
 
 let running = false;
 let selfId: string | null = null;
@@ -22,8 +18,8 @@ let disconnectInFlight = false;
 let disconnectTimer: number | null = null;
 
 function playConfiguredExitSound(channelId: string): Promise<void> {
-    const soundId = Storage.get<string>(SOUND_KEY, "").trim();
-    const guildId = Storage.get<string>(GUILD_KEY, "").trim();
+    const soundId = settings.store.soundId.trim();
+    const guildId = settings.store.soundGuildId.trim();
     if (!soundId || selfDeaf) return Promise.resolve();
 
     const now = Date.now();
@@ -46,7 +42,7 @@ function playConfiguredExitSound(channelId: string): Promise<void> {
 }
 
 function previewExitSound(): void {
-    const id = Storage.get<string>(SOUND_KEY, "").trim();
+    const id = settings.store.soundId.trim();
     if (!id) return;
     playAudio(`https://cdn.discordapp.com/soundboard-sounds/${id}`, { volume: 50 });
 }
@@ -54,9 +50,10 @@ function previewExitSound(): void {
 const settings = definePluginSettings({
     soundGuildId: {
         type: OptionType.COMPONENT,
+        default: "" as string,
         description: "Select the server containing the sound.",
         render: (): Equicord.UiNode => {
-            const currentGuildId = Storage.get<string>(GUILD_KEY, "");
+            const currentGuildId = settings.store.soundGuildId;
             const guilds = GuildStore.getGuilds();
             const options = [
                 { label: "Select a server...", value: "" },
@@ -107,14 +104,15 @@ const settings = definePluginSettings({
             };
         },
         onAction: (action, value) => {
-            if (action === "setGuild") Storage.set(GUILD_KEY, (value ?? "").trim());
+            if (action === "setGuild") settings.store.soundGuildId = (value ?? "").trim();
         },
     },
     soundId: {
         type: OptionType.COMPONENT,
+        default: "" as string,
         description: "Enter the ID of the sound you want to play.",
         render: (): Equicord.UiNode => {
-            const currentSoundId = Storage.get<string>(SOUND_KEY, "");
+            const currentSoundId = settings.store.soundId;
             return {
                 type: "row",
                 gap: 8,
@@ -143,7 +141,7 @@ const settings = definePluginSettings({
         },
         onAction: (action, value) => {
             if (action === "setSound") {
-                Storage.set(SOUND_KEY, (value ?? "").trim());
+                settings.store.soundId = (value ?? "").trim();
             } else if (action === "preview") {
                 previewExitSound();
             }
@@ -152,8 +150,8 @@ const settings = definePluginSettings({
 });
 
 function openExitSoundModal(initialGuildId: string): void {
-    let draftGuildId = initialGuildId || Storage.get<string>(GUILD_KEY, "").trim();
-    let draftSoundId = Storage.get<string>(SOUND_KEY, "").trim();
+    let draftGuildId = initialGuildId || settings.store.soundGuildId.trim();
+    let draftSoundId = settings.store.soundId.trim();
 
     const buildBody = (): Equicord.UiNode => {
         const guilds = GuildStore.getGuilds();
@@ -267,8 +265,8 @@ function openExitSoundModal(initialGuildId: string): void {
             if (action === "save") {
                 const id = draftSoundId.trim();
                 if (!id) return;
-                Storage.set(SOUND_KEY, id);
-                Storage.set(GUILD_KEY, draftGuildId.trim());
+                settings.store.soundId = id;
+                settings.store.soundGuildId = draftGuildId.trim();
                 modal.close();
             }
         },
@@ -293,8 +291,8 @@ definePlugin({
                         openExitSoundModal(guildId);
                         return;
                     }
-                    Storage.set(SOUND_KEY, soundId);
-                    if (guildId) Storage.set(GUILD_KEY, guildId);
+                    settings.store.soundId = soundId;
+                    if (guildId) settings.store.soundGuildId = guildId;
                 },
             }]);
         },
@@ -331,7 +329,7 @@ definePlugin({
             const leaving = data && data.channel_id == null;
             if (!leaving) return;
             if (disconnectInFlight) return false;
-            const soundId = Storage.get<string>(SOUND_KEY, "").trim();
+            const soundId = settings.store.soundId.trim();
             if (!soundId || !currentVoiceChannel || selfDeaf) {
                 return;
             }
