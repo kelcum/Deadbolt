@@ -147,59 +147,44 @@ pub struct Raster {
 }
 
 fn raster_object_fit(image: &Image, construct: usize, extent: usize) -> Option<usize> {
-    use iced_x86::Register::{R8, RBP, RDI};
-
     if !cfg!(all(windows, target_arch = "x86_64")) || image.arm64 {
         return None;
     }
     let (_, end) = image.function_bounds(construct)?;
-    let code: Vec<_> = decode(image, construct, end.checked_sub(construct)?)
-        .ok()?
-        .into_iter()
-        .collect();
-    let mut writes = code.iter().enumerate().filter(|(_, ins)| {
-        ins.code() == Code::Mov_rm16_imm16
-            && ins.memory_base() == RBP
-            && ins.memory_index() == Register::None
-            && ins.immediate16() == 1
-    });
     // The Img constructor initializes the adjacent Contain and grayscale fields with one store.
-    let (index, fit) = writes.next()?;
-    if writes.next().is_some() {
-        return None;
-    }
-    let [_, _, reference, finalize] = code.get(index + 2..index + 6)? else {
+    let (mut fits, mut finalize) = (Vec::new(), None);
+    flow::walk::<()>(image, construct, end, |insn, state| {
+        match insn.op {
+            Op::Store { src, mem, size: 2, .. }
+                if state.operand(src) == Value::Constant(1) && matches!(state.address(mem, 0), Value::Stack(_)) =>
+            {
+                fits.push(state.address(mem, 0));
+            }
+            Op::Call(target) if fits.len() == 1 && finalize.is_none() => {
+                finalize = Some((target, fits[0], state.argument(2)));
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+    let ([_], Some((Target::Direct(finalizer), Value::Stack(fit), Value::Stack(img)))) = (&fits[..], finalize) else {
         return None;
     };
-    if reference.mnemonic() != Mnemonic::Mov
-        || reference.op0_register() != R8
-        || reference.op1_register() != RDI
-        || finalize.code() != Code::Call_rel32_64
-    {
-        return None;
-    }
-    let base = code[..index].iter().rev().find(|ins| {
-        ins.mnemonic() == Mnemonic::Lea
-            && ins.op0_register() == RDI
-            && ins.memory_base() == RBP
-            && ins.memory_index() == Register::None
-    })?;
-    let offset = fit.memory_displacement64().checked_sub(base.memory_displacement64())?;
-    if offset == 0 || offset.checked_add(8)? > extent as u64 {
+    let offset = fit - img;
+    if offset <= 0 || offset + 8 > extent as i64 {
         return None;
     }
     // The finalizer copies the same word from the Img input to the Img output.
-    let finalizer = finalize.near_branch_target() as usize;
-    let copy: Vec<_> = decode(image, finalizer, 0xc0).ok()?.into_iter().collect();
-    copy.windows(2)
+    ops::code(image, finalizer, finalizer + 0xc0)
+        .windows(2)
         .any(|pair| {
-            let [load, store] = pair else { return false };
-            load.code() == Code::Mov_r64_rm64
-                && load.memory_displacement64() == offset
-                && store.code() == Code::Mov_rm64_r64
-                && store.memory_base() != load.memory_base()
-                && store.memory_displacement64() == offset
-                && store.op1_register() == load.op0_register()
+            matches!(
+                pair,
+                [
+                    Insn { op: Op::Load { dst, mem: load, size: 8, .. }, .. },
+                    Insn { op: Op::Store { src: Operand::Reg(src), mem: store, size: 8, .. }, .. },
+                ] if src == dst && load.offset == offset && store.offset == offset && store.base != load.base
+            )
         })
         .then_some(offset as usize)
 }
