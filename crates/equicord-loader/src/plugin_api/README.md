@@ -12,6 +12,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 ### Not Parity
 
 - ContextMenu
+  - No custom row label colors.
   - No activity or role settings target. Expression and attachment IDs require a dynamic Copy ID row.
 
 - Images

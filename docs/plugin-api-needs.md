@@ -24,7 +24,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 ### Context menus
 
-- Row label color (only default, brand, danger): lastActive
+- Custom row label color for lastActive (`#aa6746`). Phoenix on Windows 2.0.101700 uses a row variant to select theme colors or built-in colors. No label-only color override verified.
 - Activity targets, role settings, expressions without a dynamic Copy ID row and images without a Copy Attachment ID row: showRolesInChat, betterRoleContext, expressionManager, copyEmojiMarkdown
 
 ### Input
