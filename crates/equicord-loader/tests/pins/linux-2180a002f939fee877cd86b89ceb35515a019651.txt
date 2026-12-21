@@ -120,6 +120,7 @@ context_menu.rows.extend = 0x119b4f5c
 context_menu.rows.from_entries = 0x1173b3ca
 context_menu.rows.grow_one = 0x118e3870
 context_menu.rows.menu_item_new = 0x137ae68f
+context_menu.selection_offset = 0x18
 declared.gate_skip.original.0 = 0x75
 declared.gate_skip.original.count = 1
 declared.gate_skip.replace.0 = 0xeb

@@ -109,6 +109,10 @@ static GUILD_SUBMENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static HEADER: std::sync::OnceLock<Header> = std::sync::OnceLock::new();
 static HEADER_ROWS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static HEADER_CLICK_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static SELECTION_OFFSET: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static MESSAGE_SELECTION: std::cell::Cell<Option<(u64, u64, String)>> = const { std::cell::Cell::new(None) };
+}
 static CHAT_MSG_MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static GROW_ONE: AtomicUsize = AtomicUsize::new(0);
 static MENU_ITEM_NEW: AtomicUsize = AtomicUsize::new(0);
@@ -138,6 +142,7 @@ static PATCH_ACTIONS: Mutex<Vec<(String, MenuRowCallback)>> = Mutex::new(Vec::ne
 
 struct Opening {
     ctx: [u64; 4],
+    selection: Option<String>,
     seen: Instant,
     answers: serde_json::Value,
 }
@@ -293,7 +298,12 @@ fn patch_menu(target: &str, entries: &mut Vec<MenuEntry>, ctx: &extensions::Live
 }
 
 /// Asks the TS plugins with patches for this menu once per opening and lays the rows out as they answered.
-fn js_patch_menu(target: &str, entries: &mut Vec<MenuEntry>, ctx: &extensions::LiveUiContext) -> bool {
+fn js_patch_menu(
+    target: &str,
+    entries: &mut Vec<MenuEntry>,
+    ctx: &extensions::LiveUiContext,
+    selection: Option<&str>,
+) -> bool {
     if !gateway::has_before(PATCH_EVENT) {
         return false;
     }
@@ -307,7 +317,11 @@ fn js_patch_menu(target: &str, entries: &mut Vec<MenuEntry>, ctx: &extensions::L
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(HashMap::new)
         .get_mut(target)
-        .filter(|opening| opening.ctx == key && now.duration_since(opening.seen) < OPENING_GAP)
+        .filter(|opening| {
+            opening.ctx == key
+                && opening.selection.as_deref() == selection
+                && now.duration_since(opening.seen) < OPENING_GAP
+        })
         .map(|opening| {
             opening.seen = now;
             opening.answers.clone()
@@ -334,6 +348,9 @@ fn js_patch_menu(target: &str, entries: &mut Vec<MenuEntry>, ctx: &extensions::L
                 payload[name] = json!(id.to_string());
             }
         }
+        if let Some(text) = selection {
+            payload["selectedText"] = json!(text);
+        }
         let layout = match gateway::local(PATCH_EVENT, payload.to_string()) {
             Some(Verdict::Replace(next)) => serde_json::from_str::<serde_json::Value>(&next)
                 .map(|mut next| next["children"].take())
@@ -350,6 +367,7 @@ fn js_patch_menu(target: &str, entries: &mut Vec<MenuEntry>, ctx: &extensions::L
                 target.to_owned(),
                 Opening {
                     ctx: key,
+                    selection: selection.map(str::to_owned),
                     seen: now,
                     answers: answers.clone(),
                 },
@@ -908,6 +926,7 @@ fn rendered_entries(
     target: &str,
     ctx: &extensions::LiveUiContext,
     items: Vec<extensions::ExtensionEntry>,
+    selection: Option<&str>,
 ) -> Vec<extensions::ExtensionEntry> {
     if !items.iter().any(|ext| ext.meta["render"] == true) {
         return items;
@@ -919,7 +938,11 @@ fn rendered_entries(
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(HashMap::new)
         .get_mut(target)
-        .filter(|opening| opening.ctx == key && now.duration_since(opening.seen) < OPENING_GAP)
+        .filter(|opening| {
+            opening.ctx == key
+                && opening.selection.as_deref() == selection
+                && now.duration_since(opening.seen) < OPENING_GAP
+        })
         .map(|opening| {
             opening.seen = now;
             opening.answers.clone()
@@ -941,6 +964,9 @@ fn rendered_entries(
                 payload[name] = json!(id.to_string());
             }
         }
+        if let Some(text) = selection {
+            payload["selectedText"] = json!(text);
+        }
         let answers = match gateway::local(OPEN_EVENT, payload.to_string()) {
             Some(Verdict::Replace(next)) => serde_json::from_str::<serde_json::Value>(&next)
                 .map(|mut next| next["answers"].take())
@@ -955,6 +981,7 @@ fn rendered_entries(
                 target.to_owned(),
                 Opening {
                     ctx: key,
+                    selection: selection.map(str::to_owned),
                     seen: now,
                     answers: answers.clone(),
                 },
@@ -1696,7 +1723,8 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
             .into_iter()
             .filter(|ext| entry_matches_context(&ext.meta, &ctx, msg_ov.as_ref()))
             .collect();
-        let items = rendered_entries(target, &ctx, items);
+        let selection = take_selection(target, &ctx, &buf);
+        let items = rendered_entries(target, &ctx, items, selection.as_deref());
         // The server list menu already got these as leyline rows.
         #[cfg(target_arch = "x86_64")]
         let items: Vec<_> = items
@@ -1752,7 +1780,7 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
                 buf.push(entry);
             }
         }
-        let patched = patch_menu(target, &mut buf, &ctx) | js_patch_menu(target, &mut buf, &ctx);
+        let patched = patch_menu(target, &mut buf, &ctx) | js_patch_menu(target, &mut buf, &ctx, selection.as_deref());
         (added || patched || is_deleted_message).then_some((target, buf))
     }))
     .ok()
@@ -1856,19 +1884,54 @@ extern "C" fn eq_transform_menu_extend(dst: *mut RawVecMenuEntry, src: *mut RawV
     }
 }
 
+unsafe fn read_selection(field: *const usize) -> Option<String> {
+    // SAFETY: the capacity precedes the pointer. An absent String leaves its pointer and length uninitialized.
+    let cap = unsafe { *field.sub(1) };
+    if cap > isize::MAX as usize {
+        return None;
+    }
+    // SAFETY: Phoenix borrows this String for the search URL while building the menu.
+    let [ptr, len] = unsafe { field.cast::<[usize; 2]>().read() };
+    if !(1..=16 * 1024).contains(&len) || len > cap || !crate::utils::sys::is_plausible_ptr(ptr) {
+        return None;
+    }
+    // SAFETY: the live String owns at least len bytes until the builder returns.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
+fn take_selection(target: &str, ctx: &extensions::LiveUiContext, entries: &[MenuEntry]) -> Option<String> {
+    let (channel, message, text) = MESSAGE_SELECTION.take()?;
+    (target == "message"
+        && channel == ctx.channel_id
+        && message == ctx.message_id
+        && entries
+            .iter()
+            .any(|&entry| MenuChild::read(entry).id.as_deref() == Some("search-google")))
+    .then_some(text)
+}
+
 extern "C" fn record_chat_message_menu_ids(ctx_ptr: *const u8) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        MESSAGE_SELECTION.set(None);
         let addr = ctx_ptr as usize;
         if !crate::utils::sys::is_plausible_ptr(addr) {
             return;
         }
         // Verified in `build_chat_message_context_menu` (`0x103ccc65c` ldp, `0x103cce950` Copy Message ID,
         // `0x103ccd810` Report Message): `[x0 + 0x80]` = `channel_id`, `[x0 + 0x88]` = `message_id`.
-        let ch_id = unsafe { *(ctx_ptr.add(0x80).cast::<u64>()) };
-        let msg_id = unsafe { *(ctx_ptr.add(0x88).cast::<u64>()) };
+        let ids = if cfg!(target_arch = "x86_64") { 0x90 } else { 0x80 };
+        let [ch_id, msg_id] = unsafe { ctx_ptr.add(ids).cast::<[u64; 2]>().read() };
         if extensions::is_snowflake(msg_id) {
             extensions::record_hovered_message(msg_id, ch_id, 0);
             let author_id = if extensions::is_snowflake(ch_id) {
+                let offset = SELECTION_OFFSET.load(Ordering::Acquire);
+                if offset != 0
+                    // SAFETY: the locator checked the String field in the live message builder argument.
+                    && let Some(text) = unsafe { read_selection(ctx_ptr.add(offset).cast()) }
+                {
+                    MESSAGE_SELECTION.set(Some((ch_id, msg_id, text)));
+                }
                 let message = crate::api::state::query("message", &ch_id.to_string(), &msg_id.to_string());
                 if message.is_null() {
                     crate::api::state::hydrate_channel_async(ch_id);
@@ -2285,6 +2348,49 @@ const OUTSIDE_CODE_CALLS: Callees = Callees {
     own: Own::Dropped(Follow::Nothing),
     ..Callees::CODE_CALLS
 };
+
+fn locate_selection(image: &Image, message: usize) -> Result<usize, String> {
+    const URL: &[u8] = b"https://www.google.com/search?q=";
+    let search = gpui::anchor(image, b"search-google")?;
+    let (_, end) = image.function_bounds(message).ok_or("no message menu bounds")?;
+    if !(message..end).contains(&search) {
+        return Err("search-google outside the message menu".into());
+    }
+    let first = usize::from(!image.arm64);
+    let mut offsets = HashSet::new();
+    flow::walk_with_output::<()>(image, message, search, |insn, state| {
+        let callee = match insn.op {
+            Op::Call(Target::Direct(at)) => Some(at),
+            Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InImage),
+            _ => None,
+        };
+        if let Some(at) = callee
+            && let Value::Loaded {
+                from: Holder::Argument(0),
+                offset,
+                size: 8,
+            } = state.argument(first)
+            && state.argument(first + 1)
+                == (Value::Loaded {
+                    from: Holder::Argument(0),
+                    offset: offset + 8,
+                    size: 8,
+                })
+            && (8..=0x70).contains(&offset)
+            && offset % 8 == 0
+            && flow::addresses(image, at, at + 0x80)
+                .iter()
+                .any(|&(_, addr)| image.read(addr + 1, URL.len()) == Some(URL))
+        {
+            offsets.insert(offset as usize);
+        }
+        ControlFlow::Continue(())
+    });
+    match offsets.into_iter().collect::<Vec<_>>()[..] {
+        [offset] => Ok(offset),
+        _ => Err("message search text not unique".into()),
+    }
+}
 
 fn locate_builders(image: &Image) -> [(&'static str, Result<usize, String>); 5] {
     let anchored = |key: &[u8]| {
@@ -3177,12 +3283,17 @@ pub fn install(image: &Image) -> String {
 
     // Hook passive chat message ID capture so `Menu::from_entries` knows the exact clicked
     // message & channel snowflakes (for deleted-message stripping and MessageLogger actions).
-    if let Some(addr) = targets.chat_message_menu
-        && let Ok(h) =
+    if let Some(addr) = targets.chat_message_menu {
+        match locate_selection(image, addr) {
+            Ok(offset) => SELECTION_OFFSET.store(offset, Ordering::Release),
+            Err(err) => msg.push_str(&format!("; selection off: {err}")),
+        }
+        if let Ok(h) =
             unsafe { Hook::install(addr, eq_chat_msg_menu_entry as *const () as usize, &CHAT_MSG_MENU_TRAMP) }
-    {
-        std::mem::forget(h);
-        msg.push_str(&format!("; chat_msg={:#x}", addr - image.base));
+        {
+            std::mem::forget(h);
+            msg.push_str(&format!("; chat_msg={:#x}", addr - image.base));
+        }
     }
 
     // Install passive right-click entity capture hooks (Guild, Channel, Group DM, Universal User/Member).
@@ -3268,8 +3379,7 @@ type Rows = *mut RawVecMenuEntry;
 #[cfg(target_arch = "x86_64")]
 extern "C" fn record_menu_ids_x86(tramp: *const AtomicUsize, a1: usize, a2: usize, a3: usize, a4: usize) {
     if std::ptr::eq(tramp, &CHAT_MSG_MENU_TRAMP) {
-        // The x86 context keeps the channel and message ids 0x10 further in than the arm64 one.
-        record_chat_message_menu_ids(a1.wrapping_add(0x10) as *const u8);
+        record_chat_message_menu_ids(a1 as *const u8);
     } else if std::ptr::eq(tramp, &USER_MENU_TRAMP) {
         record_user_menu_ids(a1 as u64, a2, a3, a4 as *const u64);
     } else if std::ptr::eq(tramp, &CHANNEL_MENU_TRAMP) {
@@ -3522,7 +3632,7 @@ extern "C-unwind" fn eq_guild_menu_x86(out: usize, a1: usize, guild_id: u64, a3:
             .into_iter()
             .filter(|ext| entry_matches_context(&ext.meta, &ctx, None))
             .collect();
-        let items = rendered_entries("guild-context", &ctx, items);
+        let items = rendered_entries("guild-context", &ctx, items, None);
         if items.is_empty() {
             return;
         }
@@ -3664,7 +3774,7 @@ extern "C" fn guild_header_rows(out: Rows, guild: u64) {
             .into_iter()
             .filter(|ext| entry_matches_context(&ext.meta, &ctx, None))
             .collect();
-        let entries = rendered_entries("guild-header-popout", &ctx, entries);
+        let entries = rendered_entries("guild-header-popout", &ctx, entries, None);
         if entries.is_empty() {
             return;
         }
@@ -3886,6 +3996,12 @@ pub fn install(image: &Image) -> String {
         capture(guild, eq_guild_menu_capture)
     };
     let mut hooked = Vec::new();
+    if let Ok(at) = message {
+        match locate_selection(image, at) {
+            Ok(offset) => SELECTION_OFFSET.store(offset, Ordering::Release),
+            Err(err) => hooked.push(format!("selection off: {err}")),
+        }
+    }
     for (label, (found, arguments, detour), tramp) in [
         (
             "extend",
@@ -4044,10 +4160,10 @@ mod tests {
             row("delete"),
         ];
         let ctx = extensions::LiveUiContext::default();
-        assert!(js_patch_menu("ts-test-menu", &mut entries, &ctx));
+        assert!(js_patch_menu("ts-test-menu", &mut entries, &ctx, None));
         assert_eq!(ids(&entries), ["copy-id", "-", "reply"]);
         assert_eq!(MenuChild::read(entries[2]).label.as_deref(), Some("Answer"));
-        assert!(js_patch_menu("ts-test-menu", &mut entries, &ctx));
+        assert!(js_patch_menu("ts-test-menu", &mut entries, &ctx, None));
         assert_eq!(ids(&entries), ["copy-id", "-", "reply"]);
         assert_eq!(MenuChild::read(entries[2]).label.as_deref(), Some("Answer"));
         gateway::remove(handler);
@@ -4264,6 +4380,43 @@ mod tests {
     }
 
     #[test]
+    fn message_selection_rejects_missing_or_invalid_strings() {
+        let text = String::from("selected 🦀");
+        for (cap, len, expected) in [
+            (text.capacity(), text.len(), Some("selected 🦀")),
+            (usize::MAX, text.len(), None),
+            (text.capacity(), 0, None),
+            (text.capacity(), text.len() - 1, None),
+            (text.capacity(), text.capacity() + 1, None),
+            (16385, 16385, None),
+        ] {
+            let field = [cap, text.as_ptr() as usize, len];
+            // SAFETY: the fixture keeps the String alive through the read.
+            assert_eq!(unsafe { read_selection(field.as_ptr().add(1)) }.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn only_the_matching_message_search_row_gets_the_selection_once() {
+        let ctx = extensions::LiveUiContext {
+            channel_id: 1,
+            message_id: 2,
+            ..Default::default()
+        };
+        for (target, channel, message, id, expected) in [
+            ("message", 1, 2, "search-google", Some("selected")),
+            ("channel-context", 1, 2, "search-google", None),
+            ("message", 1, 3, "search-google", None),
+            ("message", 3, 2, "search-google", None),
+            ("message", 1, 2, "copy", None),
+        ] {
+            MESSAGE_SELECTION.set(Some((channel, message, "selected".into())));
+            assert_eq!(take_selection(target, &ctx, &[row(id)]).as_deref(), expected);
+            assert_eq!(take_selection("message", &ctx, &[row("search-google")]), None);
+        }
+    }
+
+    #[test]
     fn locates_the_x86_menu_builders() {
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
             let Some((_memory, image)) = load(variable) else {
@@ -4276,6 +4429,7 @@ mod tests {
                 pins.address(&format!("builders.{label}"), target);
             }
             let message = builders[0].1.clone().unwrap();
+            pins.pin("selection_offset", Offset(locate_selection(&image, message).unwrap()));
             let (grow_one, menu_item_new, entry_size) =
                 locate_rows_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.address("rows.grow_one", grow_one);
@@ -4396,6 +4550,10 @@ mod tests {
             .map(|(label, found)| Some(found.unwrap_or_else(|err| panic!("{label} context menu capture: {err}"))));
 
         let mut pins = Pins::open(&image, "context_menu");
+        pins.pin(
+            "selection_offset",
+            Offset(locate_selection(&image, found.chat_message_menu.unwrap()).unwrap()),
+        );
         pins.address("rows.from_entries", found.menu_from_entries);
         pins.pin("rows.extend", found.menu_extend.map(|at| Address(at - image.base)));
         pins.address("rows.join_menu_groups", found.join_menu_groups);

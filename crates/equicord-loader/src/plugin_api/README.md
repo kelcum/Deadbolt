@@ -51,6 +51,9 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - Keyboard
   - Windows and Linux x64 window dispatch and text focus located offline on 2.0.101605, 2.0.101700 and 2.0.102044. Check keydown cancellation, keyup, modifiers and switching focus between a text field and a tab in Phoenix. RandomVoice and ChannelTabs skip unmodified binds when the last frame had text focus or focus is unknown.
 
+- ContextMenu
+  - Check `context.selectedText` in message menu patches and row renders. Reselect text in the same message and check that ReplaceGoogleSearch replaces only the native Google row and searches the new selection on click.
+
 - Overlay
   - cursor alignment after resize and zoom, redraw while idle, clicks through the layer and sprite clipping on Windows x64
 

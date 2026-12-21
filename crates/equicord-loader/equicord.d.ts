@@ -224,6 +224,7 @@ declare namespace Equicord {
     /** What a context menu was opened on. */
     interface ContextMenuContext {
         navId: string;
+        selectedText?: string;
         messageId?: string;
         channelId?: string;
         guildId?: string;
@@ -232,6 +233,7 @@ declare namespace Equicord {
 
     /** A row as a patch sees it. Rows already in the menu carry `native`, they can be moved or removed but not changed. */
     interface ContextMenuRow extends ContextMenuChildItem {
+        icon?: string;
         readonly native?: number;
     }
 

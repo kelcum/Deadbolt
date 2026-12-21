@@ -89,6 +89,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Show toasts stacked in a screen corner, with opacity, an icon and a click handler | `showNotification` from `@api/Notifications` with `toast` | `plugins/toastNotifications` |
 | Show a notice banner at the top of the window | `showNotice` from `@api/Notices` | `plugins/customIdle` |
 | Add rows, checkboxes and submenus to right click menus | `addContextMenuItem` from `@api/ContextMenu` | `plugins/cleanChannelName` |
+| Read selected message text | `context.selectedText` in message menu patches and row renders | `plugins/replaceGoogleSearch` |
 | Add slash commands, with replies only you see | `commands` in the manifest, or `registerCommand` from `@api/Commands` | `plugins/betterCommands` |
 | Add buttons to the chat input bar | `addChatBarButton` from `@api/ChatButtons` | `plugins/silentMessageToggle` |
 | Add buttons to the expression picker or the GIF picker | `addExpressionPickerButton` from `@api/ExpressionPicker`, `addGifPickerButton` from `@api/GifPicker` | `plugins/favoriteAnything`, `plugins/gifProviderSwitcher` |
@@ -197,7 +198,7 @@ There is no JSX here. `render` returns a decoration, an array of them or nothing
 
 A row is `{ id, label, onClick(event) }`, and `event` has the `messageId`, `channelId`, `guildId` and `userId` the menu was opened on, where known, and the modifier keys held on the click. A boolean `checked` makes it a checkbox, with `radio: true` a radio row. A click does not change `checked`, call `updateContextMenuItem` for that. `danger` draws the row red, `icon` is one of Phoenix's icon paths, `after` and `before` place it next to the row with that label, and `requires` (`"guild"`, `"message"` and so on, see `equicord.d.ts`) hides it where that is missing.
 
-`render(context)` decides per opening, like the patch callbacks of Equicord. `context` has the `navId` and the ids the menu was opened on. It is asked on the JS thread once each time the menu opens, while Phoenix waits up to 100 ms, and returns what to change for this opening (`label`, `checked`, `danger`, `icon`, `children`, `onClick`), `{}` to show the row as it is, or null to hide it. A row whose plugin does not answer in time is hidden.
+`render(context)` decides per opening, like the patch callbacks of Equicord. `context` has the `navId` and the ids the menu was opened on. On message menus, `context.selectedText` holds up to 16 KiB of selected UTF-8 text. It is absent for longer selections, when Phoenix has no `search-google` row or when the selection cannot be matched to the message. The callback runs on the JS thread once each time the menu opens, while Phoenix waits up to 100 ms, and returns what to change for this opening (`label`, `checked`, `danger`, `icon`, `children`, `onClick`), `{}` to show the row as it is, or null to hide it. A row whose plugin does not answer in time is hidden.
 
 `children` makes a submenu, with `{ type: "separator" }` for a line, and children can have children of their own. Radio rows show the same check mark as checkboxes. The server menu may show a row with `children` as a plain row.
 

@@ -5101,7 +5101,7 @@ fn show_hidden_channels_forgets_a_voice_channel_the_filter_skips_on_update() {
 }
 
 #[test]
-fn batch4_plus_reacts_search_cancel_friend_and_voice_chat_utils() {
+fn message_searches_open_only_the_clicked_image_or_selection() {
     let mut rig = Rig::new();
     static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     OPENED.lock().unwrap().clear();
@@ -5113,6 +5113,78 @@ fn batch4_plus_reacts_search_cancel_friend_and_voice_chat_utils() {
         Ok(Value::Null)
     });
 
+    rig.builtin("ReverseImageSearch");
+    settings_model::put("plugins.ReplaceGoogleSearch.replacementEngine", json!("DuckDuckGo"));
+    rig.builtin("ReplaceGoogleSearch");
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"m3","channel_id":"1","content":"equicord rust","attachments":[{"filename":"pic.png","content_type":"image/png","url":"https://cdn.discordapp.com/attachments/1/2/pic.png"}]}"#,
+    );
+    let on_message = json!({ "target": "message", "channelId": "1", "messageId": "m3" });
+    let mut menu = json!({
+        "navId": "message", "navIds": ["message"], "channelId": "1", "messageId": "m3",
+        "children": [[{ "id": "search-google", "native": 0 }, { "id": "copy-link", "native": 1 }]],
+    });
+    for (selection, id) in [
+        (None, "search-google"),
+        (Some("  rust & 🦀  "), "vc-search-custom-engine"),
+    ] {
+        menu["selectedText"] = json!(selection);
+        let Some(Verdict::Replace(data)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+            panic!("missing menu patch");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&data).unwrap()["children"][0][0]["id"],
+            id
+        );
+    }
+    assert!(OPENED.lock().unwrap().is_empty());
+    rig.click(
+        "context_menu",
+        "ReverseImageSearch",
+        "search-image-Google",
+        on_message.clone(),
+    );
+    rig.click(
+        "context_menu",
+        "ReplaceGoogleSearch",
+        "vc-search-custom-engine",
+        on_message,
+    );
+    {
+        let urls = OPENED.lock().unwrap();
+        assert_eq!(urls.len(), 2);
+        assert!(urls[0].starts_with("https://lens.google.com/"), "{}", urls[0]);
+        assert_eq!(urls[1], "https://duckduckgo.com/?q=rust%20%26%20%F0%9F%A6%80");
+    }
+    let key = "plugins.ReplaceGoogleSearch.replacementEngine";
+    settings_model::put(key, json!("off"));
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    menu["selectedText"] = json!("new selection");
+    let Some(Verdict::Replace(data)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+        panic!("missing search submenu");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&data).unwrap()["children"][0][0]["id"],
+        "vc-search-text"
+    );
+    rig.click(
+        "context_menu",
+        "ReplaceGoogleSearch",
+        "vc-search-content-Brave",
+        json!({ "target": "message" }),
+    );
+    assert_eq!(
+        OPENED.lock().unwrap()[2],
+        "https://search.brave.com/search?q=new%20selection"
+    );
+    plugins::unregister("ReverseImageSearch");
+    plugins::unregister("ReplaceGoogleSearch");
+}
+
+#[test]
+fn batch4_plus_reacts_cancel_friend_and_voice_chat_utils() {
+    let mut rig = Rig::new();
     let rest = rig.record_rest();
 
     // BetterPlusReacts: ++🔥 reacts to 2nd-to-last message
@@ -5134,32 +5206,6 @@ fn batch4_plus_reacts_search_cancel_friend_and_voice_chat_utils() {
         );
     }
     plugins::unregister("BetterPlusReacts");
-
-    // ReverseImageSearch + ReplaceGoogleSearch
-    rig.builtin("ReverseImageSearch");
-    settings_model::put("plugins.ReplaceGoogleSearch.replacementEngine", json!("DuckDuckGo"));
-    rig.builtin("ReplaceGoogleSearch");
-    crate::api::state::ingest(
-        "MESSAGE_CREATE",
-        r#"{"id":"m3","channel_id":"1","content":"equicord rust","attachments":[{"filename":"pic.png","content_type":"image/png","url":"https://cdn.discordapp.com/attachments/1/2/pic.png"}]}"#,
-    );
-    let on_message = json!({ "target": "message", "channelId": "1", "messageId": "m3" });
-    rig.click(
-        "context_menu",
-        "ReverseImageSearch",
-        "search-image-google",
-        on_message.clone(),
-    );
-    rig.click("context_menu", "ReplaceGoogleSearch", "vc-search-text", on_message);
-    {
-        let urls = OPENED.lock().unwrap();
-        assert_eq!(urls.len(), 2);
-        assert!(urls[0].starts_with("https://lens.google.com/"), "{}", urls[0]);
-        assert_eq!(urls[1], "https://duckduckgo.com/?q=equicord%20rust");
-    }
-    settings_model::put("plugins.ReplaceGoogleSearch.replacementEngine", json!("off"));
-    plugins::unregister("ReverseImageSearch");
-    plugins::unregister("ReplaceGoogleSearch");
 
     // CancelFriendRequest + VoiceChatUtilities
     rest.lock().unwrap().clear();

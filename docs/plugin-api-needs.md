@@ -26,7 +26,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 - Row label color (only default, brand, danger): lastActive
 - The clicked role, emoji, sticker, image or activity in the menu context: showRolesInChat, betterRoleContext, expressionManager, copyEmojiMarkdown
-- Text selection: replaceGoogleSearch
 
 ### Input
 
