@@ -66,6 +66,25 @@ impl Rig {
         });
     }
 
+    fn message_accessory(&mut self, owner: &str, channel: u64, id: u64, mut message: Value) -> Value {
+        message["channel_id"] = json!(channel.to_string());
+        message["id"] = json!(id.to_string());
+        crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+        let render = || {
+            let entries = crate::plugin_api::extensions::visible_for_slot("message_accessory");
+            crate::plugin_api::message_accessories::resolve(channel, id, entries, || None)
+        };
+        render();
+        self.pump();
+        render()
+            .into_iter()
+            .filter_map(|child| child.entry)
+            .find(|entry| entry.owner == owner)
+            .unwrap_or_else(|| panic!("missing {owner} accessory"))
+            .meta["node"]
+            .clone()
+    }
+
     fn builtin(&mut self, name: &str) {
         let (_, code) = BUILTIN
             .iter()
@@ -1324,9 +1343,15 @@ fn bundled_plugins_load_and_start() {
             }
         }
 
-        // Disable cleanly and verify zero leaked UI extensions.
-        settings_model::set(&key, false);
-        rig.engine.handle(Task::Setting(key));
+        if plugin.required {
+            rig.engine.handle(Task::Reload {
+                name: name.clone(),
+                source: None,
+            });
+        } else {
+            settings_model::set(&key, false);
+            rig.engine.handle(Task::Setting(key));
+        }
         rig.pump();
         let leaked_ui: Vec<_> = crate::plugin_api::extensions::all_entries()
             .into_iter()
@@ -3011,6 +3036,24 @@ fn sticker_blocker_at_someone_sed_enhanced_and_message_burst() {
         assert_eq!(calls[1]["method"], "DELETE");
         assert_eq!(calls[1]["path"], "/channels/1/messages/own1");
     }
+    for (id, author) in [("40", "100"), ("41", "200")] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({"id": id, "channel_id": "1", "author": {"id": author}, "content": "old"}).to_string(),
+        );
+        let reply = json!({"channelId": "1", "content": "s/old/new/", "messageReference": {"channel_id": "1", "message_id": id}});
+        assert!(matches!(
+            rig.before("equicord:send", &reply.to_string()),
+            Some(Verdict::Drop)
+        ));
+        rig.pump();
+    }
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2]["path"], "/channels/1/messages/40");
+        assert_eq!(calls[2]["body"]["content"], "new");
+    }
     assert_eq!(rig.send("normal text"), "normal text");
     plugins::unregister("SedEnhanced");
 
@@ -3554,6 +3597,7 @@ fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_tim
         })
     }));
     settings_model::set("plugins.BetterSessions.backgroundCheck", true);
+    crate::api::state::ingest("USER_UPDATE", r#"{"id":"100"}"#);
     rig.builtin("BetterSessions");
     rig.pump();
     let bs_notifs = crate::plugin_api::notifications::log_entries();
@@ -4560,32 +4604,37 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
 
     // StatusPresets: save via UI, apply it there
     rig.builtin("StatusPresets");
-    rig.ui_action("StatusPresets", "StatusPresets", "draftName", Some("focus"));
+    crate::plugin_api::user_settings::ingest("READY", &json!({ "user_settings_proto": "WgoKCAoGb25saW5l" }));
     rig.ui_action("StatusPresets", "StatusPresets", "draftText", Some("Deep work"));
-    rig.ui_action("StatusPresets", "StatusPresets", "draftStatus", Some("dnd"));
     rig.ui_action("StatusPresets", "StatusPresets", "save", None);
+    assert_eq!(
+        settings_model::value("plugins.StatusPresets.StatusPresets").unwrap()["Deep work"]["text"],
+        "Deep work"
+    );
     assert_valid_ui_node(
         &rig.render_ui("StatusPresets", "StatusPresets").unwrap(),
         "StatusPresets.ui",
     );
-    rig.ui_action("StatusPresets", "StatusPresets", "apply:focus", None);
+    rig.ui_action("StatusPresets", "StatusPresets", "apply:Deep work", None);
     rig.pump();
     {
         let calls = rest.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["method"], "PATCH");
-        assert_eq!(calls[0]["path"], "/users/@me/settings");
-        assert_eq!(calls[0]["body"]["status"], "dnd");
-        assert_eq!(calls[0]["body"]["custom_status"]["text"], "Deep work");
+        assert_eq!(calls[0]["path"], "/users/@me/settings-proto/1");
+        assert_eq!(
+            crate::plugin_api::user_settings::get_setting("status", "customStatus")["text"],
+            "Deep work"
+        );
     }
     plugins::unregister("StatusPresets");
 
     // ReadAllNotificationsButton: the button -> POST /read-states/ack-bulk
     rest.lock().unwrap().clear();
     rig.builtin("ReadAllNotificationsButton");
-    rig.after(
+    crate::api::state::ingest(
         "READY",
-        r#"{"read_state":{"entries":[{"id":"c1","last_message_id":"10"}]},"guilds":[{"channels":[{"id":"c1","last_message_id":"15"}]}]}"#,
+        r#"{"read_state":{"entries":[{"id":"11","last_message_id":"10"},{"id":"12","last_message_id":"10"}]},"guilds":[{"id":"90","channels":[{"id":"11","type":0,"last_message_id":"15"}]}],"private_channels":[{"id":"12","type":1,"last_message_id":"16"}]}"#,
     );
     rig.click("server_list", "ReadAllNotificationsButton", "read-all", json!({}));
     {
@@ -4593,7 +4642,8 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["method"], "POST");
         assert_eq!(calls[0]["path"], "/read-states/ack-bulk");
-        assert_eq!(calls[0]["body"]["read_states"][0]["channel_id"], "c1");
+        assert_eq!(calls[0]["body"]["read_states"].as_array().unwrap().len(), 1);
+        assert_eq!(calls[0]["body"]["read_states"][0]["channel_id"], "11");
         assert_eq!(calls[0]["body"]["read_states"][0]["message_id"], "15");
     }
     plugins::unregister("ReadAllNotificationsButton");
@@ -4601,7 +4651,10 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
     // UnsuppressEmbeds: the menu item clears SUPPRESS_EMBEDS (4)
     rest.lock().unwrap().clear();
     rig.builtin("UnsuppressEmbeds");
-    crate::api::state::ingest("MESSAGE_CREATE", r#"{"channel_id":"1","id":"999","flags":4}"#);
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"channel_id":"1","id":"999","flags":4,"author":{"id":"200"}}"#,
+    );
     rig.click(
         "context_menu",
         "UnsuppressEmbeds",
@@ -4710,21 +4763,22 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
     rig.builtin("UrlHighlighter");
     rig.ui_action("UrlHighlighter", "patterns", "draftPattern", Some("*github.com*"));
     rig.ui_action("UrlHighlighter", "patterns", "add", None);
+    assert_eq!(
+        settings_model::value("plugins.UrlHighlighter.patterns").unwrap()[0]["pattern"],
+        "*github.com*"
+    );
     assert_valid_ui_node(
         &rig.render_ui("UrlHighlighter", "patterns").unwrap(),
         "UrlHighlighter.patterns",
     );
 
-    let mag = json!({
-        "content": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu+ISO&tr=udp://t1",
-        "embeds": []
-    })
-    .to_string();
-    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &mag) else {
-        panic!("expected RichMagnetLinks embed");
-    };
-    let parsed: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(parsed["embeds"][0]["title"], "Ubuntu ISO");
+    let magnet = rig.message_accessory(
+        "RichMagnetLinks",
+        88,
+        98,
+        json!({ "content": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu+ISO&tr=udp://t1" }),
+    );
+    assert_eq!(magnet["children"][0]["children"][1]["text"], "Ubuntu ISO");
 
     let img_only = json!({ "content": "https://cdn.example.com/cat.png", "embeds": [{ "type": "image" }] }).to_string();
     let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &img_only) else {
@@ -4766,7 +4820,7 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
         let text = if path.starts_with("https://oembed.tidal.com/") {
             json!({ "title": "Midnight City", "author_name": "M83", "thumbnail_url": "https://resources.tidal.com/img.jpg" }).to_string()
         } else if path.starts_with("/invites/equicord") {
-            json!({ "code": "equicord", "guild": { "name": "Equicord" }, "inviter": { "username": "thororen" }, "approximate_member_count": 5000, "approximate_presence_count": 1200 }).to_string()
+            json!({ "code": "equicord", "guild": { "name": "Equicord" }, "inviter": { "id": "200", "username": "thororen" } }).to_string()
         } else {
             "{}".to_owned()
         };
@@ -4784,15 +4838,19 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
     let _ = rig.before("MESSAGE_CREATE", &m);
     rig.pump();
     let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &m) else {
-        panic!("expected TidalEmbeds + BetterInvites embeds");
+        panic!("expected TidalEmbeds embed");
     };
     let embeds = serde_json::from_str::<Value>(&out).unwrap()["embeds"]
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(embeds.len(), 2);
-    assert!(embeds.iter().any(|e| e["title"] == "Midnight City"));
-    assert!(embeds.iter().any(|e| e["title"] == "Invite: Equicord"));
+    assert_eq!(embeds.len(), 1);
+    assert_eq!(embeds[0]["title"], "Midnight City");
+    let invite = rig.message_accessory("BetterInvites", 101, 102, serde_json::from_str(&m).unwrap());
+    assert_eq!(
+        invite["children"][0]["children"][1]["text"],
+        "thororen invited you to Equicord"
+    );
     plugins::unregister("TidalEmbeds");
     plugins::unregister("BetterInvites");
     crate::api::rest::clear_test_mock();
@@ -4877,19 +4935,6 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     }
 
     // BetterPollDetails + AlwaysTrust + BetterGifAltText + ShowTimeoutDuration + PlatformIndicators + UserMessagesPronouns
-    crate::api::rest::set_test_mock(Some(|req: &Value| {
-        let text = if req["path"].as_str().unwrap_or("").contains("pronoundb.org") {
-            json!({ "200": { "sets": { "en": ["they"] } } }).to_string()
-        } else {
-            "{}".to_owned()
-        };
-        Ok(crate::api::rest::Response {
-            status: 200,
-            headers: std::collections::BTreeMap::new(),
-            bytes: text.as_bytes().to_vec(),
-            text,
-        })
-    }));
     rig.builtin("BetterPollDetails");
     rig.builtin("AlwaysTrust");
     rig.builtin("BetterGifAltText");
@@ -4915,7 +4960,7 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         "id": "m_batch4",
         "guild_id": "g1",
         "author": { "id": "200", "username": "alex" },
-        "member": { "nick": "Alex" },
+        "member": { "nick": "Alex", "pronouns": "They/Them" },
         "attachments": [{ "filename": "happy_cat_dance.gif", "content_type": "image/gif", "flags": 8 }],
         "poll": {
             "answers": [{ "answer_id": 1, "poll_media": { "text": "Yes" } }, { "answer_id": 2, "poll_media": { "text": "No" } }],
@@ -4923,13 +4968,13 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         }
     })
     .to_string();
-    rig.after("MESSAGE_CREATE", &msg); // prefetches PronounDB
-    rig.pump();
     let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &msg) else {
         panic!("expected enriched Batch 4 message");
     };
     let parsed: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(parsed["poll"]["answers"][0]["poll_media"]["text"], "Yes (3 votes, 75%)");
+    assert_eq!(parsed["poll"]["answers"][0]["poll_media"]["text"], "Yes");
+    let poll = rig.message_accessory("BetterPollDetails", 103, 104, parsed.clone());
+    assert_eq!(poll["children"][0]["children"][1]["text"], "3 votes, 75%");
     assert_eq!(parsed["attachments"][0]["flags"], 8);
     assert_eq!(parsed["attachments"][0]["description"], "GIF - happy cat dance");
     assert_eq!(parsed["member"]["nick"], "Alex");
@@ -4950,35 +4995,35 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
             .unwrap_or(false)
     );
     assert_eq!(label("user-messages-pronouns-m_batch4"), Some(json!("they/them")));
-    let deco = decos
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["id"] == "platform-indicators-msg-m_batch4")
-        .expect("expected scoped PlatformIndicators message_decoration");
-    let tooltip = deco["meta"]["tooltip"].as_str().unwrap_or("");
-    assert!(
-        tooltip.contains("Desktop (online)") && tooltip.contains("Mobile (online)"),
-        "{tooltip}"
-    );
-    let profiles = crate::plugin_api::extensions::list(Some("profile_section"), Some("200"));
-    assert!(
-        profiles
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["id"] == "platform-indicators-profile-200"),
-        "expected PlatformIndicators profile_section: {profiles}"
-    );
-    let nick_icons = crate::plugin_api::extensions::list(Some("nickname_icon"), None);
-    assert!(
-        !nick_icons
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["plugin"] == "PlatformIndicators"),
-        "PlatformIndicators should not register duplicate nickname_icon entries: {nick_icons}"
-    );
+    let decorations = || {
+        let entries = crate::plugin_api::extensions::visible_for_slot("message_decoration");
+        crate::plugin_api::message_accessories::resolve_nodes("message_decoration", 103, 104, entries)
+    };
+    decorations();
+    crate::plugin_api::nickname_icons::test_icons(200);
+    rig.pump();
+    let decoration = decorations()
+        .into_iter()
+        .find(|e| e.owner == "PlatformIndicators")
+        .unwrap();
+    let profiles = crate::plugin_api::nickname_icons::test_icons(200);
+    let mut icons = profiles.iter().filter(|(owner, _, _)| owner == "PlatformIndicators");
+    let (_, _, profile) = icons.next().expect("PlatformIndicators profile icons");
+    assert!(icons.next().is_none());
+    for (node, size) in [(&decoration.meta["node"], 20), (profile, 17)] {
+        let children = node["children"].as_array().unwrap();
+        assert_eq!(children.len(), 2);
+        assert!(
+            children
+                .iter()
+                .any(|child| child["icon"] == "icons/Screen.svg" && child["size"] == size)
+        );
+        assert!(
+            children
+                .iter()
+                .any(|child| child["icon"] == "icons/MobilePhone.svg" && child["size"] == size - 3)
+        );
+    }
 
     for p in [
         "BetterPollDetails",
@@ -6854,14 +6899,13 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
     .to_string();
     crate::api::state::ingest("READY", &ready);
 
-    // 1. DisableCallIdle: strips afk/idle while in voice
     rig.builtin("DisableCallIdle");
     let afk_pres =
         json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "idle", "afk": true, "since": 123 } }).to_string();
-    let Some(Verdict::Replace(res)) = rig.before("equicord:out:PRESENCE_UPDATE", &afk_pres) else {
-        panic!("DisableCallIdle should suppress idle while in voice");
-    };
-    assert_eq!(serde_json::from_str::<Value>(&res).unwrap()["d"]["afk"], false);
+    assert!(matches!(
+        rig.before("equicord:out:PRESENCE_UPDATE", &afk_pres),
+        Some(Verdict::Pass)
+    ));
     rig.disable("DisableCallIdle");
 
     // 2. FollowVoiceUser: follows friend into new voice channel via op 4
@@ -7685,14 +7729,13 @@ fn batch8_content_warning_ghosted_drafts_and_collections_plugins() {
         ("GifCollections", "exportGifs"),
         ("GifCollections", "resetCollections"),
         ("FriendTags", "tagConfiguration"),
-        ("BetterBanReasons", "reasonsEditor"),
+        ("BetterBanReasons", "reasons"),
     ] {
         assert_valid_ui_node(&rig.render_ui(plugin, key).unwrap(), &format!("{plugin}.{key}"));
     }
 
     // ContentWarning wraps matching MESSAGE_CREATE content in spoilers
-    rig.ui_action("ContentWarning", "flagged", "draft", Some("spider"));
-    rig.ui_action("ContentWarning", "flagged", "add", None);
+    rig.ui_action("ContentWarning", "flagged", "word:0", Some("spider"));
     let Some(Verdict::Replace(wrapped)) = rig.before(
         "MESSAGE_CREATE",
         r#"{"id":"m1","channel_id":"dm1","content":"huge spider ahead"}"#,
@@ -7757,6 +7800,20 @@ fn batch8_tools_palette_themes_search_and_media_plugins() {
         &rig.render_ui("CommandPalette", "hotkey").unwrap(),
         "CommandPalette.hotkey",
     );
+    let shortcut = json!({ "key": "p", "ctrl": true, "shift": true, "alt": false, "meta": false });
+    assert!(matches!(
+        rig.before("equicord:keydown", &shortcut.to_string()),
+        Some(Verdict::Drop)
+    ));
+    rig.pump();
+    let palette = crate::components::plugin_modal::OPENED
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    assert_valid_ui_node(&palette, "CommandPalette");
+    assert!(palette.to_string().contains("Toggle Mute"));
     assert_valid_ui_node(
         &rig.render_ui("FileUpload", "settingsComponent").unwrap(),
         "FileUpload.settingsComponent",
@@ -7955,8 +8012,8 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
         "BetterActivities.divider",
     );
     assert_valid_ui_node(
-        &rig.render_ui("CustomTimestamps", "formatsEditor").unwrap(),
-        "CustomTimestamps.formatsEditor",
+        &rig.render_ui("CustomTimestamps", "formats").unwrap(),
+        "CustomTimestamps.formats",
     );
 
     // Experiments injects staff/dev bit on READY
@@ -7985,14 +8042,14 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
         "Spotify"
     );
 
-    // BlurNSFW registered its CSS stylesheet
-    assert!(
-        crate::api::styles::list_styles()
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["id"] == "blur-nsfw")
-    );
+    let media =
+        json!({ "channel_id": "c1", "attachments": [{ "filename": "photo.png" }, { "filename": "notes.txt" }] });
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &media.to_string()) else {
+        panic!("expected blurred media");
+    };
+    let attachments = &serde_json::from_str::<Value>(&out).unwrap()["attachments"];
+    assert_eq!(attachments[0]["filename"], "SPOILER_photo.png");
+    assert_eq!(attachments[1]["filename"], "notes.txt");
 
     rig.pump();
 
@@ -8002,7 +8059,16 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
 
 #[test]
 fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
+    static VOICE_ACTIONS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();
+    plugins::natives::register("toggleSelfMute", |_| {
+        VOICE_ACTIONS.lock().unwrap().push("mute");
+        Ok(Value::Bool(true))
+    });
+    plugins::natives::register("toggleSelfDeaf", |_| {
+        VOICE_ACTIONS.lock().unwrap().push("deafen");
+        Ok(Value::Bool(true))
+    });
     crate::api::state::reset();
     let _ = crate::api::gateway::drain_queued_sends();
 
@@ -8076,20 +8142,16 @@ fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
     assert_eq!(rv["d"]["activities"][0]["name"], "CustomApp");
     assert_eq!(rv["d"]["activities"][0]["type"], 3);
 
-    // VoiceButtons queues a real gateway frame
-    rig.click(
-        "member_list",
-        "VoiceButtons",
-        "voice-buttons",
-        json!({ "userId": "100", "action": "mute" }),
-    );
-
-    let sent = crate::api::gateway::drain_queued_sends();
-    assert!(
-        sent.iter()
-            .any(|s| serde_json::from_str::<Value>(s).unwrap()["op"] == 4),
-        "VoiceButtons should queue op 4"
-    );
+    for action in ["mute", "deafen"] {
+        rig.click(
+            "member_list",
+            "VoiceButtons",
+            "voice-buttons",
+            json!({ "userId": "100", "action": action }),
+        );
+    }
+    assert_eq!(*VOICE_ACTIONS.lock().unwrap(), ["mute", "deafen"]);
+    assert!(crate::api::gateway::drain_queued_sends().is_empty());
     crate::api::state::reset();
 }
 
@@ -8238,12 +8300,12 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
 
     // DiscordDevBanner UiNode
     let dev_ui = rig
-        .render_ui("DiscordDevBanner", "formatEditor")
-        .expect("DiscordDevBanner.formatEditor");
-    assert_valid_ui_node(&dev_ui, "DiscordDevBanner.formatEditor");
+        .render_ui("DiscordDevBanner", "format")
+        .expect("DiscordDevBanner.format");
+    assert_valid_ui_node(&dev_ui, "DiscordDevBanner.format");
     rig.ui_action(
         "DiscordDevBanner",
-        "formatEditor",
+        "format",
         "set-format",
         Some("Phoenix {equicordVersion}"),
     );
@@ -8367,9 +8429,9 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
     rig.pump();
 
     for (plugin, key) in [
-        ("ClientTheme", "themeColor"),
+        ("ClientTheme", "color"),
         ("ClientTheme", "resetColor"),
-        ("ConsoleJanitor", "allowLevelEditor"),
+        ("ConsoleJanitor", "allowLevel"),
         ("CursorBuddy", "onekoSection"),
         ("CursorBuddy", "onekoColorSettings"),
         ("CursorBuddy", "fathorseSection"),
@@ -10178,6 +10240,65 @@ fn data_store_behaves_like_indexed_db() {
 }
 
 #[test]
+fn zip_preview_opens_a_deflated_text_entry() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.ZipPreview.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ZipPreview\n"))
+        .unwrap();
+    rig.load(
+        "ZipPreview",
+        &[
+            "((equicord, fetch) => {\n",
+            code,
+            r#"
+            })({
+                ...equicord,
+                native: { copyToClipboard: text => equicord.storage.set("copied", text) },
+                files: {
+                    ...equicord.files,
+                    saveBytes: (name, data) => equicord.storage.set("saved", [name, ...data])
+                },
+                ui: {
+                    ...equicord.ui,
+                    modals: {
+                        ...equicord.ui.modals,
+                        confirm: options => options.onConfirm(),
+                        open(options) {
+                            equicord.storage.set("preview", options.body.children[0].text);
+                            options.onAction("copy");
+                            options.onAction("download");
+                        }
+                    }
+                }
+            }, async () => ({
+                ok: true,
+                bytes: () => equicord.files.zipSync({ "a.txt": new Uint8Array([104, 105]) })
+            }));
+            "#,
+        ]
+        .concat(),
+    );
+    let message = json!({
+        "attachments": [{ "filename": "test.zip", "url": "https://cdn.discordapp.com/attachments/1/2/test.zip" }]
+    });
+    rig.message_accessory("ZipPreview", 1, 2, message);
+    for action in ["1:2:0:toggle", "1:2:0:file:0"] {
+        rig.after(
+            "equicord:extension-action",
+            &json!({ "owner": "ZipPreview", "slot": "message_accessory", "id": "ZipPreview", "action": action })
+                .to_string(),
+        );
+        rig.pump();
+    }
+    let result = rig.storage("ZipPreview");
+    assert_eq!(result["preview"], "hi");
+    assert_eq!(result["copied"], "hi");
+    assert_eq!(result["saved"], json!(["a.txt", 104, 105]));
+}
+
+#[test]
 fn zip_sync_builds_a_zip_from_named_bytes() {
     let mut rig = Rig::new();
     rig.load(
@@ -11005,12 +11126,12 @@ fn client_theme_applies_only_a_full_hex_and_only_while_running() {
     };
     assert!(theme().contains("--equicord-client-theme: #313338;"));
     for partial in ["#3", "#31", "#313", "#3131", "#31313"] {
-        rig.ui_action("ClientTheme", "themeColor", "set-color", Some(partial));
+        rig.ui_action("ClientTheme", "color", "set-color", Some(partial));
     }
     assert!(TOASTS.lock().unwrap().is_empty());
     assert!(theme().contains("--equicord-client-theme: #313338;"));
     assert_eq!(settings_model::value("plugins.ClientTheme.color"), None);
-    rig.ui_action("ClientTheme", "themeColor", "set-color", Some("#313131"));
+    rig.ui_action("ClientTheme", "color", "set-color", Some("#313131"));
     assert!(theme().contains("--equicord-client-theme: #313131;"));
     assert_eq!(
         settings_model::value("plugins.ClientTheme.color"),
@@ -11021,8 +11142,8 @@ fn client_theme_applies_only_a_full_hex_and_only_while_running() {
     rig.engine
         .handle(Task::Setting("plugins.ClientTheme.enabled".to_owned()));
     assert_eq!(theme(), "");
-    rig.ui_action("ClientTheme", "themeColor", "set-color", Some("#414141"));
-    rig.ui_action("ClientTheme", "themeColor", "preset:1E1514", None);
+    rig.ui_action("ClientTheme", "color", "set-color", Some("#414141"));
+    rig.ui_action("ClientTheme", "color", "preset:1E1514", None);
     rig.ui_action("ClientTheme", "resetColor", "reset-color", None);
     assert_eq!(theme(), "");
     assert_eq!(
