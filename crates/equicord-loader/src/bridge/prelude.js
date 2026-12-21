@@ -1655,13 +1655,23 @@
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {
                 const { channelId, content } = message;
-                const props = { content, channel: stores.channel(channelId) ?? { id: channelId } };
-                if (handler(channelId, message, { channelId, content }, props)?.cancel) return false;
-                return message;
+                const emojis = [...content.matchAll(/<(a?):(\w+):(\d+)>/g)];
+                const guilds = emojis.length ? stores.guilds() : [];
+                const parsed = emojis.map(([, animated, name, id]) => {
+                    const guild = guilds.find(guild => guild.emojis?.some(emoji => emoji.id === id));
+                    const known = guild?.emojis.find(emoji => emoji.id === id);
+                    return { ...known, id, name: known?.name ?? name, originalName: name, animated: animated === "a", guildId: guild?.id };
+                });
+                Object.defineProperty(message, "validNonShortcutEmojis", { value: parsed, configurable: true });
+                const stickerIds = message.stickerIds ?? [];
+                const options = { channelId, content, stickerIds, stickers: stickerIds, messageReference: message.messageReference };
+                const props = { content, channel: stores.channel(channelId) ?? { id: channelId }, hasStickers: stickerIds.length > 0 };
+                const result = handler(channelId, message, options, props);
+                return result instanceof Promise ? result.then(res => res?.cancel ? false : message) : result?.cancel ? false : message;
             }),
             onBeforeEdit: handler => listen("before")("equicord:edit", message => {
-                if (handler(message.channelId, message.messageId, message)?.cancel) return false;
-                return message;
+                const result = handler(message.channelId, message.messageId, message);
+                return result instanceof Promise ? result.then(res => res?.cancel ? false : message) : result?.cancel ? false : message;
             }),
             onClick: handler => listen("after")("equicord:message-click", ({ channelId, messageId, event }) => {
                 const message = { id: messageId, channel_id: channelId, ...stores.message(channelId, messageId) };
@@ -1866,7 +1876,6 @@
                     });
                 }
                 notificationCallbacks.set(id, { onClick, onClose });
-                // A desktop notification never reports that it closed.
                 if (notificationCallbacks.size > 64) notificationCallbacks.delete(notificationCallbacks.keys().next().value);
             },
             openLog() {
@@ -3417,14 +3426,17 @@
             decorationAnswers.clear();
             decoratorsListening = false;
         },
-        before(event, json) {
+        async before(event, json) {
             let value = JSON.parse(json);
             let changed = false;
             const wildcard = event.startsWith("equicord:out:")
                 ? (event === "equicord:out:*" ? [] : handlers.before.get("equicord:out:*") ?? [])
                 : (event.startsWith("equicord:") ? [] : handlers.before.get("*") ?? []);
             for (const entry of [...handlers.before.get(event) ?? [], ...wildcard]) {
-                const result = guard(event, () => entry.handler(value, event));
+                let result = guard(event, () => entry.handler(value, event));
+                if (result instanceof Promise && (event === "equicord:send" || event === "equicord:edit")) {
+                    result = await result.catch(error => log.error(event, error));
+                }
                 if (result === false) return false;
                 if (result instanceof Promise) {
                     if (!entry.warned) log.warn(`${event}: a before handler returned a promise, its answer is ignored`);

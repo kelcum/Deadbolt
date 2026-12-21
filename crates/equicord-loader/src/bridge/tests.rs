@@ -1267,6 +1267,27 @@ fn message_handlers_rewrite_and_cancel() {
 }
 
 #[test]
+fn message_listeners_await_changes_and_cancellation() {
+    let mut rig = Rig::new();
+    rig.load("TestAsyncMessages", r#"equicord.definePlugin({
+        async onBeforeMessageSend(_, message, options, props) {
+            await Promise.resolve();
+            message.content = [message.validNonShortcutEmojis[0].id, message.tts, options.messageReference.message_id, options.stickerIds[0], props.hasStickers].join(":");
+        },
+        async onBeforeMessageEdit() { return { cancel: true }; },
+    })"#);
+    let send = json!({"channelId":"1","content":"<:test:42>","tts":true,"messageReference":{"message_id":"2"},"stickerIds":["3"]});
+    let Some(Verdict::Replace(data)) = rig.before("equicord:send", &send.to_string()) else {
+        panic!()
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&data).unwrap()["content"],
+        "42:true:2:3:true"
+    );
+    assert!(matches!(rig.before("equicord:edit", "{}"), Some(Verdict::Drop)));
+}
+
+#[test]
 fn message_events_pass_options_and_clicks() {
     let mut rig = Rig::new();
     rig.load(

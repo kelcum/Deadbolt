@@ -1950,6 +1950,10 @@ impl Engine {
             }
             let result = self.call(index, left, |_, bridge| {
                 let value: JsValue = bridge.get::<_, Function>("before")?.call((event, data.as_str()))?;
+                let value = match value.as_promise() {
+                    Some(promise) => promise.finish::<JsValue>()?,
+                    None => value,
+                };
                 if value.as_bool() == Some(false) {
                     return Ok(Verdict::Drop);
                 }

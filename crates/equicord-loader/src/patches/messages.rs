@@ -25,6 +25,9 @@ use crate::utils::ops::{Addressing, Mem, Op, Operand, Target};
 static POLL: AtomicUsize = AtomicUsize::new(0);
 static CREATE: AtomicUsize = AtomicUsize::new(0);
 static CHANNEL: AtomicUsize = AtomicUsize::new(0);
+static REPLY: AtomicUsize = AtomicUsize::new(0);
+static TTS: AtomicUsize = AtomicUsize::new(0);
+static STICKERS: AtomicUsize = AtomicUsize::new(0);
 static OUTBOX: AtomicUsize = AtomicUsize::new(0);
 static FLAG: AtomicUsize = AtomicUsize::new(0);
 static SEND_FAIL: AtomicU8 = AtomicU8::new(0);
@@ -86,7 +89,9 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
         };
         (channel, std::str::from_utf8(bytes).unwrap_or_default())
     };
-    let data = json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
+    let mut data =
+        json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
+    unsafe { send_fields(future, channel, &mut data) };
     let verdict = catch_unwind(AssertUnwindSafe(|| gateway::local("equicord:send", data.to_string())));
     match verdict {
         Ok(Some(Verdict::Replace(json))) => {
@@ -169,7 +174,9 @@ extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonc
         };
         (channel, std::str::from_utf8(bytes).unwrap_or_default())
     };
-    let data = json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
+    let mut data =
+        json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
+    unsafe { send_fields(future, channel, &mut data) };
     let verdict = catch_unwind(AssertUnwindSafe(|| gateway::local("equicord:send", data.to_string())));
     match verdict {
         Ok(Some(Verdict::Replace(json))) => {
@@ -197,6 +204,34 @@ extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonc
             call(text, len)
         }
         _ => call(text, len),
+    }
+}
+
+unsafe fn send_fields(future: usize, channel: u64, data: &mut Value) {
+    let read = |at: usize| unsafe { ((future + at) as *const u64).read_unaligned() };
+    let (reply, tts, stickers) = (
+        REPLY.load(Ordering::Acquire),
+        TTS.load(Ordering::Relaxed),
+        STICKERS.load(Ordering::Relaxed),
+    );
+    if reply == 0 {
+        return;
+    }
+    data["tts"] = (unsafe { *((future + tts) as *const u8) } == 1).into();
+    let (pointer, count) = (read(stickers) as *const u64, read(stickers + 8) as usize);
+    let ids = if count == 0
+        || count > 16
+        || pointer.is_null()
+        || !pointer.is_aligned()
+        || read(stickers - 8) < count as u64
+    {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(pointer, count) }
+    };
+    data["stickerIds"] = ids.iter().map(|id| id.to_string()).collect();
+    if unsafe { ((future + reply - 8) as *const u32).read_unaligned() } == 1 {
+        data["messageReference"] = json!({ "channel_id": channel.to_string(), "message_id": read(reply).to_string() });
     }
 }
 
@@ -574,6 +609,74 @@ fn channel_offset(image: &Image, (start, end): (usize, usize)) -> Result<usize, 
     .ok_or_else(|| "messages: channel id offset missing".to_owned())
 }
 
+fn field_offsets(image: &Image, (start, end): (usize, usize), channel: usize) -> Result<(usize, usize, usize), String> {
+    let mut found = (None, None, None);
+    let mut message = 0;
+    let mut last_byte = None;
+    let mut loaded = Vec::new();
+    let mut dropped = Vec::new();
+    let field = |value: flow::Value, size| match value {
+        flow::Value::Loaded {
+            from: Holder::Argument(0),
+            offset: at @ 0..,
+            size: read,
+        } if read == size => Some(at as usize),
+        _ => None,
+    };
+    flow::walk_with_output::<()>(image, start, end, |insn, state| {
+        if let Op::Load { mem, size: 1, .. } = insn.op {
+            last_byte = field(state.load(mem, 0, 1), 1).or(last_byte);
+        }
+        if let Some(test) = state.test(insn) {
+            last_byte = field(test.lhs, 1).or(last_byte);
+        }
+        let Op::Call(_) = insn.op else {
+            return ControlFlow::Continue(());
+        };
+        let on_channel = field(state.argument(1), 8) == Some(channel);
+        if on_channel && found.1.is_none() {
+            found.1 = last_byte;
+        }
+        if on_channel
+            && found.0.is_none()
+            && let flow::Value::Offset {
+                from: Holder::Argument(0),
+                offset: at @ 0..,
+            } = state.argument(0)
+        {
+            message = at as usize;
+            found.0 = (2..6)
+                .filter_map(|n| field(state.argument(n), 8))
+                .find(|&at| at != channel);
+        }
+        loaded.extend((0..6).filter_map(|n| field(state.argument(n), 8)));
+        if let flow::Value::Offset {
+            from: Holder::Argument(0),
+            offset: at @ 0..,
+        } = state.argument(0)
+        {
+            dropped.push(at as usize);
+        }
+        ControlFlow::Continue(())
+    });
+    let mut stickers: Vec<usize> = loaded
+        .into_iter()
+        .filter(|&at| at != channel && at < message && at.checked_sub(8).is_some_and(|start| dropped.contains(&start)))
+        .collect();
+    stickers.sort_unstable();
+    stickers.dedup();
+    found.2 = match stickers[..] {
+        [at] => Some(at),
+        _ => None,
+    };
+    match found {
+        (Some(reply), Some(tts), Some(stickers)) if reply >= 8 && stickers >= 8 => Ok((reply, tts, stickers)),
+        _ => Err(format!(
+            "messages: send fields missing (reply, tts, stickers: {found:x?})"
+        )),
+    }
+}
+
 fn locate(image: &Image) -> Result<(usize, usize, usize), String> {
     image
         .choose_in_file(&[b"messages.rs"], 79, Survivors::One, |bounds| {
@@ -818,18 +921,21 @@ pub fn install(image: &Image) -> String {
         Ok(found) => found,
         Err(err) => return err,
     };
-    let (post_at, flag_at, send_fail, post_channel, post_nonce) = match outbox(image) {
-        Ok(found) => found,
-        Err(err) => return err,
-    };
     let native = match rest::resolved(image) {
         Ok(native) => native,
         Err(err) => return format!("messages: {err}"),
     };
     CHANNEL.store(channel, Ordering::Relaxed);
-    SEND_FAIL.store(send_fail, Ordering::Relaxed);
-    POST_CHANNEL.store(post_channel, Ordering::Relaxed);
-    POST_NONCE.store(post_nonce, Ordering::Relaxed);
+    if let Some(bounds) = image.function_bounds(poll_at) {
+        match field_offsets(image, bounds, channel) {
+            Ok((reply, tts, stickers)) => {
+                TTS.store(tts, Ordering::Relaxed);
+                STICKERS.store(stickers, Ordering::Relaxed);
+                REPLY.store(reply, Ordering::Release);
+            }
+            Err(error) => log(&error),
+        }
+    }
     BODY.store(native.body, Ordering::Relaxed);
     let _ = STATIC_BYTES.set(native.static_bytes);
     #[cfg(not(target_arch = "aarch64"))]
@@ -839,13 +945,20 @@ pub fn install(image: &Image) -> String {
         eq_messages_create_entry as *const () as usize,
         eq_messages_poll_entry as *const () as usize,
     );
-    let mut hooks = vec![
-        (create_at, create_entry, &CREATE),
-        (poll_at, poll_entry, &POLL),
-        (flag_at, flag as *const () as usize, &FLAG),
-        (post_at, post as *const () as usize, &OUTBOX),
-    ];
+    let mut hooks = vec![(create_at, create_entry, &CREATE), (poll_at, poll_entry, &POLL)];
     let edits = native.layout();
+    let cancellation = match outbox(image) {
+        Ok((post_at, flag_at, send_fail, post_channel, post_nonce)) => {
+            SEND_FAIL.store(send_fail, Ordering::Relaxed);
+            POST_CHANNEL.store(post_channel, Ordering::Relaxed);
+            POST_NONCE.store(post_nonce, Ordering::Relaxed);
+            hooks.push((flag_at, flag as *const () as usize, &FLAG));
+            hooks.push((post_at, post as *const () as usize, &OUTBOX));
+            format!("outbox at {post_at:#x} and {flag_at:#x}")
+        }
+        Err(err) if edits.is_ok() => format!("only JSON sends can be cancelled at HTTP level ({err})"),
+        Err(err) => return err,
+    };
     if let Ok(layout) = edits {
         let _ = LAYOUT.set(layout);
         hooks.push((native.send_bytes, eq_send_bytes as *const () as usize, &SEND_BYTES));
@@ -866,11 +979,11 @@ pub fn install(image: &Image) -> String {
         .unwrap_or_default();
     match edits {
         Ok(_) => format!(
-            "messages: hooked at {poll_at:#x}, {create_at:#x}, {post_at:#x}, {flag_at:#x} and {:#x}{del_suffix}",
+            "messages: hooked at {poll_at:#x}, {create_at:#x} and {:#x}{del_suffix}, {cancellation}",
             native.send_bytes
         ),
         Err(err) => format!(
-            "messages: hooked at {poll_at:#x}, {create_at:#x}, {post_at:#x} and {flag_at:#x}{del_suffix}, edits not seen: {err}"
+            "messages: hooked at {poll_at:#x}, {create_at:#x}{del_suffix}, {cancellation}, edits not seen: {err}"
         ),
     }
 }
@@ -889,10 +1002,15 @@ mod tests {
                 continue;
             };
             let (poll, create, channel) = super::locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let (reply, tts, stickers) =
+                super::field_offsets(&image, image.function_bounds(poll).unwrap(), channel).unwrap();
             let mut pins = Pins::open(&image, "messages.send");
             pins.address("poll", poll);
             pins.address("create_message", create);
             pins.pin("channel_offset", Offset(channel));
+            pins.pin("reply_offset", Offset(reply));
+            pins.pin("tts_offset", Offset(tts));
+            pins.pin("stickers_offset", Offset(stickers));
         }
     }
 

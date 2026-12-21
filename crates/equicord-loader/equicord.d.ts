@@ -326,10 +326,10 @@ declare namespace Equicord {
         /** Outbound gateway interceptors keyed by opcode name/number. Return modified data, false to drop, or void. */
         gatewaySendBefore?: Record<string, (data: any, frame: OutboundGatewayFrame) => any | false>;
         /** Runs before a message is sent. Change message.content to rewrite it, return { cancel: true } to stop it. */
-        onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage, options: Equicord.SendMessageOptions, props: Equicord.SendMessageProps): void | Equicord.Cancel;
+        onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage, options: Equicord.SendMessageOptions, props: Equicord.SendMessageProps): void | Equicord.Cancel | Promise<void | Equicord.Cancel>;
         audioProcessor?: Equicord.AudioProcessor;
         /** Runs before a message edit is saved. Change message.content to rewrite it, return { cancel: true } to stop it. */
-        onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel;
+        onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel | Promise<void | Equicord.Cancel>;
         /** Runs on a left click on a message row. */
         onMessageClick?(message: Record<string, any>, channel: Record<string, any>, event: Equicord.MessageClickEvent): void;
         /** Renders an accessory for each message. Return null to skip that message. */
@@ -475,6 +475,10 @@ declare namespace Equicord {
     }
 
     interface OutgoingMessage {
+        readonly validNonShortcutEmojis: { id: string; name: string; originalName: string; animated: boolean; guildId?: string }[];
+        readonly tts?: boolean;
+        readonly stickerIds?: string[];
+        readonly messageReference?: { channel_id: string; message_id: string };
         content: string;
         nonce: string;
         /** Added to the flags Discord gets, such as 4096 for a silent message or 4 to hide embeds. */
@@ -486,11 +490,15 @@ declare namespace Equicord {
     }
 
     interface SendMessageOptions {
+        readonly stickerIds: string[];
+        readonly stickers: string[];
+        readonly messageReference?: OutgoingMessage["messageReference"];
         readonly channelId: string;
         readonly content: string;
     }
 
     interface SendMessageProps {
+        readonly hasStickers: boolean;
         readonly content: string;
         readonly channel: Record<string, any>;
     }
@@ -1598,9 +1606,7 @@ declare const equicord: {
         onBeforeRequest(handler: (request: Equicord.OutgoingRestRequest) => void | Equicord.Cancel): () => void;
     };
     readonly native: Equicord.Natives;
-    /** The chat input's text by channel. Off on arm64. */
     readonly composer: {
-        /** "" when that channel's chat input was not drawn since Phoenix started. */
         getDraft(channelId: string): string;
         /** Drafts that are not empty, timestamp in ms of the last change. */
         getDrafts(): { channelId: string; draft: string; timestamp: number }[];
@@ -1617,11 +1623,11 @@ declare const equicord: {
                 message: Equicord.OutgoingMessage,
                 options: Equicord.SendMessageOptions,
                 props: Equicord.SendMessageProps,
-            ) => void | Equicord.Cancel,
+            ) => void | Equicord.Cancel | Promise<void | Equicord.Cancel>,
         ): () => void;
         /** Runs before a message edit is saved. Keep it fast, the edit waits at most 100 ms. Returns a function that removes it. */
         onBeforeEdit(
-            handler: (channelId: string, messageId: string, message: Equicord.EditedMessage) => void | Equicord.Cancel,
+            handler: (channelId: string, messageId: string, message: Equicord.EditedMessage) => void | Equicord.Cancel | Promise<void | Equicord.Cancel>,
         ): () => void;
         /** Runs on a left click on a message row. Returns a function that removes it. */
         onClick(
