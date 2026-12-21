@@ -24,7 +24,7 @@ use crate::components::gpui;
 use crate::log;
 use crate::plugin_api::extensions;
 use crate::utils::arm64::{self, Ins};
-use crate::utils::flow::{self, Value};
+use crate::utils::flow::{self, Holder, Returns, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Bounded, Callees, Follow, Image, Own, Slots, Survivors, choose};
 use crate::utils::ops::{self, Compared, Flags, Mem, Op, Operand, Target};
@@ -1940,7 +1940,7 @@ fn decode_func_arm64(image: &Image, func: usize) -> Option<((usize, usize), Vec<
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn is_leaf_menu_item_new(image: &Image, func: usize, check: i64) -> bool {
-    let Some(((_, _), words)) = decode_func_arm64(image, func) else {
+    let Some(((from, to), words)) = decode_func_arm64(image, func) else {
         return false;
     };
     if words.len() < 15 || words.len() > 80 {
@@ -1953,31 +1953,23 @@ fn is_leaf_menu_item_new(image: &Image, func: usize, check: i64) -> bool {
         return false;
     }
     let stores_ff = words.iter().any(|&(_, ins)| matches!(ins, Ins::Mov { imm: 0xff, .. }));
-    let stores_color = words.iter().any(|&(_, ins)| {
-        matches!(
-            ins,
-            Ins::Store {
-                rt: 1,
-                rn: 8,
-                offset,
-                size: 1,
-                ..
-            } if offset == check
-        )
+    let mut stored = Vec::new();
+    flow::walk_with_output::<()>(image, from, to, |insn, state| {
+        if let Op::Store { src, mem, size: 1, .. } = insn.op {
+            stored.push((state.operand(src), state.address(mem, 0)));
+        }
+        ControlFlow::Continue(())
     });
-    let stores_disabled = words.iter().any(|&(_, ins)| {
-        matches!(
-            ins,
-            Ins::Store {
-                rt: 2,
-                rn: 8,
+    let stores = |argument: u8, offset: i64| {
+        stored.contains(&(
+            Value::Argument(argument),
+            Value::Offset {
+                from: Holder::Output,
                 offset,
-                size: 1,
-                ..
-            } if offset == check + 1
-        )
-    });
-    stores_ff && stores_color && stores_disabled
+            },
+        ))
+    };
+    stores_ff && stores(1, check) && stores(2, check + 1)
 }
 
 // grow_one passes the element size as argument 4 of its slow path.
@@ -2100,28 +2092,14 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
             let Some(((f_from, f_to), words)) = decode_func_arm64(image, target) else {
                 continue;
             };
-            let outlined: Vec<Ins> = words
-                .iter()
-                .filter_map(|&(_, ins)| match ins {
-                    Ins::Bl(t) if !(f_from..f_to).contains(&t) => image.read(t, 0x20),
-                    _ => None,
-                })
-                .flat_map(|code| {
-                    code.as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|word| arm64::decode(u32::from_le_bytes(*word), 0))
-                        .take_while(|ins| !matches!(ins, Ins::Ret | Ins::B(_)))
-                })
-                .collect();
-            let movs = |wanted: u64| {
-                words
-                    .iter()
-                    .map(|&(_, ins)| ins)
-                    .chain(outlined.iter().copied())
-                    .any(|ins| matches!(ins, Ins::Mov { imm, .. } if imm == wanted))
-            };
-            if !(movs(4) && movs(5)) {
+            let mut movs = Vec::new();
+            flow::walk_outlined::<()>(image, Returns::InRegister, f_from, f_to, |insn, _| {
+                if let Op::Immediate { value, .. } = insn.op {
+                    movs.push(value);
+                }
+                ControlFlow::Continue(())
+            });
+            if !(movs.contains(&4) && movs.contains(&5)) {
                 continue;
             }
             for (_, raw_push) in image.calls_in(f_from, f_to) {
@@ -2206,35 +2184,23 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
     //    off its message context parameter.
     let chat_message_menu = label_anchor.map(|start| {
         let reads_message_ctx = |func: usize| -> bool {
-            let Some((_, words)) = decode_func_arm64(image, func) else {
+            let Some(((from, to), _)) = decode_func_arm64(image, func) else {
                 return false;
             };
-            let mut ctx_regs = vec![0u8];
-            for &(_, ins) in words.iter().take(24) {
-                if let Ins::MovReg { rd, rm: 0 } = ins
-                    && rd < 29
+            flow::walk(image, from, to.min(from + 80 * 4), |insn, state| match insn.op {
+                Op::Load { mem, size: 8, .. }
+                    if state.load(mem, 0, 8)
+                        == (Value::Loaded {
+                            from: Holder::Argument(0),
+                            offset: 0x80,
+                            size: 8,
+                        }) =>
                 {
-                    ctx_regs.push(rd);
+                    ControlFlow::Break(())
                 }
-            }
-            words.iter().take(80).any(|&(_, ins)| {
-                matches!(
-                    ins,
-                    Ins::LoadPair {
-                        rn,
-                        offset: 0x80,
-                        size: 8,
-                        simd: false,
-                        ..
-                    } | Ins::Load {
-                        rn,
-                        offset: 0x80,
-                        size: 8,
-                        simd: false,
-                        ..
-                    } if ctx_regs.contains(&rn)
-                )
+                _ => ControlFlow::Continue(()),
             })
+            .is_some()
         };
         let mut level = vec![start];
         let mut seen = HashSet::from([start]);
