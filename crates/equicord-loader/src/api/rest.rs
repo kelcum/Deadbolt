@@ -2201,11 +2201,10 @@ mod native {
             let Some((_, end)) = image.function_bounds(route) else {
                 continue;
             };
-            for ins in decoded(image, route, end).into_iter().take(20) {
-                if ins.code() != Code::Lea_r64_m || !ins.is_ip_rel_memory_operand() {
+            for insn in ops::code(image, route, end).into_iter().take(20) {
+                let Op::Address { target: address, .. } = insn.op else {
                     continue;
-                }
-                let address = ins.ip_rel_memory_address() as usize;
+                };
                 let Some(bytes) = image.read(address + 0x18, 8) else {
                     continue;
                 };
@@ -2225,30 +2224,33 @@ mod native {
                 let Some((start, end)) = image.function_bounds(site) else {
                     continue;
                 };
-                let code = decoded(image, start, end);
-                let Some(index) = code.iter().position(|ins| ins.ip() as usize == site) else {
-                    continue;
-                };
-                let Some(store) = code.get(index + 1) else { continue };
-                let output = store.memory_base();
-                let reads_method = code[..index].iter().any(|ins| {
-                    ins.code() == Code::Mov_r64_rm64
-                        && ins.memory_base() == Register::RDX
-                        && ins.memory_displacement64() == 0x10
+                let (mut reads_method, mut stores_data, mut stores_vtable) = (false, false, false);
+                flow::walk_with_output::<()>(image, start, end, |insn, state| {
+                    match insn.op {
+                        Op::Load { mem, size: 8, .. } => {
+                            reads_method |= state.load(mem, 0, 8)
+                                == (flow::Value::Loaded {
+                                    from: flow::Holder::Argument(1),
+                                    offset: 0x10,
+                                    size: 8,
+                                });
+                        }
+                        Op::Store { src, mem, size: 8, .. } => match (state.address(mem, 0), state.operand(src)) {
+                            (flow::Value::Output, flow::Value::Returned(_)) => stores_data = true,
+                            (
+                                flow::Value::Offset {
+                                    from: flow::Holder::Output,
+                                    offset: 8,
+                                },
+                                value,
+                            ) => stores_vtable |= value == flow::Value::Address(vtable),
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                    ControlFlow::Continue(())
                 });
-                let stores_data = code[..index].iter().rev().take(3).any(|ins| {
-                    ins.code() == Code::Mov_rm64_r64
-                        && ins.memory_base() == output
-                        && ins.memory_displacement64() == 0
-                        && ins.op1_register() == Register::RAX
-                });
-                if reads_method
-                    && stores_data
-                    && store.code() == Code::Mov_rm64_r64
-                    && store.memory_displacement64() == 8
-                    && store.op1_register() == code[index].op0_register()
-                    && arguments::forwards(image, start, 7).is_ok()
-                {
+                if reads_method && stores_data && stores_vtable && arguments::forwards(image, start, 7).is_ok() {
                     wrappers.push((start, vtable));
                 }
             }
