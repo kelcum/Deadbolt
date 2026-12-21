@@ -67,7 +67,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Watch, change or send outgoing gateway frames | `gatewaySend` and `gatewaySendBefore`, or `addGatewaySendListener`, `addGatewaySendInterceptor` and `sendGatewayPayload` | `plugins/gameActivityToggle` |
 | Rewrite or stop a message before it is sent or edited | `onBeforeMessageSend` and `onBeforeMessageEdit`, or `addMessagePreSendListener` and `addMessagePreEditListener` from `@api/MessageEvents` | `plugins/writeUpperCase` |
 | Rewrite or cancel a REST request before it is sent | `onBeforeRestRequest`, or `RestAPI.onBeforeRequest` | `plugins/anonymiseFileNames` |
-| Read users, guilds, channels, relationships, presences, voice states and recent messages | `UserStore`, `GuildStore`, `ChannelStore`, `SelectedChannelStore`, `RelationshipStore`, `PresenceStore`, `VoiceStateStore` and `MessageStore` from `@api/Stores` | |
+| Read users, guilds, channels, relationships, presences, voice states and messages, including history Phoenix loaded or cached | `UserStore`, `GuildStore`, `ChannelStore`, `SelectedChannelStore`, `RelationshipStore`, `PresenceStore`, `VoiceStateStore` and `MessageStore` from `@api/Stores` | `plugins/unsuppressEmbeds` |
 | Check a user's permissions in a guild or channel | `PermissionStore.can` and `PermissionStore.computePermissions` from `@api/Stores`, with `PermissionsBits` from `@utils/constants` | `plugins/betterRoleContext` |
 | Check whether Phoenix's window is in the foreground | `WindowStore.isFocused` | `plugins/moyai` |
 | Read or watch the chat input's text by channel | `DraftStore.getDraft` and `DraftStore.getDrafts` from `@api/Stores`, the `equicord:draft-change` event | `plugins/draftNavigator` |

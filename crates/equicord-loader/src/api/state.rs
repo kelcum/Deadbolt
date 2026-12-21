@@ -20,6 +20,7 @@ const MAX_USERS: usize = 4096;
 const MAX_PRESENCES: usize = 2048;
 const MAX_CHANNELS_TRACKED: usize = 128;
 const MAX_MESSAGES_PER_CHANNEL: usize = 100;
+const MAX_PHOENIX_MESSAGES: usize = 256;
 #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
 const MAX_HISTORY_MESSAGES: usize = 256;
 #[cfg(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"), test))]
@@ -1210,22 +1211,45 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         .unwrap_or_else(|| "[]".to_owned()),
         "presence" => with_state(|s| s.presences.get(arg1).map_or("null", |v| v.as_ref()).to_owned())
             .unwrap_or_else(|| "null".to_owned()),
-        "messages" => with_state(|s| {
+        "messages" => {
             let limit: usize = arg2.parse().ok().unwrap_or(MAX_MESSAGES_PER_CHANNEL);
-            let Some(list) = s.messages.get(arg1) else {
-                return "[]".to_owned();
-            };
-            let skip = list.len().saturating_sub(limit);
-            join_json_array(list.iter().skip(skip).map(|m| m.json.as_ref()))
-        })
-        .unwrap_or_else(|| "[]".to_owned()),
-        "message" => with_state(|s| {
-            let cached = s.message(arg1, arg2);
+            let live: Vec<(String, Box<str>)> = with_state(|s| {
+                s.messages
+                    .get(arg1)
+                    .map(|list| list.iter().map(|m| (m.id.clone(), m.json.clone())).collect())
+            })
+            .flatten()
+            .unwrap_or_default();
+            let mut merged = Vec::new();
+            if live.len() < limit {
+                merged.extend(
+                    phoenix_messages(arg1, None, limit)
+                        .into_iter()
+                        .filter(|message| {
+                            message
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| live.iter().all(|(seen, _)| seen != id))
+                        })
+                        .map(|message| compact(&Value::Object(message))),
+                );
+            }
+            merged.extend(live.into_iter().map(|(_, json)| json));
+            let skip = merged.len().saturating_sub(limit);
+            join_json_array(merged.iter().skip(skip).map(AsRef::as_ref))
+        }
+        "message" => {
+            let mut cached = with_state(|s| s.message(arg1, arg2).map(|m| m.json.clone())).flatten();
+            if cached.is_none() {
+                cached = phoenix_messages(arg1, Some(arg2), 1)
+                    .pop()
+                    .map(|message| compact(&Value::Object(message)));
+            }
             let Some(fields) = historical_message_fields(arg1, arg2, cached.is_some()) else {
-                return cached.map_or("null", |m| m.json.as_ref()).to_owned();
+                return cached.map_or_else(|| "null".to_owned(), String::from);
             };
             let mut message = cached
-                .and_then(|m| serde_json::from_str::<Map<String, Value>>(&m.json).ok())
+                .and_then(|m| serde_json::from_str::<Map<String, Value>>(&m).ok())
                 .unwrap_or_else(|| {
                     Map::from_iter([
                         ("id".to_owned(), Value::from(arg2)),
@@ -1234,10 +1258,72 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
                 });
             message.extend(Arc::unwrap_or_clone(fields));
             Value::Object(message).to_string()
-        })
-        .unwrap_or_else(|| "null".to_owned()),
+        }
         _ => "null".to_owned(),
     }
+}
+
+// Phoenix keeps the messages it showed in its cache database, with empty and default fields left out.
+fn phoenix_messages(channel: &str, message: Option<&str>, limit: usize) -> Vec<Map<String, Value>> {
+    let Some(user) = with_state(|s| s.me_id.as_deref()?.parse::<u64>().ok()).flatten() else {
+        return Vec::new();
+    };
+    let Ok(channel_id) = channel.parse::<u64>() else {
+        return Vec::new();
+    };
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(u64, crate::sqlite::Db)>> = const { std::cell::RefCell::new(None) };
+    }
+    let rows = CACHE.with_borrow_mut(|open| {
+        if open.as_ref().is_none_or(|(owner, _)| *owner != user) {
+            *open = crate::sqlite::Db::cache(user).map(|db| (user, db));
+        }
+        let (_, cache) = open.as_ref()?;
+        match message.map(str::parse::<u64>) {
+            Some(Ok(id)) => cache.texts(
+                c"SELECT v FROM messages WHERE k=?1",
+                &[format!("{channel_id:020}:{id:020}").as_bytes()],
+            ),
+            Some(Err(_)) => None,
+            None => cache.texts(
+                c"SELECT v FROM messages WHERE k>?1 AND k<?2 ORDER BY k DESC LIMIT CAST(?3 AS INTEGER)",
+                &[
+                    format!("{channel_id:020}:").as_bytes(),
+                    format!("{channel_id:020};").as_bytes(),
+                    limit.min(MAX_PHOENIX_MESSAGES).to_string().as_bytes(),
+                ],
+            ),
+        }
+    });
+    rows.unwrap_or_default()
+        .iter()
+        .rev()
+        .filter_map(|row| {
+            let Ok(Value::Object(mut fields)) = serde_json::from_str(row) else {
+                return None;
+            };
+            if fields.get("channel_id").and_then(Value::as_str) != Some(channel) {
+                return None;
+            }
+            for (key, value) in [
+                ("content", json!("")),
+                ("embeds", json!([])),
+                ("attachments", json!([])),
+                ("mentions", json!([])),
+                ("mention_roles", json!([])),
+                ("components", json!([])),
+                ("flags", json!(0)),
+                ("type", json!(0)),
+                ("mention_everyone", json!(false)),
+                ("pinned", json!(false)),
+                ("tts", json!(false)),
+                ("edited_timestamp", Value::Null),
+            ] {
+                fields.entry(key).or_insert(value);
+            }
+            Some(fields)
+        })
+        .collect()
 }
 
 /// Convenience JSON Value query helper (used by tests and Rust callers).

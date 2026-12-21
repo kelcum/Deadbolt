@@ -58,7 +58,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 - Local activity (op 3 replaces all activities): richPresence
 - Frecency `favoriteGifs`: saveFavoriteGIFs
 - User and member profile store: copyProfileColors
-- Messages already on screen in the message store (`getMessage` and `getMessages` came back empty for #general in a live run): unsuppressEmbeds, triviaAI, translate and other menu rows that check message content
 - List every plugin with its setting definitions: newPluginsManager
 - OAuth2 authorize modal: reviewDB, themeLibrary, streaks
 

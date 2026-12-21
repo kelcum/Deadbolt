@@ -19,6 +19,8 @@ unsafe extern "C" {
     fn sqlite3_bind_text(stmt: *mut c_void, index: i32, text: *const c_char, len: i32, destroy: *const c_void) -> i32;
     fn sqlite3_step(stmt: *mut c_void) -> i32;
     fn sqlite3_column_int64(stmt: *mut c_void, index: i32) -> i64;
+    fn sqlite3_column_blob(stmt: *mut c_void, index: i32) -> *const u8;
+    fn sqlite3_column_bytes(stmt: *mut c_void, index: i32) -> i32;
     fn sqlite3_finalize(stmt: *mut c_void) -> i32;
 }
 
@@ -66,6 +68,34 @@ impl Db {
             let result = (bound && sqlite3_step(stmt) == SQLITE_ROW).then(|| sqlite3_column_int64(stmt, 0));
             sqlite3_finalize(stmt);
             result
+        }
+    }
+
+    pub(crate) fn texts(&self, sql: &CStr, args: &[&[u8]]) -> Option<Vec<String>> {
+        let mut stmt = std::ptr::null_mut();
+        let mut texts = Vec::new();
+        // SAFETY: the arguments outlive the statement, and each column is copied before stepping.
+        unsafe {
+            if sqlite3_prepare_v2(self.0, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) != 0 {
+                return None;
+            }
+            let bound = args.iter().enumerate().all(|(i, value)| {
+                let Ok(len) = i32::try_from(value.len()) else {
+                    return false;
+                };
+                sqlite3_bind_text(stmt, i as i32 + 1, value.as_ptr().cast(), len, std::ptr::null()) == 0
+            });
+            let mut status = if bound { sqlite3_step(stmt) } else { 1 };
+            while status == 100 {
+                let data = sqlite3_column_blob(stmt, 0);
+                let len = usize::try_from(sqlite3_column_bytes(stmt, 0)).unwrap_or(0);
+                if !data.is_null() {
+                    texts.push(String::from_utf8_lossy(std::slice::from_raw_parts(data, len)).into_owned());
+                }
+                status = sqlite3_step(stmt);
+            }
+            sqlite3_finalize(stmt);
+            (status == 101).then_some(texts)
         }
     }
 

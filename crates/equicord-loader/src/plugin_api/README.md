@@ -39,6 +39,9 @@
 - Channel events
   - equicord:channel-select for sidebar, DM list and quick switcher opens, and equicord:messages-loaded for the first and older pages of a channel
 
+- MessageStore
+  - getMessage and getMessages for history on screen, read from Phoenix's cache database, on Windows, Linux and macOS, including how soon a fetched page reaches the cache
+
 - UserArea
   - orangeGlow
   - removeButtonTooltips on Linux and macOS
