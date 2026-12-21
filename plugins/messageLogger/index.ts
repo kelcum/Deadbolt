@@ -1111,6 +1111,11 @@ definePlugin({
     },
 
     gateway: {
+        "equicord:context-menu-click"({ owner, id, messageId }: Equicord.UiClickEvent) {
+            if (owner !== "MessageLoggerEnhanced" || id !== "mle-remove-message" || !messageId) return;
+            const entry = cache.get(messageId);
+            if (entry && doesHaveHistory(entry)) clearMessageHistory(entry);
+        },
         READY(data: { user?: { id?: string }; guilds?: Record<string, any>[]; merged_members?: any[][] }) {
             if (typeof data?.user?.id === "string") selfId = data.user.id;
             if (Array.isArray(data?.guilds)) {

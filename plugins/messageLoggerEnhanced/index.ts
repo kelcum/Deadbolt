@@ -1,5 +1,4 @@
 import { pickJson, saveJson } from "@api/Files";
-import { updateMessage } from "@api/MessageUpdater";
 import { showNotification } from "@api/Notifications";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
@@ -109,7 +108,7 @@ function parseIdSet(raw: string): Set<string> {
     return out;
 }
 
-function toggleListId(listType: "blacklistedIds" | "whitelistedIds", id: string): "added" | "removed" {
+function toggleListId(listType: "blacklistedIds" | "whitelistedIds", id: string): void {
     const opposite = listType === "blacklistedIds" ? "whitelistedIds" : "blacklistedIds";
     const items = [...parseIdSet(settings.store[listType])];
     const oppItems = [...parseIdSet(settings.store[opposite])];
@@ -118,7 +117,7 @@ function toggleListId(listType: "blacklistedIds" | "whitelistedIds", id: string)
     if (idx !== -1) {
         items.splice(idx, 1);
         settings.store[listType] = items.join(",");
-        return "removed";
+        return;
     }
 
     const oppIdx = oppItems.indexOf(id);
@@ -128,7 +127,6 @@ function toggleListId(listType: "blacklistedIds" | "whitelistedIds", id: string)
     }
     items.push(id);
     settings.store[listType] = items.join(",");
-    return "added";
 }
 
 function listLabel(listType: "blacklistedIds" | "whitelistedIds", idType: "User" | "Server" | "Channel", id: string | undefined): string {
@@ -204,13 +202,11 @@ function extractCachedFromRaw(data: Record<string, any>): CachedMsg {
     };
 }
 
-function removePermanentLog(messageId: string): number {
+function removePermanentLog(messageId: string): void {
     const logs = getLogs();
     const next = logs.filter(e => e.id !== messageId);
-    const removed = logs.length - next.length;
-    if (removed > 0) saveLogs(next);
-    recentCache.delete(messageId);
-    return removed;
+    if (next.length !== logs.length) saveLogs(next);
+    if (loggedDeletedIds.delete(messageId)) recentCache.delete(messageId);
 }
 
 function appendLog(entry: LoggedEntry): void {
@@ -1072,8 +1068,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 requires: "user",
                 onClick(event) {
                     if (!event.userId) return;
-                    const res = toggleListId("blacklistedIds", event.userId);
-                    showToast?.(`User ${res === "added" ? "added to" : "removed from"} MessageLogger blacklist.`, "info");
+                    toggleListId("blacklistedIds", event.userId);
                 },
             },
             {
@@ -1082,8 +1077,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 requires: "user",
                 onClick(event) {
                     if (!event.userId) return;
-                    const res = toggleListId("whitelistedIds", event.userId);
-                    showToast?.(`User ${res === "added" ? "added to" : "removed from"} MessageLogger whitelist.`, "info");
+                    toggleListId("whitelistedIds", event.userId);
                 },
             },
         );
@@ -1096,8 +1090,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 requires: "guild",
                 onClick(event) {
                     if (!event.guildId) return;
-                    const res = toggleListId("blacklistedIds", event.guildId);
-                    showToast?.(`Server ${res === "added" ? "added to" : "removed from"} MessageLogger blacklist.`, "info");
+                    toggleListId("blacklistedIds", event.guildId);
                 },
             },
             {
@@ -1106,8 +1099,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 requires: "guild",
                 onClick(event) {
                     if (!event.guildId) return;
-                    const res = toggleListId("whitelistedIds", event.guildId);
-                    showToast?.(`Server ${res === "added" ? "added to" : "removed from"} MessageLogger whitelist.`, "info");
+                    toggleListId("whitelistedIds", event.guildId);
                 },
             },
         );
@@ -1120,8 +1112,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 requires: "channel",
                 onClick(event) {
                     if (!event.channelId) return;
-                    const res = toggleListId("blacklistedIds", event.channelId);
-                    showToast?.(`Channel ${res === "added" ? "added to" : "removed from"} MessageLogger blacklist.`, "info");
+                    toggleListId("blacklistedIds", event.channelId);
                 },
             },
             {
@@ -1130,8 +1121,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 requires: "channel",
                 onClick(event) {
                     if (!event.channelId) return;
-                    const res = toggleListId("whitelistedIds", event.channelId);
-                    showToast?.(`Channel ${res === "added" ? "added to" : "removed from"} MessageLogger whitelist.`, "info");
+                    toggleListId("whitelistedIds", event.channelId);
                 },
             },
         );
@@ -1142,31 +1132,18 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
             { type: "separator" },
             {
                 id: "mle-remove-message",
-                label: "Remove Message (Permanent)",
+                label: context?.messageId && loggedDeletedIds.has(context.messageId)
+                    ? "Remove Message (Permanent)"
+                    : "Remove Message History (Permanent)",
                 danger: true,
-                requires: "message-deleted",
-                onClick(event) {
-                    if (!event.messageId) return;
-                    const mid = String(event.messageId);
-                    const loggedEntry = getLogs().find(e => e.id === mid);
-                    const cid = event.channelId ? String(event.channelId) : loggedEntry?.channelId;
-                    const removed = removePermanentLog(mid);
-                    loggedDeletedIds.delete(mid);
-                    if (cid) {
-                        updateMessage(cid, mid, {
-                            __equicordHidden: true,
-                            __equicordClearMessageLogger: true,
-                        });
-                    }
-                    showToast?.(
-                        removed > 0 ? `Permanently removed ${removed} log entry(ies).` : "Removed message from chat.",
-                        removed > 0 ? "success" : "info",
-                    );
+                requires: "message-history",
+                onClick({ messageId }) {
+                    if (messageId) removePermanentLog(messageId);
                 },
             },
         );
         const msg = context?.channelId && context.messageId ? MessageStore.getMessage(context.channelId, context.messageId) : undefined;
-        const ownLiveMessage = !context?.messageId || (!loggedDeletedIds.has(context.messageId) && (!msg || msg.author?.id === UserStore.getCurrentUser()?.id));
+        const ownLiveMessage = context?.messageId && !loggedDeletedIds.has(context.messageId) && msg?.author?.id && msg.author.id === UserStore.getCurrentUser()?.id;
         if (settings.store.hideMessageFromMessageLoggers && ownLiveMessage) {
             items.push({
                 id: "mle-hide-from-loggers",
@@ -1299,6 +1276,10 @@ definePlugin({
     },
 
     gateway: {
+        "equicord:context-menu-click"({ owner, id, messageId }: Equicord.UiClickEvent) {
+            if (owner !== "MessageLogger" || id !== "ml-remove-history" || !messageId) return;
+            if (settings.store.permanentlyRemoveLogByDefault) removePermanentLog(messageId);
+        },
         READY(data: { user_guild_settings?: { entries?: Record<string, any>[]; } | Record<string, any>[]; }) {
             mutedGuilds.clear();
             const entries = Array.isArray(data?.user_guild_settings)

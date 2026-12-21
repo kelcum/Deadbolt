@@ -178,7 +178,7 @@ const settings = definePluginSettings({
                     { type: "text", text: "When encountering errors while adding a sticker pack, you can try to add it using the HTML source code of the sticker pack page." },
                     { type: "text", text: "This applies to stickers which are region locked / OS locked / etc." },
                     { type: "text", text: "The region LINE recognized may vary from the region you are in due to the CORS proxy we're using." },
-                    { type: "input", id: "more-stickers-html", value: addStickerHtml, placeholder: "Paste HTML here", action: "html" },
+                    { type: "input", id: "more-stickers-html", value: addStickerHtml, multiline: true, placeholder: "Paste HTML here", action: "html" },
                     { type: "button", id: "more-stickers-insert-html", label: "Insert from HTML", size: "small", action: "insert-html" },
                 ],
                 "Add from File": [

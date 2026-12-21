@@ -470,7 +470,7 @@ const settings = definePluginSettings({
         onChange() { syncTidalConnection(); },
     },
     showTidalLyrics: {
-        description: "Show Tidal Lyrics",
+        description: "Show Tidal Controls",
         type: OptionType.BOOLEAN,
         default: false,
         onChange() { syncTidalConnection(); syncLyricsLoop(); },
