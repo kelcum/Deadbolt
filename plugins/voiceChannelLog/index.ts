@@ -1,10 +1,11 @@
+import { playAudio } from "@api/AudioPlayer";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { ChannelStore, GuildStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { showToast } from "@utils/native";
+import { downloadToDownloads, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface VoiceLogEntry {
@@ -107,6 +108,10 @@ function formatElapsedTime(startMs: number | null, eventMs: number): string | nu
     return "start of call";
 }
 
+function soundboardUrl(soundId: string): string {
+    return `https://cdn.discordapp.com/soundboard-sounds/${soundId}`;
+}
+
 function openVoiceChannelLogModal(channelId?: string): void {
     const selfState = selfId ? (prevStates.get(selfId) ?? VoiceStateStore.getVoiceStateForUser(selfId)) : undefined;
     const targetChannelId = channelId || (selfState && "channelId" in selfState ? selfState.channelId : (selfState as any)?.channel_id) || undefined;
@@ -127,7 +132,7 @@ function openVoiceChannelLogModal(channelId?: string): void {
             });
         } else {
             let lastDate = "";
-            for (const entry of recent) {
+            for (const [index, entry] of recent.entries()) {
                 const day = new Date(entry.ts).toDateString();
                 if (day !== lastDate) {
                     if (lastDate) rows.push({ type: "divider" });
@@ -142,6 +147,48 @@ function openVoiceChannelLogModal(channelId?: string): void {
                 }
                 const time = new Date(entry.ts).toTimeString().slice(0, 8);
                 const elapsed = formatElapsedTime(callStartTime, entry.ts);
+                const children: Equicord.UiNode[] = [
+                    { type: "avatar", userId: entry.userId, name: entry.username, size: 28 },
+                    {
+                        type: "stack",
+                        gap: 2,
+                        flexGrow: 1,
+                        children: [
+                            {
+                                type: "row",
+                                gap: 6,
+                                align: "center",
+                                children: [
+                                    { type: "text", text: entry.username, size: 14, weight: 600, color: "text" },
+                                    { type: "text", text: elapsed ? `${time} · ${elapsed}` : time, size: 12, color: "muted" },
+                                ],
+                            },
+                            { type: "text", text: entry.detail, size: 13, color: "muted" },
+                        ],
+                    },
+                ];
+                if (entry.kind === "soundboard" && entry.soundId) {
+                    children.push(
+                        {
+                            type: "button",
+                            id: `vclog-play-${index}`,
+                            label: "Play",
+                            icon: "icons/Play.svg",
+                            variant: "secondary",
+                            size: "small",
+                            action: `play:${entry.soundId}`,
+                        },
+                        {
+                            type: "button",
+                            id: `vclog-save-${index}`,
+                            label: "Save",
+                            icon: "icons/Download.svg",
+                            variant: "secondary",
+                            size: "small",
+                            action: `save:${entry.soundId}`,
+                        },
+                    );
+                }
                 rows.push({
                     type: "row",
                     align: "center",
@@ -150,26 +197,7 @@ function openVoiceChannelLogModal(channelId?: string): void {
                     paddingY: 5,
                     radius: 6,
                     hover: true,
-                    children: [
-                        { type: "avatar", userId: entry.userId, name: entry.username, size: 28 },
-                        {
-                            type: "stack",
-                            gap: 2,
-                            flexGrow: 1,
-                            children: [
-                                {
-                                    type: "row",
-                                    gap: 6,
-                                    align: "center",
-                                    children: [
-                                        { type: "text", text: entry.username, size: 14, weight: 600, color: "text" },
-                                        { type: "text", text: elapsed ? `${time} · ${elapsed}` : time, size: 12, color: "muted" },
-                                    ],
-                                },
-                                { type: "text", text: entry.detail, size: 13, color: "muted" },
-                            ],
-                        },
-                    ],
+                    children,
                 });
             }
         }
@@ -212,6 +240,11 @@ function openVoiceChannelLogModal(channelId?: string): void {
                 clearLogs(targetChannelId);
                 showToast?.(`Cleared ${title}.`, "info");
                 modal.update(buildView());
+            } else if (action.startsWith("play:")) {
+                playAudio(soundboardUrl(action.slice(5)), { volume: settings.store.soundboardVolume * 100 });
+            } else if (action.startsWith("save:")) {
+                const soundId = action.slice(5);
+                downloadToDownloads?.(soundboardUrl(soundId), `${soundId}${settings.store.soundboardFileType}`);
             }
         },
     });
