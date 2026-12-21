@@ -88,7 +88,7 @@
         };
     };
 
-    const badgeFields = ["id", "description", "iconSrc", "link", "position", "key", "name", "detail", "infoLabel", "largeIconSrc", "obtainedAt", "rarity"];
+    const badgeFields = ["id", "description", "iconSrc", "link", "position", "key", "name", "detail", "infoLabel", "largeIconSrc", "obtainedAt", "rarity", "style", "contextMenu"];
     const plainBadge = badge => Object.fromEntries(badgeFields.filter(field => badge?.[field] != null).map(field => [field, badge[field]]));
     const answerBadges = payload => {
         const args = { userId: String(payload?.userId ?? ""), guildId: String(payload?.guildId ?? "") };

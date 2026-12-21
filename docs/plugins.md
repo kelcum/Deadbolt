@@ -124,6 +124,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Save bytes or a zip to a file the user picks | `saveBytes` and `zipSync` from `@api/Files` | `plugins/downloadAllAttachments` |
 | Talk to a desktop app on localhost | `connectWs` and `sendUdp` from `@api/LocalSocket` | `plugins/musicControls` |
 | Show a built-in settings tab | `settingsTab` with `render()` and optional `onAction(action, value)`. Call `equicord.openSettingsTab()` from a toolbox action and `equicord.refreshSettingsTab()` after async updates. Only IconViewer, ThemeLibrary and the native StartupTimings page have sidebar slots. | `plugins/iconViewer`, `plugins/themeLibrary` |
+| Ask to join a server by invite code | `openInviteModal` from `@utils/discord` | `plugins/globalBadges` |
 | Add quick actions to Equicord Toolbox | `toolboxActions` in the manifest, or a function returning them to change labels each time the toolbox opens | `plugins/globalBadges`, `plugins/idleAutoRestart` |
 | Call into Rust | `@utils/native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
@@ -181,9 +182,13 @@ Besides the setting parts, a body can hold `{ type: "code", text }` for monospac
 
 ## Profile badges
 
-The API is Equicord's: `userProfileBadges: [badge]` in the manifest, or `addProfileBadge(badge)` and `removeProfileBadge(badge)` from `@api/Badges` with the same object. A badge has an `id`, `iconSrc` and `description` (the tooltip), and may have a `link` to open on click, `onClick(badge, { userId, guildId })`, `onContextMenu` for a right click, and `position` (`BadgePosition.START` or `END`).
+The API is Equicord's: `userProfileBadges: [badge]` in the manifest, or `addProfileBadge(badge)` and `removeProfileBadge(badge)` from `@api/Badges` with the same object. A badge has an `id`, `iconSrc` and `description` (the tooltip), and may have a `link` to open on click, `onClick(event, badge)`, `onContextMenu(event, badge)` for a right click, and `position` (`BadgePosition.START` or `END`).
 
-`shouldShow({ userId, guildId })` and `getBadges({ userId, guildId })` are asked on the JS thread when a profile shows, at most once a second for each profile, and their answer shows from the next frame on. Answer at once, a promise is ignored. The row shows donor badges first, then GlobalBadges, the `START` badges with the last added first and the contributor badges, then Phoenix's own and the `END` badges after them. On Phoenix 2.0.101558 and newer they are all in Phoenix's badge grid, with Phoenix's badge tooltip showing `largeIconSrc` (or `iconSrc`), `description` and `infoLabel`. Older builds show ours in a row above Phoenix's. `component` and `props` have no meaning here. `name`, `detail`, `obtainedAt` and `rarity` are kept but not shown.
+`shouldShow({ userId, guildId })` and `getBadges({ userId, guildId })` are asked on the JS thread when a profile shows, at most once a second for each profile, and their answer shows from the next frame on. Answer at once, a promise is ignored. The row shows donor badges first, then GlobalBadges, the `START` badges with the last added first and the contributor badges, then Phoenix's own and the `END` badges after them. On Phoenix 2.0.101558 and newer they are all in Phoenix's badge grid, with Phoenix's badge tooltip showing `largeIconSrc` (or `iconSrc`), `description` and `infoLabel`. Older builds show ours in a row above Phoenix's. The grid tooltip also shows `name` in place of the description, `detail`, `obtainedAt` and non-common `rarity` when supplied.
+
+`style: "round"` draws an 18px circle in the 20px slot. The grid needs the badge image hook. `contextMenu: "copy"` uses the built-in Copy Badge Name and Copy Badge Image Link actions instead of calling `onContextMenu`. Each action needs its corresponding `description` or `iconSrc`. These options also apply to the Windows x64 Badge Directory.
+
+`openInviteModal(code)` from `@utils/discord` resolves a server invite and asks before joining. It returns a promise that resolves to true after acceptance or false on dismissal. Invalid invites, an unavailable modal and failed requests reject the promise.
 
 ## Profile sections
 

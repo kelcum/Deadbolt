@@ -961,6 +961,8 @@ declare namespace Equicord {
         /** ISO date. */
         obtainedAt?: string;
         rarity?: 1 | 2 | 3 | 5;
+        style?: "round";
+        contextMenu?: "copy";
         onClick?(event: BadgeMouseEvent, props: ProfileBadge & BadgeUserArgs): void;
         onContextMenu?(event: BadgeMouseEvent, props: ProfileBadge & BadgeUserArgs): void;
         shouldShow?(args: BadgeUserArgs): boolean;

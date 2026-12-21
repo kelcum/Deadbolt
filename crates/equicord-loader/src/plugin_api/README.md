@@ -49,6 +49,9 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - NewPluginsManager
   - Check card descriptions, the NEW badge, required switches, settings and Back in Phoenix. Continue should save the reviewed plugins and settings.
 
+- Badges
+  - Check round FriendshipRanks and GlobalBadges icons in profiles and the Windows Badge Directory. Check both GlobalBadges copy actions and the server invite modal in settings.
+
 - Images
   - GifMaker on a message attachment, including resizing and saving an animated GIF
 

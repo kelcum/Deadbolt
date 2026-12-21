@@ -9120,6 +9120,7 @@ fn a_profile_badge_shows_when_its_plugin_answers_and_gets_its_clicks() {
         r#"equicord.definePlugin({
             userProfileBadges: [{
                 id: "answered",
+                style: "round",
                 iconSrc: "https://example.com/a.png",
                 shouldShow: ({ userId }) => userId === "848339671629299742",
                 onClick: (_, badge) => equicord.storage.set("clicked", `${badge.id}:${badge.userId}`),
@@ -9134,7 +9135,10 @@ fn a_profile_badge_shows_when_its_plugin_answers_and_gets_its_clicks() {
         crate::plugin_api::badges::for_profile(user, guild)
             .into_iter()
             .filter(|badge| badge.value["owner"] == "BadgeAnswerTest")
-            .map(|badge| badge.text("id").unwrap().to_owned())
+            .map(|badge| {
+                assert_eq!(badge.text("style"), Some("round"));
+                badge.text("id").unwrap().to_owned()
+            })
             .collect()
     };
     assert!(shown("848339671629299742", "55").is_empty());

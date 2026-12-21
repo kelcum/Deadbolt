@@ -16,7 +16,7 @@ Partial: Badges, MessageAccessories, MessageEvents.
 
 | API | Gaps and testing notes |
 | --- | --- |
-| Badges | Badge Directory integration is Windows x64 only. Without a profile id it shows your plugin badges. Needs Tested: directory placement and clicks, name, rarity, detail and obtainedAt on the profile tooltip |
+| Badges | Badge Directory integration is Windows x64 only. Without a profile id it shows your plugin badges. Needs Tested: round icons, directory placement and clicks, name, rarity, detail and obtainedAt on the profile tooltip |
 | ChatButtons | README Needs Tested: hiding and restoring native and plugin buttons on all platforms, action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | ATTACHMENT options and native option values not checked live |
 | ContextMenu | relabeling native rows and the native row id field not checked live |
@@ -100,7 +100,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | ghosted | ghost icon is a nickname icon on the author instead of on the DM list entry and never shows for group DMs; ghosted users list is a text confirm dialog with only Clear All, no per DM clear button or click to open the DM |
 | gifMaker | Make GIF resizes and exports the first supported message image attachment. No video, embeds, GIF picker, image menu, captions, edited preview or send |
 | githubRepos | profile section is a generic button shown for every user instead of a repo preview with language icons; no GitHub profile tab |
-| globalBadges | badges are built without description so they have no tooltip and no Copy Badge Name item; Join server button opens an external link instead of the invite modal; no CSP allow host notice |
+| globalBadges | No CSP allow host notice. Needs Tested: round icons, both badge copy actions and the server invite modal |
 | guildPickerDumper | emoji and Lottie sticker URLs use cdn.discordapp.com instead of the media proxy |
 | hideAttachments | hidden messages fetched from history after start are not re-hidden (only cached messages and MESSAGE_CREATE or UPDATE are stripped); messages outside the cached last 50 of a channel show the button even without media |
 | hideChatButtons | the toggle still shows when the native action list is nonempty but every button is disabled |

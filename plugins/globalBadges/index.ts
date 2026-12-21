@@ -2,7 +2,8 @@ import { BadgePosition } from "@api/Badges";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { openExternal, showToast } from "@utils/native";
+import { openInviteModal } from "@utils/discord";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const CACHE_KEY = "global-badges-cache";
@@ -154,7 +155,9 @@ const settings = definePluginSettings({
             };
         },
         onAction(action: string) {
-            if (action === "invite") openExternal?.(`https://discord.gg/${INVITE_LINK}`);
+            if (action === "invite") {
+                void openInviteModal(INVITE_LINK).catch(() => showToast?.("Could not join the GlobalBadges server.", "danger"));
+            }
         },
     },
     showClientMods: {
@@ -217,6 +220,8 @@ definePlugin({
             id: `global_badges_badge_${idx}`,
             iconSrc: b.badge,
             description: b.tooltip,
+            style: "round" as const,
+            contextMenu: "copy" as const,
             position: BadgePosition.START,
             infoLabel: b.source,
             rarity: b.rarity,

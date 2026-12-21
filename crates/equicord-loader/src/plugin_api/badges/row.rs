@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -36,6 +37,7 @@ const IMAGE_NODE: u32 = 7;
 // In the image box, after its two reference counts.
 const IMAGE_ID: usize = 0x60;
 const IMAGE_URL: usize = 0x78;
+const IMAGE_SIZE_AND_RADIUS: usize = 0x98;
 const IMAGE_HAS_ID: usize = 0xa8;
 const IMAGE_ANIMATED: usize = 0xad;
 const MOST_ITEMS: usize = 1024;
@@ -69,6 +71,7 @@ thread_local! {
     // The profile whose row is being built, taken by the items hook once our badges are in Phoenix's list.
     static PROFILE: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
     static INJECTED: Cell<bool> = const { Cell::new(false) };
+    static ROUND_IMAGES: RefCell<HashMap<[usize; 3], String>> = RefCell::new(HashMap::new());
     static HOVERED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
@@ -426,6 +429,16 @@ extern "C-unwind" fn image_detour(
                 && image.add(IMAGE_ANIMATED).read() == 0
                 && let Some(id) = SharedString::second_owner(source)
             {
+                let dimensions = image.add(IMAGE_SIZE_AND_RADIUS).cast::<[f32; 3]>();
+                if dimensions.read() == [20.0, 20.0, 0.0]
+                    && ROUND_IMAGES.with_borrow(|images| {
+                        images.get(&source).is_some_and(|url| {
+                            SharedString::bytes_at(image.add(IMAGE_URL), url.len()).ok() == Some(url.as_bytes())
+                        })
+                    })
+                {
+                    dimensions.write([18.0, 18.0, 9.0]);
+                }
                 image.add(IMAGE_ID).cast::<[usize; 3]>().write(id);
                 image.add(IMAGE_HAS_ID).write(1);
                 image.add(IMAGE_ANIMATED).write(1);
@@ -541,6 +554,11 @@ extern "C" fn eq_badge_items_pre(items: *mut RawVec, images: *mut RawVec) {
         if shown.is_empty() {
             return;
         }
+        ROUND_IMAGES.with_borrow_mut(|images| {
+            if images.len() + shown.len() > MOST_ITEMS {
+                images.clear();
+            }
+        });
         let native = items.len;
         // SAFETY: Phoenix's own growth for a Vec of these sizes, its allocator frees both Vecs later.
         unsafe {
@@ -642,11 +660,16 @@ extern "C" fn eq_badge_items_pre(items: *mut RawVec, images: *mut RawVec) {
                             .write([closure as usize, vtable as *const ItemVtable as usize]);
                     }
                 }
-                images
-                    .data
-                    .add(slot * IMAGE_SIZE)
-                    .cast::<SharedString>()
-                    .write(SharedString::owned(url));
+                let image = images.data.add(slot * IMAGE_SIZE);
+                image.cast::<SharedString>().write(SharedString::owned(url));
+                let source = image.cast::<[usize; 3]>().read();
+                ROUND_IMAGES.with_borrow_mut(|images| {
+                    if badge.text("style") == Some("round") && url.len() <= 4096 {
+                        images.insert(source, url.to_owned());
+                    } else {
+                        images.remove(&source);
+                    }
+                });
             }
         }
         items.len += shown.len();
@@ -774,7 +797,7 @@ fn icon(g: &Gpui, user: u64, guild: &str, index: usize, badge: &ProfileBadge) ->
     let round = match &badge.source {
         Source::EquicordDonor | Source::VencordDonor => true,
         Source::Contributor => badge.text("id") != Some("vencord_contributor_badge"),
-        Source::Plugin { owner, .. } => owner == "GlobalBadges",
+        Source::Plugin { .. } => badge.text("style") == Some("round"),
     };
     let image = match badge.text("iconSrc") {
         Some(url) if round => g.raster_image(url, 18.0, 9.0),
@@ -905,7 +928,7 @@ fn on_context(arg: &str, app: *mut c_void) {
         return;
     };
     match &badge.source {
-        Source::Plugin { owner, .. } if owner != "GlobalBadges" => dispatch(user, guild, &badge, true),
+        Source::Plugin { .. } if badge.text("contextMenu") != Some("copy") => dispatch(user, guild, &badge, true),
         Source::Contributor => {}
         _ => {
             *MENU.lock().unwrap_or_else(|err| err.into_inner()) = Some(arg.to_owned());
@@ -1087,7 +1110,7 @@ pub fn install(image: &Image) -> String {
             let hook =
                 unsafe { crate::utils::hook::Hook::install(target, image_detour as *const () as usize, &IMAGE_TRAMP) };
             if let Err(err) = hook {
-                crate::log(&format!("badges: animated images unavailable: {err}"));
+                crate::log(&format!("badges: animated and styled grid images unavailable: {err}"));
             }
         }
     }
@@ -1162,7 +1185,8 @@ mod tests {
             .unwrap_or_else(|err| err.into_inner());
         let badge = json!({
             "id": "duck",
-            "iconSrc": "https://example.com/a.png",
+            "style": "round",
+            "iconSrc": "https://test/a.png",
             "description": "A duck",
             "name": "Duck",
             "infoLabel": "Equicord",
@@ -1171,7 +1195,7 @@ mod tests {
         });
         badges::register("TooltipPlugin", &json!({ "key": 1, "badge": badge })).unwrap();
         let mut items = vec![0u64; ITEM_SIZE / 8];
-        let mut images = vec![0u64; IMAGE_SIZE / 8];
+        let mut images = [0usize; 3];
         let mut item_list = RawVec {
             capacity: 1,
             data: items.as_mut_ptr().cast(),
@@ -1186,6 +1210,9 @@ mod tests {
         eq_badge_items_pre(&mut item_list, &mut image_list);
         badges::clear_owner("TooltipPlugin");
         assert_eq!(item_list.len, 1);
+        ROUND_IMAGES.with_borrow_mut(|round| {
+            assert_eq!(round.remove(&images).as_deref(), Some("https://test/a.png"));
+        });
         // SAFETY: the item was just filled with inline text at these fields.
         let text = |field: usize| unsafe {
             SharedString::bytes_at(items.as_ptr().cast::<u8>().add(field), 64).map(|bytes| bytes.to_vec())

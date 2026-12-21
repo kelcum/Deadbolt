@@ -28,6 +28,8 @@ const FIELDS: &[&str] = &[
     "largeIconSrc",
     "obtainedAt",
     "rarity",
+    "style",
+    "contextMenu",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
