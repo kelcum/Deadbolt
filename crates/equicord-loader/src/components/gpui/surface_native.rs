@@ -289,7 +289,11 @@ mod runtime {
         let hook = unsafe {
             Hook::install(
                 focus.registration,
-                register_focus as *const () as usize,
+                if focus.tree_offset.is_some() {
+                    register_tree_focus as *const () as usize
+                } else {
+                    register_focus as *const () as usize
+                },
                 &REGISTER_FOCUS,
             )?
         };
@@ -331,6 +335,23 @@ mod runtime {
                 token
             },
         )
+    }
+
+    unsafe extern "C-unwind" fn register_tree_focus(tree: usize, generation: u32, key: u32) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if let Some(offset) = SITES.get().and_then(|sites| sites.focus.as_ref().ok()?.tree_offset)
+                && let Some(window) = tree.checked_sub(offset)
+                && surface_refs::collecting_focus(window)
+            {
+                surface_refs::register_focus([generation, key]);
+            }
+        }));
+        // SAFETY: the verified tree method takes the two focus words in separate registers.
+        unsafe {
+            let original: unsafe extern "C-unwind" fn(usize, u32, u32) =
+                std::mem::transmute(REGISTER_FOCUS.load(Ordering::Acquire));
+            original(tree, generation, key);
+        }
     }
 
     unsafe extern "C-unwind" fn register_focus(window: usize, handle: *const [u32; 2], app: usize) {
