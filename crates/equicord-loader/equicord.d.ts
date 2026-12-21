@@ -293,10 +293,12 @@ declare namespace Equicord {
         /** Outbound gateway interceptors keyed by opcode name/number. Return modified data, false to drop, or void. */
         gatewaySendBefore?: Record<string, (data: any, frame: OutboundGatewayFrame) => any | false>;
         /** Runs before a message is sent. Change message.content to rewrite it, return { cancel: true } to stop it. */
-        onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage): void | Equicord.Cancel;
+        onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage, options: Equicord.SendMessageOptions, props: Equicord.SendMessageProps): void | Equicord.Cancel;
         audioProcessor?: Equicord.AudioProcessor;
         /** Runs before a message edit is saved. Change message.content to rewrite it, return { cancel: true } to stop it. */
         onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel;
+        /** Runs on a left click on a message row. */
+        onMessageClick?(message: Record<string, any>, channel: Record<string, any>, event: Equicord.MessageClickEvent): void;
         /** Renders an accessory for each message. Return null to skip that message. */
         renderMessageAccessory?: Equicord.MessageAccessoryFactory;
         /** Renders a decoration above each message. Return null to skip that message. */
@@ -448,6 +450,31 @@ declare namespace Equicord {
 
     interface EditedMessage {
         content: string;
+    }
+
+    interface SendMessageOptions {
+        readonly channelId: string;
+        readonly content: string;
+    }
+
+    interface SendMessageProps {
+        readonly content: string;
+        readonly channel: Record<string, any>;
+    }
+
+    interface MessageClickEvent {
+        readonly type: "click";
+        readonly clientX: number;
+        readonly clientY: number;
+        readonly button: 0;
+        /** The click count, 2 for a double click. */
+        readonly detail: number;
+        readonly ctrlKey: boolean;
+        readonly altKey: boolean;
+        readonly shiftKey: boolean;
+        readonly metaKey: boolean;
+        preventDefault(): void;
+        stopPropagation(): void;
     }
 
     /** A cancelled send stays in the chat as a failed message. */
@@ -1476,11 +1503,20 @@ declare const equicord: {
     readonly messages: {
         /** Runs before a message is sent. Keep it fast, the send waits at most 100 ms. Returns a function that removes it. */
         onBeforeSend(
-            handler: (channelId: string, message: Equicord.OutgoingMessage) => void | Equicord.Cancel,
+            handler: (
+                channelId: string,
+                message: Equicord.OutgoingMessage,
+                options: Equicord.SendMessageOptions,
+                props: Equicord.SendMessageProps,
+            ) => void | Equicord.Cancel,
         ): () => void;
         /** Runs before a message edit is saved. Keep it fast, the edit waits at most 100 ms. Returns a function that removes it. */
         onBeforeEdit(
             handler: (channelId: string, messageId: string, message: Equicord.EditedMessage) => void | Equicord.Cancel,
+        ): () => void;
+        /** Runs on a left click on a message row. Returns a function that removes it. */
+        onClick(
+            handler: (message: Record<string, any>, channel: Record<string, any>, event: Equicord.MessageClickEvent) => void,
         ): () => void;
         /** Delivers an ephemeral local bot/system message in the channel (currently routed via toast). */
         /** Shows a message only this client sees. A title is put in bold above the content. */

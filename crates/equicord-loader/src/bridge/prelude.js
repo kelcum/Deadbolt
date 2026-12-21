@@ -1638,12 +1638,18 @@
         native: Object.freeze(native),
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {
-                if (handler(message.channelId, message)?.cancel) return false;
+                const { channelId, content } = message;
+                const props = { content, channel: stores.channel(channelId) ?? { id: channelId } };
+                if (handler(channelId, message, { channelId, content }, props)?.cancel) return false;
                 return message;
             }),
             onBeforeEdit: handler => listen("before")("equicord:edit", message => {
                 if (handler(message.channelId, message.messageId, message)?.cancel) return false;
                 return message;
+            }),
+            onClick: handler => listen("after")("equicord:message-click", ({ channelId, messageId, event }) => {
+                const message = { id: messageId, channel_id: channelId, ...stores.message(channelId, messageId) };
+                handler(message, stores.channel(channelId) ?? { id: channelId }, { ...event, preventDefault() {}, stopPropagation() {} });
             }),
             sendBotMessage,
             updateMessage(channelId, messageId, patch = {}) {
@@ -3265,6 +3271,7 @@
             }
             if (plugin.onBeforeMessageSend) equicord.messages.onBeforeSend(plugin.onBeforeMessageSend.bind(plugin));
             if (plugin.onBeforeMessageEdit) equicord.messages.onBeforeEdit(plugin.onBeforeMessageEdit.bind(plugin));
+            if (plugin.onMessageClick) equicord.messages.onClick(plugin.onMessageClick.bind(plugin));
             if (plugin.renderMessageAccessory) {
                 equicord.ui.messageAccessories.addMessageAccessory(manifest.name, plugin.renderMessageAccessory.bind(plugin));
             }

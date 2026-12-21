@@ -8,7 +8,7 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-10 at parity, 17 partial, 1 not ported. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
+10 at parity, 18 partial. Gaps that need React, JSX, a DOM or Electron are left out. Notes for the APIs in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md) come from it.
 
 At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdater, Notices, PluginManager, Settings, SettingsSync, Styles.
 
@@ -20,6 +20,7 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 | ContextMenu | relabeling native rows and the native row id field not checked live |
 | MessageAccessories | native hook not on Windows arm64 (read as x86-64) or Linux arm64 (no current image); not checked live on Intel macOS |
 | MessageDecorations | README Needs Tested: Linux x64 and macOS arm64 |
+| MessageEvents | README Not Parity: send listeners get no emojis, tts, uploads, stickers or reply in their arguments and cannot be async, no clicks on Intel macOS, no event.target. Needs Tested: clicks on Windows x64, Linux x64 and macOS arm64 |
 | MessagePopover | README Needs Tested: Linux x64 and macOS arm64 |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
 | Notifications | README Not Parity: desktop notifications Windows x64 only, onClose never called, image shown only when there is no icon. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
@@ -31,8 +32,6 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 | UserArea | README Needs Tested: orangeGlow; removeButtonTooltips on Linux and macOS |
 | UserSettingDefinitions | same as UserSettings |
 | UserSettings | README Needs Tested: updateSetting in a live client, whether Phoenix follows the change, and merging partial USER_SETTINGS_PROTO_UPDATE events. No useSetting (React hook); records keyed by group.name instead of Discord export names |
-
-Not ported: MessageEvents. It still has a reduced module in `plugins/shared/api` that plugins use, so a plugin built on it can be at parity.
 
 ## Plugins
 

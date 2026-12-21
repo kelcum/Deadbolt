@@ -1134,6 +1134,49 @@ fn message_handlers_rewrite_and_cancel() {
 }
 
 #[test]
+fn message_events_pass_options_and_clicks() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestMessageEvents",
+        r#"let clicks = 0;
+        equicord.definePlugin({
+            onBeforeMessageSend(channelId, message, options, props) {
+                equicord.storage.set("send", `${options.channelId}:${options.content}:${props.channel.id}:${props.content}`);
+            },
+            onMessageClick(message, channel, event) {
+                equicord.storage.set("click", `${message.id}:${message.channel_id}:${channel.id}:${event.detail}:${event.shiftKey}`);
+            },
+            start() {
+                const off = equicord.messages.onClick(() => equicord.storage.set("extra", ++clicks));
+                equicord.messages.onClick(() => {
+                    off();
+                    equicord.storage.set("removed", clicks);
+                });
+            },
+        });"#,
+    );
+    rig.before(
+        "equicord:send",
+        &json!({ "channelId": "1", "content": "hi", "nonce": "3" }).to_string(),
+    );
+    assert_eq!(rig.storage("TestMessageEvents")["send"], json!("1:hi:1:hi"));
+    assert!(crate::api::gateway::has_after("equicord:message-click"));
+    let click = json!({
+        "messageId": "2",
+        "channelId": "1",
+        "event": { "type": "click", "button": 0, "detail": 2, "shiftKey": true }
+    })
+    .to_string();
+    rig.after("equicord:message-click", &click);
+    assert_eq!(rig.storage("TestMessageEvents")["click"], json!("2:1:1:2:true"));
+    rig.after("equicord:message-click", &click);
+    assert_eq!(rig.storage("TestMessageEvents")["extra"], json!(1));
+    assert_eq!(rig.storage("TestMessageEvents")["removed"], json!(1));
+    rig.disable("TestMessageEvents");
+    assert!(!crate::api::gateway::has_after("equicord:message-click"));
+}
+
+#[test]
 fn signature_is_appended_while_enabled() {
     let mut rig = Rig::new();
     rig.builtin("Signature");

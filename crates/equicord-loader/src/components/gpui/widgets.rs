@@ -187,14 +187,14 @@ unsafe extern "C-unwind" fn on_dismiss(
     redraw(app);
 }
 
-unsafe extern "C-unwind" fn on_button_event<const BUTTON: u8>(
-    listener: *const [usize; 3],
-    event: *const [f32; 2],
-    phase: u8,
-    hitbox: *const u8,
-    _window: *mut c_void,
-    app: *mut c_void,
-) {
+#[cfg_attr(
+    not(any(
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )),
+    allow(unused_variables)
+)]
+unsafe fn remember_press(event: *const [f32; 2], phase: u8, hitbox: *const u8) {
     #[cfg(any(
         all(any(windows, target_os = "linux"), target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64")
@@ -220,6 +220,18 @@ unsafe extern "C-unwind" fn on_button_event<const BUTTON: u8>(
                 Some((press.position, press.detail, press.modifiers));
         }
     }
+}
+
+unsafe extern "C-unwind" fn on_button_event<const BUTTON: u8>(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    // SAFETY: gpui passes the MouseDownEvent and the Hitbox of the listening element.
+    unsafe { remember_press(event, phase, hitbox) };
     // Only handle bubble phase (0) so we don't fire twice.
     if under_dialog(phase) {
         return;
@@ -351,7 +363,10 @@ unsafe extern "C-unwind" fn on_id_click_event(
     app: *mut c_void,
 ) {
     // SAFETY: gpui passes the MouseDownEvent and the Hitbox of the listening element.
-    if !unsafe { is_left_press_inside(event, phase, hitbox) } {
+    if !unsafe {
+        remember_press(event, phase, hitbox);
+        is_left_press_inside(event, phase, hitbox)
+    } {
         return;
     }
     // SAFETY: `listener` holds `[handler_fn, first_id, second_id]`.

@@ -6,6 +6,11 @@
 - Notifications
   - desktop notifications are Windows x64 only and never call onClose, and show the image only when there is no icon
 
+- MessageEvents
+  - send listeners get content, nonce and flags, options with only channelId and content, and props with only content and channel. Phoenix's send hook does not see emojis, tts, uploads, stickers or the reply
+  - send and edit listeners run synchronously, a returned promise is ignored
+  - clicks are left clicks only and not on Intel macOS, which has no pointer event layout. The event has no target, preventDefault and stopPropagation do nothing
+
 ### Needs Tested
 
   - Collections after the profile sections in the popout and the DM sidebar
@@ -43,6 +48,5 @@
 - UserSettings and UserSettingDefinitions
   - updateSetting in a live client, whether Phoenix follows the change, and merging partial USER_SETTINGS_PROTO_UPDATE events
 
-### Not Ported
-
 - MessageEvents
+  - onMessageClick on Windows x64, Linux x64 and macOS arm64, including clicks on links, text and embeds in the row and double clicks

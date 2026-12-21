@@ -122,6 +122,17 @@ pub fn has_before(event: &str) -> bool {
     })
 }
 
+pub fn has_after(event: &str) -> bool {
+    if ENTRIES_COUNT.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    ENTRIES.read().is_ok_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| matches!(entry.handler, Handler::After(_)) && entry.event == event)
+    })
+}
+
 #[cfg(test)]
 pub fn registered(event: &str) -> usize {
     ENTRIES

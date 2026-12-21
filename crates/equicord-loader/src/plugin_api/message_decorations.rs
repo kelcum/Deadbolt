@@ -896,6 +896,33 @@ fn attach_row_click(g: &Gpui, div: gpui::Div, click: RowClick, handler: fn([u64;
     g.attach_left_click_ids(div, click.words(), handler)
 }
 
+const MESSAGE_CLICK: &str = "equicord:message-click";
+
+fn on_message_click(words: [u64; 2], _app: *mut c_void) {
+    let ([x, y], detail, modifiers) = gpui::LAST_PRESS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .unwrap_or_default();
+    crate::bridge::dispatch_event(
+        MESSAGE_CLICK,
+        json!({
+            "messageId": words[0].to_string(),
+            "channelId": words[1].to_string(),
+            "event": {
+                "type": "click",
+                "clientX": x,
+                "clientY": y,
+                "button": 0,
+                "detail": detail,
+                "ctrlKey": modifiers & 1 != 0,
+                "altKey": modifiers & 2 != 0,
+                "shiftKey": modifiers & 4 != 0,
+                "metaKey": modifiers & 8 != 0,
+            },
+        }),
+    );
+}
+
 fn on_toggle_collapsed_deleted(words: [u64; 2], app: *mut c_void) {
     crate::api::state::toggle_deleted_collapsed(RowClick::from_words(words).message.0);
     Gpui::notify_current_view(app);
@@ -1453,7 +1480,9 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
             || (ov.deleted && !ov.highlight_hidden && ov.delete_style == "overlay")
     });
 
+    let clicks = row_msg_id != 0 && row_ch_id != 0 && crate::api::gateway::has_after(MESSAGE_CLICK);
     if !has_visual_override
+        && !clicks
         && !ROW_SLOTS
             .iter()
             .any(|slot| crate::plugin_api::extensions::has_visible_slot(slot))
@@ -1509,6 +1538,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
         && accessories.is_empty()
         && popovers.is_empty()
         && !has_visual_override
+        && !clicks
     {
         return;
     }
@@ -1547,6 +1577,14 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
     });
     if !popovers.is_empty() && row_msg_id != 0 {
         outer = g.attach_hover_id(outer, row_msg_id, &HOVERED_ROW_MSG_ID, on_row_hover_change);
+    }
+    if clicks {
+        outer = attach_row_click(
+            &g,
+            outer,
+            RowClick::of_row(MessageId(row_msg_id), row_ch_id),
+            on_message_click,
+        );
     }
 
     if !nickname_icons.is_empty() || !decorations.is_empty() {
