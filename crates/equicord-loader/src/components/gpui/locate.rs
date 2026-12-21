@@ -269,7 +269,20 @@ impl Raster {
             }
             let style_box = setter_field(image, width, limit)?;
             let secondary = setter_field(image, height, limit)?;
-            let extent = immediate(image, add, 2)?;
+            let extent = if image.arm64 && image.read(image.base, 2) == Some(b"MZ") {
+                let (_, end) = image.function_bounds(add).ok_or("Img add has no unwind info")?;
+                let copy = flow::walk(image, add, end.min(add + 0x150), |insn, state| match insn.op {
+                    Op::Call(Target::Direct(_)) => ControlFlow::Break([0, 1, 2].map(|n| state.argument(n))),
+                    Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Return => ControlFlow::Break([Value::Unknown; 3]),
+                    _ => ControlFlow::Continue(()),
+                });
+                let Some([Value::Stack(_), Value::Argument(1), Value::Constant(size)]) = copy else {
+                    return Err("Img copy missing".to_owned());
+                };
+                size as usize
+            } else {
+                immediate(image, add, 2)?
+            };
             if secondary != style_box || style_box + 8 > extent || extent > limit {
                 return Err("unsupported image layout".to_owned());
             }
@@ -3250,6 +3263,24 @@ mod tests {
         let mut other = windows;
         other[21] = 8;
         assert_eq!(row_last_section_tests(&decoded(0x1000, &other)), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn locates_windows_arm64_raster_builders() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        if !image.arm64 {
+            return;
+        }
+        let raster = Raster::resolve(&image, size_of::<super::super::Svg>()).unwrap();
+        assert_eq!(raster.last, RasterArg::App);
+        let mut pins = Pins::open(&image, "gpui.raster");
+        pins.address("construct", raster.construct);
+        pins.address("add", raster.add);
+        pins.pin("style_box_offset", Offset(raster.style_box));
+        pins.pin("source", raster.source.map(|at| Address(at - image.base)));
+        pins.address("asset_loader", asset_loader(&image).unwrap());
     }
 
     #[test]
