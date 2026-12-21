@@ -1,4 +1,5 @@
 import * as DataStore from "@api/DataStore";
+import { pickFiles } from "@api/Files";
 import { addKeyListener, type KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { isPluginEnabled, plugins } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
@@ -55,6 +56,7 @@ interface Item {
     section?: string;
     sublabel?: string;
     answer?: string;
+    recipient?: string;
     label: string;
     keywords?: string;
     run?: () => unknown;
@@ -131,12 +133,12 @@ function onKeyDown(event: KeyboardEvent) {
             }),
         });
     }
-    if (openChannel) {
-        items.push({
-            id: "navigation.dm",
-            section: "Navigation",
-            label: "Open DM",
-            keywords: "dm message friend",
+    function dmCommand(send: boolean): Item {
+        return {
+            id: send ? "messaging.sendDm" : "navigation.dm",
+            section: send ? "Messaging" : "Navigation",
+            label: send ? "Send DM" : "Open DM",
+            keywords: send ? "dm message send direct message" : "dm message friend",
             page: () => ({
                 placeholder: "Search friends...",
                 items: RelationshipStore.getFriends().flatMap(friend => {
@@ -145,7 +147,8 @@ function onKeyDown(event: KeyboardEvent) {
                     return [{
                         label: user.global_name || user.username,
                         sublabel: user.username,
-                        async run() {
+                        recipient: send ? user.id : undefined,
+                        run: send ? undefined : async () => {
                             const { body } = await RestAPI.post<{ id: string }>({
                                 url: "/users/@me/channels",
                                 body: { recipient_id: user.id },
@@ -155,8 +158,9 @@ function onKeyDown(event: KeyboardEvent) {
                     }];
                 }),
             }),
-        });
+        };
     }
+    if (openChannel) items.push(dmCommand(false));
     items.push(
         { id: "discord.toggleMute", section: "Discord", label: "Toggle Mute", keywords: "mute microphone voice", run: VoiceActions.toggleSelfMute },
         { id: "discord.toggleDeafen", section: "Discord", label: "Toggle Deafen", keywords: "deafen audio voice", run: VoiceActions.toggleSelfDeaf },
@@ -200,6 +204,7 @@ function onKeyDown(event: KeyboardEvent) {
                     .map(plugin => ({ label: plugin.name, plugin })),
             }),
         },
+        dmCommand(true),
     );
 
     const home = { placeholder: "Search for commands...", items };
@@ -207,7 +212,30 @@ function onKeyDown(event: KeyboardEvent) {
     let selected = 0;
     let query = "";
     let results: Item[] = [];
+    let recipient: Item | undefined;
+    let message = "";
+    let submitting = false;
+    const files: { name: string; bytes: Uint8Array; }[] = [];
     function render(): Equicord.UiNode {
+        if (recipient) {
+            return {
+                type: "stack", gap: 6,
+                children: [
+                    { type: "text", text: "Recipient", weight: 600 },
+                    { type: "button", id: "recipient", label: recipient.label, action: "recipient", disabled: submitting },
+                    { type: "text", text: "Message", weight: 600 },
+                    { type: "input", id: "message", multiline: true, placeholder: "Message content", value: message, action: "message" },
+                    { type: "button", id: "add-file", label: "Add file", action: "add-file", disabled: submitting },
+                    ...files.map(({ name }, i): Equicord.UiNode => ({
+                        type: "row", gap: 6, children: [
+                            { type: "text", text: name },
+                            { type: "button", id: "remove-" + i, action: "remove-" + i, label: "Remove", disabled: submitting },
+                        ],
+                    })),
+                    { type: "button", id: "send-dm", label: "Send DM", action: "send-dm", disabled: submitting },
+                ],
+            };
+        }
         const search = query.toLowerCase().trim();
         const ranked = page.items.map(item => {
             const entry = item.id && usage[item.id];
@@ -261,7 +289,64 @@ function onKeyDown(event: KeyboardEvent) {
         };
     }
 
-    function onAction(action: string, value?: string) {
+    async function onAction(action: string, value?: string) {
+        if (recipient) {
+            const current = palette;
+            if (submitting || !current) return;
+            if (action === "message") {
+                message = value ?? "";
+                return;
+            }
+            if (action === "recipient") {
+                recipient = undefined;
+                query = "";
+                selected = 0;
+            } else if (action === "add-file") {
+                const picked = await pickFiles({ multiple: true }).catch(() => null);
+                if (!picked || current !== palette) return;
+                files.push(...picked);
+            } else if (action.startsWith("remove-")) {
+                files.splice(Number(action.slice(7)), 1);
+            } else if (action === "send-dm") {
+                const user = recipient.recipient && UserStore.getUser(recipient.recipient);
+                if (!user) return void showToast?.("Pick a recipient from the suggestions.", "danger");
+                const content = message.trim();
+                if (!content && !files.length) return void showToast?.("Add a message or a file.", "danger");
+                submitting = true;
+                current.update({ body: render() });
+                try {
+                    const { body } = await RestAPI.post<{ id: string }>({
+                        url: "/users/@me/channels", body: { recipient_id: user.id },
+                    });
+                    if (!body?.id) throw new Error("Unable to open a DM with that user.");
+                    const url = `/channels/${body.id}`;
+                    const attachments = [];
+                    if (files.length) {
+                        const { body: data } = await RestAPI.post({
+                            url: url + "/attachments",
+                            body: { files: files.map((file, i) => ({ id: String(i), filename: file.name, file_size: file.bytes.byteLength })) },
+                        });
+                        for (const [i, file] of files.entries()) {
+                            const upload = data.attachments.find((entry: { id: string }) => String(entry.id) === String(i));
+                            if (!upload || !(await fetch(upload.upload_url, { method: "PUT", body: file.bytes })).ok) {
+                                throw new Error("Unable to upload " + file.name);
+                            }
+                            attachments.push({ id: String(i), filename: file.name, uploaded_filename: upload.upload_filename });
+                        }
+                    }
+                    await RestAPI.post({ url: url + "/messages", body: { content, attachments } });
+                    showToast?.(`Message sent to ${user.global_name || user.username}.`, "success");
+                    if (palette === current) closePalette();
+                    return;
+                } catch (error) {
+                    showToast?.(String(error), "danger");
+                } finally {
+                    submitting = false;
+                }
+            }
+            current.update({ body: render() });
+            return;
+        }
         if (action === "search") {
             selected = 0;
             query = value ?? "";
@@ -323,6 +408,9 @@ function onKeyDown(event: KeyboardEvent) {
             page = item.page();
             query = "";
             palette?.update({ title: item.label, body: render() });
+        } else if (item?.recipient) {
+            recipient = item;
+            palette?.update({ body: render() });
         } else if (item?.run) {
             void Promise.resolve(item.run()).catch(() => {});
             if (settings.store.closeAfterExecute) closePalette();
@@ -343,6 +431,7 @@ function onKeyDown(event: KeyboardEvent) {
         return;
     }
     handlePaletteKey = key => {
+        if (recipient) return false;
         if (key === "ArrowDown" || key === "ArrowUp") {
             selected = Math.max(0, Math.min(results.length - 1, selected + (key === "ArrowDown" ? 1 : -1)));
             palette?.update({ body: render() });
@@ -351,6 +440,8 @@ function onKeyDown(event: KeyboardEvent) {
         } else if (key === "Escape" && query) {
             onAction("search", "");
         } else if ((key === "Escape" || (key === "Backspace" && !query)) && page !== home) {
+            files.length = 0;
+            message = "";
             page = home;
             query = "";
             selected = 0;
