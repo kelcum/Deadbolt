@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind};
 
 use super::locate::{abi, callee, decode_arm64, unwrap_arm64_call};
 use super::{BASICS, Button, CONTROLS, Callback, CallbackVtable, Div, Gpui, SharedString, anchor, direct_calls};
@@ -1900,14 +1900,8 @@ fn profile_from_card(image: &Image, api: usize, card: usize) -> Result<Profile, 
         .collect();
     wrappers.sort_unstable();
     wrappers.dedup();
-    let (wrapper, slot) = choose(wrappers, Survivors::One, |wrapper| {
-        if image.arm64 {
-            profile_slot_arm64(image, api, wrapper)
-        } else {
-            profile_slot(image, api, wrapper, abi(image).0)
-        }
-    })
-    .named("profile card wrapper")?;
+    let (wrapper, slot) =
+        choose(wrappers, Survivors::One, |wrapper| profile_slot(image, api, wrapper)).named("profile card wrapper")?;
     if slot > 0x4000 || flag >= 0x58 {
         return Err("profile layout changed".to_owned());
     }
@@ -1920,111 +1914,68 @@ fn profile_from_card(image: &Image, api: usize, card: usize) -> Result<Profile, 
     })
 }
 
-fn profile_slot(image: &Image, api: usize, wrapper: usize, args: [Register; 4]) -> Result<(usize, usize), String> {
-    let instructions = code(image, wrapper, 0x100)?;
-    let getter = instructions
-        .iter()
-        .position(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api]))
-        .ok_or("profile getter missing")?;
-    let slot = instructions[getter..]
-        .iter()
-        .find(|ins| {
-            (ins.mnemonic() == Mnemonic::Call || ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX)
-                && ins.memory_base() == Register::RAX
-        })
-        .ok_or("profile slot missing")?
-        .memory_displacement64() as usize;
-    let call = getter
-        + 1
-        + instructions[getter + 1..]
-            .iter()
-            .position(|ins| ins.mnemonic() == Mnemonic::Call)
-            .ok_or("profile slot call missing")?;
-    let sysv = args[0] == Register::RDI;
-    let (registers, stack) = if sysv { (6, 0) } else { (4, 0x20) };
-    let mut slots: Vec<u64> = instructions[getter..call]
-        .iter()
-        .filter(|ins| {
-            ins.mnemonic() != Mnemonic::Push
-                && ins.op0_kind() == OpKind::Memory
-                && ins.memory_base() == Register::RSP
-                && ins.memory_index() == Register::None
-                && (stack..stack + 0x40).contains(&ins.memory_displacement64())
-        })
-        .map(|ins| ins.memory_displacement64())
-        .collect();
-    slots.sort_unstable();
-    slots.dedup();
-    let pushed = if sysv {
-        instructions[getter..call]
-            .iter()
-            .fold(0usize, |depth, ins| match ins.mnemonic() {
-                Mnemonic::Push => depth + 1,
-                Mnemonic::Pop => depth.saturating_sub(1),
-                _ => depth,
-            })
-    } else {
-        0
-    };
-    if registers + slots.len() + pushed != 9 {
-        return Err(format!(
-            "profile slot takes {} arguments, expected 9",
-            registers + slots.len() + pushed
-        ));
-    }
-    Ok((wrapper, slot))
-}
-
-fn profile_slot_arm64(image: &Image, api: usize, wrapper: usize) -> Result<(usize, usize), String> {
-    let insns = decode_arm64(image, wrapper, 0x100)?;
-    let getter = insns
-        .iter()
-        .position(|&(pc, ins)| matches!(ins, Ins::Bl(target) if unwrap_arm64_call(image, pc, target) == Some(api)))
-        .ok_or("profile getter missing")?;
-    let slot = insns[getter..]
-        .iter()
-        .find_map(|&(_, ins)| match ins {
-            Ins::Load {
-                rn: 0,
-                offset,
-                size: 8,
-                mode: Addressing::Offset,
-                simd: false,
-                ..
-            } if offset > 0 => Some(offset as usize),
-            _ => None,
-        })
-        .ok_or("profile slot missing")?;
-    let call = getter
-        + 1
-        + insns[getter + 1..]
-            .iter()
-            .position(|&(_, ins)| matches!(ins, Ins::Br(_) | Ins::Blr(_)))
-            .ok_or("profile slot call missing")?;
-    // Verify the wrapper sets x8 (sret) and x3..x7 plus calls an outlined helper for x0..x2 (9 args total).
-    let mut regs = [false; 9];
-    for &(_, ins) in &insns[getter..call] {
-        match ins {
-            Ins::MovReg { rd, .. } | Ins::Mov { rd, .. } | Ins::Add { rd, .. } if rd <= 8 => {
-                regs[usize::from(rd)] = true;
+fn profile_slot(image: &Image, api: usize, wrapper: usize) -> Result<(usize, usize), String> {
+    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("profile wrapper"))?;
+    let (mut getter, mut slot, mut written, mut stored) = (false, None, 0, Vec::new());
+    let sp = flow::walk_outlined(
+        image,
+        flow::Returns::InRegister,
+        wrapper,
+        wrapper + 0x100,
+        |insn, state| {
+            if !getter {
+                getter = callee(image, insn) == Some(api);
+                return ControlFlow::Continue(());
             }
-            Ins::Bl(helper) => {
-                if let Ok(h) = decode_arm64(image, helper, 0x24) {
-                    for &(_, hi) in &h {
-                        match hi {
-                            Ins::MovReg { rd, .. } | Ins::Mov { rd, .. } | Ins::Add { rd, .. } if rd <= 8 => {
-                                regs[usize::from(rd)] = true;
-                            }
-                            Ins::Ret | Ins::B(_) => break,
-                            _ => {}
-                        }
+            if let Op::Load { mem, size: 8, .. } | Op::Call(ops::Target::Memory(mem)) = insn.op
+                && slot.is_none()
+                && let Value::Loaded {
+                    from: Holder::Returned(_),
+                    offset,
+                    size: 8,
+                } = state.load(mem, 0, 8)
+                && offset > 0
+            {
+                slot = Some(offset as usize);
+            }
+            written |= insn.writes;
+            match insn.op {
+                Op::Call(ops::Target::Direct(_)) if image.arm64 => {}
+                Op::Call(_) => return ControlFlow::Break(state.value(ops::Reg::SP)),
+                Op::Jump(ops::Target::Register(_)) if image.arm64 => {
+                    return ControlFlow::Break(state.value(ops::Reg::SP));
+                }
+                Op::Store { mem, .. } => {
+                    if let Value::Stack(at) = state.address(mem, 0) {
+                        stored.push(at);
                     }
                 }
+                _ => {}
             }
-            _ => {}
-        }
+            ControlFlow::Continue(())
+        },
+    );
+    if !getter {
+        return Err("profile getter missing".to_owned());
     }
-    let count = regs.iter().filter(|&&set| set).count();
+    let slot = slot.ok_or("profile slot missing")?;
+    let Some(Value::Stack(sp)) = sp else {
+        return Err("profile slot call missing".to_owned());
+    };
+    let home = sp + if abi == arguments::Abi::Win64 { 0x20 } else { 0 };
+    stored.sort_unstable();
+    stored.dedup();
+    let count = match abi {
+        arguments::Abi::Arm64 => {
+            let arguments = flow::argument_registers(abi)
+                .iter()
+                .fold(flow::output_register(abi).bit(), |mask, reg| mask | reg.bit());
+            (written & arguments).count_ones() as usize
+        }
+        _ => {
+            flow::argument_registers(abi).len() + stored.iter().filter(|&&at| (home..home + 0x40).contains(&at)).count()
+        }
+    };
     if count != 9 {
         return Err(format!("profile slot takes {count} arguments, expected 9"));
     }
@@ -4627,8 +4578,6 @@ mod tests {
         assert_eq!(modals.entity, Err("no entity read".to_owned()));
     }
 
-    const WINDOWS: [Register; 4] = [Register::RCX, Register::RDX, Register::R8, Register::R9];
-    const SYSV: [Register; 4] = [Register::RDI, Register::RSI, Register::RDX, Register::RCX];
     const PE: &[u8] = b"MZ";
     const ELF: &[u8] = b"\x7fELF";
 
@@ -4641,11 +4590,12 @@ mod tests {
             .map(|(call, entities)| (call.at - image.base, entities))
     }
 
-    fn profile_wrapper(wrapper: &[u8], args: [Register; 4]) -> Result<usize, String> {
+    fn profile_wrapper(wrapper: &[u8], header: &[u8]) -> Result<usize, String> {
         let mut memory = vec![0xcc; 0x200];
-        memory[..wrapper.len()].copy_from_slice(wrapper);
+        memory[..header.len()].copy_from_slice(header);
+        memory[0x40..0x40 + wrapper.len()].copy_from_slice(wrapper);
         let image = Image::new(memory.as_ptr() as usize, memory.len());
-        profile_slot(&image, image.base + 0x180, image.base, args).map(|(_, slot)| slot)
+        profile_slot(&image, image.base + 0x1c0, image.base + 0x40).map(|(_, slot)| slot)
     }
 
     #[test]
@@ -4656,7 +4606,7 @@ mod tests {
             0x30, 0x4c, 0x89, 0x4c, 0x24, 0x38, 0x48, 0x89, 0x74, 0x24, 0x40, 0x6a, 0x03, 0x41, 0x59, 0x48, 0x8b, 0x40,
             0x58, 0xff, 0xd0,
         ];
-        assert_eq!(profile_wrapper(&wrapper, WINDOWS), Ok(0x58));
+        assert_eq!(profile_wrapper(&wrapper, PE), Ok(0x58));
     }
 
     #[test]
@@ -4666,7 +4616,7 @@ mod tests {
             0xe8, 0x7b, 0x01, 0, 0, 0x48, 0x89, 0x4c, 0x24, 0x20, 0x48, 0x89, 0x54, 0x24, 0x28, 0x4c, 0x89, 0x44, 0x24,
             0x30, 0x4c, 0x89, 0x4c, 0x24, 0x38, 0x48, 0x89, 0x74, 0x24, 0x40, 0x53, 0x48, 0x8b, 0x40, 0x58, 0xff, 0xd0,
         ];
-        assert_eq!(profile_wrapper(&wrapper, WINDOWS), Ok(0x58));
+        assert_eq!(profile_wrapper(&wrapper, PE), Ok(0x58));
     }
 
     #[test]
@@ -4675,7 +4625,7 @@ mod tests {
         let wrapper = [
             0xe8, 0x7b, 0x01, 0, 0, 0x53, 0x41, 0x54, 0x6a, 0x05, 0x48, 0x8b, 0x40, 0x58, 0xff, 0xd0,
         ];
-        assert_eq!(profile_wrapper(&wrapper, SYSV), Ok(0x58));
+        assert_eq!(profile_wrapper(&wrapper, ELF), Ok(0x58));
     }
 
     #[test]
@@ -4684,7 +4634,7 @@ mod tests {
         let wrapper = [
             0xe8, 0x7b, 0x01, 0, 0, 0x53, 0x41, 0x54, 0x6a, 0x05, 0x6a, 0x01, 0x5a, 0x48, 0x8b, 0x40, 0x58, 0xff, 0xd0,
         ];
-        assert_eq!(profile_wrapper(&wrapper, SYSV), Ok(0x58));
+        assert_eq!(profile_wrapper(&wrapper, ELF), Ok(0x58));
     }
 
     #[test]
