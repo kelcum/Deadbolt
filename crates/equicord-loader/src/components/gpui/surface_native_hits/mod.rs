@@ -89,13 +89,25 @@ impl Records {
     }
 }
 
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
-fn owners(image: &Image, path: &str, column: u32) -> BTreeSet<usize> {
-    image
-        .functions_at_column(path.as_bytes(), column)
-        .into_iter()
-        .map(|(start, _)| start)
-        .collect()
+pub(super) fn cached_div_functions(image: &Image) -> BTreeSet<usize> {
+    let owners = |column| {
+        image
+            .functions_at_column(b"elements/div/discord_cached_views.rs", column)
+            .into_iter()
+            .map(|(start, _)| start)
+            .collect::<BTreeSet<_>>()
+    };
+    let mut functions = &owners(28) & &owners(35);
+    let mut frontier = functions.clone();
+    for _ in 0..2 {
+        frontier = frontier
+            .into_iter()
+            .flat_map(|entry| image.call_refs(entry))
+            .filter_map(|site| image.function_start(site))
+            .filter(|caller| functions.insert(*caller))
+            .collect();
+    }
+    functions
 }
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -108,11 +120,9 @@ pub(super) struct Layout {
 impl Layout {
     pub(super) fn resolve(image: &Image) -> Result<Self, &'static str> {
         let records = Records::resolve(image)?;
-        let before = owners(image, "elements/div/discord_cached_views.rs", 28);
-        let after = owners(image, "elements/div/discord_cached_views.rs", 35);
-        let tags: BTreeSet<_> = before
-            .intersection(&after)
-            .filter_map(|&entry| {
+        let tags: BTreeSet<_> = cached_div_functions(image)
+            .into_iter()
+            .filter_map(|entry| {
                 if image.arm64 {
                     arm_tag(&arm_function(image, entry)?)
                 } else {
