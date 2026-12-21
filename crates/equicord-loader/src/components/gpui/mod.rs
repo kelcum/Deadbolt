@@ -1283,7 +1283,7 @@ fn prepare_button_fields(image: &Image, button_new: usize, button_size: usize) -
         return Err(format!("button icon field not unique ({most} of {stores} stores)"));
     }
     if image.arm64 {
-        return Ok((icon, prepare_button_disabled_arm64(image, button_size)?));
+        return Ok((icon, prepare_button_disabled_arm64(image, button_new, button_size)?));
     }
     let stack = |ins: &Instruction| matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP);
     // The payment flow's subscribe button is disabled by the flag that also gives it its tooltip.
@@ -1329,7 +1329,7 @@ fn prepare_button_fields(image: &Image, button_new: usize, button_size: usize) -
     Ok((icon, disabled))
 }
 
-fn prepare_button_disabled_arm64(image: &Image, button_size: usize) -> Result<usize, String> {
+fn prepare_button_disabled_arm64(image: &Image, button_new: usize, button_size: usize) -> Result<usize, String> {
     // The payment flow's subscribe button is disabled by the flag that also gives it its tooltip.
     let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
     let start = image.function_start(site).ok_or("payment flow outside a function")?;
@@ -1349,7 +1349,6 @@ fn prepare_button_disabled_arm64(image: &Image, button_size: usize) -> Result<us
             _ => None,
         })
         .ok_or("subscribed flag test missing")?;
-    // Find `strb wFlag, [sp, #abs_off]` before the test, and subtract the button base (`add x24, sp, #base` right before).
     let store_idx = insns[..test_idx]
         .iter()
         .rposition(|&(_, ins)| {
@@ -1376,7 +1375,33 @@ fn prepare_button_disabled_arm64(image: &Image, button_size: usize) -> Result<us
     else {
         unreachable!();
     };
-    let disabled = if store_base == 31 {
+    let disabled = if image.read(image.base, 2) == Some(b"MZ") {
+        let store = insns[store_idx].0;
+        let mut output = Value::Unknown;
+        let mut copy = None;
+        flow::walk(image, start, store + 4, |insn, state| {
+            match insn.op {
+                Op::Call(Target::Direct(target)) if target == button_new => {
+                    output = state.value(flow::output_register(arguments::Abi::Arm64));
+                    copy = None;
+                }
+                Op::Call(_) if matches!(output, Value::Stack(_)) && state.argument(1) == output => {
+                    copy = Some((state.argument(0), state.argument(2)));
+                }
+                Op::Store { mem, .. } if insn.at == store => {
+                    if let Some((Value::Stack(base), Value::Constant(len))) = copy
+                        && let Value::Stack(at) = state.address(mem, 0)
+                        && base.checked_add_unsigned(len) == Some(at)
+                    {
+                        return ControlFlow::Break(len as usize);
+                    }
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        })
+        .ok_or("button disabled store does not follow the copied button prefix")?
+    } else if store_base == 31 {
         // Button sits on the stack; find the nearest `add xR, sp, #buf` strictly below `store_off` within `button_size`.
         insns[..store_idx]
             .iter()
