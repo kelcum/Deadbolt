@@ -3370,6 +3370,7 @@ fn anonymise_file_names_and_fix_file_extensions_rewrite_uploads() {
     // /spoiler toggles spoilerMessages on subsequent uploads
     let toggle_cmd = json!({ "channelId": "1", "content": "/spoiler true", "nonce": "1" }).to_string();
     assert!(matches!(rig.before("equicord:send", &toggle_cmd), Some(Verdict::Drop)));
+    rig.engine.fire_all_timers();
     let spoiler_name = message(&mut rig, "3", &["plain.png"]).remove(0);
     assert!(
         spoiler_name.starts_with("SPOILER_") && spoiler_name.ends_with(".png"),
@@ -4421,8 +4422,9 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
     rig.builtin("ValidReply");
     // 1st message triggers prefetches; pump resolves them; 2nd message gets hydrated immediately
     let linked_msg = json!({
-        "id": "m100",
+        "id": "100000000000000100",
         "channel_id": "100000000000000010",
+        "author": { "id": "300", "username": "Bob" },
         "content": "look https://discord.com/channels/100000000000000001/100000000000000010/100000000000000099 and <@777777777777777777>",
         "mentions": [],
         "embeds": [],
@@ -4432,12 +4434,18 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
     let _ = rig.before("MESSAGE_CREATE", &linked_msg);
     rig.pump();
     let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &linked_msg) else {
-        panic!("expected hydrated link embed + user mention + reply");
+        panic!("expected hydrated user mention and reply");
     };
     let parsed: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(parsed["embeds"][0]["description"], "original linked msg");
+    assert_eq!(parsed["embeds"], json!([]));
     assert_eq!(parsed["mentions"][0]["username"], "resolved_user");
     assert_eq!(parsed["referenced_message"]["content"], "original linked msg");
+    crate::api::state::ingest("MESSAGE_CREATE", &out);
+    let entries = crate::plugin_api::extensions::visible_for_slot("message_accessory");
+    crate::plugin_api::message_accessories::resolve(100000000000000010, 100000000000000100, entries, || None);
+    rig.pump();
+    let message = crate::api::state::query("message", "100000000000000010", "100000000000000100");
+    assert_eq!(message["embeds"][0]["description"], "original linked msg");
     assert_valid_ui_node(
         &rig.render_ui("MessageLinkEmbeds", "clearMessageCache").unwrap(),
         "MessageLinkEmbeds.clearMessageCache",
@@ -5295,11 +5303,11 @@ fn message_searches_open_only_the_clicked_image_or_selection() {
     rig.builtin("ReplaceGoogleSearch");
     crate::api::state::ingest(
         "MESSAGE_CREATE",
-        r#"{"id":"m3","channel_id":"1","content":"equicord rust","attachments":[{"filename":"pic.png","content_type":"image/png","url":"https://cdn.discordapp.com/attachments/1/2/pic.png"}]}"#,
+        r#"{"id":"m3","channel_id":"1","content":"equicord rust","attachments":[{"id":"2","filename":"pic.png","content_type":"image/png","url":"https://cdn.discordapp.com/attachments/1/2/pic.png"},{"id":"3","filename":"second.png","content_type":"image/png","url":"https://cdn.discordapp.com/attachments/1/3/second.png"}]}"#,
     );
     let on_message = json!({ "target": "message", "channelId": "1", "messageId": "m3" });
     let mut menu = json!({
-        "navId": "message", "navIds": ["message"], "channelId": "1", "messageId": "m3",
+        "navId": "message", "navIds": ["message"], "channelId": "1", "messageId": "m3", "attachmentId": "3",
         "children": [[{ "id": "search-google", "native": 0 }, { "id": "copy-link", "native": 1 }]],
     });
     for (selection, id) in [
@@ -5332,6 +5340,7 @@ fn message_searches_open_only_the_clicked_image_or_selection() {
         let urls = OPENED.lock().unwrap();
         assert_eq!(urls.len(), 2);
         assert!(urls[0].starts_with("https://lens.google.com/"), "{}", urls[0]);
+        assert!(urls[0].ends_with("second.png"), "{}", urls[0]);
         assert_eq!(urls[1], "https://duckduckgo.com/?q=rust%20%26%20%F0%9F%A6%80");
     }
     let key = "plugins.ReplaceGoogleSearch.replacementEngine";
@@ -5398,28 +5407,27 @@ fn batch4_plus_reacts_cancel_friend_and_voice_chat_utils() {
         .to_string(),
     );
     crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"vc1","type":2,"guild_id":"g1"}"#);
-    rig.before(
-        crate::plugin_api::context_menu::OPEN_EVENT,
-        &json!({
-            "navId": "channel-context",
-            "channelId": "vc1",
-            "guildId": "g1",
-            "rows": [{ "owner": "VoiceChatUtilities", "target": "channel-context", "id": "voice-tools" }],
-            "answers": {},
-        })
-        .to_string(),
-    );
+    let profile = json!({
+        "navId": "user-profile-overflow-menu", "navIds": ["user-profile-overflow-menu"],
+        "userId": "404", "children": []
+    });
+    rig.before("equicord:context-menu-patch", &profile.to_string());
     rig.click(
         "context_menu",
         "CancelFriendRequest",
         "vc-cancel-outgoing-friend-request",
-        json!({ "userId": "404" }),
+        json!({ "target": "user-profile-overflow-menu", "userId": "404" }),
     );
+    let channel = json!({
+        "navId": "channel-context", "navIds": ["channel-context"],
+        "channelId": "vc1", "guildId": "g1", "children": []
+    });
+    rig.before("equicord:context-menu-patch", &channel.to_string());
     rig.click(
         "context_menu",
         "VoiceChatUtilities",
         "voice-tools-mute-all",
-        json!({ "channelId": "vc1", "guildId": "g1" }),
+        json!({ "target": "channel-context", "channelId": "vc1", "guildId": "g1" }),
     );
     {
         let calls = rest.lock().unwrap();
@@ -6910,11 +6918,15 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
 
     // 2. FollowVoiceUser: follows friend into new voice channel via op 4
     rig.builtin("FollowVoiceUser");
+    let user = json!({
+        "navId": "user-context", "navIds": ["user-context"], "userId": "200000000000000000", "children": []
+    });
+    rig.before("equicord:context-menu-patch", &user.to_string());
     rig.click(
         "context_menu",
         "FollowVoiceUser",
         "fvu-follow-user",
-        json!({ "userId": "200000000000000000" }),
+        json!({ "target": "user-context", "userId": "200000000000000000" }),
     );
     rig.after(
         "VOICE_STATE_UPDATE",
@@ -6929,12 +6941,17 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
 
     // 3. WaitForSlot: queues op 4 when a user leaves a full voice channel
     settings_model::set("plugins.WaitForSlot.autoJoin", true);
+    settings_model::set("plugins.WaitForSlot.notificationSound", false);
     rig.builtin("WaitForSlot");
+    let channel_menu = json!({
+        "navId": "channel-context", "navIds": ["channel-context"], "channelId": "300000000000000000", "children": []
+    });
+    rig.before("equicord:context-menu-patch", &channel_menu.to_string());
     rig.click(
         "context_menu",
         "WaitForSlot",
         "vc-wait-for-slot",
-        json!({ "channelId": "300000000000000000" }),
+        json!({ "target": "channel-context", "channelId": "300000000000000000" }),
     );
     // User 202 leaves the full channel -> occupant count drops from 2 to 1 (< limit 2)
     let leave_ev = json!({ "user_id": "202", "guild_id": "g1", "channel_id": null }).to_string();
@@ -6946,6 +6963,7 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
     assert_eq!(wire["op"], 4);
     assert_eq!(wire["d"]["channel_id"], "300000000000000000");
     settings_model::set("plugins.WaitForSlot.autoJoin", false);
+    settings_model::set("plugins.WaitForSlot.notificationSound", true);
     rig.disable("WaitForSlot");
 
     // 4. InstantScreenshare: joining VC sends autoMute (op 4) + STREAM_CREATE (op 18)
@@ -7118,7 +7136,39 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
         rig.builtin(p);
     }
 
-    // Verify all expected UI extension points registered
+    for (nav, expected) in [
+        (
+            "guild-context",
+            &[
+                "emoji.download",
+                "sticker.download",
+                "vc-server-info",
+                "perm-viewer-permissions",
+            ][..],
+        ),
+        ("channel-context", &["vc-jump-to-first"][..]),
+    ] {
+        let menu = json!({
+            "navId": nav, "navIds": [nav], "guildId": "g1", "channelId": "c1",
+            "children": [[{ "id": "privacy", "native": 0 }]]
+        });
+        let Some(Verdict::Replace(data)) = rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &menu.to_string())
+        else {
+            panic!("missing {nav} patch");
+        };
+        let patched: Value = serde_json::from_str(&data).unwrap();
+        let groups = patched["children"].as_array().unwrap();
+        for &id in expected {
+            assert!(
+                groups
+                    .iter()
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .any(|row| row["id"] == id),
+                "missing {id} in {data}"
+            );
+        }
+    }
     let menus = crate::plugin_api::extensions::list(Some("context_menu"), None);
     let menu_ids: Vec<&str> = menus
         .as_array()
@@ -7126,15 +7176,7 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
         .iter()
         .filter_map(|e| e["id"].as_str())
         .collect();
-    for expected in [
-        "emoji.download",
-        "sticker.download",
-        "vc-jump-to-first",
-        "vc-copy-emoji-markdown",
-        "vc-copy-user-url",
-        "vc-server-info",
-        "vc-view-guild-perms",
-    ] {
+    for expected in ["vc-copy-emoji-markdown", "vc-copy-user-url"] {
         assert!(
             menu_ids.contains(&expected),
             "missing context menu {expected} in {menu_ids:?}"
@@ -7146,7 +7188,7 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e["id"] == "download-all-attachments")
+            .any(|e| e["id"] == "DownloadAllAttachments")
     );
 
     for p in [
@@ -7217,33 +7259,23 @@ fn batch6_message_mutator_and_decoder_plugins() {
     }
     rig.pump();
 
-    // HideMessages drops hidden message IDs on MESSAGE_CREATE
-    rig.click(
-        "message_popover",
-        "HideMessages",
-        "hide-message",
-        json!({ "channelId": "c1", "messageId": "m-drop" }),
-    );
-    assert!(matches!(
-        rig.before("MESSAGE_CREATE", r#"{"id":"m-drop","channel_id":"c1","content":"bye"}"#),
-        Some(Verdict::Drop)
-    ));
-
-    // HideMedia strips attachments & embeds on hidden message IDs
-    crate::api::state::ingest(
-        "MESSAGE_CREATE",
-        r#"{"id":"m-media","channel_id":"c1","content":"pic","attachments":[{"id":"a1"}],"embeds":[{"title":"e"}]}"#,
-    );
-    rig.click(
-        "message_popover",
-        "HideMedia",
-        "hide-media",
-        json!({ "channelId": "c1", "messageId": "m-media" }),
-    );
-    let Some(Verdict::Replace(stripped)) = rig.before(
-        "MESSAGE_CREATE",
-        r#"{"id":"m-media","channel_id":"c1","content":"pic","attachments":[{"id":"a1"}],"embeds":[{"title":"e"}]}"#,
-    ) else {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{POPOVER, resolve_nodes};
+    let hidden = r#"{"id":"50","channel_id":"10","content":"bye"}"#;
+    let media = r#"{"id":"51","channel_id":"10","content":"pic","attachments":[{"id":"a1"}],"embeds":[{"title":"e"}]}"#;
+    for (owner, id, message) in [("HideMessages", 50, hidden), ("HideMedia", 51, media)] {
+        crate::api::state::ingest("MESSAGE_CREATE", message);
+        resolve_nodes(POPOVER, 10, id, visible_for_slot(POPOVER));
+        rig.pump();
+        rig.click(
+            POPOVER,
+            owner,
+            owner,
+            json!({ "channelId": "10", "messageId": id.to_string() }),
+        );
+    }
+    assert!(matches!(rig.before("MESSAGE_CREATE", hidden), Some(Verdict::Drop)));
+    let Some(Verdict::Replace(stripped)) = rig.before("MESSAGE_CREATE", media) else {
         panic!("HideMedia should strip attachments/embeds");
     };
     let sv: Value = serde_json::from_str(&stripped).unwrap();
@@ -7251,8 +7283,7 @@ fn batch6_message_mutator_and_decoder_plugins() {
     assert_eq!(sv["embeds"], json!([]));
 
     // EditUsers rewrites incoming MESSAGE_CREATE author name & member nick
-    rig.ui_action("EditUsers", "userOverridesEditor", "set-user-id", Some("200"));
-    rig.ui_action("EditUsers", "userOverridesEditor", "set-username", Some("CustomBob"));
+    settings_model::put("plugins.EditUsers.users", json!({"200": {"username": "CustomBob"}}));
     let Some(Verdict::Replace(renamed)) = rig.before(
         "MESSAGE_CREATE",
         r#"{"id":"m-bob","channel_id":"c1","author":{"id":"200","username":"bob","global_name":"Bob"},"member":{"nick":"OldNick"},"content":"hi"}"#,
