@@ -170,10 +170,12 @@ unsafe extern "C-unwind" fn load(sret: *mut Loaded, path: *const u8, len: usize)
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_artwork_entry",
-    "_eq_artwork_entry:",
+    ".globl {eq_artwork_entry}",
+    "{eq_artwork_entry}:",
     "mov x2, x8",
-    "b _eq_artwork_load",
+    "b {eq_artwork_load}",
+    eq_artwork_entry = sym eq_artwork_entry,
+    eq_artwork_load = sym eq_artwork_load,
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -224,10 +226,12 @@ unsafe extern "C-unwind" fn mana_load(sret: *mut Loaded, path: *const u8, len: u
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_mana_artwork_entry",
-    "_eq_mana_artwork_entry:",
+    ".globl {eq_mana_artwork_entry}",
+    "{eq_mana_artwork_entry}:",
     "mov x2, x8",
-    "b _eq_mana_artwork_load",
+    "b {eq_mana_artwork_load}",
+    eq_mana_artwork_entry = sym eq_mana_artwork_entry,
+    eq_mana_artwork_load = sym eq_mana_artwork_load,
 );
 
 #[cfg(target_arch = "aarch64")]

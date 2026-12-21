@@ -295,9 +295,9 @@ fn locate_reserve(image: &Image, builder: usize) -> Result<usize, String> {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_badge_row_entry",
+    ".globl {eq_badge_row_entry}",
     ".p2align 2",
-    "_eq_badge_row_entry:",
+    "{eq_badge_row_entry}:",
     "    stp x29, x30, [sp, #-96]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
@@ -314,8 +314,7 @@ core::arch::global_asm!(
     "    mov x4, x20",
     "    mov x5, x21",
     "    mov x8, x19",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    blr x16",
     "    mov x0, x19",
     "    mov x1, x20",
@@ -325,9 +324,9 @@ core::arch::global_asm!(
     "    ldp x19, x20, [sp, #16]",
     "    ldp x29, x30, [sp], #96",
     "    ret",
-    ".globl _eq_badge_items_entry",
+    ".globl {eq_badge_items_entry}",
     ".p2align 2",
-    "_eq_badge_items_entry:",
+    "{eq_badge_items_entry}:",
     "    stp x29, x30, [sp, #-80]!",
     "    mov x29, sp",
     "    stp x0, x1, [sp, #16]",
@@ -342,14 +341,15 @@ core::arch::global_asm!(
     "    ldp x4, x5, [sp, #48]",
     "    ldr x8, [sp, #64]",
     "    ldp x29, x30, [sp], #80",
-    "    adrp x16, {items_tramp}@PAGE",
-    "    ldr x16, [x16, {items_tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{items_tramp}"),
     "    br x16",
     tramp = sym ROW_TRAMP,
     pre = sym eq_badge_row_pre,
     post = sym eq_badge_row_post,
     items_pre = sym eq_badge_items_pre,
     items_tramp = sym ITEMS_TRAMP,
+    eq_badge_row_entry = sym eq_badge_row_entry,
+    eq_badge_items_entry = sym eq_badge_items_entry,
 );
 
 #[cfg(target_arch = "aarch64")]

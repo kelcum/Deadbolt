@@ -276,19 +276,22 @@ fn single_rows(
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_no_mosaic_entry",
+    ".globl {eq_no_mosaic_entry}",
     ".p2align 2",
-    "_eq_no_mosaic_entry:",
+    "{eq_no_mosaic_entry}:",
     "    mov x2, x8",
-    "    b _eq_no_mosaic_detour",
-    ".globl _eq_call_no_mosaic_tramp",
+    "    b {eq_no_mosaic_detour}",
+    ".globl {eq_call_no_mosaic_tramp}",
     ".p2align 2",
-    "_eq_call_no_mosaic_tramp:",
+    "{eq_call_no_mosaic_tramp}:",
     "    mov x16, x0",
     "    mov x8, x1",
     "    mov x0, x2",
     "    mov x1, x3",
     "    br x16",
+    eq_no_mosaic_entry = sym eq_no_mosaic_entry,
+    eq_no_mosaic_detour = sym eq_no_mosaic_detour,
+    eq_call_no_mosaic_tramp = sym eq_call_no_mosaic_tramp,
 );
 
 #[cfg(target_arch = "aarch64")]

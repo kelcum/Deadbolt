@@ -188,9 +188,9 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_role_header_row_entry",
+    ".globl {eq_role_header_row_entry}",
     ".p2align 2",
-    "_eq_role_header_row_entry:",
+    "{eq_role_header_row_entry}:",
     "    stp x29, x30, [sp, #-96]!",
     "    mov x29, sp",
     "    stp x0, x1, [sp, #16]",
@@ -199,7 +199,7 @@ core::arch::global_asm!(
     "    stp x6, x7, [sp, #64]",
     "    str x8, [sp, #80]",
     "    mov x1, x8",
-    "    bl _eq_role_header_try_skip",
+    "    bl {eq_role_header_try_skip}",
     "    cbnz w0, 1f",
     "    ldr x8, [sp, #80]",
     "    ldp x6, x7, [sp, #64]",
@@ -207,13 +207,14 @@ core::arch::global_asm!(
     "    ldp x2, x3, [sp, #32]",
     "    ldp x0, x1, [sp, #16]",
     "    ldp x29, x30, [sp], #96",
-    "    adrp x16, {role_row_tramp}@PAGE",
-    "    ldr x16, [x16, {role_row_tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{role_row_tramp}"),
     "    br x16",
     "1:",
     "    ldp x29, x30, [sp], #96",
     "    ret",
     role_row_tramp = sym ROLE_HEADER_ROW_TRAMP,
+    eq_role_header_row_entry = sym eq_role_header_row_entry,
+    eq_role_header_try_skip = sym eq_role_header_try_skip,
 );
 
 #[cfg(target_arch = "aarch64")]

@@ -197,15 +197,14 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_frame_notices_entry",
+    ".globl {eq_frame_notices_entry}",
     ".p2align 2",
-    "_eq_frame_notices_entry:",
+    "{eq_frame_notices_entry}:",
     "    stp x29, x30, [sp, #-32]!",
     "    mov x29, sp",
     "    str x19, [sp, #16]",
     "    mov x19, x8",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    blr x16",
     "    mov x0, x19",
     "    bl {post}",
@@ -214,6 +213,7 @@ core::arch::global_asm!(
     "    ret",
     tramp = sym BANNER_TRAMP,
     post = sym frame_notices_post,
+    eq_frame_notices_entry = sym eq_frame_notices_entry,
 );
 
 #[cfg(all(windows, target_arch = "x86_64"))]

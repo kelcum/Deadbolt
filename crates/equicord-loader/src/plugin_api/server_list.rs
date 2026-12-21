@@ -511,14 +511,13 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_fit_rail_after_render",
+    ".globl {eq_fit_rail_after_render}",
     ".p2align 2",
-    "_eq_fit_rail_after_render:",
+    "{eq_fit_rail_after_render}:",
     "    stp x29, x30, [sp, #-32]!",
     "    mov x29, sp",
     "    str x0, [sp, #16]",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    blr x16",
     "    ldr x0, [sp, #16]",
     "    bl {fit}",
@@ -526,6 +525,7 @@ core::arch::global_asm!(
     "    ret",
     tramp = sym RAIL_RENDER_TRAMP,
     fit = sym fit_rail,
+    eq_fit_rail_after_render = sym eq_fit_rail_after_render,
 );
 
 pub(crate) fn install_rail_fit(image: &Image) -> String {
@@ -959,9 +959,9 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_rail_item_entry",
+    ".globl {eq_rail_item_entry}",
     ".p2align 2",
-    "_eq_rail_item_entry:",
+    "{eq_rail_item_entry}:",
     "    stp x29, x30, [sp, #-64]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
@@ -972,8 +972,7 @@ core::arch::global_asm!(
     "    mov x21, x0",
     "    mov x22, x5",
     "    mov x23, x6",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    blr x16",
     "    mov x0, x19",
     "    mov x1, x20",
@@ -988,13 +987,14 @@ core::arch::global_asm!(
     "    ret",
     tramp = sym ITEM_TRAMP,
     post = sym eq_rail_item_post,
+    eq_rail_item_entry = sym eq_rail_item_entry,
 );
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_rail_add_entry",
+    ".globl {eq_rail_add_entry}",
     ".p2align 2",
-    "_eq_rail_add_entry:",
+    "{eq_rail_add_entry}:",
     "    stp x29, x30, [sp, #-64]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
@@ -1010,8 +1010,7 @@ core::arch::global_asm!(
     "    b.lo 1f",
     "    ldr w20, [x2]",
     "1:",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    blr x16",
     "    mov x0, x19",
     "    mov w1, w20",
@@ -1026,6 +1025,7 @@ core::arch::global_asm!(
     "    ret",
     tramp = sym ADD_TRAMP,
     post = sym eq_rail_add_post,
+    eq_rail_add_entry = sym eq_rail_add_entry,
 );
 
 #[cfg(target_arch = "x86_64")]

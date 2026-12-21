@@ -328,9 +328,9 @@ unsafe extern "C" {
 // The handler returns through x8 and takes the call in x0 and the event in x1.
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_speaking_entry",
+    ".globl {eq_speaking_entry}",
     ".p2align 2",
-    "_eq_speaking_entry:",
+    "{eq_speaking_entry}:",
     "    stp x29, x30, [sp, #-96]!",
     "    mov x29, sp",
     "    stp x0, x1, [sp, #16]",
@@ -345,11 +345,11 @@ core::arch::global_asm!(
     "    ldp x6, x7, [sp, #64]",
     "    ldr x8, [sp, #80]",
     "    ldp x29, x30, [sp], #96",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    br x16",
     seen = sym seen,
     tramp = sym TRAMPOLINE,
+    eq_speaking_entry = sym eq_speaking_entry,
 );
 
 pub fn install(image: &Image) -> String {

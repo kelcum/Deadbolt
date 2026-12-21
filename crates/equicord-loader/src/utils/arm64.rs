@@ -1,3 +1,30 @@
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+macro_rules! page_access {
+    ($page:literal, $op:literal, $slot:literal, $end:literal) => {
+        concat!($page, $slot, "@PAGE\n", $op, $slot, "@PAGEOFF", $end)
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", not(target_os = "macos")))]
+macro_rules! page_access {
+    ($page:literal, $op:literal, $slot:literal, $end:literal) => {
+        concat!($page, $slot, "\n", $op, ":lo12:", $slot, $end)
+    };
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) use page_access;
+
+#[cfg(target_arch = "aarch64")]
+macro_rules! load_trampoline {
+    ($slot:literal) => {
+        crate::utils::arm64::page_access!("adrp x16, ", "ldr x16, [x16, ", $slot, "]")
+    };
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) use load_trampoline;
+
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Addressing {

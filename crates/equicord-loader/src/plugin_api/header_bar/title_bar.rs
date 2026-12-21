@@ -240,16 +240,15 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_title_bar_entry",
+    ".globl {eq_title_bar_entry}",
     ".p2align 2",
-    "_eq_title_bar_entry:",
+    "{eq_title_bar_entry}:",
     "    stp x29, x30, [sp, #-32]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
     "    mov x19, x8",
     "    mov x20, x1",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    blr x16",
     "    mov x0, x19",
     "    mov x1, x20",
@@ -259,6 +258,7 @@ core::arch::global_asm!(
     "    ret",
     tramp = sym TITLE,
     post = sym title_post,
+    eq_title_bar_entry = sym eq_title_bar_entry,
 );
 
 fn entry(image: &Image) -> Result<usize, String> {

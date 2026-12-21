@@ -236,12 +236,13 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_codec_offers_entry",
+    ".globl {eq_codec_offers_entry}",
     ".p2align 2",
-    "_eq_codec_offers_entry:",
+    "{eq_codec_offers_entry}:",
     "    mov x2, x8",
     "    b {detour}",
     detour = sym codec_offers_detour,
+    eq_codec_offers_entry = sym eq_codec_offers_entry,
 );
 
 pub fn install(image: &Image) -> String {

@@ -274,17 +274,15 @@ section_detour!(
 
 #[cfg(target_arch = "aarch64")]
 global_asm!(
-    ".globl _eq_section_detour",
+    ".globl {eq_section_detour}",
     ".p2align 2",
-    "_eq_section_detour:",
-    "    adrp x9, {page_at}@PAGE",
-    "    ldr x9, [x9, {page_at}@PAGEOFF]",
+    "{eq_section_detour}:",
+    crate::utils::arm64::page_access!("adrp x9, ", "ldr x9, [x9, ", "{page_at}", "]"),
     "    ldrb w10, [x0, x9]",
     "    sub w10, w10, #{first}",
     "    cmp w10, #{count}",
     "    b.lo 2f",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    br x16",
     "2:",
     "    mov x5, x8",
@@ -294,6 +292,7 @@ global_asm!(
     render = sym eq_section_render,
     first = const FIRST_PAGE,
     count = const PAGE_LABELS.len(),
+    eq_section_detour = sym eq_section_detour,
 );
 
 #[cfg(not(target_arch = "aarch64"))]
@@ -317,11 +316,13 @@ extern "C" fn eq_label_detour(sret: *mut u8, page: u8) -> *mut u8 {
 
 #[cfg(target_arch = "aarch64")]
 global_asm!(
-    ".globl _eq_label_entry",
+    ".globl {eq_label_entry}",
     ".p2align 2",
-    "_eq_label_entry:",
+    "{eq_label_entry}:",
     "    mov x1, x8",
-    "    b _eq_label_detour_arm64",
+    "    b {eq_label_detour_arm64}",
+    eq_label_entry = sym eq_label_entry,
+    eq_label_detour_arm64 = sym eq_label_detour_arm64,
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -612,9 +613,9 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 global_asm!(
-    ".globl _eq_settings_scroll_entry",
+    ".globl {eq_settings_scroll_entry}",
     ".p2align 2",
-    "_eq_settings_scroll_entry:",
+    "{eq_settings_scroll_entry}:",
     "    stp x29, x30, [sp, #-96]!",
     "    mov x29, sp",
     "    stp x0, x1, [sp, #16]",
@@ -630,11 +631,11 @@ global_asm!(
     "    ldp x2, x3, [sp, #32]",
     "    ldp x0, x1, [sp, #16]",
     "    ldp x29, x30, [sp], #96",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    br x16",
     capture = sym eq_capture_settings_scroll,
     tramp = sym SETTINGS_SCROLL_TRAMP,
+    eq_settings_scroll_entry = sym eq_settings_scroll_entry,
 );
 
 /// Returns `(scroll_y, viewport_height)` from Phoenix's native outer `user-settings-content`

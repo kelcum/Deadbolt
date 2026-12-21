@@ -259,21 +259,21 @@ fn combined_table(orig_start: usize, orig_end: usize) -> Option<Arc<Vec<BuiltInC
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_collect_commands_entry",
+    ".globl {eq_collect_commands_entry}",
     ".p2align 2",
-    "_eq_collect_commands_entry:",
+    "{eq_collect_commands_entry}:",
     "    mov x1, x8",
-    "    b _eq_collect_commands_detour",
-    ".globl _eq_call_collect_commands_tramp",
+    "    b {eq_collect_commands_detour}",
+    ".globl {eq_call_collect_commands_tramp}",
     ".p2align 2",
-    "_eq_call_collect_commands_tramp:",
+    "{eq_call_collect_commands_tramp}:",
     "    mov x9, x0",
     "    mov x0, x1",
     "    mov x8, x2",
     "    br x9",
-    ".globl _eq_rewrite_command_entry",
+    ".globl {eq_rewrite_command_entry}",
     ".p2align 2",
-    "_eq_rewrite_command_entry:",
+    "{eq_rewrite_command_entry}:",
     "    stp x29, x30, [sp, #-48]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
@@ -281,8 +281,7 @@ core::arch::global_asm!(
     "    mov x19, x0",
     "    mov x20, x1",
     "    mov x21, x8",
-    "    adrp x16, {rw_tramp}@PAGE",
-    "    ldr x16, [x16, {rw_tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{rw_tramp}"),
     "    blr x16",
     "    mov x0, x19",
     "    mov x1, x20",
@@ -294,6 +293,10 @@ core::arch::global_asm!(
     "    ret",
     rw_tramp = sym REWRITE_TRAMP,
     rw_post = sym eq_rewrite_command_post,
+    eq_collect_commands_entry = sym eq_collect_commands_entry,
+    eq_collect_commands_detour = sym eq_collect_commands_detour,
+    eq_call_collect_commands_tramp = sym eq_call_collect_commands_tramp,
+    eq_rewrite_command_entry = sym eq_rewrite_command_entry,
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -477,9 +480,9 @@ extern "C-unwind" fn execute_detour(
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_convert_option_entry",
+    ".globl {eq_convert_option_entry}",
     ".p2align 2",
-    "_eq_convert_option_entry:",
+    "{eq_convert_option_entry}:",
     "    mov x5, x4",
     "    mov x4, x3",
     "    mov x3, x2",
@@ -487,9 +490,9 @@ core::arch::global_asm!(
     "    mov x1, x0",
     "    mov x0, x8",
     "    b {detour}",
-    ".globl _eq_call_convert_option_tramp",
+    ".globl {eq_call_convert_option_tramp}",
     ".p2align 2",
-    "_eq_call_convert_option_tramp:",
+    "{eq_call_convert_option_tramp}:",
     "    mov x9, x0",
     "    mov x8, x1",
     "    mov x0, x2",
@@ -499,6 +502,8 @@ core::arch::global_asm!(
     "    mov x4, x6",
     "    br x9",
     detour = sym convert_detour,
+    eq_convert_option_entry = sym eq_convert_option_entry,
+    eq_call_convert_option_tramp = sym eq_call_convert_option_tramp,
 );
 
 #[cfg(target_arch = "aarch64")]

@@ -1390,11 +1390,13 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_render_view_entry",
+    ".globl {eq_render_view_entry}",
     ".p2align 2",
-    "_eq_render_view_entry:",
+    "{eq_render_view_entry}:",
     "    mov x3, x8",
-    "    b _eq_render_view_arm64",
+    "    b {eq_render_view_arm64}",
+    eq_render_view_entry = sym eq_render_view_entry,
+    eq_render_view_arm64 = sym eq_render_view_arm64,
 );
 
 #[cfg(target_arch = "aarch64")]

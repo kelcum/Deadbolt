@@ -266,9 +266,9 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_message_popover_entry",
+    ".globl {eq_message_popover_entry}",
     ".p2align 2",
-    "_eq_message_popover_entry:",
+    "{eq_message_popover_entry}:",
     "    stp x29, x30, [sp, #-48]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
@@ -281,8 +281,7 @@ core::arch::global_asm!(
     "    b.lo 1f",
     "    ldp x20, x21, [x0, #0x80]",
     "1:",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    blr x16",
     "    mov x0, x19",
     "    mov x1, x20",
@@ -292,9 +291,9 @@ core::arch::global_asm!(
     "    ldp x19, x20, [sp, #16]",
     "    ldp x29, x30, [sp], #48",
     "    ret",
-    ".globl _eq_hover_bar_entry",
+    ".globl {eq_hover_bar_entry}",
     ".p2align 2",
-    "_eq_hover_bar_entry:",
+    "{eq_hover_bar_entry}:",
     "    stp x29, x30, [sp, #-64]!",
     "    mov x29, sp",
     "    stp x0, x1, [sp, #16]",
@@ -305,13 +304,14 @@ core::arch::global_asm!(
     "    ldp x2, x3, [sp, #32]",
     "    ldp x0, x1, [sp, #16]",
     "    ldp x29, x30, [sp], #64",
-    "    adrp x16, {hb_tramp}@PAGE",
-    "    ldr x16, [x16, {hb_tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{hb_tramp}"),
     "    br x16",
     tramp = sym POPOVER_TRAMP,
     post = sym eq_message_popover_post,
     hb_pre = sym eq_hover_bar_pre,
     hb_tramp = sym HOVER_BAR_TRAMP,
+    eq_message_popover_entry = sym eq_message_popover_entry,
+    eq_hover_bar_entry = sym eq_hover_bar_entry,
 );
 
 #[cfg(target_arch = "x86_64")]

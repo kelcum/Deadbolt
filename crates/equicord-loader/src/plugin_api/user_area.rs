@@ -1725,32 +1725,36 @@ core::arch::global_asm!(
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_hosted_entity",
+    ".globl {eq_hosted_entity}",
     ".p2align 2",
-    "_eq_hosted_entity:",
+    "{eq_hosted_entity}:",
     "    mov w0, #-1",
     "    mov w1, #0",
     "    ret",
-    ".globl _eq_hosted_empty",
+    ".globl {eq_hosted_empty}",
     ".p2align 2",
-    "_eq_hosted_empty:",
+    "{eq_hosted_empty}:",
     "    mov x9, #-1",
     "    str x9, [x8]",
     "    ret",
-    ".globl _eq_hosted_cached",
+    ".globl {eq_hosted_cached}",
     ".p2align 2",
-    "_eq_hosted_cached:",
+    "{eq_hosted_cached}:",
     "    str wzr, [x8]",
     "    ret",
-    ".globl _eq_hosted_render",
+    ".globl {eq_hosted_render}",
     ".p2align 2",
-    "_eq_hosted_render:",
+    "{eq_hosted_render}:",
     "    mov x3, x2",
     "    mov x2, x1",
     "    mov x1, x0",
     "    mov x0, x8",
     "    b {render}",
     render = sym hosted_render,
+    eq_hosted_entity = sym eq_hosted_entity,
+    eq_hosted_empty = sym eq_hosted_empty,
+    eq_hosted_cached = sym eq_hosted_cached,
+    eq_hosted_render = sym eq_hosted_render,
 );
 
 fn add_plugin_buttons(parent: &mut usize) {
@@ -2006,15 +2010,14 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_user_area_entry",
+    ".globl {eq_user_area_entry}",
     ".p2align 2",
-    "_eq_user_area_entry:",
+    "{eq_user_area_entry}:",
     "    stp x29, x30, [sp, #-32]!",
     "    mov x29, sp",
     "    str x19, [sp, #16]",
     "    mov x19, x8",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    blr x16",
     "    mov x0, x19",
     "    bl {post}",
@@ -2023,6 +2026,7 @@ core::arch::global_asm!(
     "    ret",
     tramp = sym USER_AREA_TRAMP,
     post = sym eq_user_area_post,
+    eq_user_area_entry = sym eq_user_area_entry,
 );
 
 pub fn install(image: &Image) -> String {

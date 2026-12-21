@@ -179,11 +179,13 @@ fn local(session: *mut u8, now: u64, events: *mut u8) {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_gateway_tick_entry",
+    ".globl {eq_gateway_tick_entry}",
     ".p2align 2",
-    "_eq_gateway_tick_entry:",
+    "{eq_gateway_tick_entry}:",
     "mov x2, x8",
-    "b _eq_gateway_tick_detour",
+    "b {eq_gateway_tick_detour}",
+    eq_gateway_tick_entry = sym eq_gateway_tick_entry,
+    eq_gateway_tick_detour = sym eq_gateway_tick_detour,
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -540,10 +542,12 @@ fn should_intercept_at_encode(bytes: &[u8]) -> bool {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_gateway_encode_entry",
-    "_eq_gateway_encode_entry:",
+    ".globl {eq_gateway_encode_entry}",
+    "{eq_gateway_encode_entry}:",
     "mov x2, x8",
-    "b _eq_gateway_encode_detour",
+    "b {eq_gateway_encode_detour}",
+    eq_gateway_encode_entry = sym eq_gateway_encode_entry,
+    eq_gateway_encode_detour = sym eq_gateway_encode_detour,
 );
 
 #[cfg(target_arch = "aarch64")]

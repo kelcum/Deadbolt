@@ -595,9 +595,9 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_header_bar_entry",
+    ".globl {eq_header_bar_entry}",
     ".p2align 2",
-    "_eq_header_bar_entry:",
+    "{eq_header_bar_entry}:",
     "    stp x29, x30, [sp, #-48]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
@@ -606,8 +606,7 @@ core::arch::global_asm!(
     "    mov x20, x1",
     "    mov x21, x2",
     "    mov x22, x5",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    blr x16",
     "    mov x0, x19",
     "    mov x1, x20",
@@ -620,6 +619,7 @@ core::arch::global_asm!(
     "    ret",
     tramp = sym HEADER_TRAMP,
     post = sym eq_header_bar_post,
+    eq_header_bar_entry = sym eq_header_bar_entry,
 );
 
 #[cfg(target_arch = "x86_64")]

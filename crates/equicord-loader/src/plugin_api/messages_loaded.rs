@@ -126,9 +126,9 @@ extern "C" fn seen_argument(arguments: *const [usize; 8]) {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_messages_loaded_entry",
+    ".globl {entry}",
     ".p2align 2",
-    "_eq_messages_loaded_entry:",
+    "{entry}:",
     "    stp x29, x30, [sp, #-96]!",
     "    mov x29, sp",
     "    stp x0, x1, [sp, #16]",
@@ -144,10 +144,10 @@ core::arch::global_asm!(
     "    ldp x6, x7, [sp, #64]",
     "    ldr x8, [sp, #80]",
     "    ldp x29, x30, [sp], #96",
-    "    adrp x16, {tramp}@PAGE",
-    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    crate::utils::arm64::load_trampoline!("{tramp}"),
     "    br x16",
     seen = sym seen_argument,
+    entry = sym eq_messages_loaded_entry,
     tramp = sym TRAMPOLINE,
 );
 
