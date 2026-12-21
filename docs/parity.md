@@ -8,11 +8,9 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-27 at parity, 1 partial. APIs that only need live testing count as parity. Gaps that need React, JSX, a DOM or Electron are left out. Testing notes are also in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md).
+28 at parity, 0 partial. APIs that only need live testing count as parity. Gaps that need React, JSX, a DOM or Electron are left out. Testing notes are also in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md).
 
-At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, HeaderBar, MemberListDecorators, MessageAccessories, MessageDecorations, MessagePopover, MessageUpdater, NicknameIcons, Notices, Notifications, PluginManager, ProfileCollections, ProfileSections, ServerList, Settings, SettingsSync, Styles, SurfaceClasses, Themes, UserArea, UserSettingDefinitions, UserSettings.
-
-Partial: MessageEvents.
+At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, HeaderBar, MemberListDecorators, MessageAccessories, MessageDecorations, MessageEvents, MessagePopover, MessageUpdater, NicknameIcons, Notices, Notifications, PluginManager, ProfileCollections, ProfileSections, ServerList, Settings, SettingsSync, Styles, SurfaceClasses, Themes, UserArea, UserSettingDefinitions, UserSettings.
 
 | API | Gaps and testing notes |
 | --- | --- |
@@ -22,7 +20,7 @@ Partial: MessageEvents.
 | ContextMenu | Needs Tested: custom label colors, activity and role settings menus, picker and attachment IDs without Copy ID rows, target IDs, native row IDs and relabeling |
 | MessageAccessories | Needs Tested: native accessories on Windows arm64 and Intel macOS, Intel macOS row fallback and Linux arm64 when an image is available |
 | MessageDecorations | README Needs Tested: Linux x64 and macOS arm64 |
-| MessageEvents | Without client validation results, emoji lists use gateway data. Upload metadata comes from the JSON message. Native upload sends still need an earlier attachment reservation. Needs Tested: upload timing, async edits, native click cancellation and clicks on Windows x64, Linux x64 and both Mac architectures |
+| MessageEvents | Needs Tested: upload timing with and without reservations, local echo before rewrites, emoji classifications against the client when validation lists are absent, async edits, native click cancellation and clicks on Windows x64, Linux x64 and both Mac architectures |
 | MessagePopover | README Needs Tested: Linux x64 and macOS arm64 |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
 | Notifications | README Needs Tested: desktop icon and image side by side; timeout and log limit sliders; toast corners, opacity, stacking, icon and hover pause; bottom right and card appearing while Phoenix is idle on Linux and macOS; macOS arm64 desktop notifications; the Linux desktop notification on screen |

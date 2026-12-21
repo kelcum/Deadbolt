@@ -899,7 +899,7 @@ mod native {
             }
         }
 
-        #[cfg(any(windows, test))]
+        #[cfg(any(windows, target_os = "macos", test))]
         fn into_bytes(self) -> RawBytes {
             let lent = self.lent();
             RawBytes {
@@ -2331,15 +2331,10 @@ mod native {
         options: &mut [u64],
         layout: &Layout,
         content_type: &'static str,
-        body: &'static [u8],
+        body: Vec<u8>,
         static_bytes: StaticBytesVtable,
     ) {
-        let bytes = RawBytes {
-            vtable: static_bytes.0,
-            ptr: body.as_ptr() as usize,
-            len: body.len(),
-            data: 0,
-        };
+        let bytes = SharedBody::new(body, static_bytes.body_vtable()).into_bytes();
         put_raw_body(options, layout, content_type, bytes);
     }
 

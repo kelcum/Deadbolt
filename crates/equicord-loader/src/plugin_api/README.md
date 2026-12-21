@@ -21,8 +21,8 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 
 - MessageEvents
   - when the outbox hook is missing, only JSON sends can be cancelled at the HTTP layer
-  - upload metadata comes from the message attachments. Native sends defer to the JSON body after an attachment reservation. JSON uploads without a native send event also reach listeners
-  - emoji lists use cached guild, role, channel and Nitro data when the client supplies no validation results
+  - ordinary sends run listeners on the outgoing JSON body, after the local echo. Registered plugin commands run before the echo. Only numeric nonces support retry detection
+  - send and edit listeners use supplied emoji lists. When both are absent, the bridge classifies custom emoji from gateway data
   - clicks are left clicks only. The target identifies the row
 
 - Modals
@@ -166,6 +166,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - MessageEvents
   - send and edit listeners awaiting a timer or network request within the hook deadline
   - upload filenames, cancellation and retries with multiple files, and external and role-restricted emoji
+  - uploads without an earlier reservation, local echo before a rewrite, and emoji lists against the client after role or Nitro changes
   - replies, stickers and text to speech in send listeners
   - preventDefault and stopPropagation on message rows
   - onMessageClick on Windows x64, Linux x64, Intel macOS and macOS arm64, including clicks on links, text and embeds in the row and double clicks

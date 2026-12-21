@@ -1606,7 +1606,10 @@
     });
 
     function messageEmojis(message) {
-        if (Array.isArray(message.validNonShortcutEmojis) && Array.isArray(message.invalidEmojis)) return;
+        const suppliedValid = Array.isArray(message.validNonShortcutEmojis) ? message.validNonShortcutEmojis : null;
+        const suppliedInvalid = Array.isArray(message.invalidEmojis) ? message.invalidEmojis : null;
+        if (suppliedValid && suppliedInvalid) return;
+        const supplied = new Set([...(suppliedValid ?? []), ...(suppliedInvalid ?? [])].map(emoji => String(emoji.id)));
         const matches = [...String(message.content ?? "").matchAll(/\\[\s\S]|(`+)[\s\S]*?\1|<(a?):(\w+):(\d+)>/g)].filter(match => match[4]);
         const known = new Map();
         let resolved = false;
@@ -1642,24 +1645,26 @@
                 for (const emoji of guild.emojis ?? []) {
                     if (!ids.has(emoji.id)) continue;
                     const member = me && guild.members?.find(member => (member.user?.id ?? member.user_id) === me.id);
-                    const restricted = emoji.roles?.length && member && !emoji.roles.some(role => member.roles?.includes(role));
+                    const restricted = emoji.roles?.length && me && !emoji.roles.some(role => member?.roles?.includes(role));
                     const outside = channel && channel.guild_id !== guild.id;
-                    const premium = emoji.animated || outside;
+                    const premium = !emoji.managed && me && !me.premium_type;
                     const unavailable = emoji.available === false || restricted || (outside && !external)
-                        || (premium && me?.premium_type === 0 && !emoji.managed);
+                        || (premium && (emoji.animated || outside));
                     known.set(emoji.id, { emoji: { ...emoji, guildId: guild.id }, unavailable });
                 }
             }
         }
         const valid = [], invalid = [];
         for (const [, , animated, name, id] of matches) {
+            if (supplied.has(id)) continue;
             const { emoji, unavailable } = known.get(id) ?? {};
-            const list = unavailable || (!emoji && resolved) ? invalid : valid;
-            list.push({ ...emoji, id, name: emoji?.name ?? name, originalName: name, animated: animated === "a" });
+            const rejected = suppliedValid || (!suppliedInvalid && (unavailable || (!emoji && resolved)));
+            const list = rejected ? invalid : valid;
+            list.push({ ...emoji, id, name: emoji?.name ?? name, originalName: name, animated: emoji?.animated ?? (animated === "a") });
         }
         Object.defineProperties(message, {
-            validNonShortcutEmojis: { value: valid, configurable: true },
-            invalidEmojis: { value: invalid, configurable: true },
+            validNonShortcutEmojis: { value: suppliedValid ?? valid, configurable: true },
+            invalidEmojis: { value: suppliedInvalid ?? invalid, configurable: true },
         });
     }
 

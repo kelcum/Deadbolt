@@ -40,8 +40,18 @@ static BODY: AtomicUsize = AtomicUsize::new(0);
 static STATIC_BYTES: OnceLock<rest::StaticBytesVtable> = OnceLock::new();
 static LAYOUT: OnceLock<&'static rest::Layout> = OnceLock::new();
 static CANCELLED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
-static UPLOADING: Mutex<Vec<(u64, std::time::Instant)>> = Mutex::new(Vec::new());
-static NATIVE_SENDS: Mutex<Vec<(u64, u64, bool)>> = Mutex::new(Vec::new());
+
+enum SendState {
+    Pending,
+    Running,
+    Done {
+        content: Option<String>,
+        flags: Option<u64>,
+    },
+    Cancelled,
+}
+
+static NATIVE_SENDS: Mutex<Vec<(u64, u64, SendState)>> = Mutex::new(Vec::new());
 static FLAGGED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 const MOST_ROUTES: usize = 4096;
 const MOST_ROUTE_BYTES: usize = 1 << 20;
@@ -94,7 +104,7 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
     };
     let mut data =
         json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
-    if defer_upload(channel, nonce) {
+    if defer_send(channel, nonce, content) {
         return original(out, text, len, nonce);
     }
     unsafe { send_fields(future, channel, &mut data) };
@@ -182,7 +192,7 @@ extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonc
     };
     let mut data =
         json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
-    if defer_upload(channel, nonce) {
+    if defer_send(channel, nonce, content) {
         return call(text, len);
     }
     unsafe { send_fields(future, channel, &mut data) };
@@ -216,45 +226,113 @@ extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonc
     }
 }
 
-fn defer_upload(channel: u64, nonce: u64) -> bool {
+fn defer_send(channel: u64, nonce: u64, content: &str) -> bool {
+    if LAYOUT.get().is_none() || !gateway::has_before("equicord:send") {
+        return false;
+    }
+    let command = content
+        .trim_start()
+        .strip_prefix('/')
+        .and_then(|text| text.split_whitespace().next())
+        .is_some_and(crate::plugin_api::commands::has_command);
     let Ok(mut recent) = NATIVE_SENDS.lock() else {
         return false;
     };
-    if let Some(&(_, _, deferred)) = recent.iter().find(|&&(c, n, _)| (c, n) == (channel, nonce)) {
-        return deferred;
+    if recent.iter().any(|&(c, n, _)| (c, n) == (channel, nonce)) {
+        return true;
     }
-    let deferred = UPLOADING.lock().is_ok_and(|mut channels| {
-        channels.retain(|(_, at)| at.elapsed().as_secs() < 900);
-        channels.iter().any(|&(id, _)| id == channel)
-    });
     if recent.len() == 256 {
         recent.remove(0);
     }
-    recent.push((channel, nonce, deferred));
-    deferred
+    let state = if command {
+        SendState::Done {
+            content: None,
+            flags: None,
+        }
+    } else {
+        SendState::Pending
+    };
+    recent.push((channel, nonce, state));
+    !command
 }
 
-fn upload_event(channel: u64, nonce: u64, attachments: &Value) -> bool {
-    let Ok(mut recent) = NATIVE_SENDS.lock() else {
-        return false;
-    };
-    let has_files = attachments.as_array().is_some_and(|files| !files.is_empty());
-    if let Some((_, _, pending)) = recent.iter_mut().find(|(c, n, _)| (*c, *n) == (channel, nonce)) {
-        if !std::mem::take(pending) {
-            return false;
+impl SendState {
+    fn apply(&self, payload: &mut Value) -> ControlFlow<(), bool> {
+        let Self::Done { content, flags } = self else {
+            return ControlFlow::Break(());
+        };
+        if let Some(text) = content {
+            payload["content"] = json!(text);
+        }
+        if let Some(bits) = flags {
+            payload["flags"] = json!(bits);
+        }
+        ControlFlow::Continue(content.is_some() || flags.is_some())
+    }
+}
+
+fn before_post(
+    channel: u64,
+    nonce: Option<u64>,
+    payload: &mut Value,
+    dispatch: impl FnOnce(Value) -> Option<Verdict>,
+) -> ControlFlow<(), bool> {
+    let has_files = payload["attachments"].as_array().is_some_and(|files| !files.is_empty());
+    if let Some(nonce) = nonce {
+        let Ok(mut recent) = NATIVE_SENDS.lock() else {
+            return ControlFlow::Continue(false);
+        };
+        if let Some((_, _, state)) = recent.iter_mut().find(|(c, n, _)| (*c, *n) == (channel, nonce)) {
+            if !matches!(state, SendState::Pending) {
+                return state.apply(payload);
+            }
+            *state = SendState::Running;
+        } else if has_files {
+            if recent.len() == 256 {
+                recent.remove(0);
+            }
+            recent.push((channel, nonce, SendState::Running));
+        } else {
+            return ControlFlow::Continue(false);
         }
     } else if !has_files {
-        return false;
-    } else {
-        if recent.len() == 256 {
-            recent.remove(0);
+        return ControlFlow::Continue(false);
+    }
+    let content = payload["content"].as_str().unwrap_or_default();
+    let flags = payload["flags"].as_u64().unwrap_or_default();
+    let data = json!({
+        "channelId": channel.to_string(),
+        "nonce": nonce.map(|n| n.to_string()).unwrap_or_else(|| payload["nonce"].as_str().unwrap_or_default().to_owned()),
+        "content": content, "flags": flags, "tts": payload["tts"].as_bool().unwrap_or_default(),
+        "stickerIds": payload["sticker_ids"], "messageReference": payload["message_reference"],
+        "uploads": payload["attachments"],
+        "validNonShortcutEmojis": payload["validNonShortcutEmojis"], "invalidEmojis": payload["invalidEmojis"],
+    });
+    let decision = match dispatch(data) {
+        Some(Verdict::Drop) => SendState::Cancelled,
+        Some(Verdict::Replace(next)) => {
+            let next = serde_json::from_str::<Value>(&next).unwrap_or_default();
+            SendState::Done {
+                content: next["content"]
+                    .as_str()
+                    .filter(|&text| text != content)
+                    .map(str::to_owned),
+                flags: next["flags"].as_u64().filter(|&bits| bits != flags),
+            }
         }
-        recent.push((channel, nonce, false));
+        _ => SendState::Done {
+            content: None,
+            flags: None,
+        },
+    };
+    let result = decision.apply(payload);
+    if let Some(nonce) = nonce
+        && let Ok(mut recent) = NATIVE_SENDS.lock()
+        && let Some((_, _, state)) = recent.iter_mut().find(|(c, n, _)| (*c, *n) == (channel, nonce))
+    {
+        *state = decision;
     }
-    if has_files && let Ok(mut channels) = UPLOADING.lock() {
-        channels.retain(|&(id, _)| id != channel);
-    }
-    true
+    result
 }
 
 unsafe fn send_fields(future: usize, channel: u64, data: &mut Value) {
@@ -480,11 +558,6 @@ extern "C" fn edit(
         }
 
         let route = std::str::from_utf8(std::slice::from_raw_parts(route, len)).unwrap_or_default();
-        let reservation = route
-            .strip_prefix("/channels/")
-            .and_then(|path| path.strip_suffix("/attachments"))
-            .filter(|_| has_send_hook)
-            .and_then(|id| id.parse::<u64>().ok());
         let message_route = route.strip_prefix("/channels/").and_then(|ids| match method_code {
             POST_METHOD => Some((ids.strip_suffix("/messages")?, None)),
             PATCH => ids
@@ -498,7 +571,7 @@ extern "C" fn edit(
                 .flatten()
                 .any(|id| id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()))
         });
-        if !has_rest_hook && valid_message_route.is_none() && reservation.is_none() {
+        if !has_rest_hook && valid_message_route.is_none() {
             return false;
         }
 
@@ -532,42 +605,13 @@ extern "C" fn edit(
                 .as_u64()
                 .or_else(|| payload["nonce"].as_str()?.parse().ok());
             let ch_u64 = ch_str.parse::<u64>().ok();
-            if has_send_hook
-                && let Some((channel, nonce)) = ch_u64.zip(nonce)
-                && upload_event(channel, nonce, &payload["attachments"])
-            {
-                let data = json!({
-                    "channelId": ch_str, "nonce": nonce.to_string(),
-                    "content": payload["content"].as_str().unwrap_or_default(),
-                    "flags": payload["flags"].as_u64().unwrap_or_default(),
-                    "tts": payload["tts"].as_bool().unwrap_or_default(),
-                    "stickerIds": payload["sticker_ids"], "messageReference": payload["message_reference"],
-                    "uploads": payload["attachments"],
-                });
-                match gateway::local("equicord:send", data.to_string()) {
-                    Some(Verdict::Drop) => {
-                        if let Ok(mut cancelled) = CANCELLED.lock() {
-                            if cancelled.len() == 64 {
-                                cancelled.remove(0);
-                            }
-                            cancelled.push((channel, nonce));
-                        }
+            if has_send_hook && let Some(channel) = ch_u64 {
+                match before_post(channel, nonce, payload, |data| gateway::local("equicord:send", data.to_string())) {
+                    ControlFlow::Break(()) => {
                         out.write([&REFUSED as *const FutureVtable as usize; 2]);
                         return true;
                     }
-                    Some(Verdict::Replace(next)) => {
-                        if let Ok(next) = serde_json::from_str::<Value>(&next) {
-                            if next["content"].is_string() && next["content"] != data["content"] {
-                                payload["content"] = next["content"].clone();
-                                dirty = true;
-                            }
-                            if next["flags"].is_u64() && next["flags"] != data["flags"] {
-                                payload["flags"] = next["flags"].clone();
-                                dirty = true;
-                            }
-                        }
-                    }
-                    _ => {}
+                    ControlFlow::Continue(changed) => dirty |= changed,
                 }
             }
             let is_cancelled = CANCELLED.lock().is_ok_and(|cancelled| {
@@ -622,23 +666,12 @@ extern "C" fn edit(
             }
         }
 
-        if let Some(channel) = reservation
-            && let Some(files) = json.as_ref().and_then(|body| body["files"].as_array())
-            && !files.is_empty()
-            && let Ok(mut channels) = UPLOADING.lock()
-        {
-            channels.retain(|&(id, _)| id != channel);
-            if channels.len() == 64 {
-                channels.remove(0);
-            }
-            channels.push((channel, std::time::Instant::now()));
-        }
-
         // Run message edit interceptors for PATCH /channels/<id>/messages/<msg_id>.
         if let (Some((channel, Some(message))), Some(ref mut payload)) = (valid_message_route, json.as_mut())
             && let Some(content) = payload["content"].as_str().map(str::to_owned)
         {
-            let data = json!({ "channelId": channel, "messageId": message, "content": content });
+            let data = json!({ "channelId": channel, "messageId": message, "content": content,
+                "validNonShortcutEmojis": payload["validNonShortcutEmojis"], "invalidEmojis": payload["invalidEmojis"] });
             match gateway::local("equicord:edit", data.to_string()) {
                 Some(Verdict::Drop) => {
                     log("messages: a plugin cancelled an edit");
@@ -660,8 +693,7 @@ extern "C" fn edit(
             && !custom_body
             && let Some(payload) = json
         {
-            // Phoenix's static Bytes vtable needs data that lives forever.
-            let body: &'static [u8] = Vec::leak(payload.to_string().into_bytes());
+            let body = payload.to_string().into_bytes();
             let options = std::slice::from_raw_parts_mut(options, layout.size / 8);
             rest::put_body(options, layout, JSON_TYPE, body, static_bytes);
         }
@@ -1173,22 +1205,48 @@ mod tests {
 
     #[test]
     fn upload_events_follow_the_message_nonce_and_actual_attachments() {
+        use super::{NATIVE_SENDS, SendState, Verdict, before_post};
+        use serde_json::json;
         let channel = 88888777666555444;
-        let files = serde_json::json!([{"id":"0","filename":"one.png"},{"id":"1","filename":"two.png"}]);
-        super::UPLOADING
-            .lock()
-            .unwrap()
-            .push((channel, std::time::Instant::now()));
-        assert!(!super::defer_upload(channel + 1, 28));
-        assert!(super::defer_upload(channel, 28));
-        assert!(super::upload_event(channel, 28, &serde_json::json!([])));
-        assert!(super::defer_upload(channel, 29));
-        assert!(super::upload_event(channel, 29, &files));
-        assert!(!super::upload_event(channel, 29, &files));
-        assert!(!super::defer_upload(channel, 30));
-        assert!(!super::upload_event(channel, 30, &files));
-        assert!(super::upload_event(channel, 31, &files));
-        assert!(!super::upload_event(channel, 31, &files));
+        let files = json!([{"id":"0","filename":"one.png"},{"id":"1","filename":"two.png"}]);
+        NATIVE_SENDS.lock().unwrap().push((channel, 28, SendState::Pending));
+        let mut plain = json!({"content":"hello"});
+        assert!(before_post(channel + 1, Some(28), &mut plain, |_| panic!()).is_continue());
+        let original = json!({"attachments":files,"content":"hello","flags":4,"invalidEmojis":[{"id":"1"}]});
+        let mut message = original.clone();
+        assert!(
+            before_post(channel, Some(28), &mut message, |mut data| {
+                assert_eq!(data["uploads"], files);
+                assert_eq!(data["invalidEmojis"], json!([{"id":"1"}]));
+                data["content"] = json!("changed");
+                data["flags"] = json!(4100);
+                Some(Verdict::Replace(data.to_string()))
+            })
+            .is_continue()
+        );
+        assert_eq!(message["content"], "changed");
+        assert_eq!(message["flags"], 4100);
+        let mut retry = original;
+        assert!(before_post(channel, Some(28), &mut retry, |_| panic!()).is_continue());
+        assert_eq!(retry, message);
+        assert!(before_post(channel, Some(29), &mut message, |_| Some(Verdict::Drop)).is_break());
+        assert!(before_post(channel, Some(29), &mut message, |_| panic!()).is_break());
+        assert!(
+            before_post(channel, None, &mut message, |data| {
+                assert_eq!(data["uploads"], files);
+                Some(Verdict::Drop)
+            })
+            .is_break()
+        );
+        NATIVE_SENDS.lock().unwrap().push((channel, 30, SendState::Pending));
+        assert!(
+            before_post(channel, Some(30), &mut plain, |data| {
+                assert_eq!(data["content"], "hello");
+                Some(Verdict::Drop)
+            })
+            .is_break()
+        );
+        NATIVE_SENDS.lock().unwrap().retain(|&(c, _, _)| c != channel);
     }
 
     #[test]
