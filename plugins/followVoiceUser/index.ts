@@ -35,6 +35,10 @@ definePlugin({
     tags: ["Voice"],
     authors: [EquicordDevs.TheArmagan],
     settings,
+    settingsAboutComponent: () => ({
+        type: "notice",
+        text: "This Plugin is used to follow a Friend/Friends into voice chat(s).",
+    }),
     contextMenus: {
         "user-context": (children, { userId }) => {
             if (!userId || UserStore.getCurrentUser()?.id === userId || !isFriend(userId)) return;

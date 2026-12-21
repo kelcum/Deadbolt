@@ -712,7 +712,7 @@
             return def.default ?? (def.options.find(option => option.default) ?? def.options[0])?.value;
         }
         if (def.type === OptionType.CUSTOM) return def.default ?? null;
-        if (def.type === OptionType.COMPONENT) return null;
+        if (def.type === OptionType.COMPONENT) return def.default ?? null;
         if (def.type === OptionType.BIGINT) return def.default !== undefined ? String(def.default) : "0";
         return def.default ?? { string: "", number: 0, boolean: false, slider: 0 }[def.type];
     };
@@ -1046,7 +1046,7 @@
             restartNeeded: !!def.restartNeeded,
             hidden: typeof def.hidden !== "function" && !!def.hidden,
             // The settings page asks the plugin about these, see settingStates and checkSetting.
-            checked: typeof def.hidden === "function" || !!def.disabled || !!def.isValid || !!def.placeholder || !!def.multiline
+            checked: typeof def.hidden === "function" || !!def.disabled || !!def.isValid || !!def.placeholder || !!def.multiline || def.componentProps?.type === "password"
                 || def.min !== undefined || def.max !== undefined,
         }));
         host.defineSettings(JSON.stringify(settings));
@@ -3487,7 +3487,7 @@
                 const [hidden, disabled] = [def.hidden, def.disabled].map(flag => typeof flag === "function"
                     ? !!guard(`hidden or disabled ${key}`, () => flag.call(plugin.settings))
                     : !!flag);
-                states[key] = { hidden, disabled, placeholder: def.placeholder, multiline: def.multiline };
+                states[key] = { hidden, disabled, placeholder: def.placeholder, multiline: def.multiline, password: def.componentProps?.type === "password" || undefined };
             }
             return JSON.stringify(states);
         },
@@ -3509,15 +3509,17 @@
             return typeof answer === "string" ? answer : "Invalid input provided";
         },
         renderUi(key) {
-            const def = plugin?.settings?.def[key];
-            if (typeof def?.render !== "function") return null;
-            const tree = guard(`render ${key}`, () => def.render());
+            const def = key ? plugin?.settings?.def[key] : plugin;
+            const render = key ? def?.render : def?.settingsAboutComponent;
+            if (typeof render !== "function") return null;
+            const tree = guard(`render ${key || "about"}`, () => render.call(def));
             return tree ? JSON.stringify(tree) : null;
         },
         uiAction(key, action, value) {
-            const def = plugin?.settings?.def[key];
-            if (typeof def?.onAction === "function") {
-                guard(`uiAction ${key}:${action}`, () => def.onAction(action, value));
+            const def = key ? plugin?.settings?.def[key] : plugin;
+            const onAction = key ? def?.onAction : def?.onAboutAction;
+            if (typeof onAction === "function") {
+                guard(`uiAction ${key}:${action}`, () => onAction.call(def, action, value));
             }
         },
         audioEvent(id, kind, json) {

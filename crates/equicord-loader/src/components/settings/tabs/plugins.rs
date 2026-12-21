@@ -396,7 +396,7 @@ fn reset_all(arg: &str) {
     };
     for setting in plugin.settings {
         // Not through change: a reset also covers what is disabled.
-        if !matches!(setting.default, Literal::Component) && setting.value() != setting.default.value() {
+        if !matches!(setting.default, Literal::Component(None)) && setting.value() != setting.default.value() {
             settings_model::put(setting.key, setting.default.value());
             if setting.restart_needed {
                 RESTART.store(true, Ordering::Relaxed);
@@ -1567,8 +1567,10 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
                 })
             };
             if !sensitive {
-                return g
-                    .text_input(holder, token, value, placeholder, component_input)
+                return (node["multiline"] == true)
+                    .then(|| g.text_area(holder, token, value, placeholder, component_input))
+                    .flatten()
+                    .or_else(|| g.text_input(holder, token, value, placeholder, component_input))
                     .unwrap_or_else(|| g.text(value, 13.0, 0.0, MUTED));
             }
             let revealed = *REVEALED_INPUT.lock().unwrap_or_else(|err| err.into_inner()) == Some(token);
@@ -1752,9 +1754,10 @@ fn setting_row(
     setting: &'static Setting,
     placeholder: &str,
     multiline: bool,
+    password: bool,
 ) -> Div {
     let placeholder = interned_placeholder(placeholder).unwrap_or_default();
-    if matches!(setting.default, Literal::Component) {
+    if matches!(setting.default, Literal::Component(_)) {
         let short_key = setting.key.rsplit('.').next().unwrap_or(setting.key);
         return match bridge::render_ui(plugin_name, short_key) {
             Some(tree) => render_ui_node(g, plugin_name, short_key, &tree, 0),
@@ -1869,12 +1872,44 @@ fn setting_row(
         })
     };
     let value = value.as_str().unwrap_or(&text);
-    if let Some(input) = multiline
-        .then(|| g.text_area(input, setting.key, value, placeholder, edit))
-        .flatten()
-        .or_else(|| g.text_input(input, setting.key, value, placeholder, edit))
-    {
+    let revealed = *REVEALED_INPUT.lock().unwrap_or_else(|err| err.into_inner()) == Some(setting.key);
+    let field = if password {
+        g.password_input(input, setting.key, value, placeholder, edit, !revealed)
+    } else {
+        multiline
+            .then(|| g.text_area(input, setting.key, value, placeholder, edit))
+            .flatten()
+            .or_else(|| g.text_input(input, setting.key, value, placeholder, edit))
+    };
+    if let Some(input) = field {
         controls = g.child(controls, input);
+        if password {
+            let (label, icon) = if revealed {
+                ("Hide", "icons/EyeSlash.svg")
+            } else {
+                ("Reveal", "icons/Eye.svg")
+            };
+            controls = g.child(
+                controls,
+                g.slot_icon_button(
+                    setting.key,
+                    label,
+                    icon,
+                    32.0,
+                    16.0,
+                    4.0,
+                    MUTED,
+                    TEXT,
+                    None,
+                    toggle_component_input,
+                ),
+            );
+        }
+    } else if password {
+        controls = g.child(
+            controls,
+            g.text(if value.is_empty() { "Not set" } else { "********" }, 14.0, 0.0, MUTED),
+        );
     } else if number {
         controls = g.child(controls, button("-", "-1", step));
         controls = g.child(controls, g.text(&text, 14.0, 0.0, TEXT));
@@ -1950,6 +1985,9 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
         ),
     );
     let mut body = g.child(g.stack(16.0), about);
+    if let Some(tree) = bridge::render_ui(plugin.name, "") {
+        body = g.child(body, render_ui_node(g, plugin.name, "", &tree, 0));
+    }
     if !plugin.authors.is_empty() {
         let authors_row = g.style(row(g, 6.0, START), |style| {
             style.put(style.layout.flex_wrap, 1u8);
@@ -2043,6 +2081,7 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
             setting,
             state["placeholder"].as_str().unwrap_or_default(),
             state["multiline"] == true,
+            state["password"] == true,
         );
         if state["disabled"] == true {
             row = dim(g, row);

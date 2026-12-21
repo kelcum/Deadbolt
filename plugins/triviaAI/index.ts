@@ -16,6 +16,9 @@ const settings = definePluginSettings({
         description: "API Key.",
         default: "",
         placeholder: "Enter API Key here for your AI endpoint.",
+        componentProps: {
+            type: "password",
+        },
     },
     model: {
         type: OptionType.STRING,

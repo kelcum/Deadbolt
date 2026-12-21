@@ -843,6 +843,44 @@ fn sliders_stick_to_their_markers_unless_told_not_to_and_slider_nodes_send_their
 }
 
 #[test]
+fn component_settings_with_a_default_keep_a_value_and_the_about_slot_renders_and_acts() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestTypedComponent",
+        r##"
+        const { OptionType: T } = equicord;
+        const settings = equicord.definePluginSettings({
+            keys: {
+                type: T.COMPONENT,
+                default: ["Control", "P"],
+                render: () => ({ type: "input", id: "k", value: settings.store.keys.join("+"), action: "set" }),
+                onAction(_, value) { settings.store.keys = value.split("+"); },
+            },
+            plain: { type: T.COMPONENT, render: () => null },
+        });
+        equicord.definePlugin({
+            settings,
+            settingsAboutComponent: () => ({ type: "text", text: `${settings.store.keys.length} keys` }),
+            onAboutAction(action) { settings.store.keys = [action]; },
+        });
+        "##,
+    );
+    assert_eq!(
+        rig.render_ui("TestTypedComponent", "keys").unwrap()["value"],
+        "Control+P"
+    );
+    rig.ui_action("TestTypedComponent", "keys", "set", Some("Alt+Shift+K"));
+    assert_eq!(
+        settings_model::value("plugins.TestTypedComponent.keys"),
+        Some(json!(["Alt", "Shift", "K"]))
+    );
+    assert_eq!(rig.render_ui("TestTypedComponent", "").unwrap()["text"], "3 keys");
+    rig.ui_action("TestTypedComponent", "", "F1", None);
+    assert_eq!(rig.render_ui("TestTypedComponent", "").unwrap()["text"], "1 keys");
+    assert_eq!(settings_model::value("plugins.TestTypedComponent.plain"), None);
+}
+
+#[test]
 fn promises_timers_and_requests_settle() {
     let mut rig = Rig::new();
     rig.load(
@@ -1054,7 +1092,7 @@ fn bundled_plugins_load_and_start() {
 
         // Validate every OptionType.COMPONENT renders a well-formed UiNode tree (or null when conditionally hidden).
         for setting in plugin.settings {
-            if matches!(setting.default, crate::api::settings_model::Literal::Component) {
+            if matches!(setting.default, crate::api::settings_model::Literal::Component(_)) {
                 let short_key = setting.key.rsplit('.').next().unwrap_or(setting.key);
                 if let Some(tree) = rig.render_ui(&name, short_key) {
                     assert_valid_ui_node(&tree, &format!("{name}.{short_key}"));

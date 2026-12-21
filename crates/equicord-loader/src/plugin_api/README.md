@@ -24,6 +24,9 @@
 
   - Collections after the profile sections in the popout and the DM sidebar
 
+- Settings
+  - the password setting's reveal button, multiline input parts in the settings page and in modals, and the about slot in a live client
+
 - Modals
   - the code node's gg sans mono font, image nodes sized by width and height or by height alone, and markdown timestamps in a live client
 

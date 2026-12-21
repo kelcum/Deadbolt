@@ -1152,7 +1152,10 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                     style.flex_grow(1.0);
                 })
             };
-            g.text_input(holder, place, value, placeholder, on_modal_input)
+            (node["multiline"] == true)
+                .then(|| g.text_area(holder, place, value, placeholder, on_modal_input))
+                .flatten()
+                .or_else(|| g.text_input(holder, place, value, placeholder, on_modal_input))
                 .unwrap_or_else(|| g.text(value, 13.0, 0.0, MUTED))
         }
         "slider" => {

@@ -5,7 +5,7 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { confirmAction, openModal } from "@utils/modal";
+import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { DeeplLanguages, deeplLanguageToGoogleLanguage, GoogleLanguages, KagiLanguages } from "./languages";
@@ -274,12 +274,31 @@ function setAutoTranslate(active: boolean) {
     settings.store.autoTranslate = active;
     refreshButton();
     if (active && !settings.store.dismissedAutoTranslateAlert) {
-        settings.store.dismissedAutoTranslateAlert = true;
-        confirmAction({
-            title: "Auto-Translate Enabled",
-            body: "You just enabled Auto Translate! Any message will automatically be translated before being sent.",
-            confirmText: "Disable Auto-Translate",
-            onConfirm: () => setAutoTranslate(false),
+        const body = (): Equicord.UiNode => ({
+            type: "stack",
+            gap: 16,
+            children: [
+                { type: "text", text: "You just enabled Auto Translate! Any message will automatically be translated before being sent." },
+                { type: "checkbox", label: "Don't show this again", value: settings.store.dismissedAutoTranslateAlert === true, action: "hide" },
+            ],
+        });
+        const modal = openModal({
+            title: "Equicord Auto-Translate Enabled",
+            size: "md",
+            body: body(),
+            footer: [
+                { label: "Got it", variant: "secondary", action: "dismiss" },
+                { label: "Disable Auto-Translate", variant: "primary", action: "disable" },
+            ],
+            onAction(action) {
+                if (action === "hide") {
+                    settings.store.dismissedAutoTranslateAlert = !settings.store.dismissedAutoTranslateAlert;
+                    modal.update({ body: body() });
+                    return;
+                }
+                if (action === "disable") setAutoTranslate(false);
+                modal.close();
+            },
         });
     }
 }

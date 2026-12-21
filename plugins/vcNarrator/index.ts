@@ -1,11 +1,9 @@
 import { definePluginSettings, migrateSettingsFromPlugin } from "@api/Settings";
-import * as Storage from "@api/Storage";
 import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { speak } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const VOICE_KEY = "selectedVoice";
 const STAGE_CHANNEL_TYPE = 13;
 
 interface UserIdentity {
@@ -52,7 +50,7 @@ function formatTemplate(
 
 function narrate(text: string): void {
     if (!text) return;
-    const voice = Storage.get<string>(VOICE_KEY, "");
+    const voice = settings.store.voice;
     const rawRate = Number(settings.store.rate);
     const rawVolume = Number(settings.store.volume);
     const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1;
@@ -65,6 +63,7 @@ const SAMPLE_TYPES = ["join", "leave", "move", "mute", "unmute", "deafen", "unde
 const settings = definePluginSettings({
     voice: {
         type: OptionType.COMPONENT,
+        default: "" as string,
         render: (): Equicord.UiNode => ({
             type: "stack",
             gap: 8,
@@ -84,12 +83,12 @@ const settings = definePluginSettings({
                     })),
                 },
                 { type: "heading", title: "Voice" },
-                { type: "input", id: "vcn-voice", value: Storage.get<string>(VOICE_KEY, ""), placeholder: "Select a voice", action: "setVoice" },
+                { type: "input", id: "vcn-voice", value: settings.store.voice, placeholder: "Select a voice", action: "setVoice" },
             ],
         }),
         onAction: (action, value) => {
             if (action === "setVoice") {
-                Storage.set(VOICE_KEY, (value ?? "").trim());
+                settings.store.voice = (value ?? "").trim();
             } else if (action.startsWith("sample:")) {
                 const key = `${action.slice("sample:".length)}Message` as keyof typeof settings.store;
                 const tmpl = settings.store[key];

@@ -106,7 +106,7 @@ fn settings(name: &str, defined: &Value) -> &'static [Setting] {
                 key: leak(&format!("plugins.{name}.{key}")),
                 label: leak(def["label"].as_str().unwrap_or(key)),
                 description: leak(def["description"].as_str().unwrap_or("")),
-                default: Literal::Component,
+                default: Literal::Component((!def["default"].is_null()).then(|| leak(&def["default"].to_string()))),
                 choices: Choices::Free,
                 restart_needed: def["restartNeeded"] == true,
                 hidden: def["hidden"] == true,
@@ -165,7 +165,7 @@ fn settings(name: &str, defined: &Value) -> &'static [Setting] {
 
 fn fits_pending(def: &Value, value: &Value) -> bool {
     if def["component"] == true {
-        return false;
+        return !def["default"].is_null() && value.to_string().len() <= settings_model::TEXT_LIMIT;
     }
     if def["custom"] == true {
         return value.to_string().len() <= settings_model::TEXT_LIMIT;

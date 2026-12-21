@@ -64,6 +64,7 @@ declare namespace Equicord {
         type: "string";
         default?: string;
         multiline?: boolean;
+        componentProps?: { type?: "password"; };
     }
 
     interface NumberOption extends OptionBase<number> {
@@ -155,7 +156,7 @@ declare namespace Equicord {
         /** Text with Discord's `<t:seconds:style>` timestamp tags shown as the client shows them. */
         | { type: "markdown"; text: string; size?: number; weight?: number; color?: string; }
         | { type: "notice"; icon?: string; color?: "info" | "warn" | "danger"; text: string; }
-        | { type: "input"; id: string; value: string; placeholder?: string; sensitive?: boolean; action: string; }
+        | { type: "input"; id: string; value: string; placeholder?: string; sensitive?: boolean; multiline?: boolean; action: string; }
         /** `onAction` gets the marker or the typed number as text. `stickToMarkers` defaults to true. */
         | { type: "slider"; id: string; value: number; markers: readonly number[]; stickToMarkers?: boolean; disabled?: boolean; action: string; }
         /** A swatch next to a text input for the `#rrggbb` value. */
@@ -226,13 +227,15 @@ declare namespace Equicord {
         onClick?: (event: UiClickEvent) => void;
     }
 
-    interface ComponentOption extends OptionBase<null> {
+    interface ComponentOption<T = null> extends OptionBase<T> {
         type: "component";
+        /** Makes the setting hold a value of this type in the store. */
+        default?: T;
         render(): UiNode | null;
         onAction?(action: string, value?: string): void;
     }
 
-    type Option = StringOption | NumberOption | BigIntOption | BooleanOption | SelectOption | SliderOption | CustomOption | ComponentOption;
+    type Option = StringOption | NumberOption | BigIntOption | BooleanOption | SelectOption | SliderOption | CustomOption | ComponentOption<any>;
     type Options = Record<string, Option>;
 
     type OptionValue<O extends Option> =
@@ -241,6 +244,7 @@ declare namespace Equicord {
         O extends NumberOption | SliderOption ? number :
         O extends BooleanOption ? boolean :
         O extends CustomOption<infer T> ? T :
+        O extends { type: "component"; default: infer T; } ? T :
         O extends ComponentOption ? null :
         O extends { options: readonly { value: infer T; }[]; } ? T :
         never;
@@ -290,6 +294,9 @@ declare namespace Equicord {
 
     interface Plugin extends Manifest {
         settings?: Settings<any>;
+        /** Drawn under the description in the plugin's settings modal. */
+        settingsAboutComponent?(): UiNode | null;
+        onAboutAction?(action: string, value?: string): void;
         start?(): void | Promise<void>;
         stop?(): void;
         /** Runs after Discord has handled the event. "*" matches every event.

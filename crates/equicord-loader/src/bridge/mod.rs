@@ -430,7 +430,7 @@ fn ask_settings(plugin: &str, check: Option<(String, String)>) -> Option<String>
     answer.recv_timeout(BEFORE_LIMIT).ok()?
 }
 
-// { key: { hidden, disabled, placeholder, multiline } } for a plugin with a setting that has one of those or a check.
+// { key: { hidden, disabled, placeholder, multiline, password } } for a plugin with a setting that has one of those or a check.
 pub fn setting_states(plugin: &str) -> Value {
     ask_settings(plugin, None)
         .and_then(|json| serde_json::from_str(&json).ok())

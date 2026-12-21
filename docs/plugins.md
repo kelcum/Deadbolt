@@ -143,11 +143,13 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 | `STRING`, `NUMBER`, `BOOLEAN`, `SELECT`, `SLIDER` | as in Equicord | a text input, a switch, buttons or a slider |
 | `BIGINT` | a bigint, stored as a decimal string | a text input |
 | `CUSTOM` | any JSON | nothing |
-| `COMPONENT` | none | what its `render` returns, with clicks and input going to `onAction` |
+| `COMPONENT` | none, or any JSON with a `default` | what its `render` returns, with clicks and input going to `onAction` |
 
-A text input is one line, also with `multiline`. Changes inside a stored object or array, like `settings.store.words.push("x")`, are saved.
+A `STRING` with `multiline` gets Phoenix's multi-line text area, and one with `componentProps: { type: "password" }` a masked field with a button to reveal it. Changes inside a stored object or array, like `settings.store.words.push("x")`, are saved.
 
-Phoenix has no React, so a `COMPONENT` returns a tree of parts from `render()` instead of a React component. A `slider` part sends the picked number to `onAction` as text, a `color` part is a swatch with a text input for the hex value.
+Phoenix has no React, so a `COMPONENT` returns a tree of parts from `render()` instead of a React component. A `slider` part sends the picked number to `onAction` as text, a `color` part is a swatch with a text input for the hex value. An `input` part takes `multiline` too.
+
+`settingsAboutComponent()` in the manifest returns a tree of parts drawn under the description in the plugin's settings modal, with clicks and input going to `onAboutAction(action, value)`.
 
 `Settings`, `PlainSettings`, `SettingsStore` and the `migratePlugin...` functions come from `@api/Settings` as in Equicord. A key that is not in the definitions is stored too, as with `withPrivateSettings`. `@api/SettingsSync/offline`, `cloudSync` and `cloudSetup` have Equicord's backups as text or files, and the cloud.
 
