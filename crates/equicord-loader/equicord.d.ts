@@ -796,6 +796,8 @@ declare namespace Equicord {
         streamerMode?(): boolean | null;
         /** Turns streamer mode on or off the way Phoenix's settings toggle does. */
         setStreamerMode?(enabled: boolean): boolean;
+        /** Rounds relative times like "3 days ago" down instead of to the nearest unit. */
+        setRelativeTimeFloor?(enabled: boolean): boolean;
         /** Your own self mute and self deafen settings, null before Phoenix has a voice client. `equicord.gateway.on`
          * gets `equicord:self-voice-state` with the same object when either changes. */
         selfVoiceState?(): { mute: boolean; deaf: boolean } | null;

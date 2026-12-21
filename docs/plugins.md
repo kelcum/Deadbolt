@@ -73,6 +73,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Read or watch the chat input's text by channel | `DraftStore.getDraft` and `DraftStore.getDrafts` from `@api/Stores`, the `equicord:draft-change` event | `plugins/draftNavigator` |
 | Insert text at the cursor of the chat input, or replace the whole draft | `insertTextIntoChatInputBox` from `@utils/discord`, `equicord.composer.setDraft` | `plugins/quickMention` |
 | Read, watch or set streamer mode | `StreamerModeStore.enabled`, the `equicord:streamer-mode` event, `setStreamerMode` from `@utils/native` | `plugins/streamerModeOnStream` |
+| Round relative times like "3 days ago" down instead of to the nearest unit | `setRelativeTimeFloor` from `@utils/native` | `plugins/dontRoundMyTimestamps` |
 | Get a user Phoenix has cached | `getCachedUser` from `@api/Users` | `plugins/relationshipNotifier` |
 | Call Discord's API as the client does | `RestAPI` from `@api/RestAPI` | `plugins/relationshipNotifier` |
 | Show a message only you see, change a message in this client, or feed Phoenix an event | `sendBotMessage` from `@api/Commands`, `updateMessage` from `@api/MessageUpdater`, `dispatchGatewayEvent` from `@api/Gateway` | `plugins/betterPollDetails` |

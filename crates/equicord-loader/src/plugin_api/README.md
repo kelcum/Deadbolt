@@ -20,6 +20,9 @@
   - drafts are read from the chat input as it is drawn, so a channel's draft is known only once its chat input was drawn since Phoenix started. Not on arm64, uploads are not read
   - insertText and setDraft edit the chat input of the current channel, or the last one drawn, through Phoenix's own replace path, so undo, mentions and the typing indicator behave as when you type. Not on arm64
 
+- Relative time rounding
+  - setRelativeTimeFloor is Windows x64 and Linux x64 only. Intel macOS inlines the rounding, arm64 is not located
+
 ### Needs Tested
 
   - Collections after the profile sections in the popout and the DM sidebar
@@ -89,6 +92,9 @@
 
 - StreamerMode
   - state, change event and setStreamerMode in a live client, x86-64 only
+
+- Relative time rounding
+  - setRelativeTimeFloor in a live client: `<t:...:R>` timestamps and the inbox round down, and update when the shown count changes
 
 - Composer
   - getDraft, getDrafts and equicord:draft-change in a live client while typing, switching channels and with the thread sidebar open

@@ -18,6 +18,7 @@ pub mod nickname_icons;
 pub mod notices;
 pub mod notifications;
 pub mod profile_sections;
+pub mod relative_time;
 pub mod self_video;
 pub mod self_voice;
 pub mod server_list;

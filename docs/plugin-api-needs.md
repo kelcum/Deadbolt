@@ -53,7 +53,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 ### Client state and actions
 
 - Open the Quick Switcher: serverSearch
-- Relative timestamp rounding: dontRoundMyTimestamps
 - Local activity (op 3 replaces all activities): richPresence
 - Frecency `favoriteGifs`: saveFavoriteGIFs
 - User and member profile store: copyProfileColors
