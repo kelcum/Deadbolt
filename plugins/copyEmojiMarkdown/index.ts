@@ -35,7 +35,7 @@ definePlugin({
                     if (!Array.isArray(guild.emojis)) continue;
                     const emoji = guild.emojis.find((item: any) => String(item?.id) === emojiId);
                     if (!emoji?.name) continue;
-                    const markdown = `<${emoji.animated ? "a" : ""}:${emoji.name}:${emojiId}>`;
+                    const markdown = `<${emoji.animated ? "a" : ""}:${emoji.name.replace(/~\d+$/, "")}:${emojiId}>`;
                     return {
                         onClick() {
                             if (copyToClipboard?.(markdown)) showToast?.("Success! Copied emoji markdown.", "success");

@@ -141,6 +141,13 @@ definePlugin({
         "Open Draft Navigator": openDraftNavigator,
     },
 
+    settingsAboutComponent: () => ({
+        type: "button", id: "open-draft-navigator", label: "Open Draft Navigator", action: "open",
+    }),
+    onAboutAction(action) {
+        if (action === "open") openDraftNavigator();
+    },
+
     start() {
         removeBtn = addChatBarButton("draft-navigator", {
             chat: "any",

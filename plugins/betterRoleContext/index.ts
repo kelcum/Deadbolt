@@ -4,8 +4,8 @@ import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, PermissionStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs, PermissionsBits } from "@utils/constants";
-import { confirmAction, showAlert } from "@utils/modal";
-import { openExternal, showToast } from "@utils/native";
+import { openModal } from "@utils/modal";
+import { openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -78,9 +78,7 @@ definePlugin({
                     if (!hex) return null;
                     return {
                         onClick() {
-                            if (copyToClipboard?.(hex)) {
-                                showToast?.(`Copied role color ${hex} (${role.name}).`, "success");
-                            }
+                            copyToClipboard?.(hex);
                         },
                     };
                 },
@@ -94,18 +92,12 @@ definePlugin({
                     if (!target?.role.icon) return null;
                     return {
                         onClick() {
-                            const { role: withIcon } = target;
-                            const fmt = settings.store.roleIconFileFormat || "png";
-                            const iconUrl = `https://cdn.discordapp.com/role-icons/${withIcon.id}/${withIcon.icon}.${fmt}?size=512`;
-                            copyToClipboard?.(iconUrl);
-                            showToast?.(`Copied icon URL for role ${withIcon.name || withIcon.id}.`, "success");
-                            confirmAction({
-                                title: `Role Icon - ${withIcon.name || withIcon.id}`,
-                                body: `Role icon URL (${fmt}) copied to clipboard:\n${iconUrl}`,
-                                confirmText: "Open in Browser",
-                                onConfirm() {
-                                    openExternal?.(iconUrl);
-                                },
+                            const { role } = target;
+                            const url = `https://cdn.discordapp.com/role-icons/${role.id}/${role.icon}.${settings.store.roleIconFileFormat}`;
+                            openModal({
+                                body: { type: "image", src: url, width: 128, height: 128 },
+                                footer: [{ label: "Open in Browser", variant: "secondary", action: "open" }],
+                                onAction: action => action === "open" && openExternal?.(url),
                             });
                         },
                     };
@@ -146,13 +138,14 @@ definePlugin({
                                 }
                             } catch {}
 
-                            const names = [...cachedById.values()].sort((a, b) => a.localeCompare(b));
-                            const shown = names.slice(0, 100);
-                            const suffix = names.length > 100 ? `\n...and ${names.length - 100} more` : "";
-                            showAlert(
-                                `Role Members - ${target.role.name} (${names.length})`,
-                                shown.length ? `${shown.join("\n")}${suffix}` : "No members found for this role.",
-                            );
+                            const rows = [...cachedById].sort((a, b) => a[1].localeCompare(b[1]));
+                            openModal({
+                                title: `${target.role.name} (${rows.length})`,
+                                body: {
+                                    type: "scroll", maxHeight: 380,
+                                    children: rows.map(([userId, name]) => ({ type: "user_mention", userId, name })),
+                                },
+                            });
                         },
                     };
                 },

@@ -76,8 +76,10 @@ async function downloadAll(message: Record<string, any>) {
     if (!saved.length)
         return showToast?.("Could not download any attachments.", "critical");
 
-    if (saved.length === 1) saveBytes(saved[0], files[saved[0]]);
-    else saveBytes(`attachments-${id}.zip`, zipSync(files, { level: 0 }));
+    const written = saved.length === 1
+        ? await saveBytes(saved[0], files[saved[0]])
+        : await saveBytes(`attachments-${id}.zip`, zipSync(files, { level: 0 }));
+    if (!written) return;
 
     if (failed === 0)
         showToast?.(`Saved ${saved.length} attachment${saved.length === 1 ? "" : "s"}.`, "success");

@@ -1,5 +1,5 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, registerCommand, sendBotMessage } from "@api/Commands";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
@@ -435,6 +435,7 @@ const settings = definePluginSettings({
     },
 });
 
+migratePluginSettings("CustomCommands", "MessageTags");
 definePlugin({
     name: "CustomCommands",
     description: "Allows you to create custom slash commands / tags",

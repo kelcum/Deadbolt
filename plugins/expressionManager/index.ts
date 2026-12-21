@@ -1,10 +1,10 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { GuildStore, PermissionStore } from "@api/Stores";
-import { copyToClipboard, readClipboard } from "@utils/clipboard";
+import { ChannelStore, GuildStore, PermissionStore, SelectedChannelStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs, PermissionsBits } from "@utils/constants";
-import { confirmAction, showAlert } from "@utils/modal";
+import { confirmAction, openModal } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -27,7 +27,64 @@ interface FoundExpression {
 
 const expressions = new WeakMap<Equicord.ContextMenuContext, FoundExpression | null>();
 
-function expressionAction(run: (target: FoundExpression) => void, mode: "all" | "clone" | "sticker" = "all") {
+function openExpressionModal(url: string, name: string, target?: FoundExpression) {
+    const sticker = target?.kind === "stickers";
+    const guilds = target ? [] : GuildStore.getGuilds().filter(guild =>
+        PermissionStore.can(PermissionsBits.CREATE_GUILD_EXPRESSIONS, guild)
+    );
+    const current = ChannelStore.getChannel(SelectedChannelStore.getChannelId() ?? "")?.guild_id;
+    let guildId = target?.guildId ?? guilds.find(guild => guild.id === current)?.id ?? guilds[0]?.id;
+    let saving = false;
+    const children: Equicord.UiNode[] = [{ type: "image", src: url, size: 96 }];
+    if (!target) {
+        children.push({
+            type: "select", id: "guild", action: "guild", value: guildId ?? "",
+            options: guilds.map(guild => ({ label: guild.name, value: guild.id })),
+        });
+    }
+    children.push({ type: "input", id: "name", action: "name", value: name, placeholder: "Name" });
+    const modal = openModal({
+        title: sticker ? "Edit Sticker" : target ? "Edit Emoji" : "Upload as Emoji",
+        body: { type: "stack", gap: 8, children },
+        footer: [{ label: target ? "Save" : "Upload", action: "save", variant: "primary" }],
+        async onAction(action, value) {
+            if (saving) return;
+            if (action === "name") name = (value ?? "").trim();
+            if (action === "guild") guildId = value;
+            if (action !== "save") return;
+            const guild = guildId && GuildStore.getGuild(guildId);
+            if (!guild || !PermissionStore.can(target ? PermissionsBits.MANAGE_GUILD_EXPRESSIONS : PermissionsBits.CREATE_GUILD_EXPRESSIONS, guild)) {
+                showToast?.("Select a server where you can manage this expression.", "danger");
+                return;
+            }
+            if (sticker ? name.length < 2 || name.length > 30 : !/^[a-zA-Z0-9_]{2,32}$/.test(name)) {
+                showToast?.(sticker ? "Invalid sticker name." : "Invalid emoji name.", "danger");
+                return;
+            }
+            saving = true;
+            try {
+                if (target) {
+                    await RestAPI.patch({ url: `/guilds/${target.guildId}/${target.kind}/${target.id}`, body: { name } });
+                } else {
+                    const response = await fetch(url);
+                    const type = response.headers.get("content-type")?.split(";")[0];
+                    if (!response.ok || !type || !/^image\/(png|jpeg|gif|webp)$/.test(type)) throw new Error("Invalid image.");
+                    const bytes = await response.bytes();
+                    let binary = "";
+                    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+                    await RestAPI.post({ url: `/guilds/${guildId}/emojis`, body: { name, image: `data:${type};base64,${btoa(binary)}` } });
+                }
+                modal.close();
+            } catch (error) {
+                showToast?.(String(error), "critical");
+            } finally {
+                saving = false;
+            }
+        },
+    });
+}
+
+function expressionAction(run: (target: FoundExpression) => void, mode: "edit" | "delete" | "clone" | "sticker") {
     return (context: Equicord.ContextMenuContext) => {
         const { emojiId, stickerId } = context;
         const id = stickerId ?? emojiId;
@@ -48,7 +105,12 @@ function expressionAction(run: (target: FoundExpression) => void, mode: "all" | 
             }
         }
         const target = expressions.get(context);
-        if (!target || (mode !== "all" && target.formatType === 3)) return null;
+        if (!target || (mode === "sticker" && target.formatType === 3)) return null;
+        if (mode === "clone" && stickerId) return null;
+        if (mode === "edit" || mode === "delete") {
+            if (!PermissionStore.can(PermissionsBits.MANAGE_GUILD_EXPRESSIONS, GuildStore.getGuild(target.guildId))) return null;
+            return { label: (mode === "edit" ? "Edit " : "Delete ") + (stickerId ? "Sticker" : "Emoji"), onClick: () => run(target) };
+        }
         return { onClick: () => run(target) };
     };
 }
@@ -66,10 +128,8 @@ function registerMenus(): void {
         addContextMenuItem("expression-picker", {
             icon: "icons/ReactionPlus.svg",
             id: "vc-em-clone",
-            label: "Clone Emoji / Sticker",
-            render: expressionAction(target => {
-                if (copyToClipboard?.(target.url)) showAlert("ExpressionManager", `Copied the link for ${target.name}.\n${target.url}`);
-            }, "clone"),
+            label: "Clone Emoji",
+            render: expressionAction(target => openExpressionModal(target.url, target.name), "clone"),
         }),
     );
 
@@ -100,36 +160,7 @@ function registerMenus(): void {
                 icon: "icons/Pencil.svg",
                 id: "vc-em-edit",
                 label: "Edit Expression",
-                render: expressionAction(target => {
-                    if (!PermissionStore.can(PermissionsBits.MANAGE_GUILD_EXPRESSIONS, GuildStore.getGuild(target.guildId))) return;
-                    const nextName = (readClipboard?.() ?? "").trim();
-                    const validName = target.kind === "emojis"
-                        ? /^[a-zA-Z0-9_]{2,32}$/.test(nextName)
-                        : nextName.length >= 2 && nextName.length <= 30;
-                    if (!validName) {
-                        showToast?.(
-                            target.kind === "emojis"
-                                ? "Copy a valid new emoji name (2-32 alphanumeric/underscore chars) to clipboard first."
-                                : "Copy a valid new sticker name (2-30 chars) to clipboard first.",
-                            "info",
-                        );
-                        return;
-                    }
-                    const kindLabel = target.kind === "emojis" ? "Emoji" : "Sticker";
-                    confirmAction({
-                        title: `Rename ${target.name}`,
-                        body: `Rename server ${kindLabel.toLowerCase()} "${target.name}" to "${nextName}"?`,
-                        confirmText: "Rename",
-                        onConfirm() {
-                            void RestAPI.patch({
-                                url: `/guilds/${target.guildId}/${target.kind}/${target.id}`,
-                                body: { name: nextName },
-                            })
-                                .then(() => showToast?.(`${kindLabel} renamed to "${nextName}".`, "success"))
-                                .catch(() => showToast?.(`Failed to rename ${kindLabel.toLowerCase()}.`, "critical"));
-                        },
-                    });
-                }),
+                render: expressionAction(target => openExpressionModal(target.url, target.name, target), "edit"),
             }),
             addContextMenuItem("expression-picker", {
                 icon: "icons/Trash.svg",
@@ -149,12 +180,11 @@ function registerMenus(): void {
                                 .catch(() => showToast?.(`Failed to delete ${kindLabel}`, "critical"));
                         },
                     });
-                }),
+                }, "delete"),
             }),
         );
     }
 
-    // Upstream: "Upload as Emoji" on image attachments in message context menu
     cleanups.push(
         addContextMenuItem("message", {
             icon: "icons/ImagePlus.svg",
@@ -175,15 +205,8 @@ function registerMenus(): void {
                             showToast?.("ExpressionManager: no image attachment found on this message.", "warning");
                             return;
                         }
-                        copyToClipboard?.(img.url);
-                        confirmAction({
-                            title: "Upload as Emoji",
-                            body: `Copied image URL to clipboard:\n${img.url}\n\nOpen this image in your browser to save and upload to Server Settings → Emoji?`,
-                            confirmText: "Open Image",
-                            onConfirm() {
-                                openExternal?.(img.url);
-                            },
-                        });
+                        const name = String(img.filename ?? "").replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 32);
+                        openExpressionModal(img.url, name);
                     },
                 };
             },

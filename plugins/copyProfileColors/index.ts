@@ -17,14 +17,14 @@ function profileColors(userId: string, guildId?: string) {
     return `Primary-color #${toHex(profile.themeColors[0])}, Secondary-Color #${toHex(profile.themeColors[1])}`;
 }
 
-function copyColors(userId?: string, guildId?: string): { text: string; kind: "success" | "danger" | "warning"; } {
+function copyColors(userId?: string, guildId?: string): { text: string; kind: "success" | "critical" | "warning"; } {
     if (!userId) return { text: "No user selected.", kind: "warning" };
     const formatted = profileColors(userId, guildId);
-    if (!formatted) return { text: "No profile colors found!", kind: "danger" };
+    if (!formatted) return { text: "No profile colors found!", kind: "critical" };
     if (copyToClipboard?.(formatted)) {
         return { text: "Profile colors copied to clipboard!", kind: "success" };
     }
-    return { text: "Error copying profile colors!", kind: "danger" };
+    return { text: "Error copying profile colors!", kind: "critical" };
 }
 
 function effectiveGuildId(guildId?: string, channelId?: string): string | undefined {
