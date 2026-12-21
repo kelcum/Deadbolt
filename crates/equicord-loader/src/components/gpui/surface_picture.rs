@@ -65,7 +65,7 @@ pub(super) unsafe fn add(div: *mut Div, div_field: usize, id: &str, app: usize) 
     });
 }
 
-unsafe fn push(div: *mut Div, child: Div) {
+pub(super) unsafe fn push(div: *mut Div, child: Div) {
     let mut element = [0u64; 4];
     Gpui.into_any(child, element.as_mut_ptr().cast());
     // SAFETY: the Div moves through push_any and back into its place.

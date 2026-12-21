@@ -334,19 +334,30 @@ unsafe extern "C-unwind" fn request_layout(drawable: *mut u8, window: usize, app
 }
 
 unsafe extern "C-unwind" fn div_layout(window: usize, id: *const u8, captures: *const *mut u8) -> usize {
-    if surface_css::has_pictures()
-        && !captures.is_null()
+    if !captures.is_null()
         && let Some(sites) = SURFACE_STYLE.get()
     {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // SAFETY: the closure captures the live Div first and the App fifth, as the locator checked.
             unsafe {
                 let div = captures.read();
+                if div.is_null() {
+                    return;
+                }
                 let inter = div.add(sites.div_field).cast::<*const u8>().read_unaligned();
-                if !div.is_null() && !inter.is_null() {
+                if !inter.is_null() && (surface_css::has_pictures() || matches!(*inter.add(sites.id_field), 2 | 5)) {
                     let app = captures.add(4).read() as usize;
-                    with_id(inter.add(sites.id_field), |name, _| {
-                        super::surface_picture::add(div.cast(), sites.div_field, name, app);
+                    with_id(inter.add(sites.id_field), |name, key| {
+                        if name == "badge-directory-content" && super::is_ready() {
+                            super::render_with_app(app as *mut _, || {
+                                if let Some(badges) = crate::plugin_api::badges::row::directory(key) {
+                                    super::surface_picture::push(div.cast(), badges);
+                                }
+                            });
+                        }
+                        if surface_css::has_pictures() {
+                            super::surface_picture::add(div.cast(), sites.div_field, name, app);
+                        }
                     });
                 }
             }

@@ -735,6 +735,37 @@ extern "C" fn eq_badge_row_post(out: *mut [u64; 4], profile: *const u8, app: *mu
     }));
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn directory(user: Option<u64>) -> Option<Div> {
+    let profile = user.filter(|&id| crate::plugin_api::extensions::is_snowflake(id));
+    let user = profile.or_else(|| crate::api::state::query("me", "", "")["id"].as_str()?.parse().ok())?;
+    let shown = badges::for_profile(&user.to_string(), "");
+    if shown.is_empty() {
+        return None;
+    }
+    let g = Gpui;
+    let title = if profile.is_some() {
+        "Plugin badges"
+    } else {
+        "Your plugin badges"
+    };
+    let mut column = g.child(g.stack(8.0), g.text(title, 14.0, 600.0, TEXT));
+    for (index, badge) in shown.iter().enumerate() {
+        let name = badge.text("name").or(badge.text("description")).unwrap_or_default();
+        let mut label = g.child(g.stack(2.0), g.text(name, 14.0, 500.0, TEXT));
+        if let Some(detail) = badge
+            .text("detail")
+            .or(badge.text("description"))
+            .filter(|&detail| detail != name)
+        {
+            label = g.child(label, g.text(detail, 12.0, 400.0, TEXT));
+        }
+        let row = g.child(g.gap(g.flex(g.div()), 8.0), icon(&g, user, "", index, badge));
+        column = g.child(column, g.child(row, label));
+    }
+    Some(column)
+}
+
 fn icon(g: &Gpui, user: u64, guild: &str, index: usize, badge: &ProfileBadge) -> Div {
     let Some(id) = element_id(user, guild, index) else {
         return g.div();
