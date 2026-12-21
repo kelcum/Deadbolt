@@ -42,8 +42,19 @@ const OWN_TIME: Duration = Duration::from_millis(50);
 const MAX_EXCUSED: u32 = 10;
 const MOST_AUDIO_OPS: usize = 4096;
 
+struct MessageReply(Option<Task>);
+
+impl Drop for MessageReply {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            super::send(task);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
+    message_replies: RefCell<Option<std::sync::mpsc::Sender<MessageReply>>>,
     owner: gateway::Owner,
     deadline: Cell<Option<Instant>>,
     interrupted: Cell<bool>,
@@ -293,10 +304,12 @@ pub(crate) fn b64_decode(s: &str) -> Vec<u8> {
 }
 
 fn settle(
+    shared: &Shared,
     plugin: String,
     id: u32,
     include_bytes: bool,
 ) -> impl FnOnce(Result<rest::Response, String>) + Send + 'static {
+    let replies = shared.message_replies.borrow().clone();
     move |result| {
         let json = match result {
             Ok(mut response) => {
@@ -316,11 +329,16 @@ fn settle(
             }
             Err(error) => json!({ "error": error }),
         };
-        super::send(Task::Settled {
+        let task = Task::Settled {
             plugin,
             id,
             json: json.to_string(),
-        });
+        };
+        if let Some(replies) = replies {
+            let _ = replies.send(MessageReply(Some(task)));
+        } else {
+            super::send(task);
+        }
     }
 }
 
@@ -523,23 +541,29 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         })?,
     )?;
     let owner = name.to_owned();
+    let state = shared.clone();
     host.set(
         "request",
         Function::new(ctx.clone(), move |id: u32, json: String| {
-            rest::send(&json, settle(owner.clone(), id, false));
+            rest::send(&json, settle(&state, owner.clone(), id, false));
         })?,
     )?;
     let owner = name.to_owned();
+    let state = shared.clone();
     host.set(
         "fetch",
         Function::new(ctx.clone(), move |id: u32, json: String| {
             let request: Value = serde_json::from_str(&json).unwrap_or_default();
             if let Some(b64) = request["bodyBase64"].as_str() {
-                rest::external_raw(&request, b64_decode(b64), settle(owner.clone(), id, true));
+                rest::external_raw(&request, b64_decode(b64), settle(&state, owner.clone(), id, true));
             } else if let Some(body) = request["body"].as_str() {
-                rest::external_raw(&request, body.as_bytes().to_vec(), settle(owner.clone(), id, true));
+                rest::external_raw(
+                    &request,
+                    body.as_bytes().to_vec(),
+                    settle(&state, owner.clone(), id, true),
+                );
             } else {
-                rest::external(&request, settle(owner.clone(), id, true));
+                rest::external(&request, settle(&state, owner.clone(), id, true));
             }
         })?,
     )?;
@@ -2050,11 +2074,18 @@ impl Engine {
                         .filter_map(|(&key, name)| (name == owner).then_some(key))
                         .collect::<std::collections::BTreeSet<_>>()
                 });
+                let replies = existing.as_ref().map(|_| {
+                    let (sender, receiver) = std::sync::mpsc::channel();
+                    shared.message_replies.replace(Some(sender));
+                    receiver
+                });
                 let value: JsValue = bridge.get::<_, Function>("before")?.call((event, data.as_str()))?;
                 let value = match value.as_promise() {
                     Some(promise) => loop {
                         match promise.finish::<JsValue>() {
-                            Err(rquickjs::Error::WouldBlock) if let Some(existing) = &existing => {
+                            Err(rquickjs::Error::WouldBlock)
+                                if let (Some(existing), Some(replies)) = (&existing, &replies) =>
+                            {
                                 let timer = shared
                                     .timers
                                     .borrow()
@@ -2063,13 +2094,22 @@ impl Engine {
                                     .find_map(|(&key, name)| {
                                         (name == owner && !existing.contains(&key)).then_some(key)
                                     });
-                                let Some((at, id)) = timer else {
-                                    return Ok(Verdict::Pass);
-                                };
-                                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                                let until = timer.map_or(deadline, |(at, _)| at);
+                                let reply = replies.recv_timeout(until.saturating_duration_since(Instant::now()));
                                 if Instant::now() >= deadline {
                                     return Ok(Verdict::Pass);
                                 }
+                                if let Ok(mut reply) = reply
+                                    && let Some(Task::Settled { id, json, .. }) = reply.0.take()
+                                {
+                                    bridge
+                                        .get::<_, Function>("settled")?
+                                        .call::<_, ()>((id, json.as_str()))?;
+                                    continue;
+                                }
+                                let Some((at, id)) = timer else {
+                                    return Ok(Verdict::Pass);
+                                };
                                 shared.timers.borrow_mut().remove(&(at, id));
                                 bridge.get::<_, Function>("timer")?.call::<_, ()>((id,))?;
                             }
@@ -2086,6 +2126,7 @@ impl Engine {
                     None => Ok(Verdict::Pass),
                 }
             });
+            shared.message_replies.take();
             match result {
                 Some(Verdict::Drop) => return Verdict::Drop,
                 Some(Verdict::Replace(next)) => {

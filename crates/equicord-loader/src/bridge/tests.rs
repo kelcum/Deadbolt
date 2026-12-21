@@ -1455,7 +1455,8 @@ fn message_listeners_await_changes_and_cancellation() {
     rig.load("TestAsyncMessages", r#"equicord.definePlugin({
         async onBeforeMessageSend(_, message, options, props) {
             await new Promise(resolve => setTimeout(resolve, 1));
-            message.content = [message.validNonShortcutEmojis[0].id, message.tts, options.messageReference.message_id, options.stickerIds[0], props.hasStickers].join(":");
+            try { await equicord.RestAPI.get("/users/@me") } catch { message.content = "rejected" }
+            message.content = [message.content, message.validNonShortcutEmojis[0].id, message.tts, options.messageReference.message_id, options.stickerIds[0], props.hasStickers].join(":");
         },
         async onBeforeMessageEdit(_, __, message) { return { cancel: message.validNonShortcutEmojis[0].animated && !message.invalidEmojis.length }; },
     })"#);
@@ -1465,12 +1466,48 @@ fn message_listeners_await_changes_and_cancellation() {
     };
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&data).unwrap()["content"],
-        "42:true:2:3:true"
+        "rejected:42:true:2:3:true"
     );
     assert!(matches!(
         rig.before("equicord:edit", r#"{"content":"<a:test:42>"}"#),
         Some(Verdict::Drop)
     ));
+}
+
+#[test]
+fn message_events_classify_unavailable_restricted_and_external_emojis() {
+    let mut rig = Rig::new();
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": {"id":"91","premium_type":2},
+            "guilds": [
+                {"id":"92","members":[{"user":{"id":"91"},"roles":[]}],
+                 "roles":[{"id":"92","permissions":"262144"}],
+                 "channels":[{"id":"93","type":0,"permission_overwrites":[{"id":"91","deny":"262144"}]}],
+                 "emojis":[{"id":"94","name":"yes"},{"id":"95","name":"no","available":false},
+                           {"id":"96","name":"role","roles":["99"]}]},
+                {"id":"97","emojis":[{"id":"98","name":"away"}]}
+            ]
+        })
+        .to_string(),
+    );
+    rig.load(
+        "TestMessageEmojis",
+        r#"equicord.definePlugin({
+        onBeforeMessageSend(_, message) {
+            equicord.storage.set("invalid", message.invalidEmojis.map(emoji => emoji.id));
+            equicord.storage.set("valid", message.validNonShortcutEmojis.map(emoji => emoji.id));
+        }
+    })"#,
+    );
+    rig.before(
+        "equicord:send",
+        r#"{"channelId":"93","content":"<:yes:94> <:no:95> <:role:96> <:away:98>"}"#,
+    );
+    let saved = rig.storage("TestMessageEmojis");
+    assert_eq!(saved["invalid"], json!(["95", "96", "98"]));
+    assert_eq!(saved["valid"], json!(["94"]));
 }
 
 #[test]
@@ -1481,6 +1518,7 @@ fn message_events_pass_options_and_clicks() {
         r#"let clicks = 0;
         equicord.definePlugin({
             onBeforeMessageSend(channelId, message, options, props) {
+                equicord.storage.set("uploads", options.uploads === props.uploads ? options.uploads : null);
                 equicord.storage.set("send", `${options.channelId}:${options.content}:${props.channel.id}:${props.content}`);
             },
             onMessageClick(message, channel, event) {
@@ -1499,8 +1537,10 @@ fn message_events_pass_options_and_clicks() {
     );
     rig.before(
         "equicord:send",
-        &json!({ "channelId": "1", "content": "hi", "nonce": "3" }).to_string(),
+        &json!({ "channelId": "1", "content": "hi", "nonce": "3", "uploads": [{"id":"0","filename":"sample.png"}] })
+            .to_string(),
     );
+    assert_eq!(rig.storage("TestMessageEvents")["uploads"][0]["filename"], "sample.png");
     assert_eq!(rig.storage("TestMessageEvents")["send"], json!("1:hi:1:hi"));
     assert!(crate::api::gateway::has_before("equicord:message-click"));
     let click = json!({

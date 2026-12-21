@@ -32,7 +32,10 @@ use crate::utils::image::{Callees, Image, Survivors, choose};
 use crate::utils::ops::{Mem, Op, Operand, Reg};
 use crate::utils::sys::is_plausible_ptr;
 
-#[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(any(windows, target_os = "macos"), target_arch = "aarch64")
+))]
 #[path = "message_row_accessories.rs"]
 mod native_accessories;
 
@@ -306,6 +309,9 @@ pub fn locate_row_fields(image: &Image, row_render: usize) -> Result<RowFields, 
                 found.insert((message as usize, id as usize));
             }
         }
+    }
+    if found.len() > 1 {
+        found.retain(|&(message, id)| locate_row_content_offset(image, row_render, RowFields { message, id }).is_ok());
     }
     match found.into_iter().collect::<Vec<_>>()[..] {
         [(message, id)] => Ok(RowFields { message, id }),
@@ -2074,9 +2080,9 @@ unsafe extern "C-unwind" fn eq_message_row_render_wrapper(
     // SAFETY: `tramp` is Phoenix's `MessageRow::render` (`x0..x7`, at most `STACK_ARGUMENTS` stack
     // words, `x8` sret). The call keeps a CFI frame, so unwinds drop `override_guard` cleanly.
     let render = || unsafe { eq_message_row_call(tramp, out.cast(), &saved, &stack) };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     let (_, native_placed) = native_accessories::during_row(row_self, render);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let (_, native_placed) = (render(), None);
     drop(override_guard);
     eq_message_row_post(out, row_self, native_placed);
@@ -2099,9 +2105,9 @@ unsafe extern "C-unwind" {
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_message_row_entry",
+    ".globl {entry}",
     ".p2align 2",
-    "_eq_message_row_entry:",
+    "{entry}:",
     "    .cfi_startproc",
     "    stp x29, x30, [sp, #-80]!",
     "    .cfi_def_cfa_offset 80",
@@ -2123,9 +2129,9 @@ core::arch::global_asm!(
     "    .cfi_restore x29",
     "    ret",
     "    .cfi_endproc",
-    ".globl _eq_message_row_call",
+    ".globl {call}",
     ".p2align 2",
-    "_eq_message_row_call:",
+    "{call}:",
     "    .cfi_startproc",
     "    stp x29, x30, [sp, #-16]!",
     "    .cfi_def_cfa_offset 16",
@@ -2150,6 +2156,8 @@ core::arch::global_asm!(
     "    .cfi_restore x29",
     "    ret",
     "    .cfi_endproc",
+    entry = sym eq_message_row_entry,
+    call = sym eq_message_row_call,
     wrapper = sym eq_message_row_render_wrapper,
 );
 
@@ -2236,10 +2244,14 @@ pub fn install(image: &Image) -> String {
     };
     std::mem::forget(hook);
     let mut msg = format!("message_row: hooked MessageRow::render at {:#x}", target - image.base);
-    #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(any(windows, target_os = "macos"), target_arch = "aarch64")
+    ))]
     match native_accessories::install(image) {
         Ok(()) => {
             msg.push_str(" (+ native accessories)");
+            #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
             match header::install(image) {
                 Ok(()) => msg.push_str(" (+ header decorations)"),
                 Err(err) => msg.push_str(&format!(" (+ header decorations unavailable: {err})")),

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic};
+use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, Register};
 
 use super::locate::{self, Basics};
 use crate::utils::arm64::Ins;
@@ -82,7 +82,20 @@ fn drawable_slot(image: &Image, table: usize, slot: usize) -> Option<usize> {
 
 pub(super) fn drawable_method_x64(image: &Image, table: usize, slot: usize) -> Option<usize> {
     let entry = drawable_slot(image, table, slot)?;
-    let ins = Decoder::with_ip(64, image.read(entry, 15)?, entry as u64, DecoderOptions::NONE).decode();
+    let mut decoder = Decoder::with_ip(64, image.read(entry, 15)?, entry as u64, DecoderOptions::NONE);
+    let mut ins = decoder.decode();
+    if ins.mnemonic() == Mnemonic::Push && ins.op0_register() == Register::RBP {
+        let frame = decoder.decode();
+        let restore = decoder.decode();
+        if frame.mnemonic() == Mnemonic::Mov
+            && frame.op0_register() == Register::RBP
+            && frame.op1_register() == Register::RSP
+            && restore.mnemonic() == Mnemonic::Pop
+            && restore.op0_register() == Register::RBP
+        {
+            ins = decoder.decode();
+        }
+    }
     if ins.mnemonic() == Mnemonic::Jmp {
         locate::branch_target(image, &ins)
     } else {
@@ -195,7 +208,12 @@ fn element_id_fields(image: &Image, routine: usize) -> Option<BTreeSet<(usize, u
     Some(result)
 }
 
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "aarch64"),
+    target_os = "linux",
+    target_os = "macos"
+))]
 pub(super) struct AncestrySites {
     pub(super) layout: usize,
     pub(super) prepaint: usize,
@@ -203,7 +221,12 @@ pub(super) struct AncestrySites {
     pub(super) interactivity: usize,
 }
 
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "aarch64"),
+    target_os = "linux",
+    target_os = "macos"
+))]
 pub(super) fn ancestry(
     image: &Image,
     into_any: usize,
@@ -334,5 +357,18 @@ fn locates_native_surface_resolver_on_desktop_images() {
         assert!(fields.position.is_some(), "{variable}: position");
         assert!(fields.sizes[0].is_some(), "{variable}: width");
         assert!(fields.inset.iter().all(Option::is_some), "{variable}: four inset edges");
+    }
+}
+
+#[test]
+fn locates_badge_directory_layout() {
+    for fixture in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+        let Some((_memory, image)) = crate::utils::image::testing::load(fixture) else {
+            continue;
+        };
+        let basics = locate::basics(&image).unwrap_or_else(|e| panic!("{fixture}: {e}"));
+        let (field, _) = div_style_access(&image, basics.style_mut).unwrap();
+        let id = element_id(&image, basics.into_any).unwrap();
+        ancestry(&image, basics.into_any, id, field).unwrap();
     }
 }

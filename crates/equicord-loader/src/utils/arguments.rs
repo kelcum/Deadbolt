@@ -197,6 +197,44 @@ pub fn stack_probe(image: &Image, abi: Abi) -> impl Fn(usize) -> bool + '_ {
         .then(|| image.macho_got_symbol(b"___chkstk_darwin"))
         .flatten();
     move |at| match abi {
+        Abi::Arm64 if image.read(image.base, 2) == Some(b"MZ") => {
+            let decode = |pc| {
+                let word = u32::from_le_bytes(image.read(pc, 4)?.try_into().ok()?);
+                Some(arm64::decode(word, pc))
+            };
+            let target = match (decode(at), decode(at + 4), decode(at + 8)) {
+                (
+                    Some(Ins::Adrp { rd: 16, page }),
+                    Some(Ins::Add {
+                        rd: 16,
+                        rn: 16,
+                        imm,
+                        flags: false,
+                    }),
+                    Some(Ins::Br(16)),
+                ) => page.wrapping_add_signed(imm as isize),
+                _ => at,
+            };
+            matches!(
+                decode(target),
+                Some(Ins::Load {
+                    rt: 17,
+                    rn: 18,
+                    offset: 16,
+                    ..
+                })
+            ) && matches!(
+                decode(target + 4),
+                Some(Ins::AddReg {
+                    rd: 16,
+                    rn: 31,
+                    rm: 15,
+                    sub: true,
+                    flags: true,
+                    extended: true
+                })
+            ) && matches!(decode(target + 20), Some(Ins::Ret))
+        }
         Abi::Arm64 => darwin_chkstk == Some(at),
         _ => abi
             .stack_probe()
@@ -1429,6 +1467,32 @@ impl Arm64Reader<'_, '_> {
                 self.frame.depth += reserved.size;
                 return Ok(reserved.instructions);
             }
+            if let [
+                (_, _, Ins::Mov { rd: 15, imm }),
+                (call, _, Ins::Bl(target)),
+                (
+                    sub,
+                    word,
+                    Ins::AddReg {
+                        rd: 31,
+                        rn: 31,
+                        rm: 15,
+                        sub: true,
+                        flags: false,
+                        extended: true,
+                    },
+                ),
+                ..,
+            ] = next
+                && (word >> 10) & 63 == 0b011100
+                && *imm <= u16::MAX as u64
+                && !self.targets.contains(call)
+                && !self.targets.contains(sub)
+                && (self.probe)(*target)
+            {
+                self.frame.depth += (*imm as i64) << 4;
+                return Ok(3);
+            }
             if let Some(reserved) = self.darwin_probe(next)? {
                 self.frame.depth += reserved.size;
                 return Ok(reserved.instructions);
@@ -1925,6 +1989,12 @@ pub fn forwards_leaf(image: &Image, target: usize, forwarded: usize) -> Result<(
         return forwards(image, target, forwarded);
     }
     let abi = abi(image)?;
+    if abi == Abi::Arm64
+        && let Some(word) = image.read(target, 4).and_then(|bytes| bytes.try_into().ok())
+        && let Ins::B(entry) = arm64::decode(u32::from_le_bytes(word), target)
+    {
+        return forwards(image, entry, forwarded);
+    }
     let end = (abi != Abi::Arm64)
         .then(|| x86_leaf_end(image, target))
         .flatten()

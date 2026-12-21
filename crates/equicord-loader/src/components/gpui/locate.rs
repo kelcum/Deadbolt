@@ -1074,7 +1074,7 @@ pub(super) fn basics(image: &Image) -> Result<Basics, String> {
                 };
                 if let Some((dst, at)) = address
                     && dst == formed
-                    && insn.at + 0x100 >= party
+                    && insn.at + 0x180 >= party
                 {
                     addresses.push((insn.at, at));
                 }
@@ -1082,12 +1082,51 @@ pub(super) fn basics(image: &Image) -> Result<Basics, String> {
             });
             addresses.into_iter().rev().find_map(|(site, at)| {
                 match direct_calls(image, site, party - site, false).ok()?.as_slice() {
-                    [new, flex, flex_col, ..] if new == div_new && flex == div_flex => Some((at, *flex_col)),
+                    [new, flex, flex_col, ..] if new == div_new => Some((at, (flex == div_flex).then_some(*flex_col))),
                     _ => None,
                 }
             })
         })
-        .ok_or("Party Mode row builders missing")?;
+        .or_else(|| {
+            flow::walk(image, row, row + 0x300, |insn, state| {
+                if callee(image, insn) == Some(*div_new)
+                    && let Value::Address(location) = state.value(formed)
+                {
+                    return ControlFlow::Break((location, None));
+                }
+                ControlFlow::Continue(())
+            })
+        })
+        .ok_or("Div source location missing")?;
+    let flex_col = if let Some(column) = flex_col {
+        column
+    } else {
+        let fields = Layout::fields(image, anchor(image, b"StyleRefinement")?)?;
+        let direction = *fields.get(&b"flex_direction"[..]).ok_or("flex_direction missing")?;
+        let mut checked = std::collections::HashSet::new();
+        super::modal::callers(image, *div_flex)
+            .into_iter()
+            .find_map(|site| {
+                let calls = direct_calls(image, site, 0x60, true).ok()?;
+                let [flex, column, ..] = calls.as_slice() else {
+                    return None;
+                };
+                if flex != div_flex || !checked.insert(*column) {
+                    return None;
+                }
+                let (start, end) = image.function_bounds(*column).filter(|&(start, _)| start == *column)?;
+                flow::walk(image, start, end.min(start + 0xc0), |insn, state| {
+                    if let Op::Store { mem, size: 1, src, .. } = insn.op
+                        && mem.accessed() == direction as i64
+                        && state.operand(src) == Value::Constant(1)
+                    {
+                        return ControlFlow::Break(*column);
+                    }
+                    ControlFlow::Continue(())
+                })
+            })
+            .ok_or("Div column builder missing")?
+    };
 
     let calls = direct_calls(image, *div_child, 0x80, true)?;
     let [into_any, push, ..] = calls.as_slice() else {

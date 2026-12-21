@@ -190,24 +190,18 @@ unsafe extern "C-unwind" fn on_dismiss(
 }
 
 #[cfg_attr(
-    not(any(
-        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64")
-    )),
+    not(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), target_os = "macos")),
     allow(unused_variables)
 )]
 unsafe fn remember_press(event: *const [f32; 2], phase: u8, hitbox: *const u8) {
-    #[cfg(any(
-        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64")
-    ))]
+    #[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), target_os = "macos"))]
     if phase != 0 {
         #[cfg(all(windows, target_arch = "x86_64"))]
         let layout = super::surface_hooks::surface_input::POINTER
             .get()
             .map(|sites| &sites.event);
         #[cfg(not(windows))]
-        let layout = super::surface_native_input::INPUT.get().map(|(sites, _)| &sites.event);
+        let layout = super::surface_native_input::sites().map(|sites| &sites.event);
         // SAFETY: MouseDownEvent starts with its position `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
         let ([x, y], [left, top, width, height]) =
             unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
@@ -217,7 +211,7 @@ unsafe fn remember_press(event: *const [f32; 2], phase: u8, hitbox: *const u8) {
         {
             // SAFETY: the up listeners get the button, modifiers and click count where the located MouseDownEvent
             // keeps them, the button checks below read the same byte.
-            let press = unsafe { layout.read(event.cast(), super::surface_pointer::MouseInput::Down) };
+            let press = unsafe { layout.read(event.cast(), super::mouse_layout::MouseInput::Down) };
             *LAST_PRESS.lock().unwrap_or_else(|err| err.into_inner()) =
                 Some((press.position, press.detail, press.modifiers));
         }
@@ -312,18 +306,12 @@ fn pointer_vectors() -> Option<[usize; 4]> {
     return super::surface_hooks::surface_input::POINTER
         .get()
         .map(|sites| [sites.down, sites.up, sites.movement, sites.exit]);
-    #[cfg(any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64")
-    ))]
-    return super::surface_native_input::INPUT.get().map(|(sites, _)| {
+    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    return super::surface_native_input::sites().map(|sites| {
         let listeners = &sites.listeners;
         [listeners.down, listeners.up, listeners.movement, listeners.exit]
     });
-    #[cfg(not(any(
-        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64")
-    )))]
+    #[cfg(not(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), target_os = "macos")))]
     None
 }
 
@@ -392,15 +380,9 @@ unsafe extern "C-unwind" fn on_id_click_event<const MESSAGE: bool>(
         let layout = super::surface_hooks::surface_input::POINTER
             .get()
             .map(|sites| &sites.event);
-        #[cfg(any(
-            all(target_os = "linux", target_arch = "x86_64"),
-            all(target_os = "macos", target_arch = "aarch64")
-        ))]
-        let layout = super::surface_native_input::INPUT.get().map(|(sites, _)| &sites.event);
-        #[cfg(any(
-            all(any(windows, target_os = "linux"), target_arch = "x86_64"),
-            all(target_os = "macos", target_arch = "aarch64")
-        ))]
+        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+        let layout = super::surface_native_input::sites().map(|sites| &sites.event);
+        #[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), target_os = "macos"))]
         if flags != 0
             && let Some(layout) = layout
         {
@@ -869,7 +851,7 @@ impl Gpui {
         self.hover_background(row, SELECTED)
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(windows)]
     pub(crate) fn on_menu_hover(&self, mut row: Div, id: &'static str, hover: MenuAction) -> Div {
         self.menu_hover(&mut row, [hover as usize, id.as_ptr() as usize, id.len()]);
         row

@@ -1,7 +1,14 @@
+#[cfg(any(
+    all(windows, target_arch = "aarch64"),
+    all(target_os = "macos", target_arch = "x86_64")
+))]
+mod badge_directory;
 mod intern;
 pub(crate) mod locate;
 pub(crate) mod menu_navigation;
 mod modal;
+#[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), target_os = "macos"))]
+mod mouse_layout;
 pub mod platform;
 mod scroll_offset;
 #[cfg(any(
@@ -42,15 +49,9 @@ pub(crate) mod surface_hooks;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod surface_hover;
-#[cfg(any(
-    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
 mod surface_identity;
-#[cfg(any(
-    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
 pub(crate) mod surface_layers;
 #[cfg(any(
     all(test, windows, target_arch = "x86_64"),
@@ -72,9 +73,15 @@ mod surface_native_hits;
 #[cfg(any(
     all(test, windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
+    target_os = "macos"
 ))]
 mod surface_native_input;
+#[cfg(any(
+    all(test, windows, target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_native_mouse;
 #[cfg(any(
     all(any(windows, target_os = "linux"), target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
@@ -92,11 +99,7 @@ mod surface_pointer;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod surface_refs;
-#[cfg(any(
-    test,
-    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(any(test, windows, all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
 mod surface_resolver;
 #[cfg(any(
     all(any(windows, target_os = "linux"), target_arch = "x86_64"),
@@ -1361,6 +1364,17 @@ pub fn prepare(image: &Image) -> Result<(), String> {
         && let Some(controls) = CONTROLS.get()
     {
         artwork::ready(controls.builders.allocate);
+        #[cfg(any(
+            all(windows, target_arch = "aarch64"),
+            all(target_os = "macos", target_arch = "x86_64")
+        ))]
+        if let Err(error) = badge_directory::install(image) {
+            crate::log(&format!("badge directory: {error}"));
+        }
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        if let Ok(sites) = surface_native_input::Sites::resolve(image) {
+            let _ = surface_native_input::INPUT.set(sites);
+        }
     }
     let _ = PREPARED.set(result.is_ok());
     result

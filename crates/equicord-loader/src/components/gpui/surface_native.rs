@@ -6,6 +6,7 @@ use crate::utils::image::Image;
 struct Sites {
     resolver: usize,
     element_id: usize,
+    div_interactivity: usize,
     fields: ComputedFields,
     ancestry: Result<AncestrySites, String>,
     pointer_hits: Option<PointerHits>,
@@ -104,6 +105,7 @@ fn locate(image: &Image) -> Result<Sites, String> {
         offset_stack,
         resolver: resolver.entry,
         element_id,
+        div_interactivity: resolver.div_interactivity,
         fields,
         pointer_hits: PointerHits::locate_native(image, resolver.entry),
         ancestry,
@@ -449,8 +451,9 @@ mod runtime {
         result
     }
 
-    unsafe fn ancestry_scope(drawable: *const u8) -> Option<surface_css::ElementScope> {
-        if drawable.is_null() || !surface_css::needs_ancestry() {
+    unsafe fn ancestry_scope(drawable: *mut u8, layout_app: Option<usize>) -> Option<surface_css::ElementScope> {
+        let track = surface_css::needs_ancestry();
+        if drawable.is_null() || (layout_app.is_none() && !track) {
             return None;
         }
         let sites = SITES.get()?;
@@ -466,11 +469,20 @@ mod runtime {
                 if inter.is_null() {
                     return None;
                 }
-                Some(super::super::surface_identity::with_id(
-                    inter.add(sites.element_id),
-                    IMAGE.get(),
-                    |id, _| surface_css::enter(inter as usize, id),
-                ))
+                let id = inter.add(sites.element_id);
+                if !track && !matches!(id.read(), 2 | 5) {
+                    return None;
+                }
+                super::super::surface_identity::with_id(id, IMAGE.get(), |id, key| {
+                    if id == "badge-directory-content"
+                        && let Some(app) = layout_app
+                        && super::super::is_ready()
+                    {
+                        let div = drawable.add(ancestry.interactivity - sites.div_interactivity);
+                        crate::plugin_api::badges::row::append_directory(div.cast(), app, key);
+                    }
+                    track.then(|| surface_css::enter(inter as usize, id))
+                })
             }
         }))
         .ok()
@@ -489,7 +501,7 @@ mod runtime {
             });
         let _grid = super::super::surface_grid::enter_layout(identity);
         // SAFETY: the hooked native method received a live Drawable<Div>.
-        let _scope = unsafe { ancestry_scope(drawable) };
+        let _scope = unsafe { ancestry_scope(drawable, Some(app)) };
         // SAFETY: the validated Drawable layout method returns its native LayoutId.
         let original: Layout = unsafe { std::mem::transmute(LAYOUT.load(Ordering::Acquire)) };
         // SAFETY: these unchanged arguments belong to the native call.
@@ -500,7 +512,7 @@ mod runtime {
 
     unsafe extern "C-unwind" fn prepaint(drawable: *mut u8, window: usize, app: usize) {
         // SAFETY: the hooked native method received a live Drawable<Div>.
-        let _scope = unsafe { ancestry_scope(drawable) };
+        let _scope = unsafe { ancestry_scope(drawable, None) };
         let _offset = SITES.get().and_then(|sites| {
             let stack = sites.offset_stack.as_ref().ok()?;
             let ancestry = sites.ancestry.as_ref().ok()?;
@@ -534,7 +546,7 @@ mod runtime {
             unsafe { super::super::surface_scene::enter_paint(window, identity) }
         });
         // SAFETY: the hooked native method received a live Drawable<Div>.
-        let _scope = unsafe { ancestry_scope(drawable) };
+        let _scope = unsafe { ancestry_scope(drawable, None) };
         // SAFETY: the trampoline is the verified Drawable paint method.
         let original: DrawPhase = unsafe { std::mem::transmute(PAINT.load(Ordering::Acquire)) };
         // SAFETY: these unchanged arguments belong to the native call.

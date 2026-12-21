@@ -23,14 +23,11 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - Settings tabs
   - IconViewer, ThemeLibrary and StartupTimings have native sidebar slots. On Windows the toolbox opens the same tab content in a GPUI modal. It cannot navigate the full settings window.
 
-- Badges
-  - the Badge Directory lists plugin badges on Windows x64 only. Without a profile id the list shows the signed-in user's badges
-
 - MessageEvents
   - when the outbox hook is missing, only JSON sends can be cancelled at the HTTP layer
-  - send listeners do not get uploads or Discord's emoji validation results
-  - send and edit listeners can await queued promise jobs and new timers within the hook deadline. They cannot wait for network requests
-  - clicks are left clicks only and not on Intel macOS, which has no pointer event layout. The target identifies the row, not individual links or embeds
+  - send listeners receive upload metadata from the JSON message after an attachment reservation in that channel
+  - emoji lists use cached guild, role, channel and Nitro data when the client supplies no validation results
+  - clicks are left clicks only. The target identifies the row
 
 - Modals
   - code nodes support JSON colors only. Text cannot be selected. The markdown node only formats `<t:seconds:style>` tags, in en-US, and leaves the rest as plain text
@@ -55,7 +52,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - Check card descriptions, the NEW badge, required switches, settings and Back in Phoenix. Continue should save the reviewed plugins and settings.
 
 - Badges
-  - Check round FriendshipRanks and GlobalBadges icons in profiles and the Windows Badge Directory. Check both GlobalBadges copy actions and the server invite modal in settings.
+  - Check round FriendshipRanks and GlobalBadges icons in profiles and the Badge Directory on Windows, Linux and macOS. Without a profile id, check that the directory shows your badges. Check both GlobalBadges copy actions and the server invite modal in settings.
 
 - Images
   - GifMaker on a message attachment, including font selection, wrapping, resizing and saving an animated GIF
@@ -71,6 +68,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - cursor alignment after resize and zoom, redraw while idle, clicks through the layer and sprite clipping on Windows x64
 
 - MessageAccessories
+  - native placement on Windows arm64 and Intel macOS, including the Intel macOS row fallback
   - SongLink loading text, provider logos and clicks after an async lookup in a live client
 
   - Collections after the profile sections in the popout and the DM sidebar
@@ -166,9 +164,11 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - insertText and setDraft on Windows x64 and Linux x64, at the cursor and with a selection, undo and the typing indicator, and that a closed input is refused
 
 - MessageEvents
+  - send and edit listeners awaiting a timer or network request within the hook deadline
+  - upload filenames, cancellation and retries with multiple files, and external and role-restricted emoji
   - replies, stickers and text to speech in send listeners
   - preventDefault and stopPropagation on message rows
-  - onMessageClick on Windows x64, Linux x64 and macOS arm64, including clicks on links, text and embeds in the row and double clicks
+  - onMessageClick on Windows x64, Linux x64, Intel macOS and macOS arm64, including clicks on links, text and embeds in the row and double clicks
 
 - AudioPlayer PCM mixing
   - Animalese pitch, question endings and playback at each quality on Windows x64, Linux x64 and macOS arm64

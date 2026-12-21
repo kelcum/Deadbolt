@@ -519,6 +519,7 @@ declare namespace Equicord {
     }
 
     interface SendMessageOptions {
+        readonly uploads: readonly { id: string | number; filename: string; uploaded_filename?: string; description?: string }[];
         readonly command: unknown | null;
         readonly location: string;
         readonly stickerIds: string[];
@@ -529,6 +530,7 @@ declare namespace Equicord {
     }
 
     interface SendMessageProps {
+        readonly uploads: SendMessageOptions["uploads"];
         readonly hasStickers: boolean;
         readonly content: string;
         readonly channel: Record<string, any>;

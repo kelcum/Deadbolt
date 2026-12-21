@@ -74,8 +74,10 @@ pub(super) fn unix_content(image: &Image, row: usize, id: usize) -> Result<usize
 }
 
 fn reads_utf8(image: &Image, target: usize) -> bool {
-    let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target) else {
-        return false;
+    let (from, to) = match image.function_bounds(target) {
+        Some(bounds) if bounds.0 == target => bounds,
+        None if image.arm64 && image.read(image.base, 2) == Some(b"MZ") => (target, target + 0x220),
+        _ => return false,
     };
     let Some(bytes) = image.read(from, (to - from).min(0x220)) else {
         return false;
@@ -88,8 +90,9 @@ fn reads_utf8(image: &Image, target: usize) -> bool {
             .iter()
             .enumerate()
             .map(|(index, &word)| decode(u32::from_le_bytes(word), from + index * 4))
+            .take_while(|ins| !matches!(ins, Ins::Ret))
             .collect();
-        let end = code.iter().take(8).find_map(|ins| match *ins {
+        let end = code.iter().take(16).find_map(|ins| match *ins {
             Ins::AddReg {
                 rd,
                 rn: 0,

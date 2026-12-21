@@ -1,16 +1,10 @@
 use std::collections::BTreeSet;
-use std::ffi::c_void;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 
-use super::surface_hover::PointerHits;
-use super::surface_pointer::{self, MouseControl, MouseEventLayout, MouseInput};
-use super::{CallbackVtable, locate, surface_resolver::x64_function};
-use crate::plugin_api::surface_classes::SurfaceEvent;
+use super::mouse_layout::{MouseControl, MouseEventLayout};
+use super::{locate, surface_resolver::x64_function};
 use crate::utils::arm64::{Addressing, Ins};
-use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 const SLOT: usize = size_of::<usize>();
@@ -339,12 +333,17 @@ fn x64_control(image: &Image, code: &[Instruction]) -> Option<Control> {
         {
             return None;
         }
-        let dispatch = sole(code[at + 2..].windows(4).filter_map(|ops| {
+        let dispatch = sole(code[at + 2..].windows(6).filter_map(|ops| {
             let [setup @ .., call] = ops else { return None };
-            if !setup.iter().any(|payload| {
+            if !setup.iter().enumerate().any(|(index, payload)| {
                 payload.mnemonic() == Mnemonic::Lea
-                    && payload.memory_base() == Register::RSP
-                    && payload.op0_register() == Register::RSI
+                    && matches!(payload.memory_base(), Register::RSP | Register::RBP)
+                    && (payload.op0_register() == Register::RSI
+                        || setup[index + 1..].iter().any(|ins| {
+                            ins.mnemonic() == Mnemonic::Mov
+                                && ins.op0_register() == Register::RSI
+                                && ins.op1_register() == payload.op0_register()
+                        }))
             }) || !setup
                 .iter()
                 .any(|receiver| receiver.mnemonic() == Mnemonic::Mov && receiver.op0_register() == Register::RDI)
@@ -356,7 +355,7 @@ fn x64_control(image: &Image, code: &[Instruction]) -> Option<Control> {
             // Capture and bubble pass their phase to the same FnMut slot.
             // Each checks the live App propagation flag after its listener.
             let has_phase = |phase| {
-                body.windows(11).any(|ops| {
+                body.windows(12).any(|ops| {
                     let call = &ops[7];
                     if call.mnemonic() != Mnemonic::Call
                         || call.op0_kind() != OpKind::Memory
@@ -380,8 +379,12 @@ fn x64_control(image: &Image, code: &[Instruction]) -> Option<Control> {
                         .map(Instruction::op1_register);
                     phase_set
                         && ops[8..].iter().any(|ins| {
-                            x64_flag(ins, Mnemonic::Cmp)
-                                .is_some_and(|(base, field, _)| Some(base) == app && field == propagate)
+                            (ins.mnemonic() == Mnemonic::Movzx
+                                && Some(ins.memory_base()) == app
+                                && ins.memory_size().size() == 1
+                                && ins.memory_displacement64() == propagate as u64)
+                                || x64_flag(ins, Mnemonic::Cmp)
+                                    .is_some_and(|(base, field, _)| Some(base) == app && field == propagate)
                         })
                 })
             };
@@ -449,17 +452,29 @@ fn arm_control(image: &Image, code: &[(usize, Ins)]) -> Option<Control> {
         })?;
         let prevent_default = usize::try_from(i64::try_from(offset).ok()?.checked_add(prevent)?).ok()?;
         let propagate = usize::try_from(propagate).ok()?;
-        let dispatch = sole(code[at + 3..].windows(3).filter_map(|ops| {
-            let [
-                (_, Ins::MovReg { rd: 0, rm: receiver }),
-                (_, Ins::MovReg { rd: 3, rm: context }),
-                (_, Ins::Bl(entry)),
-            ] = *ops
-            else {
+        let dispatch = sole(code[at + 3..].windows(4).filter_map(|ops| {
+            let [first, second, (_, context), (_, Ins::Bl(entry))] = *ops else {
                 return None;
             };
-            if receiver != window || context != app {
+            let receiver = Ins::MovReg { rd: 0, rm: window };
+            if second.1 != receiver && !(first.1 == receiver && matches!(second.1, Ins::MovReg { rd: 1, .. })) {
                 return None;
+            }
+            match context {
+                Ins::MovReg { rd: 3, rm } if rm == app => {}
+                Ins::Load {
+                    rt: 3,
+                    rn: 31,
+                    offset,
+                    size: 8,
+                    simd: false,
+                    mode: Addressing::Offset,
+                } if code[..at].iter().any(|&(_, ins)| {
+                    matches!(ins,
+                        Ins::Store { rt, rn: 31, offset: slot, size: 8, simd: false, mode: Addressing::Offset }
+                            if rt == app && slot == offset)
+                }) => {}
+                _ => return None,
             }
             let body = arm_body(image, entry)?;
             let saved_app = body.iter().take(24).find_map(|&(_, ins)| match ins {
@@ -594,125 +609,24 @@ fn mouse_buttons(fields: BTreeSet<usize>) -> Option<(usize, usize)> {
     (fields.contains(&movement) && fields.contains(&down)).then_some((down, movement))
 }
 
-pub(super) static INPUT: OnceLock<(&Sites, &PointerHits)> = OnceLock::new();
-static MOUSE_DISPATCH: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+pub(super) static INPUT: std::sync::OnceLock<Sites> = std::sync::OnceLock::new();
 
-static DOWN: CallbackVtable = CallbackVtable::new(mouse_down as *const c_void);
-static MOVE: CallbackVtable = CallbackVtable::new(mouse_move as *const c_void);
-static EXIT: CallbackVtable = CallbackVtable::new(mouse_exit as *const c_void);
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+pub(super) use super::surface_native_mouse::{attach, install};
 
-pub(super) fn install(sites: &'static Sites, hits: &'static PointerHits) -> Result<(), String> {
-    INPUT
-        .set((sites, hits))
-        .map_err(|_| "mouse sites already initialized")?;
-    // SAFETY: both dispatch phases validated the Window, erased payload and App arguments.
-    let hook = unsafe {
-        Hook::install(
-            sites.event.control.entry,
-            mouse_dispatch as *const () as usize,
-            &MOUSE_DISPATCH,
-        )?
-    };
-    std::mem::forget(hook);
-    Ok(())
+#[cfg(not(windows))]
+pub(super) fn sites() -> Option<&'static Sites> {
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    return INPUT.get();
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    super::surface_native_mouse::INPUT.get().map(|(sites, _)| *sites)
 }
 
-unsafe extern "C-unwind" fn mouse_dispatch(window: usize, input: usize, vtable: usize, app: usize) {
-    // SAFETY: the hook publishes the original before dispatch can enter the replacement.
-    let original: unsafe extern "C-unwind" fn(usize, usize, usize, usize) =
-        unsafe { std::mem::transmute(MOUSE_DISPATCH.load(Ordering::Acquire)) };
-    let hits = INPUT.get().map(|&(_, hits)| hits);
-    unsafe { surface_pointer::with_dispatch(window, hits, || original(window, input, vtable, app)) };
-}
-
-pub(super) unsafe fn attach(interactivity: *mut u8, mount: Option<(u64, &'static str)>) {
-    let (capture, mask) = surface_pointer::listener_capture(mount);
-    if mask & SurfaceEvent::MOUSE_MASK == 0 || MOUSE_DISPATCH.load(Ordering::Acquire) == 0 {
-        return;
-    }
-    let (Some((sites, _)), Some(controls)) = (INPUT.get(), super::CONTROLS.get()) else {
+#[test]
+fn resolves_message_click_listeners() {
+    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
         return;
     };
-    let listeners = &sites.listeners;
-    let allocate = controls.builders.allocate;
-    // SAFETY: prepaint owns the Div and the locator checked all three listener vectors.
-    unsafe {
-        if mask & SurfaceEvent::Down.mask() != 0 {
-            surface_pointer::append(listeners.grow, interactivity, listeners.down, capture, &DOWN, allocate);
-        }
-        if mask & SurfaceEvent::MOTION_MASK != 0 {
-            surface_pointer::append(
-                listeners.grow,
-                interactivity,
-                listeners.movement,
-                capture,
-                &MOVE,
-                allocate,
-            );
-            surface_pointer::append(listeners.grow, interactivity, listeners.exit, capture, &EXIT, allocate);
-        }
-    }
-}
-
-unsafe extern "C-unwind" fn mouse_down(
-    capture: *const [usize; 3],
-    event: *const u8,
-    phase: u8,
-    hitbox: usize,
-    window: usize,
-    app: usize,
-) {
-    if let Some((sites, hits)) = INPUT.get() {
-        unsafe {
-            surface_pointer::dispatch(
-                &sites.event,
-                hits,
-                capture,
-                event,
-                phase,
-                hitbox,
-                window,
-                app,
-                MouseInput::Down,
-            )
-        };
-    }
-}
-
-unsafe extern "C-unwind" fn mouse_move(
-    capture: *const [usize; 3],
-    event: *const u8,
-    phase: u8,
-    hitbox: usize,
-    window: usize,
-    app: usize,
-) {
-    if let Some((sites, hits)) = INPUT.get() {
-        unsafe {
-            surface_pointer::dispatch(
-                &sites.event,
-                hits,
-                capture,
-                event,
-                phase,
-                hitbox,
-                window,
-                app,
-                MouseInput::Move,
-            )
-        };
-    }
-}
-
-unsafe extern "C-unwind" fn mouse_exit(
-    capture: *const [usize; 3],
-    event: *const u8,
-    phase: u8,
-    _hitbox: usize,
-    window: usize,
-    app: usize,
-) {
-    if let Some((sites, _)) = INPUT.get() {
-        unsafe { surface_pointer::mouse_exit(&sites.event, capture, event, phase, window, app) };
-    }
+    Sites::resolve(&image).unwrap();
 }

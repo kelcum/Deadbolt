@@ -2,7 +2,12 @@ use std::sync::OnceLock;
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
-use super::{BASICS, Div, OVERLAY, box_deferred, locate, prepare_overlay, surface_css};
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+use super::surface_css;
+use super::{BASICS, Div, OVERLAY, box_deferred, locate, prepare_overlay};
 use crate::plugin_api::surface_classes;
 use crate::utils::arm64::{Addressing, Ins};
 use crate::utils::image::{Bounded, Image};
@@ -282,7 +287,7 @@ pub(crate) struct PendingPanel<'a> {
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub(crate) unsafe fn pending_user_panel(host: *const Div) -> Option<PendingPanel<'static>> {
     let layer = USER_PANEL.get()?;
-    let id = surface_classes::native_id("userArea")?;
+
     let data = surface_classes::data("userArea");
     #[cfg(all(windows, target_arch = "x86_64"))]
     if host_layer::available() {
@@ -294,12 +299,21 @@ pub(crate) unsafe fn pending_user_panel(host: *const Div) -> Option<PendingPanel
             return None;
         }
     }
-    let priority = surface_css::layer_priority(id)?;
+    #[cfg(any(
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    let priority = Some(surface_css::layer_priority(surface_classes::native_id("userArea")?)?);
+    #[cfg(not(any(
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    let priority = None;
     let priority = if data.contains_key("data-vc-collapsible-ui-user-area-detached") {
         // Use the same foreground priority as GPUI's other floating controls.
         usize::MAX
     } else {
-        priority
+        priority?
     };
     // SAFETY: the verified native account builder supplies its initialized host.
     let children = unsafe { layer.children(host.cast_mut()) }?;

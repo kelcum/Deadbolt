@@ -154,14 +154,16 @@ extern "C-unwind" fn ignore_hosted_event(_view: *mut HostedView, _event: *const 
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_accessory_render_entry",
+    ".globl {entry}",
     ".p2align 2",
-    "_eq_accessory_render_entry:",
+    "{entry}:",
     "mov x3, x2",
     "mov x2, x1",
     "mov x1, x0",
     "mov x0, x8",
-    "b _eq_accessory_render",
+    "b {render}",
+    entry = sym eq_accessory_render_entry,
+    render = sym eq_accessory_render,
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -607,7 +609,7 @@ fn unix_observer_accepts_empty_weak(image: &Image, observer: usize, abi: Abi) ->
 fn arm64_observer_accepts_empty_weak(image: &Image, clone_target: usize) -> bool {
     use crate::utils::arm64::{Ins, decode};
 
-    let Some(clone) = image.read(clone_target, 56).map(|bytes| {
+    let Some(clone) = image.read(clone_target, 96).map(|bytes| {
         bytes
             .as_chunks::<4>()
             .0
@@ -618,6 +620,51 @@ fn arm64_observer_accepts_empty_weak(image: &Image, clone_target: usize) -> bool
     }) else {
         return false;
     };
+    for (index, ops) in clone.windows(6).enumerate().take(8) {
+        let [
+            Ins::Load {
+                rt: weak,
+                rn: 0,
+                offset: 8,
+                size: 8,
+                simd: false,
+                ..
+            },
+            Ins::Load {
+                rt: id,
+                rn: 0,
+                offset: 0,
+                size: 8,
+                simd: true,
+                ..
+            },
+            Ins::MovReg { rd: source, rm: 0 },
+            Ins::MovReg { rd: out, rm: 8 },
+            Ins::Add {
+                rd: 31,
+                rn,
+                imm: 1,
+                flags: true,
+            },
+            Ins::BCond { cond: 0, target: empty },
+        ] = ops
+        else {
+            continue;
+        };
+        if rn != weak || *empty <= clone_target + (index + 5) * 4 {
+            return false;
+        }
+        let copy = (*empty - clone_target) / 4;
+        return matches!(clone.get(copy..copy + 4), Some([
+            Ins::Load { rn: from, rt: rest, offset: 16, size: 16, simd: true, .. },
+            Ins::Store { rn: first, rt: entity, offset: 0, size: 8, simd: true, .. },
+            Ins::Store { rn: second, rt: handle, offset: 8, size: 8, simd: false, .. },
+            Ins::Store { rn: third, rt: tail, offset: 16, size: 16, simd: true, .. },
+        ]) if from == source && [first, second, third] == [out; 3] && entity == id && handle == weak && tail == rest)
+            && clone
+                .get(copy + 4..)
+                .is_some_and(|end| end.iter().take(6).any(|ins| matches!(ins, Ins::Ret)));
+    }
     let [
         Ins::Load {
             rn: 0,

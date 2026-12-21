@@ -39,6 +39,8 @@ static BODY: AtomicUsize = AtomicUsize::new(0);
 static STATIC_BYTES: OnceLock<rest::StaticBytesVtable> = OnceLock::new();
 static LAYOUT: OnceLock<&'static rest::Layout> = OnceLock::new();
 static CANCELLED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+static UPLOADING: Mutex<Vec<(u64, std::time::Instant)>> = Mutex::new(Vec::new());
+static UPLOAD_SENDS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 static FLAGGED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 const MOST_ROUTES: usize = 4096;
 const MOST_ROUTE_BYTES: usize = 1 << 20;
@@ -91,6 +93,9 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
     };
     let mut data =
         json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
+    if defer_upload(channel, nonce) {
+        return original(out, text, len, nonce);
+    }
     unsafe { send_fields(future, channel, &mut data) };
     let verdict = catch_unwind(AssertUnwindSafe(|| gateway::local("equicord:send", data.to_string())));
     match verdict {
@@ -176,6 +181,9 @@ extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonc
     };
     let mut data =
         json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
+    if defer_upload(channel, nonce) {
+        return call(text, len);
+    }
     unsafe { send_fields(future, channel, &mut data) };
     let verdict = catch_unwind(AssertUnwindSafe(|| gateway::local("equicord:send", data.to_string())));
     match verdict {
@@ -205,6 +213,25 @@ extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonc
         }
         _ => call(text, len),
     }
+}
+
+fn defer_upload(channel: u64, nonce: u64) -> bool {
+    let Ok(mut channels) = UPLOADING.lock() else {
+        return false;
+    };
+    channels.retain(|(_, at)| at.elapsed().as_secs() < 900);
+    let Some(index) = channels.iter().position(|&(id, _)| id == channel) else {
+        return false;
+    };
+    channels.remove(index);
+    let Ok(mut pending) = UPLOAD_SENDS.lock() else {
+        return false;
+    };
+    if pending.len() == 64 {
+        pending.remove(0);
+    }
+    pending.push((channel, nonce));
+    true
 }
 
 unsafe fn send_fields(future: usize, channel: u64, data: &mut Value) {
@@ -400,18 +427,32 @@ extern "C" fn edit(
         let typed = |at: usize| *options.add(at / 8) != u64::MAX;
         let custom_body = typed(layout.content_type) || layout.parts_content_type.is_some_and(typed);
 
+        let has_send_hook = sending && gateway::has_before("equicord:send");
         if !has_rest_hook {
             if body.is_null() || (!sending && method_code != PATCH) || custom_body {
                 return false;
             }
             let has_flagged = FLAGGED.lock().is_ok_and(|flagged| !flagged.is_empty());
             let has_cancelled = CANCELLED.lock().is_ok_and(|cancelled| !cancelled.is_empty());
-            if sending && !has_flagged && !has_cancelled {
+            if sending && !has_send_hook && !has_flagged && !has_cancelled {
                 return false;
             }
         }
 
         let route = std::str::from_utf8(std::slice::from_raw_parts(route, len)).unwrap_or_default();
+        if has_send_hook
+            && let Some(channel) = route
+                .strip_prefix("/channels/")
+                .and_then(|path| path.strip_suffix("/attachments"))
+                .and_then(|id| id.parse::<u64>().ok())
+            && let Ok(mut channels) = UPLOADING.lock()
+        {
+            channels.retain(|&(id, _)| id != channel);
+            if channels.len() == 64 {
+                channels.remove(0);
+            }
+            channels.push((channel, std::time::Instant::now()));
+        }
         let message_route = route.strip_prefix("/channels/").and_then(|ids| match method_code {
             POST_METHOD => Some((ids.strip_suffix("/messages")?, None)),
             PATCH => ids
@@ -455,8 +496,44 @@ extern "C" fn edit(
         // Refuse any POST /channels/<id>/messages cancelled by onBeforeMessageSend / commands
         // and apply any flags queued by onBeforeMessageSend.
         if let (Some((ch_str, None)), Some(ref mut payload)) = (valid_message_route, json.as_mut()) {
-            let nonce = payload["nonce"].as_str().and_then(|nonce| nonce.parse::<u64>().ok());
+            let nonce = payload["nonce"]
+                .as_u64()
+                .or_else(|| payload["nonce"].as_str()?.parse().ok());
             let ch_u64 = ch_str.parse::<u64>().ok();
+            let deferred = ch_u64.zip(nonce).and_then(|key| {
+                let mut pending = UPLOAD_SENDS.lock().ok()?;
+                let index = pending.iter().position(|&entry| entry == key)?;
+                Some(pending.remove(index).1)
+            });
+            if let Some(nonce) = deferred {
+                let data = json!({
+                    "channelId": ch_str, "nonce": nonce.to_string(),
+                    "content": payload["content"].as_str().unwrap_or_default(),
+                    "flags": payload["flags"].as_u64().unwrap_or_default(),
+                    "tts": payload["tts"].as_bool().unwrap_or_default(),
+                    "stickerIds": payload["sticker_ids"], "messageReference": payload["message_reference"],
+                    "uploads": payload["attachments"],
+                });
+                match gateway::local("equicord:send", data.to_string()) {
+                    Some(Verdict::Drop) => {
+                        out.write([&REFUSED as *const FutureVtable as usize; 2]);
+                        return true;
+                    }
+                    Some(Verdict::Replace(next)) => {
+                        if let Ok(next) = serde_json::from_str::<Value>(&next) {
+                            if next["content"].is_string() && next["content"] != data["content"] {
+                                payload["content"] = next["content"].clone();
+                                dirty = true;
+                            }
+                            if next["flags"].is_u64() && next["flags"] != data["flags"] {
+                                payload["flags"] = next["flags"].clone();
+                                dirty = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let is_cancelled = CANCELLED.lock().ok().is_some_and(|mut cancelled| {
                 if let Some(at) = cancelled
                     .iter()
@@ -994,6 +1071,21 @@ mod tests {
 
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Index, Offset, Pins};
+
+    #[test]
+    fn upload_send_is_deferred_once_for_its_channel() {
+        let channel = 88888777666555444;
+        super::UPLOADING
+            .lock()
+            .unwrap()
+            .push((channel, std::time::Instant::now()));
+        assert!(!super::defer_upload(channel + 1, 27));
+        assert!(super::defer_upload(channel, 28));
+        assert!(!super::defer_upload(channel, 29));
+        let mut pending = super::UPLOAD_SENDS.lock().unwrap();
+        assert!(pending.contains(&(channel, 28)));
+        pending.retain(|&(id, _)| id != channel);
+    }
 
     #[test]
     fn locates_the_send_hooks() {

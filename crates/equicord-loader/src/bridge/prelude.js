@@ -1606,20 +1606,53 @@
     });
 
     function messageEmojis(message) {
+        if (Array.isArray(message.validNonShortcutEmojis) && Array.isArray(message.invalidEmojis)) return;
         const matches = [...String(message.content ?? "").matchAll(/<(a?):(\w+):(\d+)>/g)];
         const known = new Map();
         if (matches.length) {
             const ids = new Set(matches.map(match => match[3]));
-            for (const guild of stores.guilds()) {
+            const me = stores.me();
+            const channel = stores.channel(message.channelId);
+            const guilds = stores.guilds();
+            const destination = guilds.find(guild => guild.id === channel?.guild_id);
+            const self = me && destination?.members?.find(member => (member.user?.id ?? member.user_id) === me.id);
+            let external = true;
+            if (self && destination.owner_id !== me.id && destination.roles?.some(role => role.id === destination.id)) {
+                const roles = new Set(self.roles ?? []);
+                const permissions = destination.roles.reduce((bits, role) =>
+                    role.id === destination.id || roles.has(role.id) ? bits | BigInt(role.permissions ?? 0) : bits, 0n);
+                if (!(permissions & 8n)) {
+                    const source = [10, 11, 12].includes(channel.type) ? stores.channel(channel.parent_id) ?? channel : channel;
+                    const overwrites = source.permission_overwrites ?? [];
+                    const bit = 1n << 18n;
+                    external = Boolean(permissions & bit);
+                    for (const group of [
+                        overwrites.filter(ow => ow.id === destination.id),
+                        overwrites.filter(ow => roles.has(ow.id)),
+                        overwrites.filter(ow => ow.id === me.id),
+                    ]) {
+                        if (group.some(ow => BigInt(ow.deny ?? 0) & bit)) external = false;
+                        if (group.some(ow => BigInt(ow.allow ?? 0) & bit)) external = true;
+                    }
+                }
+            }
+            for (const guild of guilds) {
                 for (const emoji of guild.emojis ?? []) {
-                    if (ids.has(emoji.id)) known.set(emoji.id, { ...emoji, guildId: guild.id });
+                    if (!ids.has(emoji.id)) continue;
+                    const member = me && guild.members?.find(member => (member.user?.id ?? member.user_id) === me.id);
+                    const restricted = emoji.roles?.length && member && !emoji.roles.some(role => member.roles?.includes(role));
+                    const outside = channel && channel.guild_id !== guild.id;
+                    const premium = emoji.animated || outside;
+                    const unavailable = emoji.available === false || restricted || (outside && !external)
+                        || (premium && me?.premium_type === 0 && !emoji.managed);
+                    known.set(emoji.id, { emoji: { ...emoji, guildId: guild.id }, unavailable });
                 }
             }
         }
         const valid = [], invalid = [];
         for (const [, animated, name, id] of matches) {
-            const emoji = known.get(id);
-            const list = emoji?.available === false ? invalid : valid;
+            const { emoji, unavailable } = known.get(id) ?? {};
+            const list = unavailable ? invalid : valid;
             list.push({ ...emoji, id, name: emoji?.name ?? name, originalName: name, animated: animated === "a" });
         }
         Object.defineProperties(message, {
@@ -1694,8 +1727,9 @@
                 const { channelId, content } = message;
                 messageEmojis(message);
                 const stickerIds = message.stickerIds ?? [];
-                const options = { channelId, content, command: null, location: "chat_input", stickerIds, stickers: stickerIds, messageReference: message.messageReference };
-                const props = { content, channel: stores.channel(channelId) ?? { id: channelId }, hasStickers: stickerIds.length > 0 };
+                const uploads = message.uploads ?? message.attachments ?? [];
+                const options = { channelId, content, command: null, location: "chat_input", uploads, stickerIds, stickers: stickerIds, messageReference: message.messageReference };
+                const props = { content, uploads, channel: stores.channel(channelId) ?? { id: channelId }, hasStickers: stickerIds.length > 0 };
                 const result = handler(channelId, message, options, props);
                 return result instanceof Promise ? result.then(res => res?.cancel ? false : message) : result?.cancel ? false : message;
             }),
