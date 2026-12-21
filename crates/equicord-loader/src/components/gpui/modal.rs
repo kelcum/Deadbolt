@@ -2077,13 +2077,16 @@ fn input_field_anchors(image: &Image) -> Result<(usize, usize, usize), String> {
     let [placeholder, drop, ..] = direct_calls(image, app_id, 0x40, false)?[..] else {
         return Err("app ID field setters missing".to_owned());
     };
-    // The perk ID field calls the constructor and value setter before setting that placeholder.
+    // The perk ID field calls the constructor and value setter before setting that placeholder. On arm64 each crate
+    // keeps its own copy of the setter, the same size as the app ID field's.
+    let size = |function: usize| image.function_bounds(function).map(|(start, end)| end - start);
     let mut fields: Vec<_> = image
         .find(b"Perk ID")
         .into_iter()
         .flat_map(|literal| image.lea_refs(literal))
         .filter_map(|site| {
-            if direct_calls(image, site, 0x28, false).ok()?.first() != Some(&placeholder) {
+            let setter = *direct_calls(image, site, 0x28, false).ok()?.first()?;
+            if setter != placeholder && (!image.arm64 || size(setter) != size(placeholder)) {
                 return None;
             }
             let start = image.function_start(site)?;
@@ -2713,10 +2716,9 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
         .ok_or("Modal child missing")?;
 
     // Every view modal wrapper loads the open slot from the app API table right after checking it, before the
-    // type name.
-    let find_open_slots = |type_name: &[u8]| -> Vec<usize> {
-        let mut opens: Vec<usize> = image
-            .find(type_name)
+    // type name. The crate name is not part of the anchor because Phoenix renamed the settings crate.
+    let find_open_slots = |suffix: &str| -> Vec<usize> {
+        let mut opens: Vec<usize> = crate_qualified(image, suffix)
             .into_iter()
             .flat_map(|string| image.lea_refs(string))
             .filter_map(|site| {
@@ -2746,9 +2748,9 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
         opens.dedup();
         opens
     };
-    let mut opens = find_open_slots(b"discord_desktop_user_settings::nav::dm_settings_upsell::DmSettingsUpsellDialog");
+    let mut opens = find_open_slots("::nav::dm_settings_upsell::DmSettingsUpsellDialog");
     if opens.is_empty() {
-        opens = find_open_slots(b"discord_desktop_user_settings::nav::download_apps::DownloadAppsModal");
+        opens = find_open_slots("::nav::download_apps::DownloadAppsModal");
     }
     let [open] = opens[..] else {
         return Err(format!("view slot not unique ({} matches)", opens.len()));
@@ -2892,13 +2894,12 @@ fn locate_modal_size_offset(image: &Image, modal_size: usize) -> Option<usize> {
     }
 }
 
-fn hosted_type(image: &Image, path: &str) -> Result<Vec<usize>, String> {
+/// Candidate starts of the type names ending in `suffix` (which begins with `::`): every offset inside the
+/// identifier run before it, since the crate name is not delimited from the name packed in front of it.
+fn crate_qualified(image: &Image, suffix: &str) -> Vec<usize> {
     const CRATE_NAME: usize = 64;
-    let found = image.find(format!("::hosted::{path}").as_bytes());
-    if found.is_empty() {
-        return Err(format!("hosted type {path} not found"));
-    }
-    Ok(found
+    image
+        .find(suffix.as_bytes())
         .into_iter()
         .flat_map(|at| {
             let before = image.read(at - CRATE_NAME, CRATE_NAME).unwrap_or_default();
@@ -2909,7 +2910,15 @@ fn hosted_type(image: &Image, path: &str) -> Result<Vec<usize>, String> {
                 .count();
             at - name..at
         })
-        .collect())
+        .collect()
+}
+
+fn hosted_type(image: &Image, path: &str) -> Result<Vec<usize>, String> {
+    let found = crate_qualified(image, &format!("::hosted::{path}"));
+    if found.is_empty() {
+        return Err(format!("hosted type {path} not found"));
+    }
+    Ok(found)
 }
 
 fn code(image: &Image, start: usize, len: usize) -> Result<Vec<Instruction>, String> {
@@ -5251,6 +5260,17 @@ mod tests {
         let image = Image::new(memory.as_ptr() as usize, memory.len());
         let starts: Vec<usize> = (0x200..0x20c).map(|at| image.base + at).collect();
         assert_eq!(hosted_type(&image, "modal::Modal"), Ok(starts));
+    }
+
+    #[test]
+    fn names_a_crate_qualified_type_after_a_packed_name() {
+        let mut memory = vec![0u8; 0x300];
+        memory[0x200..0x23e].copy_from_slice(b"run::{{closure}}settings_view::nav::download_apps::DownloadApp");
+        let image = Image::new(memory.as_ptr() as usize, memory.len());
+        assert_eq!(
+            crate_qualified(&image, "::nav::download_apps::DownloadApp"),
+            (0x210..0x21d).map(|at| image.base + at).collect::<Vec<_>>()
+        );
     }
 
     #[test]
