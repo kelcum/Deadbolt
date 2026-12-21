@@ -247,7 +247,30 @@ pub fn available() -> bool {
     SHOW.load(Ordering::Relaxed) != 0
 }
 
-pub fn show(id: u64, title: &str, body: &str, icon: Option<String>, click: Click) {
+fn combine(icon: &[u8], picture: &[u8]) -> Option<Vec<u8>> {
+    let decode = |bytes: &[u8]| {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(64 << 20);
+        reader.limits(limits);
+        reader.decode().ok()
+    };
+    let picture = decode(picture)?.thumbnail(768, 512).into_rgba8();
+    let size = (picture.height() / 3).max(1);
+    let icon = decode(icon)?.thumbnail(size, size).into_rgba8();
+    let mut canvas = image::RgbaImage::new(picture.width() + size + 8, picture.height());
+    image::imageops::overlay(&mut canvas, &icon, 0, 0);
+    image::imageops::overlay(&mut canvas, &picture, i64::from(size + 8), 0);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    canvas.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
+    Some(bytes.into_inner())
+}
+
+pub fn show(id: u64, title: &str, body: &str, icon: Option<String>, image: Option<String>, click: Click) {
     {
         let mut clicks = CLICKS.lock().unwrap_or_else(|err| err.into_inner());
         if clicks.len() >= 128 {
@@ -258,8 +281,13 @@ pub fn show(id: u64, title: &str, body: &str, icon: Option<String>, click: Click
     let title: String = title.chars().take(200).collect();
     let body: String = body.chars().take(2000).collect();
     std::thread::spawn(move || {
-        let icon = icon.and_then(|url| {
-            let bytes = crate::api::rest::download_https(&url)?;
+        let icon = icon.as_deref().and_then(crate::api::rest::download_https);
+        let picture = image.as_deref().and_then(crate::api::rest::download_https);
+        let bytes = match (icon, picture) {
+            (Some(icon), Some(picture)) => combine(&icon, &picture).or(Some(icon)),
+            (icon, picture) => icon.or(picture),
+        };
+        let icon = bytes.and_then(|bytes| {
             let path = crate::home()
                 .join("cache")
                 .join(format!("notification-{}.png", id % 32));
@@ -564,6 +592,24 @@ mod tests {
     use super::{Desktop, notification, smol};
     use crate::utils::image::testing::load;
     use crate::utils::pins::Pins;
+
+    #[test]
+    fn desktop_image_keeps_the_icon_beside_the_picture() {
+        let png = |color| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(60, 60, image::Rgba(color))
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        let icon = [255, 0, 0, 255];
+        let picture = [0, 0, 255, 255];
+        let bytes = super::combine(&png(icon), &png(picture)).unwrap();
+        let result = image::load_from_memory(&bytes).unwrap().into_rgba8();
+        assert_eq!(result.get_pixel(0, 0).0, icon);
+        assert_eq!(result.get_pixel(result.width() - 1, 0).0, picture);
+        assert!(super::combine(&[], &bytes).is_none());
+    }
 
     #[test]
     fn short_text_goes_inline_after_its_length() {

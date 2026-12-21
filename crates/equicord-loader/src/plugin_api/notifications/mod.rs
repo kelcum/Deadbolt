@@ -364,7 +364,14 @@ pub fn show_clicking(data: &Value, click: card::Click) -> Option<u64> {
             _ => !card::focused(),
         };
     if native {
-        desktop::show(id, title, body, icon.or(image).map(str::to_owned), click);
+        desktop::show(
+            id,
+            title,
+            body,
+            icon.map(str::to_owned),
+            image.map(str::to_owned),
+            click,
+        );
         if !card::focused() {
             card::miss();
         }
