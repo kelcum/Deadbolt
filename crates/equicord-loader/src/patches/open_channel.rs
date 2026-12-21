@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -11,8 +12,10 @@ use crate::plugin_api::extensions;
 use crate::plugin_api::notifications;
 use crate::plugins::natives;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow;
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image};
+use crate::utils::ops::{Op, Target as CallTarget};
 
 const WORKSPACE: &str = "discord_desktop_workspace::workspace::Workspace";
 const LINK: &[u8] = b"discord_desktop_workspace::nav::channel_links::<impl discord_desktop_workspace::workspace::Workspace>::open_channel_link::{{closure}}";
@@ -67,12 +70,40 @@ fn caller_functions(image: &Image, function: usize) -> Vec<usize> {
 
 fn locate(image: &Image) -> Result<Found, String> {
     let mut opens: Vec<usize> = Vec::new();
-    for mut function in functions_referencing(image, LINK) {
+    let mut links = functions_referencing(image, LINK);
+    let explicit_mode = links.is_empty();
+    if explicit_mode {
+        links = functions_referencing(image,b"discord_desktop_workspace::nav::channel_links::<impl discord_desktop_workspace::workspace::Workspace>::open_channel_link_as::{{closure}}");
+    }
+    for mut function in links {
         while let [caller] = caller_functions(image, function)[..] {
             function = caller;
         }
+        if explicit_mode {
+            x86_entry(image, function, 9)?;
+            for wrapper in caller_functions(image, function) {
+                let Some((_, end)) = image.function_bounds(wrapper) else {
+                    continue;
+                };
+                if flow::walk(image, wrapper, end, |ins, state| {
+                    if let Op::Call(CallTarget::Direct(target)) = ins.op {
+                        return ControlFlow::Break(
+                            target == function
+                                && state.argument(6) == flow::Value::Constant(0)
+                                && state.argument(7) == flow::Value::Argument(6),
+                        );
+                    }
+                    ControlFlow::Continue(())
+                }) == Some(true)
+                {
+                    opens.push(x86_entry(image, wrapper, 8)?);
+                }
+            }
+            continue;
+        }
         opens.push(function);
     }
+    opens.sort_unstable();
     opens.dedup();
     let [open] = opens[..] else {
         return Err(format!("open_channel_link not unique ({} matches)", opens.len()));
