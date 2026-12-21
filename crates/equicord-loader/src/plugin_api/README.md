@@ -23,6 +23,10 @@
 - Relative time rounding
   - setRelativeTimeFloor is Windows x64 and Linux x64 only. Intel macOS inlines the rounding, arm64 is not located
 
+- UserProfileStore
+  - getUserProfile and getGuildMemberProfile return only profiles Phoenix saved in its cache database, a profile it fetched but has not saved yet reads as null
+  - profiles carry userId, accentColor, badges, banner, bio, pronouns, profileEffectId and themeColors, and user profiles also premiumType, premiumSince, premiumGuildSince and legacyUsername
+
 ### Needs Tested
 
   - Collections after the profile sections in the popout and the DM sidebar
@@ -64,6 +68,9 @@
 
 - MessageStore
   - getMessage and getMessages for history on screen, read from Phoenix's cache database, on Windows, Linux and macOS, including how soon a fetched page reaches the cache
+
+- UserProfileStore
+  - getUserProfile and getGuildMemberProfile on Windows, Linux and macOS, including how soon an opened profile reaches the cache
 
 - UserArea
   - orangeGlow

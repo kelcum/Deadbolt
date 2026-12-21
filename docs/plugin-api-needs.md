@@ -54,7 +54,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 - Open the Quick Switcher: serverSearch
 - Local activity (op 3 replaces all activities): richPresence
-- User and member profile store: copyProfileColors
 - List every plugin with its setting definitions: newPluginsManager
 - OAuth2 authorize modal: reviewDB, themeLibrary, streaks
 

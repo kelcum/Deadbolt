@@ -1501,6 +1501,8 @@ declare const equicord: {
         frecency(): Equicord.FrecencySettings | undefined;
         /** Fetches the frecency settings proto unless it is already loaded. */
         loadFrecency(): Promise<Equicord.FrecencySettings>;
+        /** The `/users/{id}/profile` response Phoenix last fetched and cached, for the guild when one is given. */
+        profile(userId: string, guildId?: string): Record<string, any> | undefined;
     };
     /** Slash commands. They show in Phoenix's command picker, and a command name is taken by the first plugin to register it. */
     readonly commands: {

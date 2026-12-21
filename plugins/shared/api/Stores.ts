@@ -13,6 +13,38 @@ export const VoiceStateStore = Object.freeze({ getVoiceStateForUser: stores.voic
 export const PresenceStore = Object.freeze({ getPresence: stores.presence, getStatus: stores.status });
 export const MessageStore = Object.freeze({ getMessage: stores.message, getMessages: stores.messages });
 export const FrecencyStore = Object.freeze({ getCurrentValue: stores.frecency, load: stores.loadFrecency });
+
+function profileBase(userId: string, profile: Record<string, any>, badges: any[] | undefined) {
+    return {
+        userId,
+        accentColor: profile.accent_color ?? null,
+        badges: badges ?? [],
+        banner: profile.banner ?? undefined,
+        bio: profile.bio ?? undefined,
+        pronouns: profile.pronouns ?? undefined,
+        profileEffectId: profile.profile_effect?.id ?? undefined,
+        themeColors: Array.isArray(profile.theme_colors) ? profile.theme_colors as [number, number] : undefined,
+    };
+}
+
+export const UserProfileStore = Object.freeze({
+    getUserProfile(userId: string) {
+        const response = stores.profile(userId);
+        if (!response?.user_profile) return null;
+        return {
+            ...profileBase(userId, response.user_profile, response.badges),
+            premiumType: response.premium_type ?? undefined,
+            premiumSince: response.premium_since ? new Date(response.premium_since) : null,
+            premiumGuildSince: response.premium_guild_since ? new Date(response.premium_guild_since) : null,
+            legacyUsername: response.legacy_username ?? undefined,
+        };
+    },
+    getGuildMemberProfile(userId: string, guildId: string | undefined) {
+        const response = guildId ? stores.profile(userId, guildId) : undefined;
+        if (!response?.guild_member_profile) return null;
+        return profileBase(userId, response.guild_member_profile, response.guild_badges);
+    },
+});
 export const StreamerModeStore = Object.freeze({ get enabled() { return equicord.native.streamerMode?.() === true; } });
 export const { DraftType } = equicord.commands;
 export const DraftStore = Object.freeze({

@@ -1261,41 +1261,59 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
             message.extend(Arc::unwrap_or_clone(fields));
             Value::Object(message).to_string()
         }
+        // Phoenix keeps the profiles it fetched as their REST responses, keyed by user and guild.
+        "profile" => {
+            let guild = (!arg2.is_empty()).then_some(arg2);
+            let row = phoenix_cache(|cache| cache.texts(c"SELECT v FROM meta WHERE k='domain.profiles'", &[])?.pop());
+            let Some(Value::Object(mut domain)) = row.and_then(|row| serde_json::from_str(&row).ok()) else {
+                return "null".to_owned();
+            };
+            let Some(Value::Array(profiles)) = domain.remove("profiles") else {
+                return "null".to_owned();
+            };
+            profiles
+                .into_iter()
+                .filter(|entry| entry["key"][0] == arg1 && guild.is_none_or(|guild| entry["key"][1] == guild))
+                .max_by_key(|entry| (entry["key"][1].is_null(), entry["fetched_at_ms"].as_u64()))
+                .map_or_else(|| "null".to_owned(), |mut entry| entry["value"].take().to_string())
+        }
         _ => "null".to_owned(),
     }
 }
 
-// Phoenix keeps the messages it showed in its cache database, with empty and default fields left out.
-fn phoenix_messages(channel: &str, message: Option<&str>, limit: usize) -> Vec<Map<String, Value>> {
-    let Some(user) = with_state(|s| s.me_id.as_deref()?.parse::<u64>().ok()).flatten() else {
-        return Vec::new();
-    };
-    let Ok(channel_id) = channel.parse::<u64>() else {
-        return Vec::new();
-    };
+fn phoenix_cache<R>(read: impl FnOnce(&crate::sqlite::Db) -> Option<R>) -> Option<R> {
+    let user = with_state(|s| s.me_id.as_deref()?.parse::<u64>().ok()).flatten()?;
     thread_local! {
         static CACHE: std::cell::RefCell<Option<(u64, crate::sqlite::Db)>> = const { std::cell::RefCell::new(None) };
     }
-    let rows = CACHE.with_borrow_mut(|open| {
+    CACHE.with_borrow_mut(|open| {
         if open.as_ref().is_none_or(|(owner, _)| *owner != user) {
             *open = crate::sqlite::Db::cache(user).map(|db| (user, db));
         }
         let (_, cache) = open.as_ref()?;
-        match message.map(str::parse::<u64>) {
-            Some(Ok(id)) => cache.texts(
-                c"SELECT v FROM messages WHERE k=?1",
-                &[format!("{channel_id:020}:{id:020}").as_bytes()],
-            ),
-            Some(Err(_)) => None,
-            None => cache.texts(
-                c"SELECT v FROM messages WHERE k>?1 AND k<?2 ORDER BY k DESC LIMIT CAST(?3 AS INTEGER)",
-                &[
-                    format!("{channel_id:020}:").as_bytes(),
-                    format!("{channel_id:020};").as_bytes(),
-                    limit.min(MAX_PHOENIX_MESSAGES).to_string().as_bytes(),
-                ],
-            ),
-        }
+        read(cache)
+    })
+}
+
+// Phoenix keeps the messages it showed in its cache database, with empty and default fields left out.
+fn phoenix_messages(channel: &str, message: Option<&str>, limit: usize) -> Vec<Map<String, Value>> {
+    let Ok(channel_id) = channel.parse::<u64>() else {
+        return Vec::new();
+    };
+    let rows = phoenix_cache(|cache| match message.map(str::parse::<u64>) {
+        Some(Ok(id)) => cache.texts(
+            c"SELECT v FROM messages WHERE k=?1",
+            &[format!("{channel_id:020}:{id:020}").as_bytes()],
+        ),
+        Some(Err(_)) => None,
+        None => cache.texts(
+            c"SELECT v FROM messages WHERE k>?1 AND k<?2 ORDER BY k DESC LIMIT CAST(?3 AS INTEGER)",
+            &[
+                format!("{channel_id:020}:").as_bytes(),
+                format!("{channel_id:020};").as_bytes(),
+                limit.min(MAX_PHOENIX_MESSAGES).to_string().as_bytes(),
+            ],
+        ),
     });
     rows.unwrap_or_default()
         .iter()

@@ -1090,6 +1090,7 @@
         frecency: () => JSON.parse(host.frecencyOp("get", "")) ?? undefined,
         loadFrecency: async () => stores.frecency()
             ?? JSON.parse(host.frecencyOp("set", String((await request("GET")("/users/@me/settings-proto/2")).body?.settings ?? ""))),
+        profile: (userId, guildId) => queryStore("profile", String(userId), guildId ? String(guildId) : ""),
     });
 
     const generateId = () => host.generateId();
