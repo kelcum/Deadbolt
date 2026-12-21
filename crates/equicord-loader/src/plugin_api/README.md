@@ -32,7 +32,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - clicks are left clicks only and not on Intel macOS, which has no pointer event layout. The target identifies the row, not individual links or embeds
 
 - Modals
-  - the code node has no syntax colors and its text cannot be selected. The markdown node only formats `<t:seconds:style>` tags, in en-US, and leaves the rest as plain text
+  - code nodes support JSON colors only. Text cannot be selected. The markdown node only formats `<t:seconds:style>` tags, in en-US, and leaves the rest as plain text
 
 - Composer
   - commands can read the reply target at send time. Plugins cannot read, set or clear it while composing
@@ -79,7 +79,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - the password setting's reveal button, multiline input parts in the settings page and in modals, and the about slot in a live client
 
 - Modals
-  - the code node's gg sans mono font, image nodes sized by width and height or by height alone, and markdown timestamps in a live client
+  - the code node's gg sans mono font, JSON colors and wrapping in viewRaw, image nodes sized by width and height or by height alone, and markdown timestamps in a live client
 
 - ProfileSections
   - Sections under Member Since in the popout and the DM sidebar on Linux and macOS

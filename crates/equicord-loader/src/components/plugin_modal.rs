@@ -71,6 +71,8 @@ const TRANSPARENT: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 const CODE_BACKGROUND: [f32; 4] = [0.65, 0.05, 0.10, 1.0];
 const CODE_FONT: &str = "gg sans mono";
 const MOST_CODE_LINES: usize = 1000;
+const MOST_CODE_BYTES: usize = 256 * 1024;
+const MOST_CODE_SPANS: usize = 4096;
 const MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -739,6 +741,47 @@ fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> Div {
     div
 }
 
+fn json_spans<'a>(mut line: &'a str, remaining: &mut usize) -> impl Iterator<Item = (&'a str, [f32; 4])> {
+    const SEPARATORS: &[char] = &['{', '}', '[', ']', ':', ',', ' ', '\t', '\r'];
+    std::iter::from_fn(move || {
+        let first = *line.as_bytes().first()?;
+        if *remaining == 0 {
+            return Some((std::mem::take(&mut line), TEXT));
+        }
+        *remaining -= 1;
+        let (end, color) = match first {
+            b'"' => {
+                let mut escaped = false;
+                let Some(end) = line.bytes().enumerate().skip(1).find_map(|(i, byte)| {
+                    let close = !escaped && byte == b'"';
+                    escaped = !escaped && byte == b'\\';
+                    close.then_some(i + 1)
+                }) else {
+                    return Some((std::mem::take(&mut line), TEXT));
+                };
+                let key = line[end..].trim_start().starts_with(':');
+                (end, if key { LINK } else { GREEN })
+            }
+            _ if line.starts_with(SEPARATORS) => {
+                let rest = line.trim_start_matches(SEPARATORS);
+                (line.len() - rest.len(), TEXT)
+            }
+            _ => {
+                let end = line.find(|c| c == '"' || SEPARATORS.contains(&c)).unwrap_or(line.len());
+                let color = match &line[..end] {
+                    "true" | "false" | "null" => RED,
+                    number if matches!(first, b'-' | b'0'..=b'9') && number.parse::<f64>().is_ok() => YELLOW,
+                    _ => TEXT,
+                };
+                (end, color)
+            }
+        };
+        let (span, rest) = line.split_at(end);
+        line = rest;
+        Some((span, color))
+    })
+}
+
 fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
     if depth >= MAX_NODE_DEPTH {
         return g.div();
@@ -1100,8 +1143,20 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                     style.put(family, SharedString::new(CODE_FONT));
                 }
             });
-            for line in node["text"].as_str().unwrap_or_default().lines().take(MOST_CODE_LINES) {
-                block = g.child(block, g.text(if line.is_empty() { " " } else { line }, size, 0.0, TEXT));
+            let text = node["text"].as_str().unwrap_or_default();
+            let text = &text[..text.floor_char_boundary(MOST_CODE_BYTES)];
+            let mut remaining = if node["language"] == "json" { MOST_CODE_SPANS } else { 0 };
+            for line in text.split('\n').take(MOST_CODE_LINES) {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if remaining == 0 || line.is_empty() {
+                    block = g.child(block, g.text(if line.is_empty() { " " } else { line }, size, 0.0, TEXT));
+                    continue;
+                }
+                let mut row = g.flex(g.div());
+                for (span, color) in json_spans(line, &mut remaining) {
+                    row = g.child(row, g.text(span, size, 0.0, color));
+                }
+                block = g.child(block, row);
             }
             block
         }
@@ -1284,6 +1339,45 @@ fn render_active_modal(g: &Gpui, _title: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_colors_keep_indentation_escapes_and_number_spelling() {
+        let mut remaining = MOST_CODE_SPANS;
+        let line = "\t  \"a\\\"b\" : [\"雪\\\\\", -1.20e+3, true, false, null]  ";
+        assert_eq!(
+            json_spans(line, &mut remaining).collect::<Vec<_>>(),
+            [
+                ("\t  ", TEXT),
+                ("\"a\\\"b\"", LINK),
+                (" : [", TEXT),
+                ("\"雪\\\\\"", GREEN),
+                (", ", TEXT),
+                ("-1.20e+3", YELLOW),
+                (", ", TEXT),
+                ("true", RED),
+                (", ", TEXT),
+                ("false", RED),
+                (", ", TEXT),
+                ("null", RED),
+                ("]  ", TEXT),
+            ]
+        );
+    }
+
+    #[test]
+    fn exhausted_json_budget_leaves_the_rest_of_the_block_plain() {
+        let mut remaining = 1;
+        assert_eq!(
+            json_spans("1, 2", &mut remaining).collect::<Vec<_>>(),
+            [("1", YELLOW), (", 2", TEXT)]
+        );
+        assert_eq!(json_spans("true", &mut remaining).next(), Some(("true", TEXT)));
+    }
+
+    #[test]
+    fn unfinished_json_strings_stay_plain() {
+        assert_eq!(json_spans("\"雪\\", &mut 10).next(), Some(("\"雪\\", TEXT)));
+    }
 
     static MODAL: Mutex<()> = Mutex::new(());
 

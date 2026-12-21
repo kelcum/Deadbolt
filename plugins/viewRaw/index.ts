@@ -187,7 +187,7 @@ function handleViewRaw(kind: "message" | "guild" | "channel" | "role" | "user" |
                 { type: "text", text: `${typeLabel} Data`, size: 12, weight: 600, color: "muted" },
             );
         }
-        children.push({ type: "code", text: formatted });
+        children.push({ type: "code", text: formatted, language: "json" });
 
         const footer: Equicord.CustomModalFooterButton[] = [{
             id: "viewraw-copy-json",

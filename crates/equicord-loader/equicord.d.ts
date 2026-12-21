@@ -170,7 +170,7 @@ declare namespace Equicord {
         /** `width` and `height` fit the image inside that box, `height` alone fills the width and crops. */
         | { type: "image"; src: string; size?: number; width?: number; height?: number; radius?: number; }
         /** Monospace lines on a code background. */
-        | { type: "code"; text: string; size?: number; }
+        | { type: "code"; text: string; size?: number; language?: "json"; }
         /** Text with Discord's `<t:seconds:style>` timestamp tags shown as the client shows them. */
         | { type: "markdown"; text: string; size?: number; weight?: number; color?: string; }
         | { type: "notice"; icon?: string; color?: "info" | "warn" | "danger"; text: string; }

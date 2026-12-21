@@ -178,6 +178,8 @@ Call `migrateSettingFromStorage(key, storageKey, accepts)` from `@api/Settings` 
 
 Besides the setting parts, a body can hold `{ type: "code", text }` for monospace lines on a code background, `{ type: "markdown", text }` for text whose `<t:seconds:style>` tags show as Discord shows them, and `{ type: "image", src }` with `size` for a square, `width` and `height` to fit the image in that box, or `height` alone to fill the width and crop.
 
+Set `language: "json"` on a code node to color keys, strings, numbers, booleans and null. Each block displays up to 1,000 lines or 256 KiB, whichever comes first. After 4,096 spans the rest displays as plain text. These limits only affect display. ViewRaw copies the full original strings.
+
 `showAlert(title, body)` shows a message with one button, and `confirmAction({ title, body, confirmText, onConfirm })` asks before it calls `onConfirm`.
 
 ## Profile badges

@@ -11188,6 +11188,7 @@ fn modal_plugins_open_code_image_and_markdown_nodes() {
     let mut code = Vec::new();
     let body = last_opened();
     nodes(&body, "code", &mut code);
+    assert_eq!(code[0]["language"], "json");
     assert!(
         matches!(code[..], [node] if node["text"].as_str().unwrap().contains("\"name\": \"Test Guild\"")),
         "{body}"
