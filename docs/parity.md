@@ -100,7 +100,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | followVoiceUser | moves by sending raw gateway op 4 instead of Phoenix voice channel selection, unclear whether Phoenix actually connects audio in the new channel (docs/plugin-api-needs.md marks it untested) |
 | gameActivityToggle | does not change the synced showCurrentGame user setting, only filters game activities from this client presence, so other clients and the Discord setting are unaffected |
 | ghosted | ghost icon is a nickname icon on the author instead of on the DM list entry and never shows for group DMs; ghosted users list is a text confirm dialog with only Clear All, no per DM clear button or click to open the DM |
-| gifMaker | Make GIF resizes and exports the first supported message image attachment. No video, embeds, GIF picker, image menu, captions, edited preview or send |
+| gifMaker | Make GIF resizes, captions and exports the first supported message image attachment. Three system font families. No Google Fonts, speech bubbles, video, embeds, GIF picker, image menu, edited preview or send |
 | githubRepos | profile section is a generic button shown for every user instead of a repo preview with language icons; no GitHub profile tab |
 | globalBadges | No CSP allow host notice. Needs Tested: round icons, both badge copy actions and the server invite modal |
 | guildPickerDumper | emoji and Lottie sticker URLs use cdn.discordapp.com instead of the media proxy |

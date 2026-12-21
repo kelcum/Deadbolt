@@ -1,9 +1,10 @@
 ### Images
 
-`@api/Images` exposes `equicord.images`. All four calls return promises.
+`@api/Images` exposes `equicord.images`. All calls return promises.
 
 - `decode(bytes)` reads a Uint8Array and returns RGBA frames with width, height, data and delay in milliseconds. GIF keeps its animation. PNG, JPEG and WebP return one frame.
-- `canvas(width, height, layers)` returns a transparent frame with each `{ image, x, y, width, height }` layer scaled with nearest-neighbor sampling, clipped and drawn over earlier layers.
+- `text(width, text, options)` returns a frame with centered, word-wrapped text. Height includes 1.2 times the font size per line and padding on both sides. Long words clip. Text takes 1 to 2048 UTF-8 bytes. Options are `font` (system sans-serif, serif or monospace), `size` (1 to 128 px, default 16), `padding` (0 to 128 px, default 0), `color` and `background` (0xRRGGBBAA, black on transparent by default). The default font is sans-serif. Linux needs DejaVu.
+- `canvas(width, height, layers)` returns a transparent frame with each `{ image, x, y, width, height }` layer scaled with nearest-neighbor sampling, clipped and drawn over earlier layers. Optional `flipX` and `flipY` mirror the source before `rotate` turns it clockwise by 0, 90, 180 or 270 degrees. Scaling to the destination rectangle comes last.
 - `encodePng(frame)` and `encodeGif(frames)` return a Uint8Array. GIF frames need matching dimensions. Delay rounds to 10 ms and playback loops.
 
 Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited to 4096 pixels. A job accepts up to 120 frames or layers and 16,777,216 pixels in total, counted separately for source and scaled layers.
@@ -14,7 +15,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - No activity or role settings target. Expression and attachment IDs require a dynamic Copy ID row.
 
 - Images
-  - no canvas text, paths, transforms or video decoding
+  - no font downloads, complex text shaping, arbitrary rotation, paths or video decoding
 
 - Overlay
   - Windows x64 only. `viewport()` returns the last main window width, height and cursor x and y in logical pixels, or null before layout or while unfocused. `draw(items)` replaces the plugin's frame with up to 512 squares, circles, text labels or HTTPS sprite cells. An empty array clears it.
@@ -56,7 +57,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - Check round FriendshipRanks and GlobalBadges icons in profiles and the Windows Badge Directory. Check both GlobalBadges copy actions and the server invite modal in settings.
 
 - Images
-  - GifMaker on a message attachment, including resizing and saving an animated GIF
+  - GifMaker on a message attachment, including font selection, wrapping, resizing and saving an animated GIF
 
 - Keyboard
   - Windows and Linux x64 window dispatch and text focus located offline on 2.0.101605, 2.0.101700 and 2.0.102044. Check keydown cancellation, keyup, modifiers and switching focus between a text field and a tab in Phoenix. RandomVoice and ChannelTabs skip unmodified binds when the last frame had text focus or focus is unknown.

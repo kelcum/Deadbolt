@@ -1689,7 +1689,23 @@ declare const equicord: {
     };
     readonly images: {
         decode(bytes: Uint8Array): Promise<Equicord.ImageFrame[]>;
-        canvas(width: number, height: number, layers?: { image: Equicord.ImageFrame; x: number; y: number; width: number; height: number }[]): Promise<Equicord.ImageFrame>;
+        text(width: number, text: string, options?: {
+            font?: "sans-serif" | "serif" | "monospace";
+            size?: number;
+            padding?: number;
+            color?: number;
+            background?: number;
+        }): Promise<Equicord.ImageFrame>;
+        canvas(width: number, height: number, layers?: {
+            image: Equicord.ImageFrame;
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+            rotate?: 0 | 90 | 180 | 270;
+            flipX?: boolean;
+            flipY?: boolean;
+        }[]): Promise<Equicord.ImageFrame>;
         encodePng(image: Equicord.ImageFrame): Promise<Uint8Array>;
         encodeGif(frames: Equicord.ImageFrame[]): Promise<Uint8Array>;
     };

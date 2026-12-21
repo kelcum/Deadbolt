@@ -319,6 +319,48 @@ fn image_layers_clip_and_round_trip_through_png_and_animated_gif() {
 }
 
 #[test]
+fn image_text_wraps_above_transformed_gif_frames() {
+    let mut rig = Rig::new();
+    rig.load(
+        "CaptionTest",
+        r#"
+        let result = {};
+        equicord.definePlugin({
+            gatewayBefore: { TEST: () => result },
+            async start() {
+                const { canvas, text, encodeGif, decode } = equicord.images;
+                const strip = await text(80, "hello hello", { size: 20, padding: 10, background: 0xffffffff });
+                const word = await text(80, "hellohello", { size: 20, padding: 10 });
+                const pair = { width: 2, height: 1, data: new Uint8Array([255,0,0,255, 0,0,255,255]) };
+                const image = await canvas(80, strip.height + 2, [
+                    { image: strip, x: 0, y: 0, width: 80, height: strip.height },
+                    { image: pair, x: 0, y: strip.height, width: 80, height: 2, flipX: true, rotate: 90 },
+                ]);
+                const frames = await decode(await encodeGif([{ ...image, delay: 30 }, { ...image, delay: 70 }]));
+                const { data, height } = frames[1];
+                result = {
+                    height, wrapped: word.height === strip.height, delays: frames.map(f => f.delay), white: data[0],
+                    ink: data.subarray(0, 80 * 68 * 4).some(v => v < 64),
+                    bottom: [data.at(-638), data.at(-4)],
+                };
+            },
+        });
+    "#,
+    );
+    for _ in 0..5 {
+        let task = rig.tasks.recv_timeout(Duration::from_secs(3)).unwrap();
+        rig.engine.handle(task);
+    }
+    let Some(Verdict::Replace(json)) = rig.before("TEST", "{}") else {
+        panic!()
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&json).unwrap(),
+        json!({"height":70, "wrapped":true, "delays":[30,70], "white":255, "ink":true, "bottom":[255,255]})
+    );
+}
+
+#[test]
 fn image_jobs_reject_bad_input_before_allocating_a_canvas() {
     let mut rig = Rig::new();
     rig.load(
@@ -333,6 +375,11 @@ fn image_jobs_reject_bad_input_before_allocating_a_canvas() {
                 for (const job of [
                     () => canvas(4097, 1),
                     () => canvas(1, 0),
+                    () => canvas(1, 1, [{ image: frame, width: 1, height: 1, x: 0, y: 0, rotate: 45 }]),
+                    () => equicord.images.text(100, "x".repeat(2049)),
+                    () => equicord.images.text(100, "x", { font: "../file" }),
+                    () => equicord.images.text(100, "x", { size: 129 }),
+                    () => equicord.images.text(20, "x", { padding: 10 }),
                     () => encodeGif([]),
                     () => encodeGif(Array(121).fill(frame)),
                     () => encodeGif([frame, { ...frame, width: 2, data: new Uint8Array(8) }]),
@@ -348,7 +395,7 @@ fn image_jobs_reject_bad_input_before_allocating_a_canvas() {
     );
     let task = rig.tasks.recv_timeout(Duration::from_secs(3)).unwrap();
     rig.engine.handle(task);
-    assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Replace(json)) if json == r#"{"failures":8}"#));
+    assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Replace(json)) if json == r#"{"failures":13}"#));
 }
 
 #[test]

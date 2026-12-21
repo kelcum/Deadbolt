@@ -1,9 +1,11 @@
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ab_glyph::{Font, FontVec, ScaleFont, point};
 use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
 use image::{
-    AnimationDecoder, Delay, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage, imageops,
+    AnimationDecoder, Delay, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, Pixel, Rgba,
+    RgbaImage, imageops,
 };
 use rquickjs::{Array, Ctx, Exception, Object, TypedArray};
 
@@ -24,9 +26,29 @@ pub enum Output {
     Bytes(Vec<u8>),
 }
 
+pub struct Layer {
+    image: RgbaImage,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    rotate: u32,
+    flip_x: bool,
+    flip_y: bool,
+}
+
 pub enum Job {
     Decode(Vec<u8>),
-    Canvas(u32, u32, Vec<(RgbaImage, i32, i32, u32, u32)>),
+    Canvas(u32, u32, Vec<Layer>),
+    Text {
+        text: String,
+        width: u32,
+        font: usize,
+        px: f32,
+        padding: u32,
+        color: u32,
+        background: u32,
+    },
     Gif(Vec<Frame>),
     Png(RgbaImage),
 }
@@ -62,6 +84,39 @@ impl Job {
         let slot = Slot;
         if op == "decode" {
             return Ok((slot, Self::Decode(copy(ctx, args.get(0)?, 8 << 20)?)));
+        }
+        if op == "text" {
+            size(width, 1).map_err(invalid)?;
+            let options: Object = args.get(0)?;
+            let text: String = options.get("text")?;
+            let px: f32 = options.get("size")?;
+            let padding: u32 = options.get("padding")?;
+            if text.is_empty()
+                || text.len() > 2048
+                || !(1.0..=128.0).contains(&px)
+                || padding > 128
+                || padding * 2 >= width
+            {
+                return Err(invalid("Invalid text length, font size or padding."));
+            }
+            let font = match options.get::<_, String>("font")?.as_str() {
+                "sans-serif" => 0,
+                "serif" => 1,
+                "monospace" => 2,
+                _ => return Err(invalid("Unknown font family.")),
+            };
+            return Ok((
+                slot,
+                Self::Text {
+                    text,
+                    width,
+                    font,
+                    px,
+                    padding,
+                    color: options.get("color")?,
+                    background: options.get("background")?,
+                },
+            ));
         }
         let count = args.len();
         if count > FRAMES || (op != "canvas" && count == 0) {
@@ -114,7 +169,20 @@ impl Job {
                     if drawn > PIXELS {
                         return Err(invalid("Too many canvas pixels."));
                     }
-                    layers.push((image, item.get("x")?, item.get("y")?, dw, dh));
+                    let rotate = item.get::<_, Option<u32>>("rotate")?.unwrap_or_default();
+                    if !matches!(rotate, 0 | 90 | 180 | 270) {
+                        return Err(invalid("Rotation must be 0, 90, 180 or 270 degrees."));
+                    }
+                    layers.push(Layer {
+                        image,
+                        x: item.get("x")?,
+                        y: item.get("y")?,
+                        width: dw,
+                        height: dh,
+                        rotate,
+                        flip_x: item.get::<_, Option<bool>>("flipX")?.unwrap_or_default(),
+                        flip_y: item.get::<_, Option<bool>>("flipY")?.unwrap_or_default(),
+                    });
                 }
                 _ => return Err(invalid("Unknown image operation.")),
             }
@@ -159,9 +227,137 @@ impl Job {
                 let image = reader.decode()?.into_rgba8();
                 return Ok(Output::Frames(vec![Frame::new(image)]));
             }
+            Self::Text {
+                text,
+                width,
+                font,
+                px,
+                padding,
+                color,
+                background,
+            } => {
+                #[cfg(windows)]
+                let path = std::path::PathBuf::from(std::env::var_os("WINDIR").ok_or("Missing Windows directory.")?)
+                    .join("Fonts")
+                    .join(["arial.ttf", "times.ttf", "cour.ttf"][font]);
+                #[cfg(target_os = "macos")]
+                let path = std::path::Path::new("/System/Library/Fonts/Supplemental")
+                    .join(["Arial.ttf", "Times New Roman.ttf", "Courier New.ttf"][font]);
+                #[cfg(target_os = "linux")]
+                let path = [
+                    "/usr/share/fonts/truetype/dejavu",
+                    "/usr/share/fonts/dejavu",
+                    "/usr/share/fonts/dejavu-sans-fonts",
+                ]
+                .iter()
+                .map(|dir| {
+                    std::path::Path::new(dir).join(["DejaVuSans.ttf", "DejaVuSerif.ttf", "DejaVuSansMono.ttf"][font])
+                })
+                .find(|path| path.is_file())
+                .ok_or("DejaVu font unavailable.")?;
+                let mut data = Vec::new();
+                std::fs::File::open(path)
+                    .map_err(|_| "System font unavailable.")?
+                    .take(4 << 20)
+                    .read_to_end(&mut data)?;
+                let face = FontVec::try_from_vec(data)?;
+                let font =
+                    face.as_scaled(px * face.height_unscaled() / face.units_per_em().ok_or("Missing font metrics.")?);
+                let spacing = font.h_advance(font.glyph_id(' '));
+                let available = (width - padding * 2) as f32;
+                let mut lines = vec![];
+                for paragraph in text.split('\n') {
+                    let mut line = Vec::new();
+                    let mut advance = 0.0;
+                    for word in paragraph.split_whitespace() {
+                        let mut glyphs = Vec::new();
+                        let mut length = 0.0;
+                        for c in word.chars() {
+                            let glyph = font.scaled_glyph(c);
+                            length += font.h_advance(glyph.id);
+                            glyphs.push(glyph);
+                        }
+                        if !line.is_empty() && advance + spacing + length > available {
+                            lines.push((line, advance));
+                            line = Vec::new();
+                            advance = 0.0;
+                        }
+                        if !line.is_empty() {
+                            advance += spacing;
+                        }
+                        for mut glyph in glyphs {
+                            let glyph_width = font.h_advance(glyph.id);
+                            if glyph_width > available {
+                                return Err("Text is too wide. Increase the width or reduce the font size.".into());
+                            }
+                            if !line.is_empty() && advance + glyph_width > available {
+                                lines.push((line, advance));
+                                line = Vec::new();
+                                advance = 0.0;
+                            }
+                            glyph.position.x = advance;
+                            advance += glyph_width;
+                            line.push(glyph);
+                        }
+                    }
+                    lines.push((line, advance));
+                }
+                let step = px * 1.2;
+                let height = (lines.len() as f32 * step).ceil() as u32 + padding * 2;
+                size(width, height)?;
+                let mut image = RgbaImage::from_pixel(width, height, Rgba(background.to_be_bytes()));
+                let mut budget = PIXELS;
+                for (i, (line, advance)) in lines.into_iter().enumerate() {
+                    for mut glyph in line {
+                        glyph.position += point(
+                            (width as f32 - advance) / 2.0,
+                            padding as f32 + i as f32 * step + font.ascent(),
+                        );
+                        let Some(outline) = font.outline_glyph(glyph) else {
+                            continue;
+                        };
+                        let bounds = outline.px_bounds();
+                        budget = budget
+                            .checked_sub(bounds.width() as usize * bounds.height() as usize)
+                            .ok_or("Too many text pixels.")?;
+                        outline.draw(|x, y, coverage| {
+                            let x = (bounds.min.x as i32 + x as i32) as u32;
+                            let y = (bounds.min.y as i32 + y as i32) as u32;
+                            if let Some(pixel) = image.get_pixel_mut_checked(x, y) {
+                                let mut ink = color.to_be_bytes();
+                                ink[3] = (ink[3] as f32 * coverage).round() as u8;
+                                pixel.blend(&Rgba(ink));
+                            }
+                        });
+                    }
+                }
+                return Ok(Output::Frames(vec![Frame::new(image)]));
+            }
             Self::Canvas(width, height, layers) => {
                 let mut canvas = RgbaImage::new(width, height);
-                for (image, x, y, w, h) in layers {
+                for Layer {
+                    mut image,
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                    rotate,
+                    flip_x,
+                    flip_y,
+                } in layers
+                {
+                    if flip_x {
+                        imageops::flip_horizontal_in_place(&mut image);
+                    }
+                    if flip_y {
+                        imageops::flip_vertical_in_place(&mut image);
+                    }
+                    let image = match rotate {
+                        90 => imageops::rotate90(&image),
+                        180 => imageops::rotate180(&image),
+                        270 => imageops::rotate270(&image),
+                        _ => image,
+                    };
                     let image = if image.dimensions() == (w, h) {
                         image
                     } else {
