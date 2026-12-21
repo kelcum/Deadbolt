@@ -619,7 +619,17 @@ fn on_server_list_right_click(arg: &'static str, _app: *mut c_void) {
     dispatch("equicord:extension-context", arg);
 }
 
-fn on_server_list_mouse_down(arg: &'static str, _app: *mut c_void) {
+static PRESSED: Mutex<Option<&'static str>> = Mutex::new(None);
+
+fn on_server_list_release(app: *mut c_void) {
+    if PRESSED.lock().unwrap_or_else(|err| err.into_inner()).take().is_some() {
+        Gpui::notify_current_view(app);
+    }
+}
+
+fn on_server_list_mouse_down(arg: &'static str, app: *mut c_void) {
+    *PRESSED.lock().unwrap_or_else(|err| err.into_inner()) = Some(arg);
+    Gpui::notify_current_view(app);
     dispatch("equicord:extension-mousedown", arg);
 }
 
@@ -852,8 +862,18 @@ fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> usize {
                 .insert(key, arg);
             tile = g.attach_hover_id(tile, key, &HOVERED, on_server_list_hover);
         }
-        if entry.meta["mouseDown"].as_bool().unwrap_or(false) {
-            tile = g.attach_any_click(g.child(g.flex(g.div()), tile), arg, on_server_list_mouse_down);
+        let nudge = entry.meta["nudgeOnClick"].as_bool().unwrap_or(true);
+        if nudge || entry.meta["mouseDown"].as_bool().unwrap_or(false) {
+            let mut wrapper = g.flex(g.div());
+            if nudge && *PRESSED.lock().unwrap_or_else(|err| err.into_inner()) == Some(arg) {
+                wrapper = g.style(wrapper, |style| style.px::<1>(style.layout.inset, 1.0));
+            }
+            tile = g.attach_press(
+                g.child(wrapper, tile),
+                arg,
+                on_server_list_mouse_down,
+                on_server_list_release,
+            );
         }
 
         let mut row = g.style(g.flex(g.div()), |style| {

@@ -111,6 +111,7 @@ static OWNED_RIGHT_CLICK_CALLBACK: CallbackVtable = CallbackVtable {
     ..RIGHT_CLICK_CALLBACK
 };
 static MIDDLE_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_event::<4> as *const c_void);
+static RELEASE_CALLBACK: CallbackVtable = CallbackVtable::new(on_release as *const c_void);
 static ANY_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_event::<ANY_BUTTON> as *const c_void);
 const ANY_BUTTON: u8 = u8::MAX;
 static LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_left_click_event as *const c_void);
@@ -220,6 +221,19 @@ unsafe fn remember_press(event: *const [f32; 2], phase: u8, hitbox: *const u8) {
                 Some((press.position, press.detail, press.modifiers));
         }
     }
+}
+
+unsafe extern "C-unwind" fn on_release(
+    listener: *const [usize; 3],
+    _event: *const [f32; 2],
+    _phase: u8,
+    _hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    let [handler, _, _] = unsafe { *listener };
+    let release: fn(*mut c_void) = unsafe { transmute(handler) };
+    release(app);
 }
 
 unsafe extern "C-unwind" fn on_button_event<const BUTTON: u8>(
@@ -1379,13 +1393,23 @@ impl Gpui {
         )
     }
 
-    /// Attach a listener for a press of any button, the web's `onMouseDown`.
-    pub fn attach_any_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
-        self.attach_mouse_up(
+    pub fn attach_press(
+        &self,
+        div: Div,
+        arg: &'static str,
+        press: fn(&'static str, *mut c_void),
+        release: fn(*mut c_void),
+    ) -> Div {
+        let Some([down, up, ..]) = pointer_vectors() else {
+            return div;
+        };
+        let div = self.attach_listener(
             div,
-            || [handler as usize, arg.as_ptr() as usize, arg.len()],
+            down,
+            [press as usize, arg.as_ptr() as usize, arg.len()],
             &ANY_CLICK_CALLBACK,
-        )
+        );
+        self.attach_listener(div, up, [release as usize, 0, 0], &RELEASE_CALLBACK)
     }
 
     pub fn attach_left_click_owned(&self, div: Div, arg: &str, handler: fn(&str, *mut c_void)) -> Div {
