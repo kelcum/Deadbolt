@@ -286,6 +286,8 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
         .filter(|f| toggle_callees.contains(f))
         .flat_map(|&f| external_callees_of(image, f))
         .collect();
+    let expanded_body = follow_tail_branches(image, set_expanded);
+    let reader = image.function_bounds(expanded_body).and_then(setter_after_desc);
     let not_called_by_toggle: Vec<usize> = desc_users
         .iter()
         .copied()
@@ -293,6 +295,7 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
             f != toggle
                 && f != set_expanded
                 && !toggle_callees.contains(&f)
+                && reader.is_none_or(|target| image.function_bounds(f).and_then(setter_after_desc) != Some(target))
                 && external_callees_of(image, f).iter().all(|c| written.contains(c))
         })
         .collect();
