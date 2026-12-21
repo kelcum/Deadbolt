@@ -1837,6 +1837,7 @@
                         noPersist: Boolean(data?.noPersist),
                         permanent: Boolean(data?.permanent),
                         dismissOnClick: data?.dismissOnClick !== false,
+                        toast: data?.toast || undefined,
                     };
                 const id = JSON.parse(host.notificationOp("show", JSON.stringify(payload)));
                 const { onClick, onClose } = typeof data === "string" ? {} : (data ?? {});

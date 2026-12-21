@@ -66,7 +66,6 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 - Settings nodes: password input, needs a masked mode on Phoenix's text field (triviaAI), color picker popout (the color node is a swatch and hex field), draggable slider (the slider node is marker buttons), about slot (followVoiceUser, musicRichPresence), typed values for COMPONENT settings (vcNarrator, keyboardNavigation), expandable section and multiline input (customCommands), plugin card (newPluginsManager), checkbox in confirm (translate)
 - Modal nodes: code block (viewRaw), image (biggerStreamPreview, serverInfo), rendered markdown (sendTimestamps)
 - Badge style, badge context menu, invite modal: friendshipRanks, globalBadges
-- Toast position, opacity, image and onClick: toastNotifications
 - Full window overlay with cursor position: snowfall, cursorBuddy, partyMode
 - `chatBarButtonWrapper`: hideChatButtons
 - Async re-render of accessories and image icons on buttons: songLink

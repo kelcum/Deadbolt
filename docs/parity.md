@@ -23,7 +23,7 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 | MessageEvents | README Not Parity: send listeners get no emojis, tts, uploads, stickers or reply in their arguments and cannot be async, no clicks on Intel macOS, no event.target. Needs Tested: clicks on Windows x64, Linux x64 and macOS arm64 |
 | MessagePopover | README Needs Tested: Linux x64 and macOS arm64 |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |
-| Notifications | README Not Parity: desktop notifications Windows x64 only, onClose never called, image shown only when there is no icon. Needs Tested: timeout and log limit sliders; bottom right and card appearing while Phoenix is idle on Linux and macOS |
+| Notifications | README Not Parity: desktop notifications Windows x64 only, onClose never called, image shown only when there is no icon. Needs Tested: timeout and log limit sliders; toast corners, opacity, stacking, icon and hover pause; bottom right and card appearing while Phoenix is idle on Linux and macOS |
 | ProfileCollections | README Needs Tested: collections after the profile sections in the popout and the DM sidebar. Drawn with the sections under Member Since, not after the widgets |
 | ProfileSections | README Needs Tested: placement under Member Since in the popout and the DM sidebar on Linux and macOS |
 | ServerList | README Not Parity: Questify selected state. Needs Tested: rail face icon tiles on macOS arm64; Windows arm64 and Linux arm64 not checked. nudgeOnClick does nothing since Phoenix's own icons do not move when pressed |
@@ -193,7 +193,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | tidalEmbeds | no in-message playable TIDAL player, a button opens the embed in the browser; native TIDAL embed only replaced on live gateway messages |
 | timezones | Set Local Timezone has no timezone picker, it only takes a timezone from the clipboard or the system timezone; message header time has no hover tooltip with the full date; profile time is a profile section button with a dialog instead of the time drawn on the banner |
 | title | window title prefix only applied on macOS (NSWindow setTitle hook), nothing on Windows or Linux |
-| toastNotifications | uses the plain Phoenix toast: no avatar or rich message card, no click to jump to the channel; position and opacity not read; timeout only used for counting, not the toast display time |
+| toastNotifications | the toast shows the author, place and plain text body with the avatar instead of the rendered message under a server or group icon header; right click dismisses without marking the message read; clicking does not open a voice channel's chat |
 | toggleVideoBind | key events are Windows only; the bind can't be a right-side modifier (ShiftRight, ControlRight, AltRight, MetaRight), Pause, CapsLock, PrintScreen, ContextMenu, NumLock, ScrollLock or a numpad key, the keyboard API has no code for them |
 | toneIndicators | no inline tooltip on the indicator text, meanings shown as a message accessory instead; only live gateway messages are handled, not fetched history |
 | translate | the Translate context menu row translates the whole message, not the selected text |

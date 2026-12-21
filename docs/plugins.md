@@ -83,6 +83,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Show a toast | `showToast` from `@utils/native` | |
 | Restart Phoenix | `relaunch` from `@utils/native` | `plugins/idleAutoRestart` |
 | Show a notification, in the app or from the operating system, with a click handler | `showNotification` from `@api/Notifications` | `plugins/betterSessions` |
+| Show toasts stacked in a screen corner, with opacity, an icon and a click handler | `showNotification` from `@api/Notifications` with `toast` | `plugins/toastNotifications` |
 | Show a notice banner at the top of the window | `showNotice` from `@api/Notices` | `plugins/customIdle` |
 | Add rows, checkboxes and submenus to right click menus | `addContextMenuItem` from `@api/ContextMenu` | `plugins/cleanChannelName` |
 | Add slash commands, with replies only you see | `commands` in the manifest, or `registerCommand` from `@api/Commands` | `plugins/betterCommands` |

@@ -209,7 +209,7 @@ extern "C" fn title_post(out: *mut Div, closure: usize) {
         // SAFETY: the caller owns the rebuilt Div through out.
         unsafe { out.write(row) };
     }
-    if let Some(card) = gpui::render_with_app(gpui::render_app(), card::overlay) {
+    for card in gpui::render_with_app(gpui::render_app(), card::overlay) {
         // SAFETY: the Div at out is moved through push_any and written back.
         unsafe { out.write(Gpui.push_any(out.read(), card)) };
     }

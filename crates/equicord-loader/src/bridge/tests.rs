@@ -2336,7 +2336,7 @@ fn ping_notifications_bypass_status_and_toast_notifications_route_toasts() {
     plugins::unregister("BypassStatus");
 
     // ToastNotifications (DM + example button)
-    TOASTS.lock().unwrap().clear();
+    crate::plugin_api::notifications::CARDS.store(true, std::sync::atomic::Ordering::Relaxed);
     rig.builtin("ToastNotifications");
     rig.after(
         "READY",
@@ -2347,13 +2347,22 @@ fn ping_notifications_bypass_status_and_toast_notifications_route_toasts() {
         r#"{"id":"m4","channel_id":"dm2","author":{"id":"300","username":"bob"},"content":"hello"}"#,
     );
     rig.ui_action("ToastNotifications", "exampleButton", "example", None);
+    crate::plugin_api::notifications::CARDS.store(false, std::sync::atomic::Ordering::Relaxed);
+    let toasts: Vec<(String, String)> = crate::plugin_api::notifications::card::drain()
+        .into_iter()
+        .map(|card| (card.title, card.body))
+        .collect();
     assert_eq!(
-        TOASTS.lock().unwrap().as_slice(),
+        toasts,
         [
-            "bob: hello",
-            "Example Notification: This is an example toast notification!"
+            ("bob".to_owned(), "hello".to_owned()),
+            (
+                "Example Notification".to_owned(),
+                "This is an example toast notification!".to_owned()
+            )
         ]
     );
+    assert_eq!(crate::plugin_api::notifications::log_entries(), json!([]));
     plugins::unregister("ToastNotifications");
 }
 
@@ -9166,6 +9175,63 @@ fn plugins_see_the_outbound_opcode_names_they_always_saw() {
     expected.push("1.5>7:UNKNOWN".to_owned());
     expected.push("256>7:UNKNOWN".to_owned());
     assert_eq!(rig.storage("TestOpcodeNames")["seen"], json!(expected));
+}
+
+#[test]
+fn notification_toasts_parse_their_options_and_route_clicks() {
+    use crate::plugin_api::notifications::{CARDS, card};
+    use std::time::Duration;
+
+    let mut rig = Rig::new();
+    CARDS.store(true, std::sync::atomic::Ordering::Relaxed);
+    settings_model::put("plugins.ToastTest.seen", json!(""));
+    rig.load(
+        "ToastTest",
+        r#"
+const settings = equicord.definePluginSettings({
+    seen: { type: equicord.OptionType.STRING, description: "seen", default: "" },
+});
+equicord.definePlugin({
+    settings,
+    start() {
+        equicord.notifications.show({
+            title: "Author in #general",
+            body: "hi",
+            noPersist: true,
+            toast: { position: "top-right", opacity: 0.4, timeout: 2000, limit: 2 },
+            onClick: () => settings.store.seen += "click ",
+        });
+        equicord.notifications.show({ title: "Plain", noPersist: true, toast: { opacity: 7, limit: 0 } });
+    },
+});
+"#,
+    );
+    CARDS.store(false, std::sync::atomic::Ordering::Relaxed);
+
+    let [first, second] = &card::drain()[..] else {
+        panic!("two toasts queued");
+    };
+    assert_eq!(first.title, "Author in #general");
+    assert_eq!(
+        first.toast,
+        Some(card::Toast {
+            corner: card::Corner::TopRight,
+            opacity: 0.4,
+            timeout: Some(Duration::from_millis(2000)),
+            limit: 2,
+        })
+    );
+    assert_eq!(
+        second.toast,
+        Some(card::Toast {
+            corner: card::Corner::BottomLeft,
+            opacity: 1.0,
+            timeout: None,
+            limit: 1,
+        })
+    );
+    rig.after(card::CLICK_EVENT, &json!({ "id": first.id }).to_string());
+    assert_eq!(settings_model::value("plugins.ToastTest.seen"), Some(json!("click ")));
 }
 
 #[test]

@@ -821,9 +821,22 @@ declare namespace Equicord {
         noPersist?: boolean;
         permanent?: boolean;
         dismissOnClick?: boolean;
+        /** Stacks the card in a screen corner beside other toasts instead of the queue. Never a desktop notification. */
+        toast?: NotificationToast;
         onClick?(): void;
         /** Not called for desktop notifications. */
         onClose?(): void;
+    }
+
+    interface NotificationToast {
+        /** Default "bottom-left". */
+        position?: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+        /** 0 to 1, default 1. */
+        opacity?: number;
+        /** Milliseconds, 0 keeps it open. Default the notification timeout setting. */
+        timeout?: number;
+        /** Most toasts in this corner, the oldest close first. Default 3. */
+        limit?: number;
     }
 
     interface NotificationLogEntry {

@@ -56,6 +56,7 @@
 
 - Notifications
   - timeout and log limit sliders
+  - toasts in each corner, their opacity, stacking up to the limit, the icon and the timer pausing on hover
   - bottom right and a card appearing while Phoenix is idle on Linux and macOS
 
 - MessageDecorations

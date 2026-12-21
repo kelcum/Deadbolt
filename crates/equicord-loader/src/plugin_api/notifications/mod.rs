@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -336,12 +336,26 @@ pub fn show_clicking(data: &Value, click: card::Click) -> Option<u64> {
         return None;
     }
     let [icon, image, color] = ["icon", "image", "color"].map(|key| data[key].as_str().filter(|s| !s.is_empty()));
+    let toast = data["toast"].is_object().then(|| card::Toast {
+        corner: match data["toast"]["position"].as_str() {
+            Some("top-left") => card::Corner::TopLeft,
+            Some("top-right") => card::Corner::TopRight,
+            Some("bottom-right") => card::Corner::BottomRight,
+            _ => card::Corner::BottomLeft,
+        },
+        opacity: data["toast"]["opacity"]
+            .as_f64()
+            .map_or(1.0, |opacity| opacity.clamp(0.0, 1.0) as f32),
+        timeout: data["toast"]["timeout"].as_u64().map(Duration::from_millis),
+        limit: data["toast"]["limit"].as_u64().map_or(3, |limit| limit.max(1) as usize),
+    });
     if !data["noPersist"].as_bool().unwrap_or(false) {
         persist_entry(title, body, icon, image, color);
     }
     let id = next_id();
     let style = settings_model::value("notifications.useNative");
-    let native = desktop::available()
+    let native = toast.is_none()
+        && desktop::available()
         && match style.as_ref().and_then(Value::as_str) {
             Some("always") => true,
             Some("never") => false,
@@ -365,7 +379,11 @@ pub fn show_clicking(data: &Value, click: card::Click) -> Option<u64> {
     }
     let card = card::Card {
         id,
-        title: title.to_uppercase(),
+        title: if toast.is_some() {
+            title.to_owned()
+        } else {
+            title.to_uppercase()
+        },
         body: body.to_owned(),
         icon: None,
         image: None,
@@ -373,8 +391,10 @@ pub fn show_clicking(data: &Value, click: card::Click) -> Option<u64> {
         permanent: data["permanent"].as_bool().unwrap_or(false),
         dismiss_on_click: data["dismissOnClick"].as_bool().unwrap_or(true),
         click,
+        toast,
     };
-    if icon.is_none() && image.is_none() {
+    // Tests stay offline.
+    if cfg!(test) || icon.is_none() && image.is_none() {
         card::push(card);
         return Some(id);
     }
