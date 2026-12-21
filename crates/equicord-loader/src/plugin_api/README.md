@@ -39,6 +39,9 @@
 - Channel events
   - equicord:channel-select for sidebar, DM list and quick switcher opens, and equicord:messages-loaded for the first and older pages of a channel
 
+- Wheel events
+  - equicord:wheel from a mouse wheel, a horizontal wheel and a touchpad on Windows and Linux x64, and its signs
+
 - MessageStore
   - getMessage and getMessages for history on screen, read from Phoenix's cache database, on Windows, Linux and macOS, including how soon a fetched page reaches the cache
 

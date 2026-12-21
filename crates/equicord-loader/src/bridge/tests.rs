@@ -7519,6 +7519,8 @@ fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() 
     // EquiTweaks noBulletPoints escapes leading markdown list dashes
     assert_eq!(rig.send("- item one"), "\\- item one");
 
+    assert!(crate::api::gateway::has_after("equicord:wheel"));
+
     rig.click("user_area", "RandomVoice", "random-voice", json!({}));
     rig.click("server_list", "Questify", "questify-button", json!({}));
 

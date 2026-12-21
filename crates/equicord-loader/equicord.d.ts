@@ -290,6 +290,7 @@ declare namespace Equicord {
         /** Runs after Discord has handled the event. "*" matches every event.
          * "equicord:notification" is sent with a MessageNotification when Phoenix notifies about a message.
          * "equicord:keydown" and "equicord:keyup" are sent with a KeyEvent, "equicord:modifiers" with Modifiers.
+         * "equicord:wheel" is sent with a WheelEvent when the mouse wheel or a touchpad scrolls in a Phoenix window.
          * "equicord:streamer-mode" is sent with { enabled: boolean } when streamer mode turns on or off.
          * "equicord:speaking" is sent with { userId: string, speakingFlags: number } when someone in your call, you
          * included, starts or stops speaking.
@@ -698,6 +699,14 @@ declare namespace Equicord {
         keyChar: string | null;
         /** Only on "equicord:keydown". True for an auto repeat. */
         repeat?: boolean;
+    }
+
+    /** A scroll in a Phoenix window, signed like the DOM: positive deltaY scrolls down. Windows and Linux x64 only. */
+    interface WheelEvent extends Modifiers {
+        deltaX: number;
+        deltaY: number;
+        /** 0 for pixels, 1 for lines, as in the DOM. */
+        deltaMode: 0 | 1;
     }
 
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */

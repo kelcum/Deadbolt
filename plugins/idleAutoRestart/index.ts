@@ -45,6 +45,10 @@ definePlugin({
         };
     },
 
+    gateway: {
+        "equicord:wheel": onActivity,
+    },
+
     start() {
         lastActivity = Date.now();
 

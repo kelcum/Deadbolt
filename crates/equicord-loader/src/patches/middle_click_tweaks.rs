@@ -29,6 +29,8 @@ const MOUSE_DOWN: u32 = 10;
 #[cfg(target_arch = "x86_64")]
 const MOUSE_UP: u32 = 11;
 #[cfg(target_arch = "x86_64")]
+const SCROLL_WHEEL: u32 = 15;
+#[cfg(target_arch = "x86_64")]
 const BUTTON: usize = 0x18;
 #[cfg(target_arch = "x86_64")]
 const MIDDLE: u8 = 4;
@@ -430,6 +432,21 @@ extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx
         if prevented {
             return (false, true);
         }
+    }
+    if kind == SCROLL_WHEEL && crate::api::gateway::has_after("equicord:wheel") {
+        // SAFETY: a scroll PlatformInput keeps its ScrollDelta tag (0 pixels, 1 lines) at 0x04, the delta at 0x08
+        // and its modifiers at 0x18. Phoenix counts scrolling up and left as positive, the DOM down and right.
+        let data = unsafe {
+            let delta = event.add(0x08).cast::<[f32; 2]>().read_unaligned();
+            let flags = event.add(0x18).cast::<[u8; 4]>().read_unaligned();
+            serde_json::json!({
+                "deltaX": 0.0 - delta[0],
+                "deltaY": 0.0 - delta[1],
+                "deltaMode": event.add(0x04).cast::<u32>().read_unaligned(),
+                "ctrl": flags[0] != 0, "alt": flags[1] != 0, "shift": flags[2] != 0, "meta": flags[3] != 0,
+            })
+        };
+        crate::api::gateway::emit("equicord:wheel", &data.to_string());
     }
     // SAFETY: event is the PlatformInput being dispatched. Its kind is a u32 at 0, and a
     // mouse_down or mouse_up keeps its button at BUTTON.
