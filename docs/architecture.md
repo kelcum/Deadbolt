@@ -86,7 +86,7 @@ The answers are kept per build, so the second start of the same build does not s
 Phoenix draws with GPUI, so the settings pages are GPUI elements built by calling Phoenix's own constructors.
 
 - `components/gpui/` finds those constructors and layouts in the image (`locate.rs`) and wraps them: divs, text, switches, buttons, modals, dropdowns (`mod.rs`, `modal.rs`, `widgets.rs`).
-- `components/settings/mod.rs` adds the Equicord section to the settings sidebar. `components/settings/tabs/` has one file per page: Equicord, Plugins, Updater, Changelog, Cloud, Backup & Restore and Startup Timings.
+- `components/settings/mod.rs` adds the Equicord section to the settings sidebar. `components/settings/tabs/` has one file per page: Equicord, Plugins, Updater, Changelog, Cloud, Backup & Restore and Startup Timings. Icon Finder and Theme Library use plugin UI nodes. These tabs and Startup Timings appear while their plugins run.
 
 ## Files on disk
 

@@ -1474,7 +1474,13 @@ fn node_token(plugin: &str, key: &str, action: &str, node: &Value) -> Result<&'s
     }
 }
 
-fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Value, depth: usize) -> Div {
+pub(in crate::components::settings) fn render_ui_node(
+    g: &Gpui,
+    plugin: &'static str,
+    key: &'static str,
+    node: &Value,
+    depth: usize,
+) -> Div {
     if depth >= MAX_UI_NODE_DEPTH {
         return g.div();
     }

@@ -899,6 +899,46 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             .to_string()
         })?,
     )?;
+    let owner = name.to_owned();
+    host.set(
+        "settingsTab",
+        Function::new(ctx.clone(), move |op: String| {
+            use crate::components::{gpui, settings};
+            match op.as_str() {
+                "open" => {
+                    return settings::tab_title(&owner).is_some_and(|title| {
+                        gpui::open_custom_view_modal(title, gpui::MODAL_SIZE_XL, |g, title| {
+                            g.scroll_box(
+                                "settings-tab",
+                                None,
+                                Some(540.0),
+                                None,
+                                false,
+                                settings::render_tab(g, title),
+                            )
+                        })
+                    });
+                }
+                "refresh" => {
+                    let _ = crate::plugin_api::notifications::on_app(gpui::Gpui::notify_current_view);
+                    let _ = gpui::redraw_view();
+                }
+                _ => return false,
+            }
+            true
+        })?,
+    )?;
+    host.set(
+        "iconNames",
+        Function::new(ctx.clone(), || {
+            crate::components::gpui::ICONS
+                .get()
+                .into_iter()
+                .flatten()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        })?,
+    )?;
     host.set(
         "settingsOp",
         Function::new(ctx.clone(), |op: String, payload: String| {
@@ -1420,6 +1460,7 @@ impl Drop for Engine {
         self.shared.settings.borrow_mut().clear();
         for loaded in &self.loaded {
             let name = loaded.plugin.name;
+            crate::components::settings::set_tab(name, false);
             crate::plugin_api::commands::clear_owner(name);
             crate::plugin_api::badges::clear_owner(name);
             crate::plugin_api::nickname_icons::clear_owner(name);
@@ -1812,6 +1853,7 @@ impl Engine {
     }
 
     fn release(&self, name: &str) {
+        crate::components::settings::set_tab(name, false);
         for surface in crate::plugin_api::surface_classes::release(name) {
             super::send(Task::RefreshSurface {
                 owner: name.to_owned(),
@@ -1882,10 +1924,16 @@ impl Engine {
             .borrow_mut()
             .insert(self.loaded[index].plugin.name.to_owned());
         let started = self.call(index, TASK_LIMIT, |_, bridge| {
-            bridge.get::<_, Function>("start")?.call::<_, ()>(())
+            bridge.get::<_, Function>("start")?.call::<_, bool>(())
         });
-        if started.is_none() && self.loaded[index].running {
+        if !self.loaded[index].running {
+            return;
+        }
+        let Some(has_tab) = started else {
             return self.stop(index);
+        };
+        if has_tab {
+            crate::components::settings::set_tab(self.loaded[index].plugin.name, true);
         }
         #[cfg(windows)]
         self.refresh_toolbox(index);

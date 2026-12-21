@@ -58,7 +58,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 
 ### UI
 
-- Settings tab entries and opening one from the toolbox: iconViewer, startupTimings, themeLibrary
+- Navigate the full settings window from the toolbox. IconViewer and ThemeLibrary open the same tab content in a GPUI modal.
 - Settings nodes: color picker popout (the color node is a swatch and hex field), plugin card (newPluginsManager)
 - Modal nodes: selectable text and syntax colors in the code node (viewRaw), Phoenix's markdown renderer for mentions (serverInfo owner)
 - Badge style, badge context menu, invite modal: friendshipRanks, globalBadges

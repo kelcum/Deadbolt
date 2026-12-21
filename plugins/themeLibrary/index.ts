@@ -95,10 +95,66 @@ const settings = definePluginSettings({
     },
 });
 
+interface Theme {
+    name: string;
+    description: string;
+    release_date: string;
+}
+
+let themes: Theme[] | undefined;
+let search = "";
+let status = "";
+
 definePlugin({
     name: "ThemeLibrary",
     description: "A library of themes for Vencord.",
     tags: ["Appearance", "Customisation"],
     authors: [EquicordDevs.Fafa],
     settings,
+    toolboxActions: {
+        "Open Theme Library": () => equicord.openSettingsTab(),
+    },
+    settingsTab: {
+        render() {
+            if (!themes && !status) {
+                status = "Loading themes...";
+                fetch(API_URL + "/themes").then(async response => {
+                    if (!response.ok) throw new Error(String(response.status));
+                    themes = Object.values(await response.json() as Record<string, Theme>)
+                        .filter(theme => typeof theme?.name === "string" && typeof theme.description === "string")
+                        .sort((a, b) => Date.parse(b.release_date) - Date.parse(a.release_date));
+                }).catch(() => {
+                    status = "Could not fetch the theme list. Try again later.";
+                }).finally(() => equicord.refreshSettingsTab());
+            }
+            const children: Equicord.UiNode[] = [{ type: "heading", title: "Theme Library" }];
+            if (!settings.store.hideWarningCard) {
+                children.push({
+                    type: "card",
+                    children: [
+                        { type: "heading", title: "Want your theme removed?" },
+                        { type: "button", id: "tl-issue", label: "GitHub", action: "request-removal" },
+                        { type: "button", id: "tl-hide", label: "Hide", variant: "danger", action: "hide" },
+                    ],
+                });
+            }
+            if (!themes) children.push({ type: "text", text: status });
+            else {
+                children.push({ type: "input", id: "tl-search", placeholder: "Search themes", value: search, action: "search" });
+                const query = search.toLowerCase();
+                for (const theme of themes.filter(theme => theme.name.toLowerCase().includes(query)).slice(0, 50)) {
+                    children.push({
+                        type: "card",
+                        children: [{ type: "heading", title: theme.name }, { type: "text", text: theme.description }],
+                    });
+                }
+            }
+            return { type: "stack", gap: 12, children };
+        },
+        onAction(action, value) {
+            if (action === "hide") settings.store.hideWarningCard = true;
+            else if (action === "request-removal") openExternal?.(REMOVAL_URL);
+            else if (action === "search") search = value ?? "";
+        },
+    },
 });

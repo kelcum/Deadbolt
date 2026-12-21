@@ -37,7 +37,7 @@ Partial: Badges, MessageAccessories, MessageEvents, Notifications, ProfileCollec
 
 ## Plugins
 
-362 plugins: 90 at parity, 168 partial, 101 stubs, 3 with no upstream.
+362 plugins: 90 at parity, 170 partial, 99 stubs, 3 with no upstream.
 
 ### At parity
 
@@ -106,6 +106,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | hideMessages | Hide DM does not remove the DM from the DM list, it drops new messages and typing in it instead; no show or hide hidden DMs toggle by the Direct Messages header; hidden messages remain as a [Hidden Message] placeholder instead of disappearing; Hide DM still shows on pinned DMs when PinDMs is on |
 | hideServers | hiding strips the guild from READY so it only applies after a reconnect and unloads the whole server instead of hiding its icon, unhiding also needs a reconnect; folder row shows on servers inside a folder since the menu context has no folder; server list indicator opens a text dialog without per server unhide buttons |
 | hopOn | your own matching messages never trigger the URL, upstream triggers on them |
+| iconViewer | search shows up to 64 native icons, no function search, preview modal or about component. Toolbox opens the tab in a modal |
 | ignoreActivities | no toggle button on embedded activities in the app launcher; registered game menu context has no clicked game so the row cannot be the upstream Enable Activity checkbox and falls back to a picker of current activities; Import CustomRPC reads the live presence or clipboard instead of the CustomRPC app ID; does not re-enable game detection when un-ignoring |
 | ignoreCalls | no Ignore button on the incoming call popup to dismiss a single ring |
 | iLoveSpam | only clears the spammer flag on gateway events, messages and users fetched over REST (channel history, search, profiles) keep it; unclear whether that is enough for Phoenix to show them |
@@ -183,7 +184,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | sortFriendRequests | showDates does nothing (only registers CSS, no dates on requests); sorting works by reordering the READY relationships payload, whether Phoenix keeps that order is unclear |
 | splitLargeMessages | no bypass of the client message length check or long-text-to-file conversion, so whether oversized messages reach the send hook is unclear; unsent parts go to the clipboard, never back into the chat box |
 | spotifyCrack | no free listen along (Spotify premium spoof missing); auto-pause block relies on the Discord REST hook seeing Spotify player pause calls, which is unclear |
-| startupTimings | the native Startup Timings settings tab shows regardless of whether the plugin is enabled, no Server Trace section (READY _trace) |
+| startupTimings | no Server Trace section (READY _trace) |
 | statusPresets | presets can only be created and applied from the plugin settings page; no presets submenu on Set/Edit Custom Status in the status menu, no Keep button in the custom status modal |
 | stickerBlocker | only scrubs stickers from live gateway messages, stickers in fetched message history still show; expression picker item cannot see the hovered sticker so it depends on a sticker id value (unclear) |
 | stickerPaste | sticker is not inserted into the chat box, it is staged invisibly and attached to the next sent message |
@@ -193,6 +194,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | supportHelper | debug info lacks the client version, release channel, build date, last crash reason and the activity sharing, link embeds, dev build and outdated checks; no contributor DM warning card, no unsupported install or outdated build guards on support messages, no update prompts; plugin list file upload not checked live |
 | talkInReverse | toggle starts enabled on every start, upstream starts disabled |
 | textReplace | rules for others messages only apply to live gateway messages, not to fetched message history |
+| themeLibrary | name search shows up to 50 themes, no filters, previews, install, likes, info modal or authorization flow. Toolbox opens the tab in a modal |
 | tidalEmbeds | no in-message playable TIDAL player, a button opens the embed in the browser; native TIDAL embed only replaced on live gateway messages |
 | timezones | Set Local Timezone has no timezone picker, it only takes a timezone from the clipboard or the system timezone; message header time has no hover tooltip with the full date; profile time is a profile section button with a dialog instead of the time drawn on the banner |
 | title | window title prefix only applied on macOS (NSWindow setTitle hook), nothing on Windows or Linux |
@@ -265,7 +267,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | gifMaker | settings only, no Make GIF or Edit GIF menu items, no editor modal, no captions, encoder, send or export; needs canvas and GIF encode which the API lacks |
 | greetStickerPicker | no list of welcome stickers to pick from, the message menu item only sends the default Wumpus sticker or IDs from hidden settings; not attached to the Wave to say hi button; no greet mode radio or Unholy Multi-Greet checkbox submenu |
 | homeTyping | name only, home button never shows a typing indicator |
-| iconViewer | name only, no icons settings tab, icon search, preview modal or toolbox action |
 | imageFilename | settings only, no filename or URL tooltip on images |
 | imageZoom | no magnifier lens on images, scroll zoom or shift scroll lens size; CSS for a lens class nothing renders; Zoom, Lens Size and Zoom Speed are rows that cycle values instead of sliders; invertScroll unused |
 | implicitRelationships | settings only, no Implicit section in the Friends tab, no affinity fetch or sort |
@@ -307,7 +308,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | shikiCodeblocks | no Shiki syntax highlighting, no codeblock header with language name or devicon, no copy button; only registers CSS for theme background and foreground colors; tryDiscordHighlighter and ignoredLanguages not read |
 | sidebarChat | sidebar is only a header bar panel listing 8 recent messages as text, no real chat view, no sending or live updates; popout just navigates via a discord:// link instead of opening a separate window; popoutAlwaysOnTop not read; no popout header bar button for the current channel |
 | themeAttributes | no per element attributes: no data-tab-id on tabs, no data-author-id, data-author-username or data-is-self on messages, no per avatar --avatar-url vars; only sets root CSS vars for your own user id, name and avatar |
-| themeLibrary | no Theme Library tab, no theme browsing, search, filters, previews, install or like, no info modal, no authorize flow; hideWarningCard unused; only token copy, deauthorize and removal link remain |
 | typingIndicator | settings only, no typing indicator on channels or threads, no avatars or dots, no tooltip |
 | typingTweaks | settings only, no avatars or role colors in the typing indicator, no alternative several-users formatting, no amITyping |
 | unreadBadgeCount | settings only, no unread count badge on channels or threads |

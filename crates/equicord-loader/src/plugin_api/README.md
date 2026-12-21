@@ -2,6 +2,8 @@
 
 - Overlay
   - Windows x64 only. `viewport()` returns the last main window width, height and cursor x and y in logical pixels, or null before layout or while unfocused. `draw(items)` replaces the plugin's frame with up to 512 squares, circles, text labels or HTTPS sprite cells. An empty array clears it.
+- Settings tabs
+  - IconViewer, ThemeLibrary and StartupTimings have native sidebar slots. On Windows the toolbox opens the same tab content in a GPUI modal. It cannot navigate the full settings window.
 
 - ServerList
   - Questify: selected state, there is no Quests page signal to select it on
@@ -42,6 +44,7 @@
   - Collections after the profile sections in the popout and the DM sidebar
 
 - Settings
+  - toggle each plugin while settings is open, then open Icon Finder and Theme Library from the toolbox and check search and catalog loading
   - the password setting's reveal button, multiline input parts in the settings page and in modals, and the about slot in a live client
 
 - Modals

@@ -313,6 +313,10 @@ declare namespace Equicord {
     interface Plugin extends Manifest {
         settings?: Settings<any>;
         /** Drawn under the description in the plugin's settings modal. */
+        settingsTab?: "startupTimings" | {
+            render(): UiNode;
+            onAction?(action: string, value?: string): void;
+        };
         settingsAboutComponent?(): UiNode | null;
         onAboutAction?(action: string, value?: string): void;
         start?(): void | Promise<void>;
@@ -1251,6 +1255,9 @@ declare const equicord: {
         readonly CUSTOM: "custom";
         readonly COMPONENT: "component";
     };
+    openSettingsTab(): boolean;
+    refreshSettingsTab(): void;
+    iconNames(): string[];
     definePlugin(plugin: Equicord.Plugin): void;
     definePluginSettings<const D extends Equicord.Options>(def: D, checks?: Equicord.SettingsChecks<D>): Equicord.Settings<D>;
     /** Equicord's @api/Settings: every setting, like Settings.plugins.NoTrack.enabled. */

@@ -335,6 +335,47 @@ fn plugins_cannot_see_each_other() {
     );
 }
 
+#[test]
+fn settings_tabs_follow_plugin_lifetimes_and_route_actions() {
+    use crate::components::settings::tab_title;
+
+    let mut rig = Rig::new();
+    for (name, title, labels) in [
+        ("IconViewer", "Icon Finder", &["Open Icons Tab"][..]),
+        ("ThemeLibrary", "Theme Library", &["Open Theme Library"][..]),
+        ("StartupTimings", "Startup Timings", &[][..]),
+    ] {
+        assert_eq!(tab_title(name), None);
+        rig.builtin(name);
+        assert_eq!(tab_title(name), Some(title));
+        #[cfg(windows)]
+        {
+            let plugin = plugins::all().into_iter().find(|plugin| plugin.name == name).unwrap();
+            assert_eq!(&*toolbox_labels(plugin), labels);
+        }
+        #[cfg(not(windows))]
+        let _ = labels;
+    }
+    rig.ui_action("IconViewer", "$tab", "search", Some("Clock"));
+    let icons = rig.render_ui("IconViewer", "$tab").unwrap();
+    assert_eq!(icons["children"][1]["value"], "Clock");
+    let themes = rig.render_ui("ThemeLibrary", "$tab").unwrap();
+    assert_eq!(themes["children"][1]["type"], "card");
+    rig.engine.handle(Task::Settled {
+        plugin: "ThemeLibrary".to_owned(),
+        id: 1,
+        json: json!({"status": 200, "headers": {}, "text": r#"[{"name":"Night","description":"Dark"}]"#}).to_string(),
+    });
+    rig.ui_action("ThemeLibrary", "$tab", "hide", None);
+    let themes = rig.render_ui("ThemeLibrary", "$tab").unwrap();
+    assert_eq!(themes["children"][2]["children"][0]["title"], "Night");
+    rig.disable("IconViewer");
+    assert_eq!(tab_title("IconViewer"), None);
+    assert_eq!(tab_title("ThemeLibrary"), Some("Theme Library"));
+    rig.disable("StartupTimings");
+    assert_eq!(tab_title("StartupTimings"), None);
+}
+
 #[cfg(windows)]
 #[test]
 fn toolbox_labels_from_a_function_are_read_again_after_a_click_and_on_refresh() {

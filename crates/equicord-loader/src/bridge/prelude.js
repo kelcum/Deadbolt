@@ -1600,6 +1600,9 @@
         OptionType,
         definePlugin,
         definePluginSettings,
+        openSettingsTab: () => host.settingsTab("open"),
+        refreshSettingsTab: () => host.settingsTab("refresh"),
+        iconNames: () => host.iconNames(),
         Settings,
         PlainSettings,
         SettingsStore,
@@ -3375,6 +3378,7 @@
             if (plugin.renderMemberListDecorator) addMemberListDecorator(manifest.name, plugin.renderMemberListDecorator.bind(plugin));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
+            return !!plugin.settingsTab;
         },
         stop() {
             guard("stop", () => plugin.stop?.());
@@ -3545,14 +3549,14 @@
             return typeof answer === "string" ? answer : "Invalid input provided";
         },
         renderUi(key) {
-            const def = key ? plugin?.settings?.def[key] : plugin;
+            const def = key === "$tab" ? plugin?.settingsTab : key ? plugin?.settings?.def[key] : plugin;
             const render = key ? def?.render : def?.settingsAboutComponent;
             if (typeof render !== "function") return null;
             const tree = guard(`render ${key || "about"}`, () => render.call(def));
             return tree ? JSON.stringify(tree) : null;
         },
         uiAction(key, action, value) {
-            const def = key ? plugin?.settings?.def[key] : plugin;
+            const def = key === "$tab" ? plugin?.settingsTab : key ? plugin?.settings?.def[key] : plugin;
             const onAction = key ? def?.onAction : def?.onAboutAction;
             if (typeof onAction === "function") {
                 guard(`uiAction ${key}:${action}`, () => onAction.call(def, action, value));
