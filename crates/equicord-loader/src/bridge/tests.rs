@@ -7684,6 +7684,14 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
     let tl_ui = rig.render_ui("ThemeLibrary", "buttons").expect("ThemeLibrary.buttons");
     assert_valid_ui_node(&tl_ui, "ThemeLibrary.buttons");
 
+    let middle_up = json!({ "button": 1, "buttons": 0, "clientX": 10.0, "clientY": 20.0, "detail": 1 }).to_string();
+    assert!(matches!(
+        rig.before("equicord:mouseup", &middle_up),
+        Some(Verdict::Drop)
+    ));
+    let left_up = json!({ "button": 0, "buttons": 0, "clientX": 10.0, "clientY": 20.0, "detail": 1 }).to_string();
+    assert!(!matches!(rig.before("equicord:mouseup", &left_up), Some(Verdict::Drop)));
+
     // SearchFix blocks offset > 5000 and allows offset <= 5000
     let bad_search =
         json!({ "method": "GET", "url": "/guilds/g1/messages/search?offset=5500", "body": null }).to_string();

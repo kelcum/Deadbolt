@@ -35,7 +35,7 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 
 ## Plugins
 
-362 plugins: 86 at parity, 167 partial, 106 stubs, 3 with no upstream.
+362 plugins: 86 at parity, 168 partial, 105 stubs, 3 with no upstream.
 
 ### At parity
 
@@ -135,6 +135,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | noBlockedMessages | only gateway MESSAGE_CREATE and MESSAGE_UPDATE are filtered, messages loaded from history are not hidden; thread starter regrouping not done; BlockKeywords ignoreBlockedMessages integration missing |
 | noF1 | F1 is only suppressed on macOS through the AppKit sendEvent hook, not on Windows or Linux |
 | noMaskedUrlPaste | does not change paste over selected text; only unmasks links whose label is itself a URL on send and edit, a masked link with plain selected text as label is kept |
+| noMiddleClickPaste | keeps the middle button release from Phoenix like upstream, unclear whether Phoenix pastes the primary selection on middle click at all, and if it does on press, keeping the release does not stop it; not hidden on Windows and macOS |
 | noMosaic | inlineVideo only registers web class CSS, unclear it has any effect on Phoenix, videos not played inline |
 | noPendingCount | hides the incoming friend requests themselves (dropped from READY and RELATIONSHIP_ADD) instead of only the count; message requests are turned into normal DMs instead of keeping the requests tab and hiding only the badge |
 | noReplyMention | applied at send by rewriting allowed_mentions, so the reply mention toggle does not show the default and a manual toggle is overridden; dmMentionToggle not read |
@@ -282,7 +283,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | moreStickers | only pack import, export and removal in settings; no sticker picker tab or chat bar button, stickers cannot be sent, promptToUpload not read, no GIF conversion, no dynamic pack sets |
 | mutedServersActivityBadge | no implementation, activity badge still hidden for muted servers |
 | noDevtoolsWarning | no implementation; unclear whether Phoenix has a devtools warning or token hiding to disable |
-| noMiddleClickPaste | no implementation, Linux middle click paste not blocked |
 | noOnboardingDelay | only web class CSS that zeroes animations, unclear it has any effect on Phoenix; the onboarding delay itself is not skipped |
 | noProfileThemes | only strips theme fields from gateway payloads; profile themes come from the profile REST response, which is not filtered, so themes likely still show (unclear) |
 | normalizeMessageLinks | no implementation, copied message links are not normalized (unclear whether Phoenix ever uses canary or ptb hosts) |

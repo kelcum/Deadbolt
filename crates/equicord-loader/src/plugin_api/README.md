@@ -48,6 +48,9 @@
 - Wheel events
   - equicord:wheel from a mouse wheel, a horizontal wheel and a touchpad on Windows and Linux x64, and its signs
 
+- Mouse up events
+  - equicord:mouseup and equicord:auxclick for left, right, middle, back and forward on Windows and Linux x64, and whether keeping a release from Phoenix leaves a button stuck
+
 - MessageStore
   - getMessage and getMessages for history on screen, read from Phoenix's cache database, on Windows, Linux and macOS, including how soon a fetched page reaches the cache
 

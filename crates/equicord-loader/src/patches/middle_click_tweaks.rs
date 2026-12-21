@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 #[cfg(target_arch = "x86_64")]
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU8, AtomicU64};
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(target_arch = "x86_64")]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,6 +23,8 @@ static DISPATCH_EVENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static OPEN_URL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static LAST_MIDDLE_CLICK_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_arch = "x86_64")]
+static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "x86_64")]
 const MOUSE_DOWN: u32 = 10;
@@ -452,6 +454,48 @@ extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx
     // mouse_down or mouse_up keeps its button at BUTTON.
     if matches!(kind, MOUSE_DOWN | MOUSE_UP) && unsafe { event.add(BUTTON).read() == MIDDLE } {
         LAST_MIDDLE_CLICK_MS.store(now_ms(), Ordering::Release);
+    }
+    if matches!(kind, MOUSE_DOWN | MOUSE_UP) {
+        use crate::api::gateway::{self, Verdict};
+
+        // Phoenix's buttons are back 0, forward 1, left 2, right 3, middle 4, the DOM's left 0, middle 1, right 2,
+        // back 3, forward 4.
+        // SAFETY: a mouse_down or mouse_up keeps its button at BUTTON.
+        let button = usize::from(unsafe { event.add(BUTTON).read() }.min(4));
+        let bit = [8, 16, 1, 2, 4][button];
+        if kind == MOUSE_DOWN {
+            HELD_BUTTONS.fetch_or(bit, Ordering::AcqRel);
+        } else {
+            let held = HELD_BUTTONS.fetch_and(!bit, Ordering::AcqRel) & !bit;
+            let aux = button != 2;
+            let listens = |event: &str| gateway::has_before(event) || gateway::has_after(event);
+            if listens("equicord:mouseup") || aux && listens("equicord:auxclick") {
+                // SAFETY: a mouse_up keeps its window position in logical pixels at 0x08, its click count at 0x10
+                // and its modifiers right after the button.
+                let data = unsafe {
+                    let position = event.add(0x08).cast::<[f32; 2]>().read_unaligned();
+                    let flags = event.add(BUTTON + 1).cast::<[u8; 4]>().read_unaligned();
+                    serde_json::json!({
+                        "button": ([3, 4, 0, 2, 1][button]),
+                        "buttons": held,
+                        "clientX": position[0],
+                        "clientY": position[1],
+                        "detail": event.add(0x10).cast::<usize>().read_unaligned(),
+                        "ctrl": flags[0] != 0, "alt": flags[1] != 0, "shift": flags[2] != 0, "meta": flags[3] != 0,
+                    })
+                    .to_string()
+                };
+                let mut prevented = matches!(gateway::local("equicord:mouseup", data.clone()), Some(Verdict::Drop));
+                gateway::emit("equicord:mouseup", &data);
+                if aux {
+                    prevented |= matches!(gateway::local("equicord:auxclick", data.clone()), Some(Verdict::Drop));
+                    gateway::emit("equicord:auxclick", &data);
+                }
+                if prevented {
+                    return (false, true);
+                }
+            }
+        }
     }
     // SAFETY: set before the entry is patched.
     let original: DispatchEvent = unsafe { std::mem::transmute(DISPATCH_EVENT_TRAMP.load(Ordering::Acquire)) };

@@ -296,6 +296,8 @@ declare namespace Equicord {
          * "equicord:notification" is sent with a MessageNotification when Phoenix notifies about a message.
          * "equicord:keydown" and "equicord:keyup" are sent with a KeyEvent, "equicord:modifiers" with Modifiers.
          * "equicord:wheel" is sent with a WheelEvent when the mouse wheel or a touchpad scrolls in a Phoenix window.
+         * "equicord:mouseup" is sent with a MouseEvent when a mouse button goes up in a Phoenix window, and
+         * "equicord:auxclick" right after it for every button but the left one.
          * "equicord:streamer-mode" is sent with { enabled: boolean } when streamer mode turns on or off.
          * "equicord:speaking" is sent with { userId: string, speakingFlags: number } when someone in your call, you
          * included, starts or stops speaking.
@@ -712,6 +714,20 @@ declare namespace Equicord {
         deltaY: number;
         /** 0 for pixels, 1 for lines, as in the DOM. */
         deltaMode: 0 | 1;
+    }
+
+    /** A mouse button going up in a Phoenix window, numbered like the DOM. A before handler of "equicord:mouseup" or
+     * "equicord:auxclick" that returns false keeps the release from Phoenix. Windows and Linux x64 only. */
+    interface MouseEvent extends Modifiers {
+        /** 0 left, 1 middle, 2 right, 3 back, 4 forward. */
+        button: 0 | 1 | 2 | 3 | 4;
+        /** The buttons still held, 1 left, 2 right, 4 middle, 8 back, 16 forward. */
+        buttons: number;
+        /** Logical pixels from the window's top left. */
+        clientX: number;
+        clientY: number;
+        /** The click count. */
+        detail: number;
     }
 
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */
