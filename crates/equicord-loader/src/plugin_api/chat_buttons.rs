@@ -350,9 +350,9 @@ pub fn toggle(owner: &str) {
     }
 }
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 mod native {
-    use super::{Image, Row};
+    use super::{Abi, Image, Ins, Row, arguments, arm64_code};
+    use crate::utils::image::{Callees, Slots};
     use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, Register};
 
     pub(super) struct Actions {
@@ -370,41 +370,135 @@ mod native {
                     .collect::<Vec<_>>(),
             )
         };
+        let abi = arguments::abi(image).map_err(|err| err.describe("Send renderer"))?;
+        let state = if abi == Abi::Win64 { Register::R8 } else { Register::RDX };
         let mut renderers = image
-            .find(b"Send MessageSEND_MESSAGE")
+            .find(b"Send Message")
             .into_iter()
             .flat_map(|at| image.lea_refs(at))
             .filter_map(|site| image.function_bounds(site))
             .filter_map(|(start, end)| {
+                if image.arm64 {
+                    let code = arm64_code(image, start, end)?;
+                    let out = code.iter().take(20).find_map(|&(_, _, ins)| match ins {
+                        Ins::MovReg { rd, rm: 8 } => Some(rd),
+                        _ => None,
+                    })?;
+                    if !code.iter().any(
+                        |&(_, _, ins)| matches!(ins, Ins::Store { rt: 31, rn, offset: 0, size: 8, .. } if rn == out),
+                    ) {
+                        return None;
+                    }
+                    return code.iter().take(20).find_map(|&(_, _, load)| {
+                        let Ins::Load {
+                            rt: flag,
+                            rn: 1,
+                            offset,
+                            size: 1,
+                            ..
+                        } = load
+                        else {
+                            return None;
+                        };
+                        let eor_one = 0x5200_0000 | (flag as u32) << 5;
+                        let (index, &(_, word, _)) = code
+                            .iter()
+                            .enumerate()
+                            .find(|&(_, &(_, word, _))| word & 0xffff_ffe0 == eor_one)?;
+                        let enabled = (word & 31) as u8;
+                        let store = code.iter().enumerate().skip(index + 1).find_map(|(j, &(_, _, ins))| {
+                            let Ins::Store {
+                                rt,
+                                rn,
+                                offset,
+                                size: 1,
+                                ..
+                            } = ins
+                            else {
+                                return None;
+                            };
+                            let argument = code[j.saturating_sub(6)..].iter().take(12).any(|&(_, _, arg)| {
+                                matches!(arg, Ins::Add { rd: 1, rn: base, imm, .. } if base == rn && imm == offset)
+                            });
+                            (rt == enabled && argument).then_some(j)
+                        })?;
+                        let click = code[store + 1..].iter().take(6).find_map(|&(_, _, ins)| match ins {
+                            Ins::Bl(t) => Some(t),
+                            _ => None,
+                        })?;
+                        let handler = arm64_code(image, click, click + 0x200)?;
+                        let (gate, skip) = handler.windows(2).find_map(|ops| {
+                            let Ins::Load {
+                                rn: 1,
+                                rt,
+                                size: 1,
+                                offset: 0,
+                                ..
+                            } = ops[0].2
+                            else {
+                                return None;
+                            };
+                            let Ins::Tbz {
+                                rt: test,
+                                bit: 0,
+                                nonzero: false,
+                                target,
+                            } = ops[1].2
+                            else {
+                                return None;
+                            };
+                            (test == rt).then_some((ops[1].0, target))
+                        })?;
+                        let installs = handler.iter().any(|&(at, _, ins)| {
+                            at > gate
+                                && at < skip
+                                && matches!(
+                                    ins,
+                                    Ins::Store {
+                                        offset: 0x2f8,
+                                        size: 8,
+                                        ..
+                                    }
+                                )
+                        });
+                        installs.then_some((start, usize::try_from(offset).ok()?))
+                    });
+                }
                 let code = decode(start, end)?;
-                let load = code.iter().take(20).find(|i| {
-                    i.code() == Code::Mov_r8_rm8
-                        && i.memory_base() == Register::R8
-                        && i.memory_index() == Register::None
+                let (at, load) = code.iter().take(24).enumerate().find(|(_, i)| {
+                    i.code() == Code::Mov_r8_rm8 && i.memory_base() == state && i.memory_index() == Register::None
                 })?;
-                let flag = load.op0_register();
+                let mut flag = load.op0_register();
+                let spill = code.get(at + 1)?;
+                if spill.code() == Code::Mov_rm8_r8
+                    && spill.memory_base() == Register::RBP
+                    && spill.op1_register() == flag
+                {
+                    let reload = code[at + 2..].iter().find(|i| {
+                        i.memory_base() == Register::RBP && i.memory_displacement64() == spill.memory_displacement64()
+                    })?;
+                    if reload.code() != Code::Mov_r8_rm8 {
+                        return None;
+                    }
+                    flag = reload.op0_register();
+                }
                 let (index, pair) = code.windows(2).enumerate().find(|(_, pair)| {
                     pair[0].mnemonic() == Mnemonic::Mov
                         && pair[0].op0_register() != Register::None
-                        && pair[0].op1_register() == flag
+                        && pair[0].op1_register().full_register() == flag.full_register()
                         && pair[1].code() == Code::Xor_rm8_imm8
-                        && pair[1].op0_register() == pair[0].op0_register()
+                        && pair[1].op0_register().full_register() == pair[0].op0_register().full_register()
                         && pair[1].immediate8() == 1
                 })?;
-                let enabled = pair[0].op0_register();
+                let enabled = pair[1].op0_register();
                 let mut tail = code[index + 2..].iter();
-                tail.find(|i| {
-                    i.code() == Code::Mov_rm8_r8 && i.memory_base() == Register::R8 && i.op1_register() == enabled
-                })?;
+                tail.find(|i| i.code() == Code::Mov_rm8_r8 && i.memory_base() == state && i.op1_register() == enabled)?;
                 let click = tail.find(|i| i.mnemonic() == Mnemonic::Call)?;
-                if click.code() != Code::Call_rel32_64 {
-                    return None;
-                }
-                let (a, b) = image.function_bounds(click.near_branch_target() as usize)?;
+                let (a, b) = image.function_bounds(image.branch_target(click, Slots::InCode)?)?;
                 let handler = decode(a, b)?;
                 let gate = handler.windows(2).find(|ops| {
                     ops[0].code() == Code::Cmp_rm8_imm8
-                        && ops[0].memory_base() == Register::R8
+                        && ops[0].memory_base() == state
                         && ops[0].immediate8() == 0
                         && ops[1].mnemonic() == Mnemonic::Je
                 })?;
@@ -420,23 +514,45 @@ mod native {
             .next()
             .filter(|_| renderers.next().is_none())
             .ok_or("Send click guard not unique")?;
-        crate::utils::arguments::forwards(image, send, 5).map_err(|err| err.describe("Send renderer"))?;
+        arguments::forwards(image, send, if image.arm64 { 4 } else { 5 })
+            .map_err(|err| err.describe("Send renderer"))?;
         let into_any = crate::components::gpui::locate::basics(image)?.into_any;
-        let code = decode(row.render, row.site).ok_or("composer code unavailable")?;
-        let mut dividers = code.iter().enumerate().filter_map(|(index, i)| {
-            if i.code() != Code::Call_rel32_64
-                || !code[index + 1..]
-                    .iter()
-                    .take(14)
-                    .any(|op| op.mnemonic() == Mnemonic::Shl && op.immediate8() == 5)
-            {
-                return None;
-            }
-            let target = i.near_branch_target() as usize;
-            let jump = Decoder::with_ip(64, image.read(target, 5)?, target as u64, DecoderOptions::NONE).decode();
-            (target == into_any || jump.code() == Code::Jmp_rel32_64 && jump.near_branch_target() as usize == into_any)
-                .then_some((i.ip() as usize, target))
-        });
+        let mut dividers =
+            image
+                .branches(row.render, row.site, Callees::CALLS)
+                .into_iter()
+                .filter(|&(site, target)| {
+                    if image.arm64 {
+                        let Some(code) = arm64_code(image, site, site + 60) else {
+                            return false;
+                        };
+                        return matches!(code[0].2, Ins::Bl(t) if t == target)
+                            && code.iter().any(|&(_, word, _)| super::arm64_element_stride(word))
+                            && (target == into_any
+                                || image
+                                    .read_uint(target, 4)
+                                    .is_some_and(|w| super::arm64::decode(w as u32, target) == Ins::B(into_any)));
+                    }
+                    let Some(code) = decode(site, site + 96) else {
+                        return false;
+                    };
+                    code[0].mnemonic() == Mnemonic::Call
+                        && code
+                            .iter()
+                            .skip(1)
+                            .take(14)
+                            .any(|op| op.mnemonic() == Mnemonic::Shl && op.immediate8() == 5)
+                        && (target == into_any
+                            || decode(target, target + 16).is_some_and(|jump| {
+                                jump.iter()
+                                    .take(4)
+                                    .find(|op| !matches!(op.mnemonic(), Mnemonic::Push | Mnemonic::Mov | Mnemonic::Pop))
+                                    .is_some_and(|op| {
+                                        op.mnemonic() == Mnemonic::Jmp
+                                            && image.branch_target(op, Slots::InCode) == Some(into_any)
+                                    })
+                            }))
+                });
         let divider = dividers
             .next()
             .filter(|_| dividers.next().is_none())
@@ -448,10 +564,8 @@ mod native {
         })
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
     pub(super) use hooks::{ELEMENTS, install};
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
     mod hooks {
         use super::{Image, Row, locate};
         use crate::components::gpui::Div;
@@ -466,32 +580,29 @@ mod native {
         static DISABLED: AtomicUsize = AtomicUsize::new(0);
         static DIVIDER: AtomicUsize = AtomicUsize::new(0);
 
-        type SendButton = unsafe extern "C-unwind" fn(*mut usize, usize, *const u8, usize, usize) -> *mut usize;
-        unsafe extern "C-unwind" fn send(
-            out: *mut usize,
-            pane: usize,
-            state: *const u8,
-            window: usize,
-            cx: usize,
-        ) -> *mut usize {
-            // SAFETY: The renderer reads this byte from its third argument and gates the click handler on its inverse.
+        #[repr(C)]
+        struct Element(usize, [std::mem::MaybeUninit<usize>; 3]);
+
+        type SendButton = unsafe extern "C-unwind" fn(usize, *const u8, usize, usize) -> Element;
+        unsafe extern "C-unwind" fn send(pane: usize, state: *const u8, window: usize, cx: usize) -> Element {
+            // SAFETY: The renderer gates its click handler on the inverse of this state byte.
             let disabled = unsafe { *state.add(DISABLED.load(Ordering::Relaxed)) } == 1;
-            // SAFETY: The trampoline returns the initialized Option<AnyElement> in out, with zero for None.
-            unsafe {
+            // SAFETY: The 32-byte return uses an indirect output slot, in x8 on arm64.
+            let result = unsafe {
                 let original: SendButton = std::mem::transmute(SEND.load(Ordering::Acquire));
-                let result = original(out, pane, state, window, cx);
-                ELEMENTS.set((if disabled { *out } else { 0 }, 0));
-                result
-            }
+                original(pane, state, window, cx)
+            };
+            ELEMENTS.set((if disabled { result.0 } else { 0 }, 0));
+            result
         }
 
-        type IntoAny = unsafe extern "C-unwind" fn(*mut usize, *mut Div) -> *mut usize;
-        unsafe extern "C-unwind" fn divider(out: *mut usize, div: *mut Div) -> *mut usize {
+        type IntoAny = unsafe extern "C-unwind" fn(*mut Div) -> Element;
+        unsafe extern "C-unwind" fn divider(div: *mut Div) -> Element {
             // SAFETY: The call targets Div::into_any and initializes the element before we record its pointer.
             unsafe {
                 let original: IntoAny = std::mem::transmute(DIVIDER.load(Ordering::Acquire));
-                let result = original(out, div);
-                ELEMENTS.set((ELEMENTS.get().0, *out));
+                let result = original(div);
+                ELEMENTS.set((ELEMENTS.get().0, result.0));
                 result
             }
         }
@@ -527,6 +638,7 @@ mod native {
         assert!(only_disabled_send((7, 9), [9, 7].into_iter()));
         assert!(!only_disabled_send((0, 0), [7].into_iter()));
         assert!(!only_disabled_send((7, 0), [8].into_iter()));
+        assert!(!only_disabled_send((7, 0), [8, 7].into_iter()));
         assert!(!only_disabled_send((7, 9), [8, 7].into_iter()));
         assert!(!only_disabled_send((7, 9), [8, 9, 7].into_iter()));
     }
@@ -679,6 +791,25 @@ fn x86_append(
         .ok_or_else(|| "native composer action list append unavailable or ambiguous".to_owned())
 }
 
+fn arm64_element_stride(word: u32) -> bool {
+    word & 0xffe0_fc00 == 0x8b00_1400
+}
+
+fn arm64_code(image: &Image, start: usize, end: usize) -> Option<Vec<(usize, u32, Ins)>> {
+    image.read(start, end - start).map(|bytes| {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, chunk)| {
+                let (at, word) = (start + i * 4, u32::from_le_bytes(*chunk));
+                (at, word, arm64::decode(word, at))
+            })
+            .collect::<Vec<_>>()
+    })
+}
+
 fn arm64_append(
     image: &Image,
     render: usize,
@@ -687,23 +818,7 @@ fn arm64_append(
     calls: std::ops::Range<usize>,
 ) -> Result<(usize, usize), String> {
     const SP: u8 = 31;
-    let decode = |start: usize, end: usize| {
-        image.read(start, end - start).map(|bytes| {
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .enumerate()
-                .map(|(i, chunk)| {
-                    let (at, word) = (start + i * 4, u32::from_le_bytes(*chunk));
-                    (at, word, arm64::decode(word, at))
-                })
-                .collect::<Vec<_>>()
-        })
-    };
-    let code = decode(render, end).ok_or("composer code unavailable")?;
-    // add xd, xn, xm, lsl #5
-    let stride = |word: u32| word & 0xffe0_fc00 == 0x8b00_1400;
+    let code = arm64_code(image, render, end).ok_or("composer code unavailable")?;
     let mut candidates = code.iter().enumerate().filter_map(|(index, &(site, _, call))| {
         let Ins::Bl(target) = call else {
             return None;
@@ -757,7 +872,7 @@ fn arm64_append(
         let seeded = code.iter().enumerate().any(|(i, &(at, _, load))| {
             filled.contains(&at)
                 && matches!(load, Ins::Load { rn: SP, offset, simd: false, .. } if offset == list + 8)
-                && code[i + 1..].iter().take(5).any(|&(_, word, _)| stride(word))
+                && code[i + 1..].iter().take(5).any(|&(_, word, _)| arm64_element_stride(word))
         });
         if !seeded {
             return None;
@@ -766,10 +881,10 @@ fn arm64_append(
         if start != target {
             return None;
         }
-        let body = decode(start, end)?;
+        let body = arm64_code(image, start, end)?;
         // Native append walks the vector in AnyElement strides and moves a full Div to the output in x8.
         let consumes_vec = body.windows(2).any(|ops| {
-            matches!(ops[0].2, Ins::Load { rn: 1, offset: 16, simd: false, .. }) && stride(ops[1].1)
+            matches!(ops[0].2, Ins::Load { rn: 1, offset: 16, simd: false, .. }) && arm64_element_stride(ops[1].1)
         });
         let returns_div = body.iter().any(|&(_, _, out)| {
             let Ins::MovReg { rd, rm: 8 } = out else {
@@ -811,13 +926,11 @@ type Compose = extern "C-unwind" fn(usize, usize, u64, usize, usize, usize) -> u
 
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b: usize, c: usize) -> usize {
-    #[cfg(windows)]
     let previous = native::ELEMENTS.replace((0, 0));
     COMPOSER_CHANNEL.store(channel, Ordering::Relaxed);
     // SAFETY: set before the entry is patched.
     let original: Compose = unsafe { std::mem::transmute(COMPOSER_TRAMP.load(Ordering::Acquire)) };
     let built = original(out, pane, channel, a, b, c);
-    #[cfg(windows)]
     native::ELEMENTS.set(previous);
     // SAFETY: Phoenix built the composer from this pane and its Context, the last argument, on the main thread.
     let _ = std::panic::catch_unwind(|| unsafe { super::composer::remember(pane, channel, c) });
@@ -829,20 +942,19 @@ type Append = unsafe extern "C-unwind" fn(*mut Div, *const [usize; 3]) -> Div;
 unsafe extern "C-unwind" fn append(parent: *mut Div, list: *const [usize; 3]) -> Div {
     // SAFETY: the locator verifies a Div return (indirect in x8 on arm64) and the native action list.
     let original: Append = unsafe { std::mem::transmute(APPEND.load(Ordering::Acquire)) };
+    let recorded = native::ELEMENTS.take();
     if !gpui::is_ready() || unsafe { (*list)[2] } == 0 {
         return unsafe { original(parent, list) };
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
     let disabled = {
         // SAFETY: The locator checks the 32-byte stride. Only the initialized element pointer is read.
         unsafe {
             let [_, data, len] = *list;
             let elements = data as *const [usize; 4];
-            native::only_disabled_send(native::ELEMENTS.take(), (0..len).map(|i| (*elements.add(i))[0]))
+            native::only_disabled_send(recorded, (0..len).map(|i| (*elements.add(i))[0]))
         }
     };
-    #[cfg(not(all(windows, target_arch = "x86_64")))]
-    let disabled = false;
+
     let (buttons, wrappers) = split_wrappers(composer_entries(), disabled);
     let g = Gpui;
     let Some(buttons) = buttons else {
@@ -899,7 +1011,6 @@ pub fn install(image: &Image) -> String {
         return format!("chat_bar: {err}");
     }
     std::mem::forget(hook);
-    #[cfg(all(windows, target_arch = "x86_64"))]
     if let Err(err) = native::install(image, &row) {
         crate::log(&format!("chat_bar: disabled Send detection unavailable, {err}"));
     }
@@ -979,6 +1090,8 @@ mod tests {
         assert_eq!(buttons.unwrap()[0].id, "button");
         assert_eq!(wrappers.len(), 1);
         assert_eq!(wrappers[0].id, "other");
+        entries[2].meta = json!({"disabled": true, "node": {}});
+        assert!(super::split_wrappers(entries.clone(), true).0.is_none());
         entries[2].meta = json!({});
         assert!(super::split_wrappers(entries.clone(), true).0.is_none());
         entries.pop();
@@ -997,13 +1110,11 @@ mod tests {
             pins.address("caller", row.caller);
             pins.address("action_row", row.site);
             pins.address("append", row.append);
-            if variable == "EQUICORD_TEST_PE" {
-                let actions = super::native::locate(&image, &row).unwrap();
-                pins.address("send", actions.send);
-                pins.pin("send_disabled_offset", crate::utils::pins::Offset(actions.disabled));
-                pins.address("divider_site", actions.divider.0);
-                pins.address("divider", actions.divider.1);
-            }
+            let actions = super::native::locate(&image, &row).unwrap();
+            pins.address("send", actions.send);
+            pins.pin("send_disabled_offset", crate::utils::pins::Offset(actions.disabled));
+            pins.address("divider_site", actions.divider.0);
+            pins.address("divider", actions.divider.1);
         }
     }
 }
