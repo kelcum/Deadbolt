@@ -9517,6 +9517,40 @@ fn the_plugin_manager_reads_other_plugins_and_setting_checks_like_equicord() {
 }
 
 #[test]
+fn the_plugin_manager_starts_and_stops_plugins_through_their_enabled_setting() {
+    let mut rig = Rig::new();
+    rig.load("TestToggled", "equicord.definePlugin({});");
+    rig.load(
+        "TestToggler",
+        r#"
+        const { PluginManager: pm, SettingsStore } = equicord;
+        equicord.definePlugin({ start() {
+            const heard = [];
+            SettingsStore.addGlobalChangeListener((root, path) => heard.push([typeof root, path]));
+            SettingsStore.markAsChanged();
+            equicord.storage.set("out", {
+                start: pm.startPlugin("TestToggled"),
+                stop: [pm.stopPlugin(pm.plugins.TestToggled), equicord.Settings.plugins.TestToggled.enabled],
+                missing: pm.stopPlugin("TestNobody"),
+                deps: pm.startDependenciesRecursive(pm.plugins.TestToggled),
+                heard: heard[0],
+            });
+        } });
+        "#,
+    );
+    assert_eq!(
+        rig.storage("TestToggler")["out"],
+        json!({
+            "start": false,
+            "stop": [true, false],
+            "missing": false,
+            "deps": { "restartNeeded": false, "failures": [] },
+            "heard": ["object", ""],
+        })
+    );
+}
+
+#[test]
 fn settings_answer_for_hidden_disabled_placeholder_and_is_valid() {
     let mut rig = Rig::new();
     rig.load(

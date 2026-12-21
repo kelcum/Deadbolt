@@ -5,3 +5,4 @@ export const migratePluginToSettings = /* @__PURE__ */ (() => equicord.migratePl
 export const migrateSettingToPlugin = /* @__PURE__ */ (() => equicord.migrateSettingToPlugin)();
 export const migrateSettingsFromPlugin = /* @__PURE__ */ (() => equicord.migrateSettingsFromPlugin)();
 export const migrateOldSettingToNewPlugin = /* @__PURE__ */ (() => equicord.migrateOldSettingToNewPlugin)();
+export type ThemeActivationMode = "always" | "light" | "dark";

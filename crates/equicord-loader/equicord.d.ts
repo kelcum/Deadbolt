@@ -256,6 +256,8 @@ declare namespace Equicord {
         removeChangeListener(path: string, callback: (value: any, path: string) => void): void;
         removePrefixChangeListener(path: string, callback: (value: any, path: string) => void): void;
         removeGlobalChangeListener(callback: (root: any, path: string) => void): void;
+        /** Calls this plugin's global listeners with the root and an empty path. */
+        markAsChanged(): void;
     }
 
     type BackupType = "all" | "plugins" | "css" | "datastore";
@@ -1152,6 +1154,12 @@ declare const equicord: {
         isPluginEnabled(name: string): boolean;
         isPluginRequired(name: string): boolean;
         pluginRequiresRestart(plugin: { requiresRestart?: boolean; }): boolean;
+        /** Enables the plugin, false when it already runs. */
+        startPlugin(plugin: string | { name: string; }): boolean;
+        /** Disables the plugin, false when it is not running or required. */
+        stopPlugin(plugin: string | { name: string; }): boolean;
+        /** No plugin here has dependencies, so nothing is started. */
+        startDependenciesRecursive(plugin: unknown): { restartNeeded: boolean; failures: string[]; };
         isSettingHidden(settings: Equicord.Settings<any>, setting: Equicord.Option): boolean;
         isSettingDisabled(settings: Equicord.Settings<any>, setting: Equicord.Option): boolean;
         hasAnyVisibleSettings(plugin: { settings?: Equicord.Settings<any>; }): boolean;
@@ -1319,7 +1327,8 @@ declare const equicord: {
         }): string;
         show(message: string, buttonText?: string, callback?: (args: Equicord.NoticeCallbackArgs) => void): string;
         pop(): Equicord.AppNotice | undefined;
-        dismiss(notice: string | { id: string; }): boolean;
+        /** Without a notice it dismisses the current one. */
+        dismiss(notice?: string | { id: string; }): boolean;
         current(): Equicord.AppNotice | undefined;
         list(): Equicord.AppNotice[];
     };

@@ -896,6 +896,11 @@
         removeChangeListener: (path, callback) => unwatchSettings("path", path, callback),
         removePrefixChangeListener: (path, callback) => unwatchSettings("prefix", path, callback),
         removeGlobalChangeListener: callback => unwatchSettings("global", "", callback),
+        markAsChanged() {
+            for (const watcher of settingWatchers) {
+                if (watcher.kind === "global") guard("setting", () => watcher.callback(PlainSettings, ""));
+            }
+        },
     });
 
     const storedSettings = name => settingsOp("stored", `plugins.${name}`).value;
@@ -935,6 +940,12 @@
     };
     const isSettingHidden = (settings, setting) => "hidden" in setting
         && (typeof setting.hidden === "function" ? Boolean(setting.hidden.call(settings)) : Boolean(setting.hidden));
+    const setPluginRunning = (plugin, running) => {
+        const info = pluginInfo(String(plugin?.name ?? plugin));
+        if (!info || info.started === running || (!running && info.required)) return false;
+        writeSetting("set", `plugins.${info.name}.enabled`, running);
+        return true;
+    };
     const PluginManager = Object.freeze({
         plugins: new Proxy({}, {
             get: (_, key) => typeof key === "string" ? pluginInfo(key) ?? undefined : undefined,
@@ -947,9 +958,12 @@
                 return info ? { enumerable: true, configurable: true, writable: false, value: info } : undefined;
             },
         }),
-        isPluginEnabled: name => settingsOp("get", `plugins.${name}.enabled`).value === true,
+        isPluginEnabled: name => pluginInfo(String(name))?.required === true || settingsOp("get", `plugins.${name}.enabled`).value === true,
         isPluginRequired: name => pluginInfo(String(name))?.required ?? false,
         pluginRequiresRestart: plugin => plugin.requiresRestart === true,
+        startPlugin: plugin => setPluginRunning(plugin, true),
+        stopPlugin: plugin => setPluginRunning(plugin, false),
+        startDependenciesRecursive: () => ({ restartNeeded: false, failures: [] }),
         isSettingHidden,
         isSettingDisabled: (settings, setting) => "disabled" in setting
             && (typeof setting.disabled === "function" ? Boolean(setting.disabled.call(settings)) : Boolean(setting.disabled)),
@@ -2727,7 +2741,7 @@
                     return popped;
                 },
                 dismiss(id) {
-                    const key = String(id?.id ?? id);
+                    const key = String(id?.id ?? id ?? JSON.parse(host.noticeOp("current", "{}"))?.id);
                     const unsub = noticeCallbacks.get(key);
                     if (unsub) {
                         unsub();
