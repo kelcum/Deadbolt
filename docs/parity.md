@@ -18,7 +18,7 @@ At parity: AudioPlayer, DataStore, HeaderBar, MemberListDecorators, MessageUpdat
 | ChatButtons | README Needs Tested: action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | Attachment files over 8 MiB cannot be read. ATTACHMENT options and native option values not checked live |
 | ContextMenu | relabeling native rows and the native row id field not checked live |
-| MessageAccessories | native hook not on Windows arm64 or Linux arm64; on Intel macOS message content is not passed and it is not checked live |
+| MessageAccessories | native hook not on Windows arm64 (read as x86-64) or Linux arm64 (no current image); not checked live on Intel macOS |
 | MessageDecorations | README Needs Tested: Linux x64 and macOS arm64 |
 | MessagePopover | README Needs Tested: Linux x64 and macOS arm64 |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; account popout and DM sidebar coverage in Phoenix |

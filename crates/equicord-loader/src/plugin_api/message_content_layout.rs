@@ -130,7 +130,7 @@ fn reads_utf8(image: &Image, target: usize) -> bool {
     let code: Vec<_> = Decoder::with_ip(64, bytes, from as u64, DecoderOptions::NONE)
         .into_iter()
         .collect();
-    code.first().is_some_and(|ins| {
+    code.iter().take(4).any(|ins| {
         ins.mnemonic() == Mnemonic::Add && ins.op0_register() == Register::RSI && ins.op1_register() == Register::RDI
     }) && code.iter().any(|ins| {
         ins.mnemonic() == Mnemonic::Cmp && ins.op0_register() == Register::RDI && ins.op1_register() == Register::RSI
