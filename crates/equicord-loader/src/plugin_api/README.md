@@ -1,5 +1,8 @@
 ### Not Parity
 
+- Overlay
+  - Windows x64 only. `viewport()` returns the last main window width, height and cursor x and y in logical pixels, or null before layout or while unfocused. `draw(items)` replaces the plugin's frame with up to 512 squares, circles, text labels or HTTPS sprite cells. An empty array clears it.
+
 - ServerList
   - Questify: selected state, there is no Quests page signal to select it on
 
@@ -29,6 +32,9 @@
   - setLocalActivity rides on the presence Phoenix last sent. Before Phoenix sends one, it starts from the activities of your first gateway session, which can include another device's
 
 ### Needs Tested
+
+- Overlay
+  - cursor alignment after resize and zoom, redraw while idle, clicks through the layer and sprite clipping on Windows x64
 
 - MessageAccessories
   - SongLink loading text, provider logos and clicks after an async lookup in a live client

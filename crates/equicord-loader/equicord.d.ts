@@ -1,4 +1,15 @@
 declare namespace Equicord {
+    interface OverlayItem {
+        x: number;
+        y: number;
+        size: number;
+        opacity?: number;
+        color?: string;
+        text?: string;
+        round?: boolean;
+        sprite?: { url: string; columns: number; rows: number; column: number; row: number };
+    }
+
     type ChannelAck = {
         channel_id: string;
         message_id: string;
@@ -1431,6 +1442,10 @@ declare const equicord: {
         /** @deprecated Use chatBox. */
         readonly chatButtons: Equicord.UiSlotRegistry;
         readonly userArea: Equicord.UiSlotRegistry;
+        readonly overlay: {
+            viewport(): { width: number; height: number; x: number; y: number } | null;
+            draw(items: Equicord.OverlayItem[]): boolean;
+        };
         readonly headerBar: Equicord.HeaderBarRegistry;
         readonly memberList: Equicord.UiSlotRegistry;
         readonly serverList: Equicord.UiSlotRegistry;

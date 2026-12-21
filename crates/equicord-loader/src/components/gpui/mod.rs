@@ -1586,6 +1586,27 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
 pub struct Gpui;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn overlay_metrics() -> Option<(u64, [f32; 4])> {
+    let window = modal::RENDER_WINDOW.load(Ordering::Relaxed);
+    if window == 0 || window != Gpui::main_window() {
+        return None;
+    }
+    let offset = surface_hooks::surface_input::POINTER.get()?.event.window_position?;
+    // SAFETY: the title render borrows this Window and the mouse dispatcher verified the position field.
+    let ([width, height], [x, y]) = unsafe {
+        (
+            Gpui::layout_viewport(window as *mut c_void)?,
+            ((window + offset) as *const [f32; 2]).read_unaligned(),
+        )
+    };
+    let scale = zoom();
+    Some((
+        Gpui::rendered_view_id(window as *mut c_void),
+        [width, height, x / scale, y / scale],
+    ))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use surface_hooks::surface_input::release_user_area_drag;
 
 #[cfg(all(windows, target_arch = "x86_64"))]

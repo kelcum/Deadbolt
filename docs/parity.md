@@ -37,7 +37,7 @@ Partial: Badges, MessageAccessories, MessageEvents, Notifications, ProfileCollec
 
 ## Plugins
 
-362 plugins: 90 at parity, 165 partial, 104 stubs, 3 with no upstream.
+362 plugins: 90 at parity, 168 partial, 101 stubs, 3 with no upstream.
 
 ### At parity
 
@@ -73,6 +73,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | consoleShortcuts | channel, channelId, guild, guildId, messages follow the last gateway MESSAGE_CREATE or sent message instead of the selected channel (SelectedChannelStore unused); no find/findByProps/findStore/wp helpers, reload, restart, setExperiment, preEnable, fakeRender, testPatch, canonicalize helpers, switchBranch |
 | contentWarning | uses spoiler markup on live MESSAGE_CREATE/UPDATE only, so loaded history is not blurred; hover reveal and onClick setting not implemented (onClick never read); embeds and attachments of flagged messages not blurred |
 | copyFileContents | single message popover button copies only the first text attachment, other text attachments on the same message cannot be copied; no per-attachment or preview modal button |
+| cursorBuddy | Windows x64 only, no Oneko recoloring or idle animations, no horse window shake |
 | customCommands | unclear whether the tag response is sent as a reply to the pending reply and clears it as upstream does; no MessageTags settings migration |
 | customIdle | idle timeout only rewrites outgoing presence: values under 10 min cannot make Phoenix go idle earlier, and for longer values the blocked idle is never re-sent once the timeout passes (unclear); decoupling phone notification afk not done |
 | customRPC | no toolbox actions (Show Custom RPC toggle, profile switcher) though toolboxActions exists; own activity buttons stay hidden on your profile (upstream patch); no settings about/preview component |
@@ -147,6 +148,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | onePingPerDM | repeat messages get the silent flag, which also drops their desktop notification instead of only the sound; alwaysPlaySound plays its own sound on top of Phoenix's instead of only when sounds are disabled; unread state not seeded from read state |
 | openInMpv | openOnClick not read, no Open in mpv hover button on video attachments; menu rows open the first media of the message, not the clicked video, since the menu context has no clicked link or image |
 | orbolayBridge | disconnect is sent as a raw gateway voice state op, unclear that Phoenix's own voice connection follows |
+| partyMode | Windows x64 typing confetti only, no native combo display, sounds or screen shake. Uses printable keys anywhere in Phoenix and a local combo timeout |
 | permissionsViewer | no right-click menu on roles and users in the modal (copy role ID, view as role, copy user ID); profile button opens the roles modal instead of the per-permission popout showing which role grants each permission, with its sort toggle and role details |
 | pictureInPicture | no picture in picture; the button opens the video in the external browser and copies its URL, loop not applied, button sits in the message popover instead of next to the video download button |
 | pinIcon | icon only for pinned messages seen over the gateway or cached at start (50 per channel, 200 total); messages loaded later from history get no icon (unclear) |
@@ -176,6 +178,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | showSongName | overwrites the Spotify activity state with the song name in every presence, so full activity cards lose the artist line instead of only the short status text changing |
 | showTimeoutDuration | Tooltip display style shows nothing, inline label is a static snapshot not a live countdown, only added to messages that arrive live (not history), not attached to the timeout icon tooltip |
 | silentTyping | the three hide-indicator options are not per location, any of them drops the whole TYPING_START event so indicators vanish everywhere (chat bar, member list and DM list together); textarea menu is hooked on x86-64 only |
+| snowfall | Windows x64 only, image mode uses the text flake, no rotation, limited to 512 flakes |
 | songSpotlight | no authorization with the Song Spotlight API, your songs are saved locally only and never uploaded so others cannot see them; profiles show a button that opens a text list instead of song cards with art and inline previews; no Song Spotlight tab in the full profile modal |
 | sortFriendRequests | showDates does nothing (only registers CSS, no dates on requests); sorting works by reordering the READY relationships payload, whether Phoenix keeps that order is unclear |
 | splitLargeMessages | no bypass of the client message length check or long-text-to-file conversion, so whether oversized messages reach the send hook is unclear; unsent parts go to the clipboard, never back into the chat box |
@@ -237,7 +240,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | copyEmojiMarkdown | expression-picker menu has no emoji in its context, so it guesses from message content or first reaction or shows an error; the right-clicked emoji is not copied; unicode shortcode conversion is a 25-entry table |
 | copyStatusUrls | metadata only, no right-click copy of activity button URLs |
 | crashHandler | listens for an APP_CRASH gateway event the loader never emits (unclear, nothing in Rust); no crash recovery: drafts, expression picker, context menus, modals, layers, devtools not reset, navigate-to-home setting does nothing, no update prompt |
-| cursorBuddy | settings only, no sprite is drawn: no oneko or fat horse following the cursor, no fade, freeroam or window shake |
 | customFolderIcons | icon is applied through a web DOM CSS selector (data-list-item-id, folderIconWrapper), unclear whether the Phoenix CSS engine exposes those on folders, so the icon likely never shows; menu is on guild-context with no folder id in its context; no URL input, size slider or preview modal (clipboard URL and confirm dialog instead) |
 | customStatusTimeouts | settings only, no extra timeout presets added to the status menu and Forever ordering not applied |
 | customTimestamps | settings editor with preview only, formats are never applied to message timestamps, tooltips, aria labels or <t:> markdown tooltips |
@@ -286,7 +288,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | normalizeMessageLinks | no implementation, copied message links are not normalized (unclear whether Phoenix ever uses canary or ptb hosts) |
 | noUnblockToJump | no implementation, jumping to blocked or ignored users' messages is not unblocked (unclear whether Phoenix gates it) |
 | openInApp | settings only, no link interception for Spotify, Steam, Epic, Tidal, iTunes, VRCX or Telegram, no connected account view handling |
-| partyMode | settings only, no party mode effects (confetti, screen shake, combos), intensity not read |
 | permissionFreeWill | settings only; permission lockout and onboarding checks not bypassed, lockout and onboarding not read |
 | petpet | no implementation, no /petpet command |
 | pinDms | pins and categories are only stored, the DM list is not reordered or split into categories; no category create, edit, delete or move menu, no collapsible DM section, canCollapseDmSection, dmSectionCollapsed and friendsSidebarGroupDms not read |
@@ -305,7 +306,6 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | serverSearch | no implementation, no search button in the server list to open the quick switcher |
 | shikiCodeblocks | no Shiki syntax highlighting, no codeblock header with language name or devicon, no copy button; only registers CSS for theme background and foreground colors; tryDiscordHighlighter and ignoredLanguages not read |
 | sidebarChat | sidebar is only a header bar panel listing 8 recent messages as text, no real chat view, no sending or live updates; popout just navigates via a discord:// link instead of opening a separate window; popoutAlwaysOnTop not read; no popout header bar button for the current channel |
-| snowfall | settings only, no snowfall overlay is drawn, typeOfSnow, maxSize, speed and flakesPerSecond not read |
 | themeAttributes | no per element attributes: no data-tab-id on tabs, no data-author-id, data-author-username or data-is-self on messages, no per avatar --avatar-url vars; only sets root CSS vars for your own user id, name and avatar |
 | themeLibrary | no Theme Library tab, no theme browsing, search, filters, previews, install or like, no info modal, no authorize flow; hideWarningCard unused; only token copy, deauthorize and removal link remain |
 | typingIndicator | settings only, no typing indicator on channels or threads, no avatars or dots, no tooltip |

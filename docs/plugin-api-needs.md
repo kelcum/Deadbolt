@@ -62,7 +62,7 @@ Covers the 120 upstream plugins that have no webpack patches. Their ports match 
 - Settings nodes: color picker popout (the color node is a swatch and hex field), plugin card (newPluginsManager)
 - Modal nodes: selectable text and syntax colors in the code node (viewRaw), Phoenix's markdown renderer for mentions (serverInfo owner)
 - Badge style, badge context menu, invite modal: friendshipRanks, globalBadges
-- Full window overlay with cursor position: snowfall, cursorBuddy, partyMode
+- Full window overlay with cursor position on Linux, macOS and Windows arm64: snowfall, cursorBuddy, partyMode
 - `chatBarButtonWrapper`: hideChatButtons
 
 ## Not ported

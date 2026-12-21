@@ -1,3 +1,4 @@
+import { draw, viewport } from "@api/Overlay";
 import { definePluginSettings } from "@api/Settings";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -52,4 +53,36 @@ definePlugin({
     tags: ["Appearance"],
     authors: [EquicordDevs.ZcraftElite, EquicordDevs.square],
     settings,
+    start() {
+        const flakes: { x: number; drift: number; size: number; opacity: number; progress: number }[] = [];
+        let last = Date.now();
+        let due = 0;
+        setInterval(() => {
+            const now = Date.now();
+            const elapsed = Math.min(now - last, 100);
+            last = now;
+            const view = viewport();
+            if (!view) return;
+            const { width, height } = view;
+            const { typeOfSnow, maxSize, speed, flakesPerSecond } = settings.store;
+            due += elapsed * flakesPerSecond / 1000;
+            while (due >= 1 && flakes.length < 512) {
+                flakes.push({
+                    x: Math.random(), drift: Math.random() * 200 - 100,
+                    size: 10 + Math.random() * (maxSize - 10),
+                    opacity: 0.5 + Math.random() / 2, progress: 0,
+                });
+                due--;
+            }
+            due %= 1;
+            for (const flake of flakes) flake.progress += elapsed * speed / (500 * height);
+            while (flakes[0]?.progress >= 1) flakes.shift();
+            draw(flakes.map(({ x, drift, size, opacity, progress }) => ({
+                x: x * (width - size) + drift * progress,
+                y: progress * (height + 2 * size) - 2 * size,
+                size, opacity, round: true,
+                text: typeOfSnow === "solid" ? undefined : "❄",
+            })));
+        }, 33);
+    },
 });

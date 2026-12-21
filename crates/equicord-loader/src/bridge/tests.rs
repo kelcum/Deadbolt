@@ -10823,3 +10823,28 @@ fn modal_plugins_open_code_image_and_markdown_nodes() {
     crate::api::rest::clear_test_mock();
     crate::api::state::reset();
 }
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn disabling_a_plugin_clears_only_its_overlay() {
+    use crate::plugin_api::overlay::has_frame;
+    let mut rig = Rig::new();
+    for owner in ["TestOverlayA", "TestOverlayB"] {
+        rig.load(
+            owner,
+            r#"equicord.definePlugin({
+            start() {
+                equicord.ui.overlay.draw([{ x: 1, y: 2, size: 10, text: "❄" }]);
+            }
+        })"#,
+        );
+        assert!(has_frame(owner));
+    }
+    settings_model::set("plugins.TestOverlayA.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.TestOverlayA.enabled".to_owned()));
+    assert!(!has_frame("TestOverlayA"));
+    assert!(has_frame("TestOverlayB"));
+    drop(rig);
+    assert!(!has_frame("TestOverlayB"));
+}
