@@ -660,130 +660,52 @@ fn arm64_observer_accepts_empty_weak(image: &Image, clone_target: usize) -> bool
     ]) if rt == weak)
 }
 
-fn raw_vector_drop(image: &Image, collect: usize, abi: Abi) -> Result<usize, String> {
-    use crate::utils::arm64::{Ins, decode};
+fn raw_vector_drop(image: &Image, collect: usize) -> Result<usize, String> {
     use crate::utils::image::{Survivors, choose};
 
     let (start, end) = image
         .function_bounds(collect)
         .ok_or("accessory collector bounds missing")?;
     let mut candidates = Vec::new();
-    if image.arm64 {
-        let code = |from, to| {
-            Some(
-                image
-                    .read(from, to - from)?
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &bytes)| decode(u32::from_le_bytes(bytes), from + i * 4))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let body = code(start, end).ok_or("accessory collector unreadable")?;
-        for seq in body.windows(3) {
-            let [Ins::Mov { rd: 1, imm: 8 }, Ins::Mov { rd: 2, imm: 16 }, Ins::Bl(drop)] = *seq else {
-                continue;
-            };
-            let Some((from, to)) = image
-                .function_bounds(drop)
-                .filter(|&(from, to)| from == drop && to - from < 0x80)
-            else {
-                continue;
-            };
-            let Some(code) = code(from, to) else { continue };
-            // RawVec drops only its buffer: read capacity and pointer, then tail-call deallocation.
-            if code.iter().any(|ins| {
-                matches!(
-                    ins,
-                    Ins::Cbz {
-                        rt: 2,
-                        nonzero: false,
-                        ..
-                    }
-                )
-            }) && code.iter().any(|ins| {
-                matches!(
-                    ins,
-                    Ins::Load {
-                        rn: 0,
-                        offset: 0,
-                        size: 8,
-                        simd: false,
-                        ..
-                    }
-                )
-            }) && code.iter().any(|ins| {
-                matches!(
-                    ins,
-                    Ins::Load {
-                        rt: 0,
-                        rn: 0,
-                        offset: 8,
-                        size: 8,
-                        simd: false,
-                        ..
-                    }
-                )
-            }) && code
-                .iter()
-                .any(|ins| matches!(ins, Ins::B(target) if !(from..to).contains(target)))
-            {
-                candidates.push(drop);
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let Op::Call(target) = insn.op
+            && state.argument(1) == Value::Constant(8)
+            && state.argument(2) == Value::Constant(16)
+            && let Some(drop) = match target {
+                Target::Direct(at) => Some(at),
+                Target::Slot(slot) => image.slot(slot, Slots::InImage),
+                _ => None,
             }
+        {
+            candidates.push(drop);
         }
-    } else {
-        let (vector, align_arg, size_arg) = match abi {
-            Abi::Win64 => (Register::RCX, Register::RDX, Register::R8),
-            Abi::SysV | Abi::Arm64 => (Register::RDI, Register::RSI, Register::RDX),
+        ControlFlow::Continue(())
+    });
+    candidates.retain(|&drop| {
+        let Some((from, to)) = image
+            .function_bounds(drop)
+            .filter(|&(from, to)| from == drop && to - from < 0x80)
+        else {
+            return false;
         };
-        let body = instructions(image, start, end - start).ok_or("accessory collector unreadable")?;
-        for seq in body.windows(3) {
-            let [align, size, call] = seq else { continue };
-            let argument = |ins: &iced_x86::Instruction, reg: Register, value| {
-                ins.code() == Code::Mov_r32_imm32
-                    && ins.op0_register().full_register() == reg
-                    && ins.immediate32() == value
-            };
-            if !argument(align, align_arg, 8) || !argument(size, size_arg, 16) || call.mnemonic() != Mnemonic::Call {
-                continue;
+        // RawVec drops only its buffer: read capacity and pointer, then tail-call deallocation.
+        let (mut loads, mut tail) = (Vec::new(), false);
+        flow::walk::<()>(image, from, to, |insn, state| {
+            match insn.op {
+                Op::Load { mem, size: 8, .. } => loads.push(state.load(mem, 0, 8)),
+                Op::Jump(Target::Slot(_)) => tail = true,
+                Op::Jump(Target::Direct(at)) if !(from..to).contains(&at) => tail = true,
+                _ => {}
             }
-            let Some(drop) = image.branch_target(call, Slots::InImage) else {
-                continue;
-            };
-            let Some((from, to)) = image
-                .function_bounds(drop)
-                .filter(|&(from, to)| from == drop && to - from < 0x80)
-            else {
-                continue;
-            };
-            let Some(code) = instructions(image, from, to - from) else {
-                continue;
-            };
-            if code
-                .iter()
-                .any(|ins| ins.mnemonic() == Mnemonic::Imul && ins.op1_register() == size_arg)
-                && code.iter().any(|ins| {
-                    ins.code() == Code::Mov_r64_rm64 && ins.memory_base() == vector && ins.memory_displacement64() == 0
-                })
-                && code.iter().any(|ins| {
-                    ins.code() == Code::Mov_r64_rm64
-                        && ins.op0_register() == vector
-                        && ins.memory_base() == vector
-                        && ins.memory_displacement64() == 8
-                })
-                && code.iter().any(|ins| {
-                    ins.mnemonic() == Mnemonic::Jmp
-                        && (ins.is_ip_rel_memory_operand()
-                            || ins.code() == Code::Jmp_rel32_64
-                                && !(from..to).contains(&(ins.near_branch_target() as usize)))
-                })
-            {
-                candidates.push(drop);
-            }
-        }
-    }
+            ControlFlow::Continue(())
+        });
+        let field = |offset| Value::Loaded {
+            from: Holder::Argument(0),
+            offset,
+            size: 8,
+        };
+        tail && loads.contains(&field(0)) && loads.contains(&field(8))
+    });
     choose(candidates, Survivors::Agree, Ok).named("Leyline RawVec buffer cleanup")
 }
 
@@ -816,7 +738,7 @@ fn prepare(image: &Image) -> Result<(usize, Targets), String> {
         let builder = BoxBuilder::Push(unsafe { std::mem::transmute::<usize, PushChild>(push) });
         (view, table, baseline, builder, allocate)
     };
-    let raw_drop = raw_vector_drop(image, collection.dispatch, abi)?;
+    let raw_drop = raw_vector_drop(image, collection.dispatch)?;
     // SAFETY: RawVec drops only the backing storage.
     let release = ReleaseBuffer(unsafe { std::mem::transmute::<usize, DropRawVector>(raw_drop) });
     if view.allocation_size != size_of::<RcView>() || view.callback_offset != 4 * size_of::<usize>() {
