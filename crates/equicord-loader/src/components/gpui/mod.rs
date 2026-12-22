@@ -2937,8 +2937,8 @@ impl Gpui {
         self.text_shared(SharedString::owned(text), size, weight, color)
     }
 
-    pub fn text_shared(&self, mut text: SharedString, size: f32, weight: f32, color: [f32; 4]) -> Div {
-        let mut line = self.style(self.div(), |style| {
+    pub fn text_shared(&self, text: SharedString, size: f32, weight: f32, color: [f32; 4]) -> Div {
+        let line = self.style(self.div(), |style| {
             style.px::<1>(style.layout.font_size, size);
             if weight > 0.0 {
                 style.put(style.layout.font_weight, 1u32);
@@ -2947,6 +2947,10 @@ impl Gpui {
             style.put(style.layout.text_color, 1u32);
             style.put(style.layout.text_color + 4, color);
         });
+        self.text_child(line, text)
+    }
+
+    fn text_child(&self, mut line: Div, mut text: SharedString) -> Div {
         let mut out = Div([0; 0x88]);
         // SAFETY: the native builder appends the borrowed string element and moves the Div to out.
         unsafe {

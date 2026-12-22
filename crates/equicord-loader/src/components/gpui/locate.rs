@@ -301,6 +301,7 @@ impl Raster {
 
 #[derive(PartialEq)]
 pub struct SvgBuilders {
+    pub drawable: Option<usize>,
     pub new: usize,
     pub path: usize,
     pub into_any: usize,
@@ -334,9 +335,54 @@ impl SvgBuilders {
                 path: *path,
                 into_any: *into_any,
                 style_box,
+                drawable: Self::drawable(image, *into_any, size),
             })
         })
         .named("SVG builders")
+    }
+
+    fn drawable(image: &Image, into_any: usize, size: usize) -> Option<usize> {
+        let (start, end) = image.function_bounds(into_any)?;
+        let mut tables = HashSet::new();
+        for entry in std::iter::once(start).chain(image.calls_in(start, end).into_iter().map(|(_, target)| target)) {
+            let Some((start, end)) = image.function_bounds(entry) else {
+                continue;
+            };
+            flow::walk_with_output::<()>(image, start, end, |insn, state| {
+                if let Op::Store { mem, src, size: 8, .. } = insn.op
+                    && state.address(mem, 0)
+                        == (Value::Offset {
+                            from: Holder::Output,
+                            offset: 16,
+                        })
+                    && let Value::Address(table) = state.operand(src)
+                    && image
+                        .read_uint(table + 8, 8)
+                        .is_some_and(|total| (size + 1..=size + 512).contains(&total))
+                    && let Some(layout) = super::surface_resolver::drawable_method(image, table, 4)
+                    && let Some((start, end)) = image.function_bounds(layout)
+                {
+                    let mut state_after_svg = false;
+                    flow::walk::<()>(image, start, end, |insn, state| {
+                        if let Op::Store { mem, size: 1, .. } = insn.op
+                            && state.address(mem, 0)
+                                == (Value::Offset {
+                                    from: Holder::Argument(0),
+                                    offset: size as i64,
+                                })
+                        {
+                            state_after_svg = true;
+                        }
+                        ControlFlow::Continue(())
+                    });
+                    if state_after_svg {
+                        tables.insert(table);
+                    }
+                }
+                ControlFlow::Continue(())
+            });
+        }
+        (tables.len() == 1).then(|| tables.into_iter().next()).flatten()
     }
 }
 
@@ -344,6 +390,9 @@ impl SvgBuilders {
 pub struct Layout {
     pub size: usize,
     pub max_size: usize,
+    pub margin: Option<usize>,
+    pub flex_direction: Option<usize>,
+    pub align_self: Option<usize>,
     pub padding: usize,
     pub gap: usize,
     pub align_items: usize,
@@ -420,6 +469,9 @@ impl Layout {
         Ok(Self {
             size: at(b"size")?,
             max_size: at(b"max_size")?,
+            margin: fields.get(&b"margin"[..]).copied(),
+            flex_direction: fields.get(&b"flex_direction"[..]).copied(),
+            align_self: fields.get(&b"align_self"[..]).copied(),
             padding: at(b"padding")?,
             gap: at(b"gap")?,
             align_items: at(b"align_items")?,
@@ -3311,6 +3363,7 @@ mod tests {
         let builders = builders(&image, &basics, size_of::<super::super::Switch>(), 0x400, 0x600).unwrap();
         let sidebar = sidebar(&image, &SIDEBAR_ICONS).unwrap();
         let (svg, raster) = (builders.svg.as_ref().unwrap(), builders.raster.as_ref().unwrap());
+        assert!(svg.drawable.is_some(), "{variable}: SVG drawable unavailable");
         assert!(sidebar.last_native_page > 0 && sidebar.last_native_page < 100);
 
         let mut pins = Pins::open(&image, "gpui.builders");

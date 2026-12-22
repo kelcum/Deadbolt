@@ -53,7 +53,7 @@ pub(super) unsafe fn with_id<R>(id: *const u8, image: Option<&Image>, read: impl
             })
             .filter(|id| {
                 id.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'{' | b'}' | b'.' | b':'))
             })
             .unwrap_or_default();
         // Tooltip keys are allocated in display order and can be recycled.

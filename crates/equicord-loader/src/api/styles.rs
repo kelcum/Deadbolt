@@ -1070,7 +1070,7 @@ pub fn active_palette_for_mode(is_light: bool) -> ThemePalette {
     palette_from_vars(vars)
 }
 
-fn palette_from_vars(vars: BTreeMap<String, String>) -> ThemePalette {
+pub(crate) fn palette_from_vars(vars: BTreeMap<String, String>) -> ThemePalette {
     let pick = |keys: &[&str]| -> Option<([f32; 4], [f32; 3])> {
         for &k in keys {
             if let Some(val) = vars.get(k) {

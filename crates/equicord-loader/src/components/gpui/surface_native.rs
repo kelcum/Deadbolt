@@ -199,7 +199,7 @@ mod runtime {
                 {
                     crate::log(&format!("surface classes: sprite scaling unavailable, {error}"));
                 }
-                if let Err(error) = super::super::surface_grid::install(image) {
+                if let Err(error) = super::super::surface_grid::install(image, &sites.fields) {
                     crate::log(&format!("surface classes: grid templates unavailable, {error}"));
                 }
             }
@@ -505,8 +505,8 @@ mod runtime {
                         let div = drawable.add(ancestry.interactivity - sites.div_interactivity);
                         crate::plugin_api::badges::row::append_directory(div.cast(), app, key);
                     }
-                    track.then(|| {
-                        surface_css::enter(inter as usize, id, drawable as usize, || {
+                    let scope = track.then(|| {
+                        surface_css::enter(inter as usize, id, drawable as usize, &[], || {
                             sites
                                 .children
                                 .map(|field| {
@@ -515,7 +515,20 @@ mod runtime {
                                 })
                                 .unwrap_or_default()
                         })
-                    })
+                    });
+                    if surface_css::has_child_rules()
+                        && let (Some(app), Some(field)) = (layout_app, sites.children)
+                    {
+                        let div = drawable.add(ancestry.interactivity - sites.div_interactivity);
+                        super::super::surface_layers::style_children(
+                            div.cast(),
+                            sites.div_interactivity,
+                            field,
+                            inter as usize,
+                            app,
+                        );
+                    }
+                    scope
                 })
             }
         }))

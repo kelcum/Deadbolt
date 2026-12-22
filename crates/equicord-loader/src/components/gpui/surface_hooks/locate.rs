@@ -204,7 +204,83 @@ pub(super) fn prepaint(image: &Image, into_any: usize) -> Option<usize> {
     candidates.pop().filter(|_| candidates.is_empty())
 }
 
+fn component_stack(image: &Image, layout: usize) -> Option<usize> {
+    let (start, end) = image.function_bounds(layout)?;
+    let mut candidates = BTreeSet::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let Op::Call(_) = insn.op
+            && state.argument(2) == Value::Argument(1)
+            && let Some(wrapper) = super::super::locate::callee(image, insn)
+            && let Some((start, end)) = image.function_bounds(wrapper)
+        {
+            flow::walk::<()>(image, start, end.min(start + 128), |call, state| {
+                if let Op::Call(_) = call.op
+                    && let Value::Offset {
+                        from: Holder::Argument(2),
+                        offset,
+                    } = state.argument(0)
+                    && state.argument(1) == Value::Argument(1)
+                    && let Ok(field) = usize::try_from(offset)
+                    && let Some(push) = super::super::locate::callee(image, call)
+                    && let Some(code) = body(image, push)
+                {
+                    let mut reads = BTreeSet::new();
+                    flow::walk::<()>(
+                        image,
+                        push,
+                        code.last().map_or(push, |last| last.next_ip() as usize),
+                        |insn, state| {
+                            if let Op::Load { mem, size: 8, .. } = insn.op
+                                && let Value::Loaded {
+                                    from: Holder::Argument(0),
+                                    offset,
+                                    ..
+                                } = state.load(mem, 0, 8)
+                            {
+                                reads.insert(offset);
+                            }
+                            ControlFlow::Continue(())
+                        },
+                    );
+                    let capacity = [0, 8, 32 * 40].iter().all(|at| reads.contains(at));
+                    let inline = code.iter().any(|i| {
+                        i.mnemonic() == Mnemonic::Cmp
+                            && i.op1_kind() == OpKind::Immediate8to64
+                            && i.immediate8to64() == 32
+                    });
+                    let stride = code.iter().any(|i| {
+                        i.mnemonic() == Mnemonic::Lea
+                            && i.memory_index_scale() == 4
+                            && i.memory_base() == i.memory_index()
+                    });
+                    let last = code.iter().any(|i| {
+                        i.mnemonic() == Mnemonic::Mov
+                            && i.op0_kind() == OpKind::Memory
+                            && i.memory_index_scale() == 8
+                            && i.memory_displacement64() == 32
+                    });
+                    if capacity
+                        && inline
+                        && stride
+                        && last
+                        && body(image, layout).is_some_and(|code| {
+                            code.iter()
+                                .any(|i| i.memory_displacement64() == (field + 32 * 40) as u64)
+                        })
+                    {
+                        candidates.insert(field);
+                    }
+                }
+                ControlFlow::Continue(())
+            });
+        }
+        ControlFlow::Continue(())
+    });
+    candidates.pop_first().filter(|_| candidates.is_empty())
+}
+
 pub(super) struct StyleSites {
+    pub(super) components: Option<usize>,
     pub(super) resolver: usize,
     pub(super) id_field: usize,
     pub(super) div_field: usize,
@@ -244,6 +320,7 @@ pub(super) fn surface_style(image: &Image, basics: &Basics) -> Result<StyleSites
         Ok((methods.prepaint, field, stack))
     })();
     Ok(StyleSites {
+        components: request_layout.and_then(|(layout, _)| component_stack(image, layout)),
         translation,
         resolver,
         id_field,

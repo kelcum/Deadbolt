@@ -1,6 +1,6 @@
 # QuickCSS element ids
 
-Phoenix has no DOM and no web class names, so selectors like `[class*="chatContent"]` or `.theme-dark #app-mount` match nothing. QuickCSS and themes reach Phoenix's own elements by the id Phoenix gives them:
+Phoenix has no DOM or web class names. QuickCSS and themes use the ids Phoenix gives its elements.
 
 ```css
 :root {
@@ -28,7 +28,33 @@ Ids combine with `>`, descendant selectors, `:hover`, `:focus-within`, `:is`, `:
 
 `#dm-list > div:nth-child(odd)` selects containers in odd positions. Positions start at 1 and count all direct children, including text and icons. Use `:first-child`, `:last-child`, `:nth-child(2)` or `:nth-last-child(2)`. Both nth selectors accept a positive integer, `odd` or `even`.
 
-Supported properties: `opacity`, `color`, `background` and `background-color`, `border-color`, `border-width`, `border-radius`, `box-shadow` (px lengths), `padding`, `gap`, sizes, `inset`, `position`, `display`, `flex`, `flex-wrap`, `align-items`, `justify-content`, `overflow`, `font-size`, `font-weight`, `transform`, `transition`, `pointer-events`, `z-index` and `grid-template-rows` and `-columns`.
+`::before` and `::after` add children when `content` is a quoted string of up to 200 bytes. Use `content: ""` for a box without text. Added children do not count toward child positions. Their text accepts `font-family`, `font-size`, `font-weight` and `line-height` in pixels.
+
+```css
+#dm-list::before {
+    content: "Messages";
+    font-weight: 600;
+    padding-inline: 8px;
+}
+
+.theme-dark {
+    #dm-item:hover { background-tint: #ffffff80; }
+}
+
+@media (prefers-color-scheme: light) {
+    #dm-item { border: 1dpx solid #ddd; }
+}
+```
+
+Use `svg` for native icons. On Windows x64, `Avatar > div` matches a container rendered directly by an Avatar component. A full name such as `mana_gpui::components::avatar::Avatar` works too. `#dm-item > node` sets layout lengths on non-container layout requests. Only fields traced through the native layout conversion are available.
+
+Windows x64 also supports paint rules. `#dm-item::text` and `#dm-item::icon` take `color`, `::image` takes corner radii, and `::box` takes a background, border color, widths and radii. These rules change the drawing without moving surrounding elements. `background-tint` multiplies the original solid fill's alpha by the tint's alpha.
+
+Use `@font-face { font-family: "gg sans"; src: url("fonts/Example.ttf"); }` to replace the main family, or `src: local("Example")` for an installed family. Font files must be inside the themes folder and at most 64 MiB. Supported extensions are `.ttf`, `.otf` and `.ttc`. Use the file's family name or map a single-family file to `gg sans`, `gg sans mono` or an ABC Ginto family. FontLoader settings take precedence.
+
+Other properties include `opacity`, `color`, `background`, `background-color`, `border` (solid), `border-color`, `border-width`, `border-radius`, `box-shadow` (px lengths), `margin`, `padding`, `gap`, sizes, `inset`, `position`, `display`, `flex`, `flex-direction`, `flex-wrap`, `align-items`, `align-self`, `justify-content`, `overflow`, `transform`, `transition`, `pointer-events`, `z-index`, `grid-template-rows` and `grid-template-columns`.
+
+Margins, padding, insets and border widths accept logical sides such as `margin-block` and `border-inline-end-width`. Inline start is left. For element lengths, `px` follows the host zoom and `dpx` stays fixed.
 
 Pictures need an `https://` URL and work on Windows only for now:
 

@@ -35,6 +35,7 @@ struct GridConversion {
     style: usize,
     templates: [usize; 2],
     marks: [usize; 2],
+    copied: BTreeMap<usize, usize>,
     scale: Scale,
     allocate: usize,
     deallocate: usize,
@@ -64,10 +65,11 @@ impl GridConversion {
             if !uses_owned_line_names(image, style).ok_or("conversion unreadable")? {
                 return Err("no owned grid line names".into());
             }
+            let mut copied = BTreeMap::new();
             let marks = match scale {
                 Scale::Arguments => Some(templates),
                 Scale::Field(_) if image.arm64 => arm64_copied_templates(image, style, templates),
-                Scale::Field(_) => x64_copied_templates(image, style, templates),
+                Scale::Field(_) => x64_copied_templates(image, style, templates, &mut copied),
             }
             .ok_or("grid templates not copied from a GPUI Style")?;
             let (allocate, deallocate) = grid_allocator(image, repeat)
@@ -85,6 +87,7 @@ impl GridConversion {
                 style,
                 templates,
                 marks,
+                copied,
                 scale,
                 allocate,
                 deallocate,
@@ -345,7 +348,12 @@ fn repeat_templates(image: &Image, style: usize, input: u8) -> Option<(usize, [u
 
 // A converter that takes a copied input is called from the layout request,
 // which copies each template's repeat count from the GPUI Style into the input.
-fn x64_copied_templates(image: &Image, conversion: usize, templates: [usize; 2]) -> Option<[usize; 2]> {
+fn x64_copied_templates(
+    image: &Image,
+    conversion: usize,
+    templates: [usize; 2],
+    copied: &mut BTreeMap<usize, usize>,
+) -> Option<[usize; 2]> {
     let (args, _) = locate::abi(image);
     let mut info = InstructionInfoFactory::new();
     let mut writes = |ins: &Instruction, register: Register| {
@@ -406,6 +414,44 @@ fn x64_copied_templates(image: &Image, conversion: usize, templates: [usize; 2])
         };
         if style != same || first == second {
             return None;
+        }
+        let mut mapping = BTreeMap::new();
+        for (index, store) in section.iter().enumerate() {
+            if !matches!(
+                store.mnemonic(),
+                Mnemonic::Mov | Mnemonic::Movd | Mnemonic::Movss | Mnemonic::Movups
+            ) || store.op0_kind() != OpKind::Memory
+                || store.op1_kind() != OpKind::Register
+                || store.memory_base() != base
+                || store.memory_index() != Register::None
+            {
+                continue;
+            }
+            let value = store.op1_register().full_register();
+            let Some(load) = section[..index].iter().rev().find(|ins| writes(ins, value)) else {
+                continue;
+            };
+            let size = store.memory_size().size();
+            if load.mnemonic() != store.mnemonic()
+                || load.op1_kind() != OpKind::Memory
+                || load.memory_base() != style
+                || load.memory_index() != Register::None
+                || load.memory_size().size() != size
+            {
+                continue;
+            }
+            let dest = (store.memory_displacement64() as usize).wrapping_sub(start);
+            if dest.saturating_add(size) > templates[0].min(templates[1]) {
+                continue;
+            }
+            for byte in 0..size {
+                mapping.insert(load.memory_displacement64() as usize + byte, dest + byte);
+            }
+        }
+        if found.is_empty() {
+            *copied = mapping;
+        } else {
+            copied.retain(|src, dest| mapping.get(src) == Some(dest));
         }
         found.insert([first, second]);
     }
@@ -589,6 +635,13 @@ fn surface_grid_locates_native_conversion_and_allocation() {
         assert_ne!(conversion.allocate, conversion.deallocate);
         assert_ne!(conversion.templates[0], conversion.templates[1]);
         assert_ne!(conversion.marks[0], conversion.marks[1]);
+        if variable == "EQUICORD_TEST_PE" && matches!(conversion.scale, Scale::Field(_)) {
+            assert!(
+                (0..48).all(|offset| conversion.copied.values().any(|&dest| dest == offset)),
+                "{:?}",
+                conversion.copied
+            );
+        }
         if !image.arm64 {
             let forwarded = match conversion.scale {
                 Scale::Arguments => 4,

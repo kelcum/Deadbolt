@@ -103,7 +103,7 @@ pub(super) fn drawable_method_x64(image: &Image, table: usize, slot: usize) -> O
     }
 }
 
-fn drawable_method(image: &Image, table: usize, slot: usize) -> Option<usize> {
+pub(super) fn drawable_method(image: &Image, table: usize, slot: usize) -> Option<usize> {
     if !image.arm64 {
         return drawable_method_x64(image, table, slot);
     }

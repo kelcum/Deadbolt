@@ -406,6 +406,88 @@ pub(super) unsafe fn last_child_first(div: *mut Div) {
     }
 }
 
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(super) unsafe fn style_children(div: *mut Div, interactivity: usize, field: usize, identity: usize, app: usize) {
+    use super::{Gpui, SharedString, surface_css::Part, surface_refs, surface_style::Value};
+
+    if !super::is_ready() || !surface_refs::drawing() || surface_refs::is_own(identity) {
+        return;
+    }
+    if let Some(styles) = surface_css::child_style(identity, Part::Svg)
+        && let Some(controls) = super::CONTROLS.get()
+        && let Ok(svg) = &controls.builders.svg
+        && let Some(table) = svg.drawable
+        && let Some(fields) = super::surface_style_layout::ComputedFields::refinement(&controls.builders.layout)
+        && let Some(list) = (unsafe { children(div, field) })
+    {
+        for index in 0..list.count {
+            // SAFETY: only a live Drawable<Svg> with the verified vtable starts with this Svg.
+            unsafe {
+                let element = list.elements.add(index).cast::<usize>();
+                if element.add(2).read() != table {
+                    continue;
+                }
+                let drawable = element.add(1).cast::<*mut u8>().read();
+                let out = drawable.add(svg.style_box).cast::<*mut u8>().read_unaligned();
+                for (name, value) in &styles {
+                    super::surface_style::apply(out, &fields, name, value.clone());
+                }
+            }
+        }
+    }
+    for part in [Part::Before, Part::After] {
+        let Some(mut style) = surface_css::child_style(identity, part) else {
+            continue;
+        };
+        let Some(Value::Text(content)) = style.remove("content") else {
+            continue;
+        };
+        if content.len() > 200 {
+            continue;
+        }
+        super::render_with_app(app as *mut _, || {
+            let mut child = Gpui.div();
+            if !content.is_empty() {
+                child = Gpui.text_child(child, SharedString::owned(&content));
+            }
+            child = Gpui.style(child, |s| {
+                if let Some(Value::Text(name)) = style.remove("font-family")
+                    && let Some(at) = s.layout.font_family
+                {
+                    s.put(at, SharedString::owned(&name));
+                }
+                if let Some(Value::Scalar(tag, height)) = style.remove("line-height") {
+                    s.put(
+                        s.layout.line_height,
+                        (u64::from(height.to_bits()) << 32) | u64::from(tag),
+                    );
+                }
+            });
+            // SAFETY: the builder and the parent use the same located Div layout.
+            let own = unsafe { child.0.as_ptr().add(interactivity).cast::<usize>().read_unaligned() };
+            let mut element = [0u64; 4];
+            Gpui.into_any(child, element.as_mut_ptr().cast());
+            surface_refs::register_generated(own, element[1] as usize, style);
+            // SAFETY: the layout call owns this Div and has not visited its children yet.
+            unsafe {
+                div.write(Gpui.push_any(div.read(), element));
+                if part == Part::Before
+                    && let Some(list) = children(div, field)
+                {
+                    std::slice::from_raw_parts_mut(list.elements, list.count).rotate_right(1);
+                }
+            }
+        });
+    }
+}
+
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) unsafe fn child_positions(div: *mut Div, field: usize) -> std::collections::BTreeMap<usize, (usize, usize)> {
     // SAFETY: the caller supplies the verified children field of a live Div.
     let Some(list) = (unsafe { children(div, field) }) else {
@@ -414,12 +496,18 @@ pub(super) unsafe fn child_positions(div: *mut Div, field: usize) -> std::collec
     if list.count > 16384 {
         return Default::default();
     }
-    (0..list.count)
-        .map(|i| {
+    let drawables: Vec<_> = (0..list.count)
+        .filter_map(|i| {
             // SAFETY: each initialized AnyElement stores its Drawable pointer before the vtable.
             let drawable = unsafe { list.elements.add(i).cast::<usize>().add(1).read() };
-            (drawable, (i + 1, list.count - i))
+            (!super::surface_refs::is_generated(drawable)).then_some(drawable)
         })
+        .collect();
+    let count = drawables.len();
+    drawables
+        .into_iter()
+        .enumerate()
+        .map(|(i, drawable)| (drawable, (i + 1, count - i)))
         .collect()
 }
 

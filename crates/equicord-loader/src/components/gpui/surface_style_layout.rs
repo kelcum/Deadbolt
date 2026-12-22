@@ -18,6 +18,9 @@ pub(super) struct ComputedFields {
     pub(super) position: Option<usize>,
     pub(super) sizes: [Option<usize>; 7],
     pub(super) inset: [Option<usize>; 4],
+    pub(super) margin: [Option<usize>; 4],
+    pub(super) flex_direction: Option<usize>,
+    pub(super) align_self: Option<usize>,
     pub(super) padding: [Option<usize>; 4],
     pub(super) gap: [Option<usize>; 2],
     pub(super) borders: [Option<usize>; 4],
@@ -140,6 +143,21 @@ impl ComputedFields {
         Some(fields)
     }
 
+    pub(super) fn refinement(layout: &Layout) -> Option<Self> {
+        let mut fields = Self::from_copies(
+            layout,
+            Some,
+            |field, _| Some(field),
+            (
+                Some(layout.text_color),
+                Some(layout.font_size),
+                Some(layout.font_weight),
+            ),
+        )?;
+        fields.flex_factors = [None; 2];
+        Some(fields)
+    }
+
     fn from_copies(
         layout: &Layout,
         mapped: impl Fn(usize) -> Option<usize>,
@@ -171,6 +189,9 @@ impl ComputedFields {
             ]
             .map(length),
             inset: std::array::from_fn(|i| length(layout.inset + i * 8)),
+            margin: std::array::from_fn(|i| length(layout.margin? + i * 8)),
+            flex_direction: layout.flex_direction.and_then(|field| enum_byte(field, u8::MAX)),
+            align_self: layout.align_self.and_then(|field| enum_byte(field, u8::MAX)),
             padding: std::array::from_fn(|i| length(layout.padding + i * 8)),
             gap: [layout.gap, layout.gap + 8].map(length),
             borders: std::array::from_fn(|i| mapped(layout.border_widths + i * 8 + 4)?.checked_sub(4)),
@@ -229,7 +250,7 @@ fn copied_offset(copies: &[(usize, usize, usize)], field: usize) -> Option<usize
 }
 
 #[test]
-fn locates_the_native_box_shadow_vector() {
+fn locates_the_native_layout_fields_and_box_shadow_vector() {
     use super::locate::{abi, decode_arm64};
     use super::surface_resolver::x64_function;
     use super::surface_style::NativeShadow;
@@ -244,8 +265,22 @@ fn locates_the_native_box_shadow_vector() {
         let resolver =
             super::surface_resolver::locate(&image, &basics).unwrap_or_else(|error| panic!("{variable}: {error}"));
         let layout = Layout::resolve(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
-        let shadows = ComputedFields::locate(&image, resolver.refine, &layout)
-            .and_then(|fields| fields.box_shadow)
+        let fields = ComputedFields::locate(&image, resolver.refine, &layout).expect("computed fields");
+        for name in [
+            "margin-top",
+            "margin-right",
+            "margin-bottom",
+            "margin-left",
+            "flex-direction",
+            "align-self",
+        ] {
+            assert!(
+                super::surface_style::field(name, &fields).is_some(),
+                "{variable}: {name} unavailable"
+            );
+        }
+        let shadows = fields
+            .box_shadow
             .unwrap_or_else(|| panic!("{variable}: native box shadow vector unavailable"));
         assert_ne!(shadows.allocate, shadows.release, "{variable}");
 
