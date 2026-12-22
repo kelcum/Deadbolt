@@ -1467,7 +1467,14 @@ fn render_extension_node_at(
             if let Some(icon_path) = g.valid_icon(node) {
                 let size = node["size"].as_f64().unwrap_or(16.0) as f32;
                 let (color, hover, _) = Gpui::slot_icon_colors(node);
-                g.hover_icon(icon_path, size, color, hover)
+                let icon = g.hover_icon(icon_path, size, color, hover);
+                if let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty())
+                    && let Some(place) = next()
+                {
+                    g.child(icon, g.cover_button_owned(place, "", tooltip, 0, |_| {}))
+                } else {
+                    icon
+                }
             } else {
                 g.div()
             }

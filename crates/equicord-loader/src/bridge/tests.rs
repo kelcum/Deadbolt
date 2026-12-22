@@ -5099,12 +5099,16 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         assert!(
             children
                 .iter()
-                .any(|child| child["icon"] == "equicord/platform/desktop.svg" && child["size"] == size)
+                .any(|child| child["icon"] == "equicord/platform/desktop.svg"
+                    && child["size"] == size
+                    && child["tooltip"] == "Desktop")
         );
         assert!(
             children
                 .iter()
-                .any(|child| child["icon"] == "equicord/platform/mobile.svg" && child["size"] == size - 3)
+                .any(|child| child["icon"] == "equicord/platform/mobile.svg"
+                    && child["size"] == size - 3
+                    && child["tooltip"] == "Mobile")
         );
     }
 

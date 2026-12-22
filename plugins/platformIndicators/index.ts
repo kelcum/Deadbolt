@@ -66,7 +66,11 @@ function platformIcon(platform: string, small: boolean) {
     const { ConsoleIcon } = settings.store;
     const name = platform === "embedded" && ConsoleIcon !== "equicord" ? ConsoleIcon : platform;
     const size = name === "mobile" ? 17 : name === "suncord" ? 24 : 20;
-    return { icon: PLATFORM_ICONS[name] ?? PLATFORM_ICONS.desktop, size: size - (small ? 3 : 0) };
+    return {
+        icon: PLATFORM_ICONS[name] ?? PLATFORM_ICONS.desktop,
+        tooltip: PLATFORM_LABELS[platform] ?? platform.charAt(0).toUpperCase() + platform.slice(1),
+        size: size - (small ? 3 : 0),
+    };
 }
 
 function platformIndicator(user: any, small: boolean): Equicord.UiNode | null {
@@ -203,7 +207,6 @@ definePlugin({
         if (!settings.store.list || !user || (user.bot && !settings.store.showBots)) return null;
         return Object.entries(getClientStatus(user.id) ?? {}).map(([platform, status]) => ({
             ...platformIcon(platform, true),
-            tooltip: PLATFORM_LABELS[platform] ?? platform.charAt(0).toUpperCase() + platform.slice(1),
             color: statusColor(status),
         }));
     },
