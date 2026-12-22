@@ -8,9 +8,7 @@ use std::ffi::c_void;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
-#[cfg(target_arch = "x86_64")]
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
@@ -46,10 +44,11 @@ pub const PATCH_EVENT: &str = "equicord:context-menu-patch";
 const OPENING_GAP: Duration = Duration::from_millis(500);
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Targets {
     pub menu_from_entries: usize,
-    pub menu_extend: Option<usize>,
+    pub menu_extend: Result<(usize, Vec<usize>), String>,
+    pub extend_takes_iter: bool,
     pub chat_message_menu: Option<usize>,
     pub join_menu_groups: usize,
     pub grow_one: usize,
@@ -99,9 +98,7 @@ static TEXTAREA_MENU: AtomicUsize = AtomicUsize::new(0);
 static GUILD_CLICK_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static LEYLINE: std::sync::OnceLock<Leyline> = std::sync::OnceLock::new();
-#[cfg(target_arch = "x86_64")]
 static EXTEND_RETURNS: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
-#[cfg(target_arch = "x86_64")]
 static EXTEND_TAKES_ITER: AtomicBool = AtomicBool::new(false);
 static LEYLINE_ACTIONS: Mutex<Vec<LeylineAction>> = Mutex::new(Vec::new());
 #[cfg(target_arch = "x86_64")]
@@ -1066,14 +1063,8 @@ core::arch::global_asm!(
     ".globl {eq_menu_extend_entry}",
     ".p2align 2",
     "{eq_menu_extend_entry}:",
-    "    stp x29, x30, [sp, #-48]!",
-    "    mov x29, sp",
-    "    stp x0, x1, [sp, #16]",
-    "    bl {eq_transform_menu_extend}",
-    "    ldp x0, x1, [sp, #16]",
-    "    ldp x29, x30, [sp], #48",
-    crate::utils::arm64::load_trampoline!("{extend_tramp}"),
-    "    br x16",
+    "    mov x2, x30",
+    "    b {eq_menu_extend}",
     ".globl {eq_textarea_menu_entry}",
     ".p2align 2",
     "{eq_textarea_menu_entry}:",
@@ -1146,7 +1137,6 @@ core::arch::global_asm!(
     crate::utils::arm64::load_trampoline!("{chat_msg_tramp}"),
     "    br x16",
     menu_tramp = sym MENU_TRAMP,
-    extend_tramp = sym MENU_EXTEND_TRAMP,
     textarea_menu = sym TEXTAREA_MENU,
     rec_chat_msg = sym record_chat_message_menu_ids,
     chat_msg_tramp = sym CHAT_MSG_MENU_TRAMP,
@@ -1155,7 +1145,7 @@ core::arch::global_asm!(
     eq_menu_from_entries_entry = sym eq_menu_from_entries_entry,
     eq_transform_menu_vec = sym eq_transform_menu_vec,
     eq_menu_extend_entry = sym eq_menu_extend_entry,
-    eq_transform_menu_extend = sym eq_transform_menu_extend,
+    eq_menu_extend = sym eq_menu_extend,
     eq_textarea_menu_entry = sym eq_textarea_menu_entry,
     eq_call_menu_item_new = sym eq_call_menu_item_new,
     eq_call_header_row_new = sym eq_call_header_row_new,
@@ -1913,7 +1903,6 @@ extern "C" fn eq_transform_menu_vec(vec: *mut RawVecMenuEntry) {
     let _ = transform_menu_vec_inner(vec);
 }
 
-#[cfg_attr(target_arch = "aarch64", unsafe(no_mangle))]
 extern "C" fn eq_transform_menu_extend(dst: *mut RawVecMenuEntry, src: *mut RawVecMenuEntry) {
     let target = transform_menu_vec_inner(src);
     if target == Some("message") {
@@ -2165,14 +2154,14 @@ fn grow_size(image: &Image, grow_one: usize) -> Option<u64> {
 /// prepending the 4-emoji quick-reaction header), both the right-click menu and the `...` More
 /// button pass the finished `Vec<MenuEntry>` into a small `<= 16`-instruction `extend` wrapper
 /// carrying the entry size.
-fn locate_menu_extend_arm64(image: &Image, chat_message_menu: usize, entry_size: usize) -> Option<usize> {
+fn locate_menu_extend_arm64(image: &Image, chat_message_menu: usize, entry_size: usize) -> Option<(usize, Vec<usize>)> {
     let mut hits = Vec::new();
     for call_site in image.call_refs(chat_message_menu) {
         let Some((from, to)) = image.function_bounds(call_site) else {
             continue;
         };
         let scan_to = (call_site + 0x60).min(to);
-        for (_, raw_callee) in image.calls_in(call_site + 4, scan_to) {
+        for (site, raw_callee) in image.calls_in(call_site + 4, scan_to) {
             let callee = unwrap_tail(image, raw_callee);
             if (from..to).contains(&callee) || callee == chat_message_menu {
                 continue;
@@ -2185,16 +2174,14 @@ fn locate_menu_extend_arm64(image: &Image, chat_message_menu: usize, entry_size:
                     .iter()
                     .any(|&(_, ins)| matches!(ins, Ins::Mov { imm, .. } if imm as usize == entry_size))
             {
-                hits.push(callee);
+                hits.push((callee, site + 4));
             }
         }
     }
-    hits.sort_unstable();
-    hits.dedup();
-    match hits[..] {
-        [only] => Some(only),
-        _ => None,
-    }
+    let &(extend, _) = hits.first()?;
+    hits.iter()
+        .all(|&(target, _)| target == extend)
+        .then(|| (extend, hits.iter().map(|&(_, at)| at).collect()))
 }
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
@@ -2401,11 +2388,20 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
         }
         start
     });
-    let menu_extend = chat_message_menu.and_then(|addr| locate_menu_extend_arm64(image, addr, entry_size));
+    let vec_extend = chat_message_menu.and_then(|addr| locate_menu_extend_arm64(image, addr, entry_size));
+    let extend_takes_iter = vec_extend.is_none();
+    let menu_extend = vec_extend.map_or_else(
+        || {
+            let message = chat_message_menu.ok_or("message menu not found")?;
+            locate_extend_iter(image, message, entry_size)
+        },
+        Ok,
+    );
 
     Ok(Targets {
         menu_from_entries,
         menu_extend,
+        extend_takes_iter,
         chat_message_menu,
         join_menu_groups,
         grow_one,
@@ -2690,7 +2686,7 @@ fn locate_extend_x86(image: &Image, message: usize, entry_size: usize) -> Result
         });
     }
     if shared.as_ref().is_none_or(HashSet::is_empty) {
-        return locate_extend_iter_x86(image, message, entry_size);
+        return locate_extend_iter(image, message, entry_size);
     }
     match shared.unwrap_or_default().into_iter().collect::<Vec<_>>()[..] {
         [extend] => Ok((
@@ -2709,17 +2705,24 @@ fn locate_extend_x86(image: &Image, message: usize, entry_size: usize) -> Result
 }
 
 // Canary inlines extend into the menu's callers, up to the first call after the Vec became an iterator.
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn locate_extend_iter_x86(image: &Image, message: usize, entry_size: usize) -> Result<(usize, Vec<usize>), String> {
+fn locate_extend_iter(image: &Image, message: usize, entry_size: usize) -> Result<(usize, Vec<usize>), String> {
     let calls: Vec<(usize, usize)> = image
         .call_refs(message)
         .into_iter()
         .filter_map(|site| {
-            let mut code = Decoder::with_ip(64, image.read(site, 0xa0)?, site as u64, DecoderOptions::NONE).into_iter();
-            code.find(|ins| {
-                ins.mnemonic() == Mnemonic::Imul && ins.op_count() == 3 && ins.immediate(2) as usize == entry_size
+            let mut code = ops::code(image, site, site + 0xa0).into_iter();
+            code.find(|insn| match insn.op {
+                Op::Multiply {
+                    by: Operand::Imm(by), ..
+                } => by as usize == entry_size,
+                Op::Immediate { value, .. } => image.arm64 && value as usize == entry_size,
+                _ => false,
             })?;
-            code.find_map(|ins| Some((gpui::call_target(image, &ins)?, ins.next_ip() as usize)))
+            code.find_map(|insn| match insn.op {
+                Op::Call(Target::Direct(target)) => Some((target, insn.next())),
+                Op::Call(Target::Slot(slot)) => Some((image.slot(slot, Slots::InCode)?, insn.next())),
+                _ => None,
+            })
         })
         .collect();
     match calls[..] {
@@ -3440,11 +3443,18 @@ pub fn install(image: &Image) -> String {
 
     // Hook `Vec<MenuEntry>::extend` (chat message right-click with 4-emoji reaction header bar
     // and `...` More button, which bypass `Menu::from_entries`).
-    if let Some(addr) = targets.menu_extend
-        && let Ok(h) = unsafe { Hook::install(addr, eq_menu_extend_entry as *const () as usize, &MENU_EXTEND_TRAMP) }
-    {
-        std::mem::forget(h);
-        msg.push_str(&format!("; extend={:#x}", addr - image.base));
+    let extend = targets.menu_extend.and_then(|(addr, returns)| {
+        crate::utils::arguments::forwards(image, addr, 2).map_err(|err| err.describe("extend"))?;
+        let _ = EXTEND_RETURNS.set(returns);
+        EXTEND_TAKES_ITER.store(targets.extend_takes_iter, Ordering::Release);
+        // SAFETY: `forwards` proved the two arguments, and the entry passes them on with the return address.
+        let hook = unsafe { Hook::install(addr, eq_menu_extend_entry as *const () as usize, &MENU_EXTEND_TRAMP) }?;
+        std::mem::forget(hook);
+        Ok(addr)
+    });
+    match extend {
+        Ok(addr) => msg.push_str(&format!("; extend={:#x}", addr - image.base)),
+        Err(err) => msg.push_str(&format!("; extend off: {err}")),
     }
 
     // Hook passive chat message ID capture so `Menu::from_entries` knows the exact clicked
@@ -4095,7 +4105,7 @@ core::arch::global_asm!(
     "eq_menu_extend_entry:",
     "    mov r8, qword ptr [rsp]",
     "    jmp {detour}",
-    detour = sym eq_menu_extend_x86,
+    detour = sym eq_menu_extend,
 );
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 core::arch::global_asm!(
@@ -4104,11 +4114,10 @@ core::arch::global_asm!(
     "eq_menu_extend_entry:",
     "    mov rdx, qword ptr [rsp]",
     "    jmp {detour}",
-    detour = sym eq_menu_extend_x86,
+    detour = sym eq_menu_extend,
 );
 
-#[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn eq_menu_extend_x86(dst: Rows, src: Rows, from: usize) {
+extern "C-unwind" fn eq_menu_extend(dst: Rows, src: Rows, from: usize) {
     if EXTEND_RETURNS.get().is_some_and(|returns| returns.contains(&from)) {
         if EXTEND_TAKES_ITER.load(Ordering::Acquire) {
             let stride = ENTRY_STRIDE.load(Ordering::Relaxed);
@@ -4872,7 +4881,10 @@ mod tests {
             Offset(locate_selection(&image, found.chat_message_menu.unwrap()).unwrap()),
         );
         pins.address("rows.from_entries", found.menu_from_entries);
-        pins.pin("rows.extend", found.menu_extend.map(|at| Address(at - image.base)));
+        let (extend, returns) = found.menu_extend.unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(returns.len(), 2, "right-click and `...` menus");
+        assert_eq!(crate::utils::arguments::forwards(&image, extend, 2), Ok(()));
+        pins.address("rows.extend", extend);
         pins.address("rows.join_menu_groups", found.join_menu_groups);
         pins.address("rows.grow_one", found.grow_one);
         pins.address("rows.menu_item_new", found.menu_item_new);
