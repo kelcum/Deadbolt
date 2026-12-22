@@ -151,6 +151,24 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
         ("host.userSettings", [Value::String(op), Value::String(group), Value::String(key)]) if op == "getSetting" => {
             return Ok(user_settings::get_setting(group, key));
         }
+        ("host.surface", [Value::String(action), surface]) if action == "available" => {
+            return Ok(json!(surface_classes::available(surface.as_str().map(str::to_owned))));
+        }
+        ("host.surface", [Value::String(action), Value::String(surface)]) if action == "data" => {
+            return Ok(json!(surface_classes::data(surface)));
+        }
+        ("host.surface", [Value::String(action), Value::String(surface)]) if action == "refresh" => {
+            if surface_classes::native_id(surface).is_none() {
+                return Err("unknown surface".into());
+            }
+            if !super::super::send(super::Task::RefreshSurface {
+                owner: owner.into(),
+                surface: surface.clone(),
+            }) {
+                surface_classes::redraw();
+            }
+            return Ok(Value::Null);
+        }
         ("host.surface", [Value::String(action), Value::String(surface), id, props]) => {
             let id = id
                 .as_u64()
@@ -498,6 +516,11 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
 }
 
 pub(super) fn release(owner: &str) {
+    #[cfg(windows)]
+    super::super::TOOLBOX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(owner);
     crate::api::local_net::clear_owner(owner);
     audio_player::clear_owner(owner);
     if !crate::plugin_api::surface_classes::release(owner).is_empty() {

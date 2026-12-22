@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 mod host;
 #[path = "plugin_settings.rs"]
 mod plugin_settings;
+#[path = "stardust/ui.rs"]
+mod ui;
 mod client {
     include!(concat!(env!("STARDUST_DIR"), "/src/worker.rs"));
 }
@@ -232,10 +234,10 @@ impl Engine {
         };
         let process = pending.next().unwrap_or_else(|| PendingWorker::spawn(&self.executable));
         match process.and_then(|mut worker| {
-            if !loaded.settings_loaded {
+            if !loaded.settings_loaded || cfg!(windows) && grants.contains(&"host.extension") {
                 worker.initial_before = Some((
                     "equicord:settings-bridge".into(),
-                    serde_json::json!({"op":"definitions"}),
+                    serde_json::json!({"op": if loaded.settings_loaded { "restart" } else { "definitions" }}),
                 ));
             }
             let name = owner.clone();
@@ -266,7 +268,9 @@ impl Engine {
                     }
                     loaded.settings_loaded = true;
                 }
-                loaded.worker = Some(worker)
+                loaded.worker = Some(worker);
+                #[cfg(windows)]
+                self.toolbox(index, None);
             }
             Err(e) => {
                 host::release(&source.name);
@@ -282,7 +286,7 @@ impl Engine {
         let mut hooks = BTreeSet::new();
         for worker in self.loaded.iter().filter_map(|p| p.worker.as_ref()) {
             for event in &worker.before_events {
-                if event == "equicord:settings-bridge" {
+                if matches!(event.as_str(), "equicord:settings-bridge" | "equicord:toolbox") {
                     continue;
                 }
                 hooks.insert((true, event));
@@ -304,7 +308,7 @@ impl Engine {
     }
 
     fn dispatch(&mut self, event: &str, data: &str, deadline: Option<Instant>) -> Verdict {
-        if event == "equicord:settings-bridge" {
+        if matches!(event, "equicord:settings-bridge" | "equicord:toolbox") {
             return Verdict::Pass;
         }
         let Ok(payload) = serde_json::from_str::<Value>(data) else {
@@ -401,6 +405,33 @@ impl Engine {
 
     fn handle(&mut self, task: Task) {
         match task {
+            #[cfg(windows)]
+            Task::ToolboxRefresh => {
+                for index in 0..self.loaded.len() {
+                    self.toolbox(index, None);
+                }
+            }
+            #[cfg(windows)]
+            Task::ToolboxClick { owner, label } => {
+                if super::toolbox_labels(owner).contains(&label)
+                    && let Some(index) = self.loaded.iter().position(|p| p.source.name == owner.name)
+                {
+                    self.toolbox(index, Some(label));
+                }
+            }
+            Task::RefreshSurface { owner, surface } => {
+                for other in crate::plugin_api::surface_classes::owners(&surface) {
+                    if other != owner {
+                        self.deliver(
+                            &other,
+                            "equicord:surface-refresh",
+                            serde_json::json!({"surface":surface}),
+                            Some(Instant::now() + TASK_LIMIT),
+                        );
+                    }
+                }
+                crate::plugin_api::surface_classes::redraw();
+            }
             Task::Before {
                 event,
                 data,
@@ -535,30 +566,60 @@ impl Engine {
                 all(any(windows, target_os = "linux"), target_arch = "x86_64"),
                 all(target_os = "macos", target_arch = "aarch64")
             ))]
-            Task::SurfacePointer {
-                surface,
-                event,
-                input,
-                mut flags,
-                deadline,
-                reply,
-                ..
-            } => {
-                for (owner, provider) in crate::plugin_api::surface_classes::event_providers(surface, event) {
-                    let data = serde_json::json!({
-                        "provider":provider, "property":event.property(), "type":event.name(), "flags":flags,
-                        "clientX":input.position[0],"clientY":input.position[1],"button":input.button,
-                        "buttons":input.buttons,"detail":input.detail,"ctrlKey":input.modifiers & 1 != 0,
-                        "altKey":input.modifiers & 2 != 0,"shiftKey":input.modifiers & 4 != 0,"metaKey":input.modifiers & 8 != 0
-                    });
-                    if let Some(value) = self.deliver(&owner, "equicord:surface-pointer", data, Some(deadline)) {
-                        flags |= (value.as_u64().unwrap_or(0) as u8) & 3;
+            Task::SurfaceFrame { window, elements } => {
+                let owners = crate::plugin_api::surface_classes::ref_owners();
+                if !owners.is_empty()
+                    && let Ok(frame) = serde_json::from_str::<Vec<Value>>(&elements)
+                {
+                    let data = serde_json::json!({"window":window.to_string(), "elements":frame});
+                    for owner in owners {
+                        self.deliver(&owner, "equicord:surface-frame", data.clone(), None);
                     }
                 }
+            }
+            #[cfg(any(
+                all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
+            Task::SurfaceFocus {
+                path,
+                event,
+                target,
+                related,
+            } => {
+                let data = serde_json::json!({"focusVisible":target.focus_visible,"target":ui::surface::focus(target),"relatedTarget":related.map(ui::surface::focus)});
+                for (element, surface) in path {
+                    let flags = self.surface_event(surface, element, event, data.clone(), 0, None);
+                    if flags & crate::plugin_api::surface_classes::STOP_PROPAGATION != 0 {
+                        break;
+                    }
+                }
+            }
+            #[cfg(any(
+                all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
+            Task::SurfacePointer {
+                surface,
+                element,
+                event,
+                input,
+                targets,
+                flags,
+                deadline,
+                reply,
+            } => {
+                let data = serde_json::json!({
+                    "target":targets.target.map(ui::surface::target),"relatedTarget":targets.related.map(ui::surface::target),
+                    "clientX":input.position[0],"clientY":input.position[1],"button":input.button,
+                    "buttons":input.buttons,"detail":input.detail,"ctrlKey":input.modifiers & 1 != 0,
+                    "altKey":input.modifiers & 2 != 0,"shiftKey":input.modifiers & 4 != 0,"metaKey":input.modifiers & 8 != 0
+                });
+                let flags = self.surface_event(surface, element, event, data, flags, Some(deadline));
                 let _ = reply.send(flags);
             }
             Task::Wake => super::clear_wake(),
-            _ => {}
+            Task::Alive => {}
         }
         super::task_done();
     }

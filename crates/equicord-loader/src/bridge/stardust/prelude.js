@@ -130,6 +130,19 @@ if (!equicord.log) {
 
 const extraHooks = { gateway: {}, gatewayBefore: {} };
 extraHooks.gatewayBefore["equicord:settings-bridge"] = function (request) {
+    if ((request.op === "definitions" || request.op === "restart") && this.toolboxActions && typeof host !== "undefined" && host.extension) {
+        const actions = new Map();
+        extraHooks.gatewayBefore["equicord:toolbox"] = function (data) {
+            if (data.label) actions.get(data.label)?.();
+            const source = this.toolboxActions;
+            actions.clear();
+            for (const [label, run] of Object.entries((typeof source === "function" ? source() : source) ?? {})) {
+                if (label.trim() && typeof run === "function") actions.set(label, run);
+            }
+            return [...actions.keys()];
+        };
+    }
+    if (request.op === "restart") return;
     const defs = this.settings?.def ?? {};
     const key = request.key;
     const item = key === "$tab" ? this.settingsTab : key ? defs[key] : this;

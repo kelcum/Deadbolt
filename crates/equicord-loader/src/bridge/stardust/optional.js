@@ -66,10 +66,65 @@ if (typeof host !== "undefined" && host.webSocket) {
 
 if (typeof host !== "undefined" && host.surface) {
     const providers = new Map();
+    const frames = new Map();
+    const elements = new Map();
+    const records = new WeakMap();
+    function element(item) {
+        const existing = elements.get(item.id);
+        if (existing) return existing.value;
+        const record = { item };
+        const value = Object.freeze({
+            id: item.id, surface: item.surface, nativeId: item.nativeId,
+            contains(node) { return value === node || records.get(node)?.item.ancestors?.includes(item.id) === true; },
+            getBoundingClientRect() {
+                const [x, y, width, height] = record.item.bounds ?? [0, 0, 0, 0];
+                return { x, y, width, height, top: y, left: x, right: x + width, bottom: y + height };
+            }
+        });
+        records.set(value, record);
+        return value;
+    }
+    function syncRefs(entry, next) {
+        for (const id of entry.mounted) {
+            if (entry.ref !== next || !elements.has(id)) {
+                entry.mounted.delete(id);
+                entry.ref(null);
+            }
+        }
+        entry.ref = next;
+        if (typeof next !== "function") return;
+        for (const [id, record] of elements) {
+            if (record.item.surface !== entry.surface || entry.mounted.has(id)) continue;
+            entry.mounted.add(id);
+            next(record.value);
+        }
+    }
+    subscribe("gateway", "equicord:surface-frame", data => {
+        const ids = new Set();
+        for (const item of data.elements) {
+            ids.add(item.id);
+            const existing = elements.get(item.id);
+            if (existing) existing.item = item;
+            else {
+                const value = element(item);
+                const record = records.get(value);
+                record.value = value;
+                elements.set(item.id, record);
+            }
+        }
+        for (const id of frames.get(data.window) ?? []) {
+            if (!ids.has(id)) elements.delete(id);
+        }
+        if (ids.size) frames.set(data.window, ids);
+        else frames.delete(data.window);
+        for (const [id, entry] of providers) syncRefs(entry, entry.ref);
+    });
+    equicord.SurfaceClasses.isAvailable = surface => host.surface("available", surface ?? null);
+    equicord.SurfaceClasses.getSurfaceData = surface => host.surface("data", surface);
     const events = ["onMouseDownCapture", "onMouseOverCapture", "onMouseOutCapture", "onFocusCapture", "onBlurCapture", "onMouseMoveCapture", "onMouseEnterCapture", "onMouseLeaveCapture"];
     function publishSurface(id, entry) {
         const props = entry.provider() ?? {};
-        const out = { observeEvents: 0 };
+        const out = { observeEvents: 0, observeRef: typeof props.ref === "function" };
         for (const key of Object.keys(props)) {
             if (key === "style" || key.startsWith("data-")) out[key] = props[key];
             const index = events.findIndex(name => name === key);
@@ -77,32 +132,68 @@ if (typeof host !== "undefined" && host.surface) {
         }
         host.surface("publish", entry.surface, id, out);
         entry.props = props;
+        syncRefs(entry, props.ref);
     }
     equicord.SurfaceClasses.addSurfacePropsProvider = function (surface, provider) {
         let id = 1;
         while (providers.has(id)) id++;
         if (id > 256) throw "too many surface providers";
-        const entry = { surface, provider };
+        const entry = { surface, provider, mounted: new Set() };
         publishSurface(id, entry);
         providers.set(id, entry);
         return () => {
             if (providers.get(id) !== entry) return;
             host.surface("remove", surface, id, null);
             providers.delete(id);
+            syncRefs(entry, undefined);
         };
     };
-    equicord.SurfaceClasses.notifySurfaceClassesChanged = function (surface) {
+    function refreshSurface(surface) {
         for (const [id, entry] of providers) {
             if (!surface || surface === entry.surface) publishSurface(id, entry);
         }
+    }
+    equicord.SurfaceClasses.notifySurfaceClassesChanged = function (surface) {
+        refreshSurface(surface);
+        if (surface) host.surface("refresh", surface);
+        else {
+            const names = new Set();
+            for (const [id, entry] of providers) names.add(entry.surface);
+            for (const name of names) host.surface("refresh", name);
+        }
     };
-    subscribe("gatewayBefore", "equicord:surface-refresh", data => equicord.SurfaceClasses.notifySurfaceClassesChanged(data.surface));
+    subscribe("gatewayBefore", "equicord:surface-refresh", data => refreshSurface(data.surface));
     subscribe("gatewayBefore", "equicord:surface-pointer", data => {
         const entry = providers.get(data.provider);
         const handler = entry?.props[data.property];
         if (typeof handler !== "function") return;
         let flags = data.flags;
-        handler({ ...data, preventDefault() { flags |= 1; }, stopPropagation() { flags |= 2; } });
+        const currentTarget = elements.get(data.element)?.value;
+        function path(item, fallback) {
+            if (!item) return fallback ? [fallback] : [];
+            const chain = [item, ...(item.parents ?? [])];
+            const result = [];
+            const ancestors = [];
+            for (let i = chain.length - 1; i >= 0; i--) {
+                result[i] = element({ ...chain[i], ancestors: [...ancestors] });
+                ancestors.push(chain[i].id);
+            }
+            return result;
+        }
+        const targets = path(data.target, currentTarget);
+        const nativeEvent = {
+            ...data, target: targets[0], relatedTarget: path(data.relatedTarget, null)[0] ?? null,
+            composedPath: () => [...targets],
+            get defaultPrevented() { return Boolean(flags & 1); },
+            preventDefault() { if (data.cancelable !== false) flags |= 1; },
+            stopPropagation() { flags |= 2; }
+        };
+        handler({
+            ...nativeEvent, nativeEvent, currentTarget,
+            get defaultPrevented() { return Boolean(flags & 1); },
+            isDefaultPrevented() { return Boolean(flags & 1); },
+            isPropagationStopped() { return Boolean(flags & 2); }
+        });
         return flags;
     });
 }
