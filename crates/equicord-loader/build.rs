@@ -2,6 +2,9 @@ use std::path::Path;
 use std::{env, fs};
 
 fn main() {
+    if !cfg!(any(feature = "quickjs", feature = "stardust")) {
+        panic!("Select a plugin engine. For Stardust use --no-default-features --features stardust");
+    }
     let root = env::var("CARGO_MANIFEST_DIR").unwrap();
     let bundles = Path::new(&root).join("../../dist/plugins");
     println!("cargo:rerun-if-changed={}", bundles.display());

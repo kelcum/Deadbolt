@@ -16,6 +16,7 @@ name = "equicord"
 [features]
 default = ["quickjs"]
 quickjs = ["dep:rquickjs"]
+stardust = ["dep:base64"]
 dev = []
 
 [dependencies]
@@ -33,4 +34,4 @@ cssparser = { version = "0.37", default-features = false }
 ab_glyph = "0.2.32"
 read-fonts = "0.43.3"
 ureq = "3"
-base64 = "0.22"
+base64 = { version = "0.23", optional = true }
