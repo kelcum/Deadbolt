@@ -68,7 +68,7 @@ impl GridConversion {
             let mut copied = BTreeMap::new();
             let marks = match scale {
                 Scale::Arguments => Some(templates),
-                Scale::Field(_) if image.arm64 => arm64_copied_templates(image, style, templates),
+                Scale::Field(_) if image.arm64 => arm64_copied_templates(image, style, templates, &mut copied),
                 Scale::Field(_) => x64_copied_templates(image, style, templates, &mut copied),
             }
             .ok_or("grid templates not copied from a GPUI Style")?;
@@ -419,7 +419,7 @@ fn x64_copied_templates(
         for (index, store) in section.iter().enumerate() {
             if !matches!(
                 store.mnemonic(),
-                Mnemonic::Mov | Mnemonic::Movd | Mnemonic::Movss | Mnemonic::Movups
+                Mnemonic::Mov | Mnemonic::Movd | Mnemonic::Movss | Mnemonic::Movups | Mnemonic::Movq
             ) || store.op0_kind() != OpKind::Memory
                 || store.op1_kind() != OpKind::Register
                 || store.memory_base() != base
@@ -432,16 +432,46 @@ fn x64_copied_templates(
                 continue;
             };
             let size = store.memory_size().size();
+            let dest = (store.memory_displacement64() as usize).wrapping_sub(start);
+            if store.mnemonic() == Mnemonic::Movq
+                && load.mnemonic() == Mnemonic::Packuswb
+                && index >= 13
+                && dest == templates[0].max(templates[1]) + 20
+            {
+                let ops = &section[index - 13..index];
+                if ops[0].mnemonic() == Mnemonic::Movdqu
+                    && ops[0].memory_base() == style
+                    && ops[0].memory_index() == Register::None
+                    && ops[3].mnemonic() == Mnemonic::Punpckhbw
+                    && ops[4].mnemonic() == Mnemonic::Pslldq
+                    && ops[4].immediate8() == 10
+                    && ops[5].mnemonic() == Mnemonic::Punpcklbw
+                    && ops[10].mnemonic() == Mnemonic::Pand
+                    && ops[10].is_ip_rel_memory_operand()
+                    && image.read(ops[10].ip_rel_memory_address() as usize, 16)
+                        == Some(&[255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0])
+                    && ops[11].mnemonic() == Mnemonic::Por
+                    && ops[6..10].iter().map(|i| (i.mnemonic(), i.immediate8())).eq([
+                        (Mnemonic::Pshufhw, 0xe6),
+                        (Mnemonic::Pshufd, 0xe8),
+                        (Mnemonic::Pshuflw, 0xb4),
+                        (Mnemonic::Pshufhw, 0xff),
+                    ])
+                {
+                    let source = ops[0].memory_displacement64() as usize;
+                    for (i, byte) in [0, 1, 5, 6, 7, 8, 9, 10].into_iter().enumerate() {
+                        mapping.insert(source + byte, dest + i);
+                    }
+                }
+                continue;
+            }
             if load.mnemonic() != store.mnemonic()
+                || load.memory_size().size() != size
                 || load.op1_kind() != OpKind::Memory
                 || load.memory_base() != style
                 || load.memory_index() != Register::None
-                || load.memory_size().size() != size
+                || dest.saturating_add(size) > templates[0].min(templates[1])
             {
-                continue;
-            }
-            let dest = (store.memory_displacement64() as usize).wrapping_sub(start);
-            if dest.saturating_add(size) > templates[0].min(templates[1]) {
                 continue;
             }
             for byte in 0..size {
@@ -458,7 +488,12 @@ fn x64_copied_templates(
     sole(found)
 }
 
-fn arm64_copied_templates(image: &Image, conversion: usize, templates: [usize; 2]) -> Option<[usize; 2]> {
+fn arm64_copied_templates(
+    image: &Image,
+    conversion: usize,
+    templates: [usize; 2],
+    copied: &mut BTreeMap<usize, usize>,
+) -> Option<[usize; 2]> {
     let writes = |pc: usize, register: u8| {
         image
             .read_uint(pc, 4)
@@ -545,6 +580,115 @@ fn arm64_copied_templates(image: &Image, conversion: usize, templates: [usize; 2
         };
         if style != same || first == second {
             return None;
+        }
+        let mut mapping = BTreeMap::new();
+        let alias = |reg| {
+            if reg == style {
+                return Some(0);
+            }
+            body[..at].iter().rev().find_map(|&(_, ins)| match ins {
+                Ins::Add { rd, rn: 2, imm, .. } if rd == reg => Some(imm),
+                _ => None,
+            })
+        };
+        for (i, &(_, ins)) in section.iter().enumerate() {
+            let (rt, rn, offset, size, simd, mode, back) = match ins {
+                Ins::Store {
+                    rt,
+                    rn,
+                    offset,
+                    size,
+                    simd,
+                    mode,
+                } => (rt, rn, offset, size, simd, mode, 5),
+                Ins::StorePair {
+                    rt2,
+                    rn,
+                    offset,
+                    size: 8,
+                    simd: true,
+                    mode,
+                    ..
+                } => (rt2, rn, offset + 8, 8, true, mode, 7),
+                _ => continue,
+            };
+            let dest = if rn == 1 && i > defined {
+                offset
+            } else if i == defined && rn == 1 && mode == Addressing::PreIndex {
+                0
+            } else if rn == base && i < defined {
+                offset - start
+            } else {
+                continue;
+            };
+            let Ok(dest) = usize::try_from(dest) else { continue };
+            if dest == templates[0].max(templates[1]) + 20
+                && i >= back
+                && size == 8
+                && simd
+                && let Ins::LoadPair {
+                    rn,
+                    offset,
+                    size: 8,
+                    simd: true,
+                    ..
+                } = section[i - back].1
+                && let Some(origin) = alias(rn)
+                && let Ins::Adrp { rd, page } = section[i - back + 2].1
+                && let Ins::Load {
+                    rn,
+                    offset: table,
+                    size: 8,
+                    simd: true,
+                    ..
+                } = section[i - back + 3].1
+                && rd == rn
+                && let Some(order) = image.read(page.wrapping_add_signed(table as isize), 8)
+                && order == [0, 1, 5, 6, 7, 8, 9, 10]
+            {
+                for (index, byte) in order.iter().enumerate() {
+                    mapping.insert((origin + offset) as usize + *byte as usize, dest + index);
+                }
+            }
+            if dest + size as usize > templates[0].min(templates[1]) {
+                continue;
+            }
+            let Some((source, src)) = section[..i].iter().rev().take(45).find_map(|&(_, ins)| match ins {
+                Ins::Load {
+                    rt: r,
+                    rn,
+                    offset,
+                    size: w,
+                    simd: v,
+                    ..
+                } if r == rt && w == size && v == simd => Some((rn, offset)),
+                Ins::LoadPair {
+                    rt: r,
+                    rt2,
+                    rn,
+                    offset,
+                    size: w,
+                    simd: true,
+                    ..
+                } if simd && w == size && (r == rt || rt2 == rt) => {
+                    Some((rn, offset + if rt2 == rt { i64::from(size) } else { 0 }))
+                }
+                _ => None,
+            }) else {
+                continue;
+            };
+            let Some(origin) = alias(source) else { continue };
+            let Ok(from) = usize::try_from(origin + src) else {
+                continue;
+            };
+            for j in 0..size as usize {
+                mapping.insert(from + j, dest + j);
+            }
+        }
+        if found.is_empty() {
+            *copied = mapping;
+        } else {
+            copied.retain(|k, v| mapping.get(k) == Some(v));
         }
         found.insert([first, second]);
     }
@@ -635,7 +779,13 @@ fn surface_grid_locates_native_conversion_and_allocation() {
         assert_ne!(conversion.allocate, conversion.deallocate);
         assert_ne!(conversion.templates[0], conversion.templates[1]);
         assert_ne!(conversion.marks[0], conversion.marks[1]);
-        if variable == "EQUICORD_TEST_PE" && matches!(conversion.scale, Scale::Field(_)) {
+        if matches!(conversion.scale, Scale::Field(_)) {
+            assert!(
+                [258, 260]
+                    .into_iter()
+                    .all(|target| conversion.copied.values().any(|v| *v == target)),
+                "{variable} enum bytes"
+            );
             assert!(
                 (0..48).all(|offset| conversion.copied.values().any(|&dest| dest == offset)),
                 "{:?}",

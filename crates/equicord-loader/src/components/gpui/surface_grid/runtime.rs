@@ -7,7 +7,7 @@ use crate::utils::{hook::Hook, image::Image};
 
 type Templates = [Option<Arc<Template>>; 2];
 
-static LENGTHS: OnceLock<std::collections::BTreeMap<&'static str, usize>> = OnceLock::new();
+static NODE_FIELDS: OnceLock<std::collections::BTreeMap<&'static str, usize>> = OnceLock::new();
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATOR: OnceLock<storage::HostAllocator> = OnceLock::new();
 static NATIVE: OnceLock<Native> = OnceLock::new();
@@ -177,7 +177,7 @@ pub(in crate::components::gpui) fn install(
     fields: &super::super::surface_style_layout::ComputedFields,
 ) -> Result<(), String> {
     let conversion = GridConversion::locate(image)?;
-    let mut lengths = std::collections::BTreeMap::new();
+    let mut offsets = std::collections::BTreeMap::new();
     use super::super::surface_style as style;
     for name in style::SIZES
         .iter()
@@ -194,10 +194,17 @@ pub(in crate::components::gpui) fn install(
             continue;
         };
         if (1..8).all(|i| conversion.copied.get(&(source + i)) == Some(&(offset + i))) {
-            lengths.insert(*name, offset);
+            offsets.insert(*name, offset);
         }
     }
-    let _ = LENGTHS.set(lengths);
+    for name in ["position", "display"] {
+        if let Some(source) = style::field(name, fields)
+            && let Some(&offset) = conversion.copied.get(&source)
+        {
+            offsets.insert(name, offset);
+        }
+    }
+    let _ = NODE_FIELDS.set(offsets);
     // SAFETY: the constructor allocates and frees these exact vector layouts.
     let allocator = unsafe {
         storage::HostAllocator {
@@ -232,18 +239,18 @@ pub(in crate::components::gpui) fn install(
     Ok(())
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 #[derive(Default)]
-struct NodeLengths(Vec<(*mut LengthBytes, LengthBytes)>);
+struct NodeFields(Vec<(*mut LengthBytes, LengthBytes)>, Vec<(*mut u8, u8)>);
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 type LengthBytes = [std::mem::MaybeUninit<u8>; 8];
 
-#[cfg(all(windows, target_arch = "x86_64"))]
-impl Drop for NodeLengths {
+impl Drop for NodeFields {
     fn drop(&mut self) {
+        // SAFETY: the converter still borrows the caller's temporary layout input.
+        for (slot, value) in self.1.drain(..).rev() {
+            unsafe { slot.write(value) };
+        }
         for (slot, value) in self.0.drain(..).rev() {
-            // SAFETY: the converter still borrows the caller's temporary layout input.
             unsafe { slot.write_unaligned(value) };
         }
     }
@@ -258,19 +265,30 @@ unsafe fn convert_with<R>(out: *mut u8, input: *const u8, arguments: [f32; 2], o
         }
         _ => arguments,
     };
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    let mut saved = NodeLengths::default();
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    let mut saved = NodeFields::default();
     if restored.is_none()
         && super::super::surface_css::has_nodes()
-        && let Some(lengths) = LENGTHS.get()
+        && let Some(offsets) = NODE_FIELDS.get()
         && let Some(identity) = LAYOUT.with_borrow(|scope| scope.as_ref().map(|layout| layout.identity))
         && let Some(styles) = super::super::surface_css::child_style(identity, super::super::surface_css::Part::Node)
     {
         for (name, value) in styles {
-            let Some(&offset) = lengths.get(name.as_str()) else {
+            let Some(&offset) = offsets.get(name.as_str()) else {
                 continue;
             };
+            if matches!(name.as_str(), "position" | "display") {
+                if let super::super::surface_style::Value::Enum(byte) = value
+                    && (name == "position" || byte == 3)
+                {
+                    // SAFETY: the mapped enum byte belongs to the same temporary input as the lengths.
+                    unsafe {
+                        let slot = input.cast_mut().add(offset);
+                        saved.1.push((slot, slot.read()));
+                        slot.write(byte);
+                    }
+                }
+                continue;
+            }
             let super::super::surface_style::Value::Scalar(tag, length) = value else {
                 continue;
             };
@@ -283,7 +301,6 @@ unsafe fn convert_with<R>(out: *mut u8, input: *const u8, arguments: [f32; 2], o
         }
     }
     let result = original();
-    #[cfg(all(windows, target_arch = "x86_64"))]
     drop(saved);
     let Some((templates, marked)) = restored else {
         return result;

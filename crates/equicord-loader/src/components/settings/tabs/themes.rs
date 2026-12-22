@@ -375,7 +375,19 @@ pub fn render(g: &Gpui) -> Div {
     );
     page = g.child(g.child(g.child(page, settings), overlay), g.divider());
 
-    page = g.child(page, g.text("Installed Themes", 16.0, 600.0, CARD_TEXT));
+    let heading = g.child(
+        row(g, 8.0, SPACE_BETWEEN),
+        g.text("Installed Themes", 16.0, 600.0, CARD_TEXT),
+    );
+    page = g.child(
+        page,
+        g.button(
+            heading,
+            "Customize themes and icons",
+            SECONDARY,
+            super::quick_css::customize,
+        ),
+    );
     for pair in themes.chunks(2) {
         let left = theme_card(g, &pair[0]);
         let right = pair.get(1).map_or_else(|| g.div(), |meta| theme_card(g, meta));

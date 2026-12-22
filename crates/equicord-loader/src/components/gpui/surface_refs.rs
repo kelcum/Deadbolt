@@ -245,6 +245,14 @@ pub(super) fn is_generated(drawable: usize) -> bool {
     })
 }
 
+pub(super) fn css_zoom() -> f32 {
+    let Some(window) = CURRENT.with_borrow(|frame| frame.as_ref().map(|f| f.window)) else {
+        return 1.0;
+    };
+    // SAFETY: the frame borrows the Window until draw returns.
+    unsafe { super::surface_scene::css_zoom(window) }.unwrap_or_else(super::locate::zoom)
+}
+
 pub(super) fn drawing() -> bool {
     CURRENT.with_borrow(Option::is_some)
 }

@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind, Register};
 
-use super::{Image, OPERATION_SIZE, Operation};
+use super::{Image, Ins, OPERATION_SIZE, Operation, locate};
 use crate::components::gpui::{
     surface_css::{self, Part},
     surface_resolver::x64_function,
@@ -16,12 +16,86 @@ pub(super) struct Sites {
 
 impl Sites {
     pub(super) fn locate(image: &Image, insertion: usize) -> Self {
+        let args = locate::abi(image).0;
         let atlas = image.find(b"the atlas built no tile");
         let mut calls = Vec::new();
         for site in image.callers(insertion) {
             let Some(start) = image.function_start(site) else {
                 continue;
             };
+            if image.arm64 {
+                let Some((_, end)) = image.function_bounds(site) else {
+                    continue;
+                };
+                let Ok(body) = locate::decode_arm64(image, start, end - start) else {
+                    continue;
+                };
+                let at = (site - start) / 4;
+                let setup = &body[at.saturating_sub(45)..at];
+                let Some(base) = setup.iter().rev().take(4).find_map(|(_, ins)| match ins {
+                    Ins::Add { rd: 1, rn: 31, imm, .. } => Some(*imm),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                let tag = |n| {
+                    setup.windows(2).any(|pair| {
+                        let Ins::Mov { rd, imm } = pair[0].1 else { return false };
+                        imm == n
+                            && matches!(pair[1].1,
+                                Ins::Store { rt, rn: 31, offset, size: 8, .. }
+                                | Ins::StorePair { rt, rn: 31, offset, size: 8, .. }
+                                if rt == rd && offset == base
+                            )
+                    })
+                };
+                let pair = |delta| {
+                    setup.iter().any(|(_, ins)| {
+                        matches!(ins,
+                            Ins::StorePair { rn: 31, offset, size: 4, simd: true, .. } if *offset == base + delta
+                        )
+                    })
+                };
+                let part = if tag(6)
+                    && pair(0x58)
+                    && pair(0x50)
+                    && setup
+                        .iter()
+                        .any(|(_, i)| matches!(i,Ins::Store{rn:31,offset,size:16,simd:true,..} if *offset==base+0x60))
+                {
+                    Part::Icon
+                } else if tag(6)
+                    && pair(0x58)
+                    && setup
+                        .iter()
+                        .any(|(_, i)| matches!(i,Ins::Store{rn:31,offset,size:8,simd:true,..} if *offset==base+0x50))
+                    && setup.iter().any(|(_, i)| matches!(i, Ins::Mov { imm: 7, .. }))
+                {
+                    Part::Text
+                } else if tag(8)
+                    && body
+                        .iter()
+                        .any(|(_, i)| matches!(i,Ins::Add{rd:21,rn:31,imm,..} if *imm==base))
+                    && setup.iter().any(|(_, i)| {
+                        matches!(
+                            i,
+                            Ins::Store {
+                                rn: 21,
+                                offset: 0x58,
+                                size: 16,
+                                simd: true,
+                                ..
+                            }
+                        )
+                    })
+                {
+                    Part::Image
+                } else {
+                    continue;
+                };
+                calls.push((site + 4, part));
+                continue;
+            }
             let Some(code) = x64_function(image, start) else {
                 continue;
             };
@@ -31,7 +105,7 @@ impl Sites {
             let setup = &code[at.saturating_sub(50)..at];
             let Some(arg) = setup.iter().rev().take(4).find(|i| {
                 i.mnemonic() == Mnemonic::Lea
-                    && i.op0_register() == Register::RDX
+                    && i.op0_register() == args[1]
                     && matches!(i.memory_base(), Register::RBP | Register::RSP)
             }) else {
                 continue;
@@ -134,6 +208,44 @@ fn quad_painter(image: &Image, insertion: usize, scale: usize) -> Option<usize> 
         let Some(start) = image.function_start(site) else {
             continue;
         };
+        if image.arm64 {
+            let Some((_, end)) = image.function_bounds(site) else {
+                continue;
+            };
+            let Ok(body) = locate::decode_arm64(image, start, end - start) else {
+                continue;
+            };
+            let reads = [
+                (0x4c, 8),
+                (0x54, 8),
+                (0x18, 4),
+                (0x2c, 4),
+                (0x5c, 16),
+                (0x6c, 4),
+                (0x74, 4),
+                (0x7c, 8),
+                (0x84, 4),
+            ];
+            if reads.iter().all(|&(at, width)| {
+                body.iter().any(|(_, i)| {
+                    matches!(i,
+                        Ins::Load { rn: 1, offset, size, simd: true, .. }
+                        | Ins::LoadPair { rn: 1, offset, size, simd: true, .. }
+                        if *offset == at && *size == width
+                    )
+                })
+            }) && arguments::forwards(image, start, 2).is_ok()
+            {
+                candidates.insert(start);
+            }
+            continue;
+        }
+        let args = locate::abi(image).0;
+        let saved = if args[1] == Register::RDX {
+            Register::RDI
+        } else {
+            Register::R14
+        };
         let Some(body) = x64_function(image, start) else {
             continue;
         };
@@ -146,15 +258,16 @@ fn quad_painter(image: &Image, insertion: usize, scale: usize) -> Option<usize> 
                     && i.memory_size().size() == size
             })
         };
-        if reads(Register::RCX, scale as u64, 4)
-            && body.iter().take(24).any(|i| {
-                i.mnemonic() == Mnemonic::Mov && i.op0_register() == Register::RDI && i.op1_register() == Register::RDX
-            })
-            && [0x4c, 0x54].into_iter().all(|at| reads(Register::RDX, at, 8))
+        if reads(args[0], scale as u64, 4)
+            && body
+                .iter()
+                .take(24)
+                .any(|i| i.mnemonic() == Mnemonic::Mov && i.op0_register() == saved && i.op1_register() == args[1])
+            && [0x4c, 0x54].into_iter().all(|at| reads(args[1], at, 8))
             && [0x18, 0x2c, 0x40, 0x68, 0x6c, 0x70, 0x74, 0x78, 0x84]
                 .into_iter()
-                .all(|at| reads(Register::RDI, at, 4))
-            && [0x5c, 0x7c].into_iter().all(|at| reads(Register::RDI, at, 16))
+                .all(|at| reads(saved, at, 4))
+            && [0x5c, 0x7c].into_iter().all(|at| reads(saved, at, 16))
             && arguments::forwards(image, start, 2).is_ok()
         {
             candidates.insert(start);
@@ -233,7 +346,12 @@ unsafe extern "C-unwind" fn paint_quad(window: usize, quad: *const Quad) {
 
 #[unsafe(naked)]
 pub(super) unsafe extern "C-unwind" fn entry(_: *mut u8, _: *mut u8) -> usize {
-    // ASM: pass the Win64 return address as the third argument without disturbing the frame.
+    // ASM: pass the caller address in the third argument register of each ABI.
+    #[cfg(target_arch = "aarch64")]
+    core::arch::naked_asm!("mov x2, x30","b {}",sym super::insert);
+    #[cfg(all(not(windows), target_arch = "x86_64"))]
+    core::arch::naked_asm!("mov rdx, [rsp]","jmp {}",sym super::insert);
+    #[cfg(all(windows, target_arch = "x86_64"))]
     core::arch::naked_asm!("mov r8, [rsp]", "jmp {}", sym super::insert);
 }
 
@@ -265,18 +383,21 @@ fn quad_tint_preserves_the_native_fade_and_geometry() {
 
 #[test]
 fn scene_callers_distinguish_glyphs_icons_and_images() {
-    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
-        return;
-    };
-    let replay = super::Replay::locate(&image).unwrap();
-    let sprites = super::sprite::SpritePaint::locate(&image, replay.entry).unwrap();
-    let sites = Sites::locate(&image, sprites.insertion);
-    assert!(quad_painter(&image, sprites.insertion, super::window_scale(&image).unwrap()).is_some());
-    for (part, expected) in [(Part::Text, 1), (Part::Icon, 2), (Part::Image, 1)] {
-        assert_eq!(
-            sites.calls.iter().filter(|(_, kind)| *kind == part).count(),
-            expected,
-            "{part:?}"
-        );
+    for fixture in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+        let Some((_memory, image)) = crate::utils::image::testing::load(fixture) else {
+            continue;
+        };
+        let replay = super::Replay::locate(&image).unwrap();
+        assert_eq!(replay.operation_size, OPERATION_SIZE, "{fixture} paint record size");
+        let sprites = super::sprite::SpritePaint::locate(&image, replay.entry).unwrap();
+        let sites = Sites::locate(&image, sprites.insertion);
+        assert!(quad_painter(&image, sprites.insertion, super::window_scale(&image).unwrap()).is_some());
+        for (part, expected) in [(Part::Text, 1), (Part::Icon, 2), (Part::Image, 1)] {
+            assert_eq!(
+                sites.calls.iter().filter(|(_, kind)| *kind == part).count(),
+                expected,
+                "{part:?}"
+            );
+        }
     }
 }

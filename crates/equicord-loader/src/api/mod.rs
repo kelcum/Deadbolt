@@ -7,6 +7,7 @@ pub mod rest;
 pub mod settings_model;
 pub mod state;
 pub mod styles;
+pub(crate) mod theme_options;
 pub mod users;
 
 /// GPUI's `SharedString`. A tag below `STATIC_TAG` is the length of text stored inline, `STATIC_TAG` marks a

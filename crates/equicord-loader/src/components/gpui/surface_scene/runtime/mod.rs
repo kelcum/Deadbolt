@@ -16,7 +16,6 @@ use crate::components::gpui::{surface_style_layout::ComputedFields, surface_tran
 use crate::utils::hook::Hook;
 
 mod cached;
-#[cfg(all(windows, target_arch = "x86_64"))]
 mod elements;
 pub(in crate::components::gpui) use cached::with_draw as with_native_draw;
 
@@ -27,7 +26,6 @@ type PaintBytes = [u8; MATRIX_SIZE];
 struct Sites {
     replay: Replay,
     sprites: sprite::SpritePaint,
-    #[cfg(all(windows, target_arch = "x86_64"))]
     elements: elements::Sites,
     scale: usize,
     masks: Option<MaskStack>,
@@ -134,7 +132,6 @@ pub(in crate::components::gpui) fn remember_placement(
         },
     );
 }
-
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(in crate::components::gpui) fn placement_fill(window: usize, interactivity: usize) -> Option<[f32; 4]> {
     FRAME.with_borrow(|frame| frame.as_ref()?.get(&(window, interactivity))?.fill)
@@ -266,6 +263,9 @@ pub(in crate::components::gpui) unsafe fn viewport_size(window: usize) -> Option
 }
 
 pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &ComputedFields) -> Result<(), String> {
+    if let Some(rem) = super::raw_mask::rem_size(image) {
+        let _ = super::REM.set(rem);
+    }
     let masks = *MASKS.get_or_init(|| MaskStack::resolve(image));
     let replay = Replay::locate(image).ok_or("native paint replay unavailable")?;
     if replay.operation_size != OPERATION_SIZE {
@@ -296,7 +296,6 @@ pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &Comput
         .set(Sites {
             replay,
             sprites,
-            #[cfg(all(windows, target_arch = "x86_64"))]
             elements: elements::Sites::locate(image, insertion),
             scale,
             masks,
@@ -306,13 +305,9 @@ pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &Comput
         .map_err(|_| "GPUI paint scaler already initialized")?;
     // SAFETY: replay and the clipping helper verified the by-value primitive
     // argument and the native insertion ABI.
-    #[cfg(all(windows, target_arch = "x86_64"))]
     let entry = elements::entry as *const () as usize;
-    #[cfg(not(all(windows, target_arch = "x86_64")))]
-    let entry = insert as *const () as usize;
     let hook = unsafe { Hook::install(insertion, entry, &ORIGINAL)? };
     std::mem::forget(hook);
-    #[cfg(all(windows, target_arch = "x86_64"))]
     if let Err(error) = elements::install_quad(image, insertion, scale) {
         crate::log(&format!("surface classes: {error}"));
     }
@@ -522,19 +517,13 @@ unsafe fn restore_cached(scene: *mut u8, operations: usize, cached: CachedField)
 }
 
 // Newer builds return whether the primitive was inserted, older builds return nothing.
-unsafe extern "C-unwind" fn insert(
-    scene: *mut u8,
-    operation: *mut u8,
-    #[cfg(all(windows, target_arch = "x86_64"))] caller: usize,
-) -> usize {
+unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8, caller: usize) -> usize {
     type Insert = unsafe extern "C-unwind" fn(*mut u8, *mut u8) -> usize;
     let original: Insert = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     let Some(sites) = SITES.get() else {
         return unsafe { original(scene, operation) };
     };
-    #[cfg(all(windows, target_arch = "x86_64"))]
     let mut colored = Operation([MaybeUninit::uninit(); OPERATION_SIZE]);
-    #[cfg(all(windows, target_arch = "x86_64"))]
     let operation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: insertion owns the verified operation and the caller identifies its painter.
         unsafe { sites.elements.apply(caller, scene, operation, &mut colored, sites) }

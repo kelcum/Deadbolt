@@ -46,9 +46,11 @@ Ids combine with `>`, descendant selectors, `:hover`, `:focus-within`, `:is`, `:
 }
 ```
 
-Use `svg` for native icons. On Windows x64, `Avatar > div` matches a container rendered directly by an Avatar component. A full name such as `mana_gpui::components::avatar::Avatar` works too. `#dm-item > node` sets layout lengths on non-container layout requests. Only fields traced through the native layout conversion are available.
+Use `svg` for native icons. On Windows x64, `Avatar > div` matches a container rendered directly by an Avatar component. A full name such as `mana_gpui::components::avatar::Avatar` works too.
 
-Windows x64 also supports paint rules. `#dm-item::text` and `#dm-item::icon` take `color`, `::image` takes corner radii, and `::box` takes a background, border color, widths and radii. These rules change the drawing without moving surrounding elements. `background-tint` multiplies the original solid fill's alpha by the tint's alpha.
+`#dm-item > node` can set lengths, `position: relative`, `position: absolute` and `display: none` on non-container layout requests. Only fields traced through the native layout conversion are available.
+
+Paint rules are available on supported Windows x64, Linux x64 and macOS arm64 builds. Builds with an unrecognized native paint layout skip these rules. `#dm-item::text` and `#dm-item::icon` take `color`, `::image` takes corner radii, and `::box` takes a background, border color, widths and radii. These rules change the drawing without moving surrounding elements. `background-tint` multiplies the original solid fill's alpha by the tint's alpha.
 
 Use `@font-face { font-family: "gg sans"; src: url("fonts/Example.ttf"); }` to replace the main family, or `src: local("Example")` for an installed family. Font files must be inside the themes folder and at most 64 MiB. Supported extensions are `.ttf`, `.otf` and `.ttc`. Use the file's family name or map a single-family file to `gg sans`, `gg sans mono` or an ABC Ginto family. FontLoader settings take precedence.
 
@@ -66,6 +68,46 @@ Pictures need an `https://` URL and work on Windows only for now:
 Ids come from Phoenix and can change with a Phoenix update.
 
 [quickcss-keys.md](quickcss-keys.md) lists the ids seen on screen, grouped by where they are, and every id-like string in the binary.
+
+The QuickCSS editor marks rejected rules and declarations with line numbers when opening or saving. Valid rules still apply. Both color schemes are checked.
+
+Colors accept named CSS colors, `oklch()`, `color-mix(in hsl, red, blue)` and `color-mix(in srgb, black 30%, white)`. Alignment supports `baseline` and `stretch` for items and `space-around` for justification.
+
+## Theme settings
+
+Open **Themes > Customize themes and icons**. The editor stores each theme's choices separately. Put up to 16 parameters in the first comment of a local or linked stylesheet.
+
+```css
+/**
+ * @param fade number 0.8 0..1 Opacity
+ * @param accent color #ff7a3c Accent
+ * @param rounded switch on Rounded
+ * @param direction select row|column Direction
+ */
+#dm-item {
+    opacity: var(--param-fade);
+    color: var(--param-accent);
+    flex-direction: var(--param-direction);
+}
+```
+
+A switch gives `1` or `0`. The first select option is the default.
+
+## Icon packs
+
+Put a pack in `themes/icons/<pack>/`. For example, save this as `manifest.json` beside `settings.svg` and `chat.svg`.
+
+```json
+{
+    "name": "Outline",
+    "icons": {
+        "Settings": "settings.svg",
+        "ic_mana_chat": "chat.svg"
+    }
+}
+```
+
+Use local SVG files up to 128 KiB each. The loader reads up to 2,048 entries and 16 MiB per pack. Choose the pack under **Customize themes and icons**. Restart Phoenix if cached icons still show the previous artwork.
 
 ## Example: Midnight
 

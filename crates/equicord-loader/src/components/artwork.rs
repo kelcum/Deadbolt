@@ -130,19 +130,23 @@ fn remap_color_sighted_asset(req: &[u8]) -> Option<&'static [u8]> {
 /// # Safety
 /// `sret` is writable for one `Loaded` and `allocate` is the host allocator the host frees it with.
 unsafe fn serve(req: &[u8], allocate: usize, sret: *mut Loaded) -> bool {
-    if !req.starts_with(b"equicord/") {
-        return false;
-    }
+    let replacement = crate::api::styles::options::icon(req);
     let fetched;
-    let asset: &[u8] = match ASSETS.iter().find(|&&(name, _)| name.as_bytes() == req) {
-        Some(&(_, asset)) => asset,
-        None => {
-            let runtime = RUNTIME.read().unwrap_or_else(|err| err.into_inner());
-            let Some((_, bytes)) = runtime.iter().find(|(name, _)| name.as_bytes() == req) else {
-                return false;
-            };
-            fetched = bytes.clone();
-            &fetched
+    let asset: &[u8] = if let Some(bytes) = &replacement {
+        bytes
+    } else if !req.starts_with(b"equicord/") {
+        return false;
+    } else {
+        match ASSETS.iter().find(|&&(name, _)| name.as_bytes() == req) {
+            Some(&(_, asset)) => asset,
+            None => {
+                let runtime = RUNTIME.read().unwrap_or_else(|err| err.into_inner());
+                let Some((_, bytes)) = runtime.iter().find(|(name, _)| name.as_bytes() == req) else {
+                    return false;
+                };
+                fetched = bytes.clone();
+                &fetched
+            }
         }
     };
     if req == DONATIONS.as_bytes() && !LOADED.swap(true, Ordering::Relaxed) {
@@ -152,6 +156,9 @@ unsafe fn serve(req: &[u8], allocate: usize, sret: *mut Loaded) -> bool {
     unsafe {
         let allocate: extern "C" fn(usize, usize) -> *mut u8 = core::mem::transmute(allocate);
         let bytes = allocate(asset.len(), 1);
+        if bytes.is_null() {
+            return false;
+        }
         core::ptr::copy_nonoverlapping(asset.as_ptr(), bytes, asset.len());
         sret.write(Loaded {
             capacity: asset.len(),
@@ -235,6 +242,10 @@ unsafe extern "C-unwind" fn mana_load(sret: *mut Loaded, path: *const u8, len: u
     if let Some(remapped) = remap_color_sighted_asset(req) {
         return unsafe { original(sret, remapped.as_ptr(), remapped.len()) };
     }
+    let allocate = ALLOCATE.load(Ordering::Acquire);
+    if allocate != 0 && req.starts_with(b"mana/") && unsafe { serve(req, allocate, sret) } {
+        return sret;
+    }
     unsafe { original(sret, path, len) }
 }
 
@@ -272,6 +283,10 @@ unsafe extern "C-unwind" fn eq_mana_artwork_load(
             )
         };
     }
+    let allocate = ALLOCATE.load(Ordering::Acquire);
+    if allocate != 0 && req.starts_with(b"mana/") && unsafe { serve(req, allocate, sret) } {
+        return crate::utils::arm64::Pair(0, 0);
+    }
     // SAFETY: the hook trampoline shares the asset loader's ABI (sret in x8, path/len in x0/x1).
     unsafe { crate::utils::arm64::call_sret(tramp, sret.cast(), [path as usize, len, 0, 0, 0, 0, 0, 0]) }
 }
@@ -301,6 +316,7 @@ pub fn remove(path: &str) {
 }
 
 pub fn install(image: &Image) -> String {
+    crate::api::styles::options::reload_icons();
     let loader = match gpui::asset_loader(image) {
         Ok(loader) => loader,
         Err(err) => return format!("artwork: asset loader not hooked: {err}"),

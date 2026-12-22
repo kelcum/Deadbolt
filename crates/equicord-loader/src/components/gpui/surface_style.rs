@@ -214,8 +214,10 @@ pub(super) fn enum_values(name: &str) -> &'static [(u8, &'static str)] {
         (2, "flex-start"),
         (3, "flex-end"),
         (4, "center"),
+        (5, "stretch"),
         (6, "space-between"),
         (7, "space-evenly"),
+        (8, "space-around"),
     ];
     match name {
         "display" => &[(0, "block"), (1, "flex"), (2, "grid"), (3, "none")],
@@ -224,7 +226,15 @@ pub(super) fn enum_values(name: &str) -> &'static [(u8, &'static str)] {
         "flex-wrap" => &[(0, "nowrap"), (1, "wrap"), (2, "wrap-reverse")],
         "overflow-x" | "overflow-y" => &[(0, "visible"), (1, "clip"), (2, "hidden")],
         "flex-direction" => &[(0, "row"), (1, "column"), (2, "row-reverse"), (3, "column-reverse")],
-        "align-items" | "align-self" => &ALIGN[..5],
+        "align-items" | "align-self" => &[
+            (0, "start"),
+            (1, "end"),
+            (2, "flex-start"),
+            (3, "flex-end"),
+            (4, "center"),
+            (5, "baseline"),
+            (6, "stretch"),
+        ],
         "justify-content" => ALIGN,
         _ => &[],
     }
@@ -323,6 +333,20 @@ pub(super) fn parse(name: &str, text: &str) -> Option<Value> {
     if text == "auto" {
         return (SIZES.contains(&name) || INSET.contains(&name) || MARGIN.contains(&name))
             .then_some(Value::Scalar(u32::MAX, 0.0));
+    }
+    if ![
+        &SIZES[..],
+        &INSET[..],
+        &MARGIN[..],
+        &GAPS[..],
+        &PADDING[..],
+        &BORDERS[..],
+        &RADII[..],
+    ]
+    .iter()
+    .any(|keys| keys.contains(&name))
+    {
+        return None;
     }
     let device = text.ends_with("dpx");
     let (text, tag, scale) = if let Some(value) = text.strip_suffix('%') {
@@ -710,6 +734,9 @@ fn surface_style_serializes_supported_native_inputs() {
     assert_eq!(parse("flex-wrap", "wrap"), Some(Value::Enum(1)));
     assert_eq!(parse("justify-content", "space-between"), Some(Value::Enum(6)));
     assert_eq!(parse("align-items", "space-between"), None);
+    assert_eq!(parse("align-self", "stretch"), Some(Value::Enum(6)));
+    assert_eq!(parse("align-items", "baseline"), Some(Value::Enum(5)));
+    assert_eq!(parse("justify-content", "space-around"), Some(Value::Enum(8)));
     assert_eq!(
         translation("translate3d(12px, -4px, 0)").unwrap().offset(|| None),
         Some([12.0, -4.0])

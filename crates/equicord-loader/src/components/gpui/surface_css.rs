@@ -63,7 +63,6 @@ pub(super) struct ElementScope(Option<usize>);
 impl Drop for ElementScope {
     fn drop(&mut self) {
         if let Some(depth) = self.0 {
-            #[cfg(all(windows, target_arch = "x86_64"))]
             PAINT_CACHE.set(None);
             ANCESTORS.with_borrow_mut(|ancestors| {
                 let hover = ancestors.last().is_some_and(|child| child.id == "mana-tracked-hover");
@@ -581,18 +580,42 @@ enum RuleSelector {
 }
 
 struct Css {
+    issues: Option<Vec<(u32, String)>>,
     light: bool,
     depth: usize,
     rules: Vec<(Vec<RuleSelector>, Vec<Declaration>)>,
 }
 
 impl Css {
+    fn issue(&mut self, line: u32, text: &str) {
+        if let Some(issues) = &mut self.issues
+            && issues.len() < 100
+        {
+            let token: String = text
+                .trim()
+                .split(['{', ';'])
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(90)
+                .collect();
+            if !token.starts_with("@font-face") && !token.starts_with("@import") {
+                issues.push((line + 1, format!("Invalid or unsupported CSS: {token}")));
+            }
+        }
+    }
+
     fn nested<'i>(&mut self, input: &mut Parser<'i, '_>) -> Result<(), ParseError<'i, ()>> {
         if self.depth >= MAX_SELECTOR_DEPTH {
             return Err(input.new_custom_error(()));
         }
         self.depth += 1;
-        for _ in RuleBodyParser::new(input, self) {}
+        let mut rules = RuleBodyParser::new(input, self);
+        while let Some(item) = rules.next() {
+            if let Err((error, text)) = item {
+                rules.parser.issue(error.location.line, text);
+            }
+        }
         self.depth -= 1;
         Ok(())
     }
@@ -645,7 +668,13 @@ impl<'i> AtRuleParser<'i> for Css {
         input.parse_nested_block(|condition| {
             condition.expect_ident_matching("prefers-color-scheme")?;
             condition.expect_colon()?;
-            condition.expect_ident_matching(if self.light { "light" } else { "dark" })?;
+            if self.issues.is_some() {
+                if !matches!(condition.expect_ident()?.as_ref(), "light" | "dark") {
+                    return Err(condition.new_custom_error(()));
+                }
+            } else {
+                condition.expect_ident_matching(if self.light { "light" } else { "dark" })?;
+            }
             Ok(())
         })?;
         input.expect_exhausted()?;
@@ -937,16 +966,18 @@ impl<'i> QualifiedRuleParser<'i> for Css {
         if selectors.iter().all(|selector| matches!(selector, RuleSelector::Root))
             || selectors
                 .iter()
-                .any(|selector| matches!(selector, RuleSelector::Mode(light) if *light == self.light))
+                .any(|selector| matches!(selector, RuleSelector::Mode(light) if *light == self.light || self.issues.is_some()))
         {
             return self.nested(input);
         }
-        self.rules.push((
-            selectors,
-            RuleBodyParser::new(input, &mut Declarations)
-                .filter_map(Result::ok)
-                .collect(),
-        ));
+        let mut declarations = Vec::new();
+        for result in RuleBodyParser::new(input, &mut Declarations) {
+            match result {
+                Ok(value) => declarations.push(value),
+                Err((error, text)) => self.issue(error.location.line, text),
+            }
+        }
+        self.rules.push((selectors, declarations));
         Ok(())
     }
 }
@@ -1025,11 +1056,37 @@ fn compile(css: &str) -> Stylesheet {
     compile_mode(css, false)
 }
 
+pub(crate) fn diagnostics(css: &str) -> Vec<(u32, String)> {
+    let mut input = ParserInput::new(css);
+    let mut parser = Parser::new(&mut input);
+    let mut body = Css {
+        light: false,
+        issues: Some(Vec::new()),
+        depth: 0,
+        rules: Vec::new(),
+    };
+    let mut errors = Vec::new();
+    for result in StyleSheetParser::new(&mut parser, &mut body) {
+        if let Err((error, text)) = result
+            && errors.len() < 100
+        {
+            errors.push((error.location.line, text));
+        }
+    }
+    for (line, text) in errors {
+        body.issue(line, text);
+    }
+    let mut issues = body.issues.unwrap_or_default();
+    issues.sort_by_key(|v| v.0);
+    issues
+}
+
 fn compile_mode(css: &str, light: bool) -> Stylesheet {
     let mut input = ParserInput::new(css);
     let mut tokens = Parser::new(&mut input);
     let mut body = Css {
         light,
+        issues: None,
         depth: 0,
         rules: Vec::new(),
     };
@@ -1316,7 +1373,7 @@ fn property_resolver<'a>(
             let value = match *value {
                 style::Value::DevicePixels(px) => style::Value::Scalar(0, px),
                 style::Value::Scalar(0, px) if scale => {
-                    style::Value::Scalar(0, px * *zoom.get_or_insert_with(super::locate::zoom))
+                    style::Value::Scalar(0, px * *zoom.get_or_insert_with(super::surface_refs::css_zoom))
                 }
                 _ => value.clone(),
             };
@@ -1497,7 +1554,6 @@ pub(super) fn account_reopens_sidebar(attributes: &std::collections::BTreeMap<St
         && !super::surface_layers::account_foreground_available()
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 #[derive(Clone, Copy, Default)]
 pub(super) struct PaintStyle {
     pub color: Option<[f32; 4]>,
@@ -1506,12 +1562,10 @@ pub(super) struct PaintStyle {
     pub borders: [Option<f32>; 4],
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 thread_local! {
     static PAINT_CACHE: std::cell::Cell<Option<(usize, Part, Option<PaintStyle>)>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn paint_style(part: Part) -> Option<PaintStyle> {
     if !part.active() || crate::components::theme_engine::stock_overlay() {
         return None;
@@ -1590,7 +1644,7 @@ pub(super) fn paint_style(part: Part) -> Option<PaintStyle> {
 }
 
 pub(super) fn has_nodes() -> bool {
-    cfg!(all(windows, target_arch = "x86_64")) && Part::Node.active()
+    Part::Node.active()
 }
 
 pub(super) fn has_child_rules() -> bool {
@@ -2780,4 +2834,12 @@ fn surface_css_names_elements_by_id_without_plugin_attributes() {
     assert_eq!(styled("rail-home", &[]), ["opacity", "background-image"]);
     assert_eq!(styled("", &pane), ["background"]);
     assert!(styled("rail-guild", &[]).is_empty());
+}
+
+#[test]
+fn quickcss_reports_lines_without_discarding_neighboring_rules() {
+    let css = "#x {\n color: tomato;\n fake-prop: 8px;\n opacity: 2;\n}\n.theme-light { #y { color: oklch(62% 0.1 10); } }\n.unrecognized { color: blue }";
+    let issues = diagnostics(css);
+    assert_eq!(issues.iter().map(|i| i.0).collect::<Vec<_>>(), [3, 4, 7], "{issues:?}");
+    assert_eq!(compile(css).rules.len(), 1);
 }

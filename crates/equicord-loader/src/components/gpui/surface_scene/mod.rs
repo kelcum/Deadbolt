@@ -5,6 +5,15 @@ mod raw_mask;
 mod retention;
 mod runtime;
 mod sprite;
+
+static REM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+pub(super) unsafe fn css_zoom(window: usize) -> Option<f32> {
+    let entry = *REM.get()?;
+    // SAFETY: the locator checked the Window rem-size getter and draw holds the Window.
+    let rem = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize) -> f32>(entry)(window) };
+    (rem.is_finite() && rem > 0.).then_some(rem / 16.)
+}
 pub(super) use runtime::{
     begin_frame, enter_paint, install_scaling, observe_style, remember_placement, scaling_ready, use_viewport,
     viewport_size, with_native_draw,
