@@ -652,16 +652,7 @@ extern "C" fn eq_badge_items_pre(items: *mut RawVec, images: *mut RawVec) {
                     (Some(detail), Some(unlocked)) => Some(format!("{detail} · {unlocked}")),
                     (detail, unlocked) => unlocked.or(detail.map(str::to_owned)),
                 };
-                let rarity = match badge.value["rarity"].as_u64() {
-                    Some(2) => Some("Rare"),
-                    Some(3) => Some("Epic"),
-                    Some(5) => Some("Mythic"),
-                    _ => None,
-                };
-                let header = match (badge.text("infoLabel"), rarity) {
-                    (Some(label), Some(rarity)) => Some(format!("{label} · {rarity}")),
-                    (label, rarity) => label.or(rarity).map(str::to_owned),
-                };
+                let header = badge.text("infoLabel").map(str::to_owned);
                 for (field, text) in [(TOOLTIP_HEADER, header), (TOOLTIP_INFO, info)] {
                     match text {
                         Some(text) => item.add(field).cast::<SharedString>().write(SharedString::owned(&text)),
@@ -1260,7 +1251,7 @@ mod tests {
             SharedString::bytes_at(items.as_ptr().cast::<u8>().add(field), 64).map(|bytes| bytes.to_vec())
         };
         assert_eq!(text(TOOLTIP_TITLE), Ok(b"Duck".to_vec()));
-        assert_eq!(text(TOOLTIP_HEADER), Ok("Equicord · Mythic".as_bytes().to_vec()));
+        assert_eq!(text(TOOLTIP_HEADER), Ok(b"Equicord".to_vec()));
         assert_eq!(text(TOOLTIP_INFO), Ok(b"Unlocked on Dec 3, 2025".to_vec()));
     }
 
