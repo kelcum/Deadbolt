@@ -11,6 +11,7 @@ use crate::utils::arm64;
 use crate::utils::flow::{self, Holder, Test, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
+use crate::utils::ops::Op;
 
 static CODEC_OFFERS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static H264_FORCED_BIT: AtomicUsize = AtomicUsize::new(0);
@@ -66,6 +67,32 @@ pub fn locate_streaming_codec_disabler(image: &Image) -> Result<CodecOffers, Str
             }
         }
     }
+    if builders.is_empty() && image.arm64 {
+        for site in image
+            .literal_slice_refs(b"AV1")
+            .into_iter()
+            .flat_map(|names| image.lea_refs(names))
+        {
+            let Some((start, end)) = image.function_bounds(site) else {
+                continue;
+            };
+            let mut stored = BTreeSet::new();
+            flow::walk::<()>(image, start, end, |insn, state| {
+                if let Op::Store { src, .. } = insn.op
+                    && let Value::Constant(value) = state.operand(src)
+                {
+                    stored.insert(value);
+                }
+                ControlFlow::Continue(())
+            });
+            if [b"opus", b"audi", b"vide"]
+                .iter()
+                .all(|text| stored.contains(&u64::from(u32::from_le_bytes(**text))))
+            {
+                builders.insert(start);
+            }
+        }
+    }
     let builders: Vec<usize> = builders.into_iter().collect();
     let [build] = builders[..] else {
         return Err(format!("build_codec_offers not unique ({} matches)", builders.len()));
@@ -85,7 +112,7 @@ pub fn locate_streaming_codec_disabler(image: &Image) -> Result<CodecOffers, Str
     } else {
         let h264 = u64::from(u32::from_le_bytes(*b"H264"));
         let mut flag = None;
-        let bit = flow::walk_with_output(image, start, end, |insn, state| {
+        flow::walk_with_output(image, start, end, |insn, state| {
             match state.test(insn) {
                 Some(Test {
                     lhs:
@@ -95,7 +122,13 @@ pub fn locate_streaming_codec_disabler(image: &Image) -> Result<CodecOffers, Str
                             size: 1,
                         },
                     ..
-                }) => flag = Some(offset as usize * 8),
+                }) => flag = Some((offset as usize * 8, true)),
+                Some(Test {
+                    lhs: Value::Argument(1),
+                    rhs: Value::Constant(mask),
+                    and: true,
+                    ..
+                }) if mask.is_power_of_two() => flag = Some((mask.trailing_zeros() as usize, false)),
                 Some(Test {
                     rhs: Value::Constant(name),
                     ..
@@ -104,8 +137,7 @@ pub fn locate_streaming_codec_disabler(image: &Image) -> Result<CodecOffers, Str
             }
             ControlFlow::Continue(())
         })
-        .ok_or("build_codec_offers tests no forced H264 bit")?;
-        (bit, true)
+        .ok_or("build_codec_offers tests no forced H264 bit")?
     };
     Ok(CodecOffers {
         build: x86_entry(image, build, 3)?,
@@ -191,12 +223,12 @@ extern "C-unwind" fn codec_offers_detour(out: *mut u8, caps: *const CodecCaps, f
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" fn codec_offers_detour(caps: *const CodecCaps, flags: *const u8, sret_out: *mut u8) {
+extern "C" fn codec_offers_detour(caps: *const CodecCaps, flags: usize, sret_out: *mut u8) {
     let tramp = CODEC_OFFERS_TRAMP.load(Ordering::Acquire);
-    let byte = H264_FORCED_BIT.load(Ordering::Relaxed) / 8;
-    let Some((kept, no_h264)) = filtered_caps(caps).filter(|_| !flags.is_null() && byte < 16) else {
+    let bit = H264_FORCED_BIT.load(Ordering::Relaxed);
+    let Some((kept, no_h264)) = filtered_caps(caps) else {
         // SAFETY: the trampoline keeps the builder's signature, the sret buffer is passed through.
-        unsafe { arm64::call_sret(tramp, sret_out, [caps as usize, flags as usize, 0, 0, 0, 0, 0, 0]) };
+        unsafe { arm64::call_sret(tramp, sret_out, [caps as usize, flags, 0, 0, 0, 0, 0, 0]) };
         return;
     };
     let header = CodecCaps {
@@ -205,26 +237,22 @@ extern "C" fn codec_offers_detour(caps: *const CodecCaps, flags: *const u8, sret
         len: kept.len(),
     };
     let mut copy = [0u8; 16];
-    // SAFETY: `flags` points at the caller's flag struct on its stack, which spans the forced byte.
-    unsafe { std::ptr::copy_nonoverlapping(flags, copy.as_mut_ptr(), 16) };
-    if no_h264 {
-        copy[byte] = 0;
-    }
+    let flags = match (no_h264, FLAGS_BY_REFERENCE.load(Ordering::Relaxed)) {
+        (false, _) => flags,
+        (true, false) => flags & !(1 << bit),
+        (true, true) => {
+            // SAFETY: `flags` points at the caller's flag struct on its stack, which spans the forced byte.
+            unsafe { std::ptr::copy_nonoverlapping(flags as *const u8, copy.as_mut_ptr(), 16) };
+            copy[bit / 8] = 0;
+            copy.as_ptr() as usize
+        }
+    };
     // SAFETY: as above, with a filtered capability list and flag copy that outlive the call.
     unsafe {
         arm64::call_sret(
             tramp,
             sret_out,
-            [
-                &header as *const CodecCaps as usize,
-                copy.as_ptr() as usize,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ],
+            [&header as *const CodecCaps as usize, flags, 0, 0, 0, 0, 0, 0],
         )
     };
 }

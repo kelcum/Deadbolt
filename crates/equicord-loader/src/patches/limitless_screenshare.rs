@@ -13,13 +13,8 @@ static SCREENSHARE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 pub fn locate_limitless_screenshare(image: &Image) -> Result<usize, String> {
     let f1 = functions_referencing(image, b"2026-05-frontier-tuning");
     let f2 = functions_referencing(image, b"useStreamSettingsItems");
-    let owners: Vec<usize> = if image.arm64 {
-        f1.intersection(&f2).copied().collect()
-    } else {
-        f1.union(&f2).copied().collect()
-    };
     let mut hits = Vec::new();
-    for owner in owners {
+    for &owner in f1.union(&f2) {
         for callee in image.callees(owner, Callees::DIRECT_AND_SLOT_CALLS) {
             let Some((start, end)) = image.function_bounds(callee) else {
                 continue;
