@@ -408,11 +408,6 @@ fn reset_all(arg: &str) {
     crate::plugin_api::notifications::show_with_kind(format!("Settings for {} have been reset.", plugin.name), 1);
 }
 
-fn reset(arg: &'static str) {
-    let Some((key, _)) = arg.rsplit_once(' ') else { return };
-    change(key, |setting| Some(setting.default.value()));
-}
-
 fn paste(arg: &'static str) {
     let Some((key, _)) = arg.rsplit_once(' ') else { return };
     let text = Gpui.clipboard_text().or_else(|| {
@@ -1899,8 +1894,13 @@ fn setting_row(
     placeholder: &str,
     multiline: bool,
     password: bool,
+    disabled: bool,
 ) -> Div {
-    let placeholder = interned_placeholder(placeholder).unwrap_or_default();
+    let placeholder = match (placeholder, setting.default) {
+        ("", Literal::Number(_)) => "Enter a number",
+        ("", _) => "Enter a value",
+        _ => interned_placeholder(placeholder).unwrap_or_default(),
+    };
     if matches!(setting.default, Literal::Component(_)) {
         let short_key = setting.key.rsplit('.').next().unwrap_or(setting.key);
         return match bridge::render_ui(plugin_name, short_key) {
@@ -1922,31 +1922,25 @@ fn setting_row(
                 .flat_map(|plugin| plugin.settings)
                 .any(|other| other.key == key && other.value() == true)
         });
-        let switch = g.switch_row(
+        return g.switch_with(
             setting.key,
             setting.label,
             setting.description,
             checked,
-            if locked {
-                |_, _| {}
-            } else {
-                |key, checked| {
-                    change(key, |_| Some(Value::Bool(checked)));
-                }
+            disabled || locked,
+            |key, checked| {
+                change(key, |_| Some(Value::Bool(checked)));
             },
         );
-        if !locked {
-            return switch;
-        }
-        return dim(g, switch);
     }
-    let mut content = g.child(g.stack(8.0), g.text(setting.label, 16.0, 600.0, TEXT));
+    let mut heading = g.child(g.stack(4.0), g.text(setting.label, 16.0, 600.0, TEXT));
     if !setting.description.is_empty() {
-        content = g.child(content, g.text(setting.description, 14.0, 0.0, MUTED));
+        heading = g.child(heading, g.text(setting.description, 14.0, 0.0, MUTED));
     }
+    let content = g.child(g.stack(8.0), heading);
     let list = setting.choices.list();
     match setting.choices {
-        Choices::Options(_) if list.len() > 3 => {
+        Choices::Options(_) => {
             let Ok(id) = interned(&format!("setting-{}", setting.key)) else {
                 return content;
             };
@@ -1966,21 +1960,8 @@ fn setting_row(
                 .position(|choice| choice.value.is(&value))
                 .map(|index| format!("{} {index}", setting.key))
                 .unwrap_or_default();
-            let select = g.select(id, &choices, &current, false, choose);
+            let select = g.select(id, &choices, &current, disabled, choose);
             return g.child(content, select);
-        }
-        Choices::Options(_) => {
-            let mut controls = g.style(row(g, 8.0, START), |style| {
-                style.put(style.layout.flex_wrap, 1u8);
-            });
-            for (index, choice) in list.iter().enumerate() {
-                let variant = if choice.value.is(&value) { PRIMARY } else { SECONDARY };
-                let Ok(arg) = interned(&format!("{} {index}", setting.key)) else {
-                    continue;
-                };
-                controls = g.child(controls, g.button_for(g.div(), arg, choice.label, variant, choose));
-            }
-            return g.child(content, controls);
         }
         Choices::Marks(_) | Choices::Steps(_) if !list.is_empty() => {
             let marks: Vec<(f32, &str)> = list
@@ -1990,12 +1971,12 @@ fn setting_row(
                     _ => None,
                 })
                 .collect();
-            let shown = list
-                .iter()
-                .find(|choice| choice.value.is(&value))
-                .map_or_else(|| value.to_string(), |choice| choice.label.to_owned());
-            let value = value.as_f64().unwrap_or_default() as f32;
-            return g.child(content, g.slider(value, &marks, false, &shown, setting.key, slide));
+            let value = value.as_f64().unwrap_or_default();
+            let shown = format!("{value:.2}");
+            return g.child(
+                content,
+                g.slider(value as f32, &marks, disabled, &shown, setting.key, slide),
+            );
         }
         _ => {}
     }
@@ -2016,6 +1997,14 @@ fn setting_row(
         })
     };
     let value = value.as_str().unwrap_or(&text);
+    if disabled {
+        let shown = match (password, value.is_empty()) {
+            (true, true) => "Not set",
+            (true, false) => "********",
+            _ => &text,
+        };
+        return g.child(content, g.text(shown, 14.0, 0.0, MUTED));
+    }
     let revealed = *REVEALED_INPUT.lock().unwrap_or_else(|err| err.into_inner()) == Some(setting.key);
     let field = if password {
         g.password_input(input, setting.key, value, placeholder, edit, !revealed)
@@ -2064,15 +2053,7 @@ fn setting_row(
             controls = g.child(controls, button("Paste", "paste", paste));
         }
     }
-    controls = g.child(controls, button("Reset", "reset", reset));
     g.child(content, controls)
-}
-
-fn dim(g: &Gpui, row: Div) -> Div {
-    g.style(row, |style| {
-        style.put(style.layout.opacity, 1u32);
-        style.put(style.layout.opacity + 4, 0.6f32);
-    })
 }
 
 // The body of Phoenix's modal for a plugin, laid out like Equicord's PluginModal.
@@ -2176,7 +2157,7 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
             g.child(g.child(g.stack(6.0), g.text("Authors", 20.0, 600.0, TEXT)), avatars),
         );
     }
-    let mut settings = g.child(g.stack(8.0), g.text("Settings", 20.0, 600.0, TEXT));
+    let mut settings = g.child(g.stack(20.0), g.text("Settings", 20.0, 600.0, TEXT));
     if RESTART.load(Ordering::Relaxed) {
         let notice = g.rich_text(
             &[("Restart required to apply changed settings.", None)],
@@ -2226,14 +2207,12 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
             state["placeholder"].as_str().unwrap_or_default(),
             state["multiline"] == true,
             state["password"] == true,
+            state["disabled"] == true,
         );
-        if state["disabled"] == true {
-            row = dim(g, row);
+        if let Some(error) = errors.get(setting.key) {
+            row = g.child(g.child(g.stack(8.0), row), g.text(error, 14.0, 0.0, RED));
         }
         settings = g.child(settings, row);
-        if let Some(error) = errors.get(setting.key) {
-            settings = g.child(settings, g.text(error, 14.0, 0.0, RED));
-        }
     }
     let reset = g
         .confirm_button(

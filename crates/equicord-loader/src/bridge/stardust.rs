@@ -442,6 +442,14 @@ impl Engine {
                 {
                     self.sync(i, &mut std::iter::empty());
                     self.subscribe();
+                    if let Some((_, setting)) = key.strip_prefix("plugins.").and_then(|k| k.split_once('.')) {
+                        self.deliver(
+                            name,
+                            "equicord:settings-bridge",
+                            serde_json::json!({"op":"changed","key":setting}),
+                            Some(Instant::now() + TASK_LIMIT),
+                        );
+                    }
                 }
             }
             Task::Reload { name, source } => {
@@ -801,7 +809,10 @@ fn settings_round_trip_through_worker() {
         r#"
         let label = "one";
         const settings = equicord.definePluginSettings({
-            count:{ type:"number", default:1, min:0, disabled:()=>false },
+            count:{ type:"number", default:1, min:0, disabled:()=>false, onChange(value){label="count "+value} },
+            lockedCount:{ type:"number", default:1, disabled(){return this.store.count===1} },
+            hiddenCount:{ type:"number", default:1, hidden(){return this.store.count===1} },
+            largerCount:{ type:"number", default:2, isValid(value){return value>this.store.count||"Too small"} },
             panel:{ type:"component", render(){return {type:"text",text:label}}, onAction(action,value){label=value} }
         });
         definePlugin({settings});
@@ -809,11 +820,27 @@ fn settings_round_trip_through_worker() {
     );
     let plugin = source.name.clone();
     engine.load(source);
-    assert_eq!(
-        plugins::all().iter().find(|p| p.name == plugin).unwrap().settings.len(),
-        2
-    );
+    let settings = plugins::all().iter().find(|p| p.name == plugin).unwrap().settings;
+    assert_eq!(settings.len(), 5);
+    assert_eq!(settings[1].label, "Locked Count");
     let deadline = Instant::now() + TASK_LIMIT;
+    let mut ask = |check: Option<(&str, &str)>| {
+        let (reply, rx) = sync_channel(1);
+        engine.handle(Task::CheckSettings {
+            plugin: plugin.clone(),
+            check: check.map(|(key, value)| (key.into(), value.into())),
+            deadline,
+            reply,
+        });
+        rx.recv().unwrap()
+    };
+    let states: Value = serde_json::from_str(&ask(None).expect("setting states")).unwrap();
+    assert_eq!(states["count"]["disabled"], false);
+    assert_eq!(states["lockedCount"]["disabled"], true);
+    assert_eq!(states["hiddenCount"]["hidden"], true);
+    assert_eq!(ask(Some(("lockedCount", "3"))).as_deref(), Some(""));
+    assert_eq!(ask(Some(("largerCount", "1"))).as_deref(), Some("Too small"));
+    assert_eq!(ask(Some(("largerCount", "3"))), None);
     let (reply, rx) = sync_channel(1);
     engine.handle(Task::CheckSettings {
         plugin: plugin.clone(),
@@ -840,6 +867,18 @@ fn settings_round_trip_through_worker() {
     });
     let tree: Value = serde_json::from_str(&rx.recv().unwrap().unwrap()).unwrap();
     assert_eq!(tree["text"], "two");
+    let key = format!("plugins.{plugin}.count");
+    settings_model::put(&key, 7.into());
+    engine.handle(Task::Setting(key));
+    let (reply, rx) = sync_channel(1);
+    engine.handle(Task::RenderUi {
+        plugin: plugin.clone(),
+        key: "panel".into(),
+        deadline: Instant::now() + TASK_LIMIT,
+        reply,
+    });
+    let tree: Value = serde_json::from_str(&rx.recv().unwrap().unwrap()).unwrap();
+    assert_eq!(tree["text"], "count 7");
     engine.handle(Task::Reload {
         name: plugin,
         source: None,

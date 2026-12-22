@@ -140,7 +140,7 @@ extraHooks.gatewayBefore["equicord:settings-bridge"] = function (request) {
                     ? (def.markers ?? []).map(value => ({ label: String(value), value }))
                     : (def.options ?? []).map(option => ({ label: option.label, value: option.value }));
                 definitions.push({
-                    key: name, label: def.displayName ?? name, description: def.description ?? "",
+                    key: name, label: def.displayName ?? name.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()), description: def.description ?? "",
                     default: this.settings.defaults[name], choices, marks: slider,
                     stick: slider && def.stickToMarkers !== false, custom: def.type === "custom",
                     component: def.type === "component", restartNeeded: !!def.restartNeeded, hidden: def.hidden === true
@@ -153,8 +153,8 @@ extraHooks.gatewayBefore["equicord:settings-bridge"] = function (request) {
             for (const name of Object.keys(defs)) {
                 const def = defs[name];
                 states[name] = {
-                    hidden: typeof def.hidden === "function" ? !!def.hidden() : !!def.hidden,
-                    disabled: typeof def.disabled === "function" ? !!def.disabled() : !!def.disabled,
+                    hidden: typeof def.hidden === "function" ? !!def.hidden.bind(this.settings)() : !!def.hidden,
+                    disabled: typeof def.disabled === "function" ? !!def.disabled.bind(this.settings)() : !!def.disabled,
                     placeholder: def.placeholder, multiline: def.multiline, password: def.componentProps?.type === "password"
                 };
             }
@@ -162,11 +162,13 @@ extraHooks.gatewayBefore["equicord:settings-bridge"] = function (request) {
         }
         if (!item) return;
         if (request.op === "check") {
-            if (typeof item.disabled === "function" ? item.disabled() : item.disabled) return "";
+            if (typeof item.disabled === "function" ? item.disabled.bind(this.settings)() : item.disabled) return "";
             const value = item.type === "bigint" ? BigInt(JSON.parse(request.value)) : JSON.parse(request.value);
             if ((item.min !== undefined && value < item.min) || (item.max !== undefined && value > item.max)) return "Value outside allowed range";
-            const answer = item.isValid?.(value) ?? true;
+            const answer = item.isValid?.bind(this.settings)(value) ?? true;
             if (answer !== true) return typeof answer === "string" ? answer : "Invalid input";
+        } else if (request.op === "changed") {
+            item.onChange?.(this.settings.store[key]);
         } else if (request.op === "render") {
             const tree = key ? item.render?.() : item.settingsAboutComponent?.();
             if (tree) return JSON.stringify(tree);
