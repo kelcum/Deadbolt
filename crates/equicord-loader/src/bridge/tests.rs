@@ -11197,6 +11197,38 @@ fn reviewdb_shows_photos_and_keeps_the_viewers_review_outside_the_scroll() {
 }
 
 #[test]
+fn profile_collections_hide_empty_songs_and_system_only_reviews() {
+    use crate::plugin_api::profile_sections::test_sections;
+
+    let mut rig = Rig::new();
+    for name in ["SongSpotlight", "ReviewDB"] {
+        settings_model::set(&format!("plugins.{name}.enabled"), true);
+        let (_, code) = BUILTIN
+            .iter()
+            .find(|(_, code)| code.starts_with(&format!("// @name {name}\n")))
+            .unwrap();
+        rig.load(
+            name,
+            &[
+                "((equicord, fetch) => {\n",
+                code,
+                r#"
+            })({
+                ...equicord,
+                stores: { ...equicord.stores, me: () => ({ id: "848339671629299742", username: "thororen" }) }
+            }, async () => ({ ok: true, json: async () => ({ reviewCount: 0, reviews: [{ type: 3 }] }) }));
+            "#,
+            ]
+            .concat(),
+        );
+    }
+    let user = 848339671629299742;
+    assert!(test_sections(user, false).is_empty());
+    rig.pump();
+    assert!(test_sections(user, false).is_empty());
+}
+
+#[test]
 fn profile_collections_preview_three_items_in_profile_order() {
     use crate::plugin_api::profile_sections::test_sections;
 
@@ -11249,6 +11281,10 @@ fn profile_collections_preview_three_items_in_profile_order() {
     );
     assert_eq!(rows[0].2["previews"][0]["userId"], "1");
     assert_eq!(rows[1].2["previews"][0]["text"], "TS");
+    assert_eq!(
+        rows[1].2["previews"][1]["src"],
+        "https://raw.githubusercontent.com/github/explore/main/topics/markdown/markdown.png"
+    );
     assert_eq!(rows[2].2["previews"][0]["src"], "https://example.com/art.jpg");
 }
 

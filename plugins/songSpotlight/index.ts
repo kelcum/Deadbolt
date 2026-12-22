@@ -510,8 +510,7 @@ definePlugin({
             if (user.bot) return null;
             const own = user.id === UserStore.getCurrentUser()?.id;
             const songs = own ? getSavedSongs() : await fetchRemoteSongs(user.id);
-            const spotify = spotifyActivity(user.id);
-            if (!running || (!own && !songs.length && !spotify)) return null;
+            if (!running || !songs.length) return null;
             const previews = await Promise.all(songs.slice(0, 3).map(async url => ({
                 src: (await trackInfo(url)).cover,
                 icon: "icons/Music.svg",
