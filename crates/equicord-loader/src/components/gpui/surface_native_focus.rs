@@ -198,10 +198,13 @@ fn arm_registration(image: &Image, owner: usize) -> Option<(usize, Option<usize>
                 },
             ),
             (_, Ins::MovReg { rd: 0, rm: 19..=28 }),
-            (_, Ins::MovReg { rd: 2, .. }),
-            (_, Ins::Bl(entry)),
+            ref call @ ..,
         ] = *ops
         else {
+            return None;
+        };
+        // Newer builds leave out the app argument, which the registration never reads.
+        let ([(_, Ins::MovReg { rd: 2, .. }), (_, Ins::Bl(entry))] | [(_, Ins::Bl(entry)), _]) = *call else {
             return None;
         };
         let native = arm_function(image, entry)?;
