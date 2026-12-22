@@ -211,7 +211,7 @@ advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, an
 | userVoiceShow | no indicator in the friends list; profile indicator is a button under Member Since instead of an icon by the nickname; tooltip only names the channel, no list of users in the channel; click opens a dialog instead of open channel and double click join |
 | validReply | only replies in live gateway messages are hydrated, replies in fetched history still show could not be loaded; deleted referenced messages are not marked deleted in the reply |
 | validUser | only mentions in live gateway messages are hydrated, not fetched history; no fetch on hover; fetched users get no profile fill-in (badges, banner, accent color, premium) |
-| vcDoubleClick | first click is blocked by dropping the outbound voice state, Phoenix still runs its join path (client state unclear); voice invites still auto-join; Active Now voice entries not changed to navigate only |
+| vcDoubleClick | requires a cached voice or stage channel and the native join check. Other joins keep Phoenix's normal behavior. |
 | vcNarrator | voice is a free text field instead of a picker of installed voices; no warning when no or no English voices are installed |
 | viewIcons | no click to open on profile avatars, banners and DM or group DM header icons; images show a link dialog instead of the image modal |
 | viewRaw | code blocks have JSON colors and full copy buttons, but text cannot be selected |

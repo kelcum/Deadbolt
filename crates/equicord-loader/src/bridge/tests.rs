@@ -5895,6 +5895,46 @@ fn datastore_notifications_badges_and_cloud_apis_work_end_to_end() {
 }
 
 #[test]
+fn voice_double_click_stops_the_first_join_and_never_drops_voice_updates() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "848339671629299742", "username": "thororen" },
+            "guilds": [{ "id": "10", "channels": [
+                { "id": "11", "type": 2 },
+                { "id": "12", "type": 13 },
+                { "id": "13", "type": 2 }
+            ], "voice_states": [{ "user_id": "848339671629299742", "channel_id": "13" }] }],
+            "private_channels": [{ "id": "14", "type": 1 }, { "id": "15", "type": 3 }]
+        })
+        .to_string(),
+    );
+    rig.builtin("VoiceChatDoubleClick");
+    let join = "equicord:voice-join";
+    for id in ["13", "14", "15", "16"] {
+        assert!(matches!(
+            rig.before(join, &json!({ "channel_id": id }).to_string()),
+            Some(Verdict::Pass)
+        ));
+    }
+    let voice = r#"{"channel_id":"11"}"#;
+    let stage = r#"{"channel_id":"12"}"#;
+    assert!(matches!(rig.before(join, voice), Some(Verdict::Drop)));
+    assert!(matches!(rig.before(join, stage), Some(Verdict::Drop)));
+    assert!(matches!(rig.before(join, stage), Some(Verdict::Pass)));
+    assert!(matches!(rig.before(join, voice), Some(Verdict::Drop)));
+    assert!(matches!(rig.before(join, voice), Some(Verdict::Pass)));
+    let frame = r#"{"op":4,"name":"VOICE_STATE_UPDATE","d":{"guild_id":"10","channel_id":"11"}}"#;
+    assert!(matches!(
+        rig.before("equicord:out:VOICE_STATE_UPDATE", frame),
+        Some(Verdict::Pass)
+    ));
+    crate::api::state::reset();
+}
+
+#[test]
 fn outbound_gateway_intercept_rewrites_drops_and_observes_frames() {
     let mut rig = Rig::new();
 
