@@ -867,7 +867,11 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
             for child in node["children"].as_array().into_iter().flatten() {
                 inner = g.child(inner, render_node(g, child, depth + 1));
             }
-            let height = node["height"].as_f64().map(|v| v as f32);
+            let mut height = node["height"].as_f64().map(|v| v as f32);
+            if let Some(reserved) = node["reservedHeight"].as_f64().filter(|&v| v > 0.0) {
+                let available = Gpui::render_viewport().map_or(340.0, |[_, h]| (h - reserved as f32).max(80.0));
+                height = Some(height.map_or(available, |h| h.min(available)));
+            }
             let max_height = node["maxHeight"].as_f64().map(|v| v as f32);
             let width = node["width"].as_f64().map(|v| v as f32);
             let grow = node["flexGrow"].as_f64().is_some_and(|v| v > 0.0);
@@ -1049,6 +1053,15 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
             let uid: u64 = node["userId"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
             let name = node["name"].as_str().unwrap_or("?");
             let px = node["size"].as_f64().unwrap_or(36.0) as f32;
+            if let Some((asset, _)) = node["src"]
+                .as_str()
+                .filter(|url| url.starts_with("https://"))
+                .and_then(crate::plugin_api::notifications::loaded_image)
+            {
+                return g.style(g.rounded_image_with_radius(asset, px, px * 0.5), |style| {
+                    style.flex_shrink(0.0)
+                });
+            }
             let mana_size: u8 = if px <= 18.0 {
                 0
             } else if px <= 22.0 {
@@ -1307,8 +1320,9 @@ fn render_active_modal(g: &Gpui, _title: &str) -> Div {
         .as_f64()
         .filter(|&width| width.is_finite() && width > 0.0)
     {
+        let width = Gpui::render_viewport().map_or(width as f32, |[w, _]| (width as f32).min((w - 96.0).max(100.0)));
         root = g.style(root, |style| {
-            style.px::<1>(style.layout.size, width as f32);
+            style.px::<1>(style.layout.size, width);
             style.px::<1>(style.layout.min_size, 0.0);
         });
     } else if let Some(mw) = min_width {

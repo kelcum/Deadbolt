@@ -156,7 +156,7 @@ declare namespace Equicord {
         | { type: "profile_collection"; label: string; action: string; count: number; previews: { src?: string; userId?: string; text?: string; background?: string; icon?: string; }[]; }
         | (UiBoxStyle & { type: "stack"; gap?: number; align?: "start" | "center" | "end" | "stretch"; justify?: "start" | "between" | "center" | "end"; children: UiNode[]; })
         | (UiBoxStyle & { type: "row"; gap?: number; wrap?: boolean; align?: "start" | "center" | "end" | "stretch"; justify?: "start" | "between" | "around" | "center" | "end"; children: UiNode[]; })
-        | { type: "scroll"; id?: string; gap?: number; height?: number; maxHeight?: number; width?: number; flexGrow?: number; padding?: number; paddingX?: number; paddingY?: number; children: UiNode[]; }
+        | { type: "scroll"; id?: string; gap?: number; height?: number; reservedHeight?: number; maxHeight?: number; width?: number; flexGrow?: number; padding?: number; paddingX?: number; paddingY?: number; children: UiNode[]; }
         | { type: "tabs"; items: readonly { id: string; label: string; }[]; active: string; action?: string; }
         | (UiBoxStyle & { type: "card"; gap?: number; padding?: number; bordered?: boolean; children: UiNode[]; })
         | { type: "divider"; vertical?: boolean; height?: number; }
@@ -168,7 +168,7 @@ declare namespace Equicord {
         | { type: "dot"; color?: string; size?: number; }
         | { type: "badge"; text: string; color?: string; bg?: string; }
         | { type: "user_mention"; userId: string; name?: string; }
-        | { type: "avatar"; userId?: string; name?: string; size?: number; fallbackColor?: string; }
+        | { type: "avatar"; userId?: string; name?: string; src?: string; size?: number; fallbackColor?: string; }
         | { type: "perm_icon"; state: "allowed" | "denied"; }
         | { type: "info_icon"; id?: string; tooltip?: string; }
         /** `width` and `height` fit the image inside that box, `height` alone fills the width and crops. */

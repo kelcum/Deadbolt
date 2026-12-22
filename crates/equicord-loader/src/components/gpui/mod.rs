@@ -2662,6 +2662,15 @@ impl Gpui {
         out
     }
 
+    pub(super) fn render_viewport() -> Option<[f32; 2]> {
+        let window = modal::RENDER_WINDOW.load(Ordering::Relaxed) as *mut c_void;
+        if window.is_null() {
+            return None;
+        }
+        // SAFETY: the modal render guard keeps this Window borrowed until the content returns.
+        unsafe { Self::layout_viewport(window) }
+    }
+
     /// # Safety
     /// A non-null window must be borrowed from the current native render callback.
     pub(super) unsafe fn layout_viewport(window: *mut c_void) -> Option<[f32; 2]> {

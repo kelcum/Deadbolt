@@ -11135,6 +11135,68 @@ fn timezones_only_shows_a_clock_for_a_known_profile() {
 }
 
 #[test]
+fn reviewdb_shows_photos_and_keeps_the_viewers_review_outside_the_scroll() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.ReviewDB.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ReviewDB\n"))
+        .unwrap();
+    rig.load(
+        "ReviewDB",
+        &[
+            "((equicord, fetch) => {\n",
+            code,
+            r#"
+            })({
+                ...equicord,
+                stores: { ...equicord.stores, me: () => ({ id: "848339671629299742", username: "thororen" }) },
+                ui: {
+                    ...equicord.ui,
+                    modals: {
+                        ...equicord.ui.modals,
+                        open(options) {
+                            equicord.storage.set("body", options.body);
+                            Promise.resolve().then(async () => {
+                                await options.onAction("draft", "hello");
+                                await options.onAction("emojis");
+                                await options.onAction("emoji:🔥");
+                            });
+                            return { update: ({ body }) => equicord.storage.set("updated", body) };
+                        }
+                    }
+                }
+            }, async () => ({
+                ok: true,
+                json: async () => ({ reviewCount: 2, reviews: [
+                    { id: 2, score: -4, comment: "hello", sender: { username: "nobody", discordID: "1", profilePhoto: "https://example.com/photo.png" } },
+                    { id: 3, score: 1, comment: "mine", sender: { username: "thororen", discordID: "848339671629299742" } }
+                ] })
+            }));
+            "#,
+        ]
+        .concat(),
+    );
+    rig.after(
+        "equicord:extension-click",
+        r#"{"slot":"profile_collection","owner":"ReviewDB","action":"1"}"#,
+    );
+    rig.pump();
+    let result = rig.storage("ReviewDB");
+    let body = &result["body"]["children"];
+    let rows = body[0]["children"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["children"][0]["src"], "https://example.com/photo.png");
+    assert_eq!(rows[0]["children"][2]["text"], "-4");
+    assert_eq!(rows[0]["children"][3]["children"][0]["action"], "up:2");
+    assert_eq!(body[1]["children"][0]["children"][1]["children"][1]["text"], "mine");
+    assert_eq!(body[1]["children"][1]["children"][1]["action"], "emojis");
+    assert_eq!(body[1]["children"][1]["children"][2]["label"], "Update");
+    let editor = &result["updated"]["children"][1]["children"][1]["children"][0];
+    assert_eq!(editor["children"][0]["value"], "hello🔥");
+}
+
+#[test]
 fn profile_collections_preview_three_items_in_profile_order() {
     use crate::plugin_api::profile_sections::test_sections;
 
