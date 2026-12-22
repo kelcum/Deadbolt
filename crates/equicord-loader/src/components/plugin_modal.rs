@@ -141,7 +141,7 @@ fn parse_size(raw: Option<&str>) -> u8 {
 
 const MAX_NODE_DEPTH: usize = 32;
 
-fn hex_to_hsla(hex: &str) -> Option<[f32; 4]> {
+pub(crate) fn hex_to_hsla(hex: &str) -> Option<[f32; 4]> {
     let s = hex.trim().strip_prefix('#')?;
     if !s.is_ascii() {
         return None;

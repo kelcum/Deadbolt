@@ -2729,6 +2729,10 @@ impl Gpui {
     pub fn slot_icon_colors(meta: &serde_json::Value) -> ([f32; 4], [f32; 4], Option<[f32; 4]>) {
         let active = meta["active"].as_bool().unwrap_or(false);
         let color = meta["color"].as_str().unwrap_or("");
+        if let Some([h, s, l, a]) = crate::components::plugin_modal::hex_to_hsla(color) {
+            let bg = active.then_some([h, s, l, 0.18]);
+            return ([h, s, l, a], [h, s, (l + 0.1).min(1.0), a], bg);
+        }
         match color {
             "danger" | "red" => (
                 [0.0, 0.82, 0.64, 1.0],
@@ -3333,6 +3337,14 @@ mod tests {
 
     fn press(arg: &str) {
         *PRESSED.lock().unwrap() = arg.to_owned();
+    }
+
+    #[test]
+    fn a_slot_icon_takes_a_hex_color() {
+        let (color, _, bg) = Gpui::slot_icon_colors(&serde_json::json!({ "color": "#ff0000" }));
+        assert_eq!((color, bg), ([0.0, 1.0, 0.5, 1.0], None));
+        let (color, ..) = Gpui::slot_icon_colors(&serde_json::json!({ "color": "#nothex" }));
+        assert_eq!(color, Gpui::slot_icon_colors(&serde_json::Value::Null).0);
     }
 
     #[test]
