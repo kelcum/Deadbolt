@@ -1091,6 +1091,7 @@ struct Arm64Reader<'a, 'b> {
     targets: HashSet<usize>,
     probe: &'a dyn Fn(usize) -> bool,
     outlined: &'a dyn Fn(usize) -> Option<&'b [u8]>,
+    tail: &'a dyn Fn(usize) -> Option<usize>,
     phase: Phase,
     frame: Frame,
     highest: usize,
@@ -1448,6 +1449,14 @@ impl Arm64Reader<'_, '_> {
                     self.back_to_body(entry);
                     return Ok(1);
                 }
+                if let Phase::Body { entry } = self.phase
+                    && self.frame.depth == 0
+                    && let Some(slots) = (self.tail)(target)
+                {
+                    self.highest = self.highest.max(slots);
+                    self.back_to_body(entry);
+                    return Ok(1);
+                }
                 return Err(Refusal::TailJump { at, target });
             }
             Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. }
@@ -1698,6 +1707,7 @@ fn read_arm64<'a>(
     start: usize,
     probe: impl Fn(usize) -> bool,
     outlined: impl Fn(usize) -> Option<&'a [u8]>,
+    tail: &dyn Fn(usize) -> Option<usize>,
 ) -> Result<usize, Refusal> {
     if !code.len().is_multiple_of(4) {
         return Err(Refusal::Undecodable(start + (code.len() & !3)));
@@ -1730,6 +1740,7 @@ fn read_arm64<'a>(
         targets,
         probe: &probe,
         outlined: &outlined,
+        tail,
         phase: Phase::Prologue,
         frame: Frame {
             depth: 0,
@@ -1747,7 +1758,7 @@ fn read_arm64<'a>(
 #[cfg(test)]
 pub fn read(code: &[u8], start: usize, abi: Abi, probe: impl Fn(usize) -> bool) -> Result<usize, Refusal> {
     if abi == Abi::Arm64 {
-        return read_arm64(code, start, probe, |_| None);
+        return read_arm64(code, start, probe, |_| None, &|_| None);
     }
     read_x86(code, start, &[], abi, &probe, &|_| None, &|_| None)
 }
@@ -2051,7 +2062,10 @@ fn slots<'a>(
             let max = (range.end - at).min(64);
             image.read(at, max)
         };
-        return read_arm64(code, start, probe, outlined);
+        return read_arm64(code, start, probe, outlined, &|to| {
+            let (_, end) = image.function_bounds(to).filter(|&(from, _)| from == to)?;
+            slots(image, abi, to, end, hops.checked_sub(1)?, &[]).ok()
+        });
     }
     match read_x86(
         code,
@@ -2088,7 +2102,7 @@ fn slots<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Abi, Refusal, check, read, read_x86};
+    use super::{Abi, Refusal, check, read, read_arm64, read_x86};
 
     fn no_probe(_: usize) -> bool {
         false
@@ -3307,6 +3321,28 @@ mod tests {
         assert_eq!(
             read(&udf, 0x1000, Abi::Arm64, no_probe),
             Err(Refusal::Undecodable(0x1000))
+        );
+    }
+
+    #[test]
+    fn arm64_follows_a_tail_jump_only_after_the_frame_is_restored() {
+        // stp x29, x30, [sp, #-0x20]!; mov x29, sp; ldr x0, [x29, #0x20]; ldp x29, x30, [sp], #0x20; b +0x1000
+        let restored = arm64_bytes(&[0xA9BE_7BFD, 0x9100_03FD, 0xF940_13A0, 0xA8C2_7BFD, 0x1400_0400]);
+        for (target_reads, expected) in [(8, 9), (10, 10)] {
+            assert_eq!(
+                read_arm64(&restored, 0x1000, no_probe, |_| None, &|to| (to == 0x2010)
+                    .then_some(target_reads)),
+                Ok(expected)
+            );
+        }
+        // The same without the ldp, so the frame is still up.
+        let framed = arm64_bytes(&[0xA9BE_7BFD, 0x9100_03FD, 0x1400_0400]);
+        assert_eq!(
+            read_arm64(&framed, 0x1000, no_probe, |_| None, &|_| Some(8)),
+            Err(Refusal::TailJump {
+                at: 0x1008,
+                target: 0x2008
+            })
         );
     }
 
