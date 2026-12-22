@@ -563,7 +563,7 @@ definePlugin({
         // Ensure persisted rules have stable ids and normalized fields.
         writeRules("stringRules", readRules("stringRules"));
         writeRules("regexRules", readRules("regexRules"));
-        if (selfId) return;
+        if (selfId || !RestAPI) return;
         try {
             const res = await RestAPI.get<{ id?: string; }>("/users/@me");
             if (!active) return;
