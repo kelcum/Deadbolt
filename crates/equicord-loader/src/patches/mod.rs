@@ -47,7 +47,6 @@ pub mod no_rpc;
 pub mod no_typing_animation;
 pub mod open_channel;
 pub mod plain_folder_icon;
-pub mod push_access;
 pub mod relaunch;
 pub mod repatch;
 pub mod streaming_codec_disabler;
