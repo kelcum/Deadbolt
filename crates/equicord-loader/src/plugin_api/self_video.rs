@@ -102,7 +102,12 @@ pub fn locate(image: &Image) -> Result<Camera, String> {
     let candidates: BTreeSet<usize> = stubs
         .iter()
         .copied()
-        .chain(stubs.iter().flat_map(|&stub| callers(stub)).flat_map(callers))
+        .chain(
+            stubs
+                .iter()
+                .flat_map(|&stub| callers(stub))
+                .flat_map(|caller| std::iter::once(caller).chain(callers(caller))),
+        )
         .collect();
     let (toggle, app, wrapper, client, snapshot, field) = choose(candidates, Survivors::One, |candidate| {
         let refused = || {

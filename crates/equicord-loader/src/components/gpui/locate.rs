@@ -11,7 +11,7 @@ use iced_x86::{
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::flow::{self, Holder, Returns, Value};
-use crate::utils::image::{Image, Slots, Survivors, choose};
+use crate::utils::image::{Callees, Image, Slots, Survivors, choose};
 use crate::utils::ops::{self, Compared, Flags, Insn, Mem, Op, Operand, Reg, Target};
 
 pub static BASICS: OnceLock<Basics> = OnceLock::new();
@@ -342,9 +342,8 @@ impl SvgBuilders {
     }
 
     fn drawable(image: &Image, into_any: usize, size: usize) -> Option<usize> {
-        let (start, end) = image.function_bounds(into_any)?;
         let mut tables = HashSet::new();
-        for entry in std::iter::once(start).chain(image.calls_in(start, end).into_iter().map(|(_, target)| target)) {
+        for entry in std::iter::once(into_any).chain(image.callees(into_any, Callees::DIRECT_AND_SLOT_CALLS)) {
             let Some((start, end)) = image.function_bounds(entry) else {
                 continue;
             };

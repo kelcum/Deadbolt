@@ -457,14 +457,14 @@ fn arm_control(image: &Image, code: &[(usize, Ins)]) -> Option<Control> {
                     _,
                     Ins::AddReg {
                         rd,
-                        rn: 0,
+                        rn,
                         rm,
                         sub: false,
                         flags: false,
                         extended: false,
                     },
                 ),
-            ] if rd == page && rm == offset => Some(imm),
+            ] if rd == page && (rn == 0 || rn == window) && rm == offset => Some(imm),
             _ => None,
         })?;
         let prevent_default = usize::try_from(i64::try_from(offset).ok()?.checked_add(prevent)?).ok()?;

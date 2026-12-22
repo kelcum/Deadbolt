@@ -66,9 +66,10 @@ impl Sites {
                     Part::Icon
                 } else if tag(6)
                     && pair(0x58)
-                    && setup
-                        .iter()
-                        .any(|(_, i)| matches!(i,Ins::Store{rn:31,offset,size:8,simd:true,..} if *offset==base+0x50))
+                    && (pair(0x50)
+                        || setup.iter().any(
+                            |(_, i)| matches!(i,Ins::Store{rn:31,offset,size:8,simd:true,..} if *offset==base+0x50),
+                        ))
                     && setup.iter().any(|(_, i)| matches!(i, Ins::Mov { imm: 7, .. }))
                 {
                     Part::Text
@@ -127,7 +128,7 @@ impl Sites {
                 })
             };
             let part = if tag(6)
-                && stores(0x50, 8).any(|i| i.mnemonic() == Mnemonic::Movlps)
+                && stores(0x50, 8).any(|i| matches!(i.mnemonic(), Mnemonic::Movlps | Mnemonic::Movsd))
                 && stores(0x58, 4).any(|i| i.mnemonic() == Mnemonic::Movss)
                 && stores(0x5c, 4).any(|i| i.mnemonic() == Mnemonic::Movss)
             {

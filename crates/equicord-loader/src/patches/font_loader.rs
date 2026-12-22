@@ -82,6 +82,28 @@ pub fn locate_font_loader(image: &Image) -> Result<usize, String> {
         {
             Ok(slow)
         }
+        // `font_id` calls it too, but has it write the Result straight to its own caller.
+        Err(error) => {
+            let resolvers: BTreeSet<usize> = image
+                .call_refs(slow)
+                .into_iter()
+                .filter_map(|site| image.function_start(site))
+                .filter(|&f| {
+                    image.function_bounds(f).is_some_and(|(start, end)| {
+                        flow::walk(image, start, end, |insn, state| match insn.op {
+                            Op::Call(Target::Direct(at)) if at == slow => {
+                                ControlFlow::Break(matches!(state.argument(0), Value::Stack(_)))
+                            }
+                            _ => ControlFlow::Continue(()),
+                        }) == Some(true)
+                    })
+                })
+                .collect();
+            match resolvers.into_iter().collect::<Vec<_>>()[..] {
+                [only] => Ok(only),
+                _ => Err(error),
+            }
+        }
         found => found,
     }
 }
