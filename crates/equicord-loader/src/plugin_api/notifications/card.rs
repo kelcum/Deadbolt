@@ -21,6 +21,8 @@ pub const CLOSE_EVENT: &str = "equicord:notification-close";
 const WAITING: usize = 64;
 const TICK: Duration = Duration::from_millis(50);
 const DEFAULT_TIMEOUT: u64 = 5000;
+// The title bar row ends where the caption buttons start.
+pub const CAPTIONS: f32 = if cfg!(windows) { 117.0 } else { 0.0 };
 const WIDTH: f32 = 380.0;
 
 // An animated image keeps its view redrawing while Phoenix is idle.
@@ -196,7 +198,7 @@ fn close(id: u64) -> Option<Card> {
     Some(card)
 }
 
-fn redraw() {
+pub fn redraw() {
     if REDRAW_QUEUED.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -404,17 +406,17 @@ pub fn install(image: &Image) -> String {
     }
 }
 
-fn window_height() -> Option<f32> {
+pub fn window_size() -> Option<[f32; 2]> {
     let window = Gpui::main_window() as *const u8;
     let at = VIEWPORT.load(Ordering::Relaxed);
     if window.is_null() || at == 0 {
         return None;
     }
     // SAFETY: the main window is live on this thread and holds its viewport size at the located offset.
-    let height = unsafe { window.add(at + 4).cast::<f32>().read_unaligned() };
-    (100.0..100_000.0)
-        .contains(&height)
-        .then_some(height / crate::components::gpui::zoom())
+    let size = unsafe { window.add(at).cast::<[f32; 2]>().read_unaligned() };
+    size.iter()
+        .all(|along| (100.0..100_000.0).contains(along))
+        .then(|| size.map(|along| along / crate::components::gpui::zoom()))
 }
 
 pub(crate) fn animation_tick(g: &Gpui, id: u64) -> Div {
@@ -530,16 +532,14 @@ pub fn overlay() -> Vec<[u64; 4]> {
         if top {
             frames.reverse();
         }
-        let height = window_height().filter(|_| !top);
-        // The title bar row ends where the caption buttons start.
-        let captions = if cfg!(windows) { 117.0 } else { 0.0 };
+        let height = window_size().filter(|_| !top).map(|[_, height]| height);
         let column = g.style(g.stack(12.0), |style| {
             style.put(style.layout.position, 1u8);
             style.px::<1>(style.layout.inset, 0.0);
             if matches!(corner, Corner::TopLeft | Corner::BottomLeft) {
                 style.px::<1>(style.layout.inset + 24, 0.0);
             } else {
-                style.px::<1>(style.layout.inset + 8, -captions);
+                style.px::<1>(style.layout.inset + 8, -CAPTIONS);
             }
             style.px::<1>(style.layout.size, WIDTH + 32.0);
             style.px::<4>(style.layout.padding, 16.0);

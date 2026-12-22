@@ -95,6 +95,18 @@ impl SharedString {
         }
     }
 
+    /// Gives up the owner whose words are `words` after Phoenix cloned it. With no other owner the text leaks.
+    ///
+    /// # Safety
+    /// `words` are the words of a live `SharedString` that nothing drops later.
+    pub unsafe fn release_copy(words: [usize; 3]) {
+        if words[0] as u8 == ARC_TAG {
+            // SAFETY: a live `Arc<str>` starts with its strong count.
+            unsafe { core::sync::atomic::AtomicUsize::from_ptr(words[1] as *mut usize) }
+                .fetch_sub(1, core::sync::atomic::Ordering::Release);
+        }
+    }
+
     /// The bytes of the `SharedString` at `at`, refused for an unknown tag, a null pointer or text longer than
     /// `max_len`. No slice is built before the length passes.
     ///

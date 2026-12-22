@@ -14,7 +14,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 | API | Gaps and testing notes |
 | --- | --- |
-| Badges | Needs Tested: round icons, directory placement and clicks on Windows and macOS (x64 and arm64) and Linux x64, signed-in badges without a profile id, name, detail and obtainedAt on the profile tooltip |
+| Badges | Needs Tested: round icons, directory placement and clicks on Windows arm64, macOS (x64 and arm64) and Linux x64, signed-in badges without a profile id, name, detail and obtainedAt on the profile tooltip |
 | ChatButtons | README Needs Tested: hiding and restoring native and plugin buttons on all platforms, action row on Linux and macOS; chat "any" in a thread side pane and a forum channel's post composer; Vencord Buttons submenu on Linux and macOS |
 | Commands | ATTACHMENT options and native option values not checked live |
 | ContextMenu | Needs Tested: custom label colors, activity and role settings menus, picker and attachment IDs without Copy ID rows, target IDs, native row IDs and relabeling |

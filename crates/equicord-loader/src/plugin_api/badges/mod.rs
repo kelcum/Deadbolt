@@ -1,3 +1,5 @@
+pub mod directory;
+pub mod full_profile;
 pub mod plugin;
 pub mod recognition;
 pub mod row;

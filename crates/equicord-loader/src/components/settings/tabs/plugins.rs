@@ -816,6 +816,19 @@ pub(crate) fn plugin_cards_grid(g: &Gpui, plugins: &[&'static Plugin], header_of
     list
 }
 
+pub(crate) fn plugin_cards_column(g: &Gpui, plugins: &[&'static Plugin]) -> Div {
+    let metas = card_meta_batch(plugins);
+    plugins
+        .iter()
+        .zip(metas)
+        .fold(g.stack(ROW_GAP), |list, (plugin, meta)| {
+            let enabled = settings_model::with_read(|store| {
+                plugins::resolve_enabled(plugin.required, plugin.enabled_by_default, store.get(&meta.enabled_key))
+            });
+            g.child(list, card_fast(g, plugin, meta, enabled))
+        })
+}
+
 #[cfg(test)]
 fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tags: &[&str]) -> bool {
     let state = match status {

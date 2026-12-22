@@ -94,11 +94,11 @@ fn open_source() {
     open(OsStr::new(super::REPO_URL));
 }
 
-fn donate() {
+pub(crate) fn donate() {
     open(OsStr::new("https://github.com/sponsors/thororen1234"));
 }
 
-fn invite() {
+pub(crate) fn invite() {
     open(OsStr::new("https://discord.gg/wKgT9j2xfN"));
 }
 

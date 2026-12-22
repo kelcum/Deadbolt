@@ -353,8 +353,8 @@ unsafe extern "C-unwind" fn div_layout(window: usize, id: *const u8, captures: *
                 {
                     let app = captures.add(4).read() as usize;
                     with_id(inter.add(sites.id_field), |name, key| {
-                        if name == "badge-directory-content" && super::is_ready() {
-                            crate::plugin_api::badges::row::append_directory(div.cast(), app, key);
+                        if matches!(name, "badge-directory-content" | "badge-detail-scroller") && super::is_ready() {
+                            crate::plugin_api::badges::row::append_directory(div.cast(), app, name, key);
                         }
                         if surface_css::has_child_rules()
                             && let Some(field) = super::surface_layers::prepared_children()

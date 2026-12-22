@@ -30,9 +30,13 @@ const MOUSE_DOWN: u32 = 10;
 #[cfg(target_arch = "x86_64")]
 const MOUSE_UP: u32 = 11;
 #[cfg(target_arch = "x86_64")]
+const MOUSE_MOVE: u32 = 13;
+#[cfg(target_arch = "x86_64")]
 const SCROLL_WHEEL: u32 = 15;
 #[cfg(target_arch = "x86_64")]
 const BUTTON: usize = 0x18;
+#[cfg(target_arch = "x86_64")]
+const RIGHT: u8 = 3;
 #[cfg(target_arch = "x86_64")]
 const MIDDLE: u8 = 4;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -560,6 +564,19 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
     // mouse_down or mouse_up keeps its button at BUTTON.
     if matches!(kind, MOUSE_DOWN | MOUSE_UP) && unsafe { event.add(BUTTON).read() == MIDDLE } {
         LAST_MIDDLE_CLICK_MS.store(now_ms(), Ordering::Release);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if matches!(kind, MOUSE_DOWN | MOUSE_UP | MOUSE_MOVE) {
+        let at = if kind == MOUSE_MOVE { 0x04 } else { 0x08 };
+        // SAFETY: a mouse_move keeps its window position in logical pixels at 0x04, a mouse_down or mouse_up at 0x08 and
+        // its button at BUTTON.
+        let (position, released) = unsafe {
+            (
+                event.add(at).cast::<[f32; 2]>().read_unaligned(),
+                kind == MOUSE_UP && event.add(BUTTON).read() == RIGHT,
+            )
+        };
+        crate::plugin_api::badges::full_profile::mouse_input(position, released);
     }
     #[cfg(target_arch = "x86_64")]
     if matches!(kind, MOUSE_DOWN | MOUSE_UP) {

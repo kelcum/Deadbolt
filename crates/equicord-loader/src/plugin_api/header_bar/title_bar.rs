@@ -222,6 +222,10 @@ extern "C" fn title_post(out: *mut Div, closure: usize) {
         // SAFETY: the Div at out is moved through push_any and written back.
         unsafe { out.write(Gpui.push_any(out.read(), card)) };
     }
+    gpui::render_with_app(gpui::render_app(), || {
+        // SAFETY: the Div at out is moved through the menu and written back.
+        unsafe { out.write(crate::plugin_api::badges::row::window_menu(out.read())) };
+    });
 }
 
 #[cfg(target_arch = "x86_64")]

@@ -498,12 +498,12 @@ mod runtime {
                     return None;
                 }
                 super::super::surface_identity::with_id(id, IMAGE.get(), |id, key| {
-                    if id == "badge-directory-content"
+                    if matches!(id, "badge-directory-content" | "badge-detail-scroller")
                         && let Some(app) = layout_app
                         && super::super::is_ready()
                     {
                         let div = drawable.add(ancestry.interactivity - sites.div_interactivity);
-                        crate::plugin_api::badges::row::append_directory(div.cast(), app, key);
+                        crate::plugin_api::badges::row::append_directory(div.cast(), app, id, key);
                     }
                     let scope = track.then(|| {
                         surface_css::enter(inter as usize, id, drawable as usize, &[], || {
