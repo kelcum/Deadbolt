@@ -2478,16 +2478,22 @@ impl Gpui {
         self.child(card, mascot)
     }
 
-    pub fn button_image(&self, node: &serde_json::Value) -> Option<Div> {
-        let asset = node["image"].as_str()?;
-        if node["disabled"] == true || !asset.ends_with(".png") || !crate::components::artwork::has(asset) {
+    pub fn button_image(&self, node: &serde_json::Value, box_size: f32) -> Option<(Div, f32)> {
+        let light = node["imageLight"]
+            .as_str()
+            .filter(|_| crate::components::theme_engine::light_theme(IMAGE_APP.get() as *const c_void));
+        let asset = light.or(node["image"].as_str())?;
+        let platform = asset.starts_with("platforms/") && asset.ends_with(".svg");
+        let bundled = asset.ends_with(".png") && crate::components::artwork::has(asset);
+        if node["disabled"] == true || !(platform || bundled) {
             return None;
         }
         let raster = CONTROLS.get()?.builders.raster.as_ref().ok()?;
         if matches!(raster.last, RasterArg::App) && IMAGE_APP.get() == 0 {
             return None;
         }
-        Some(self.image(asset, 16.0))
+        let size = node["imageSize"].as_f64().map(|size| size.clamp(1.0, 128.0) as f32);
+        Some((self.image(asset, size.unwrap_or(16.0)), size.unwrap_or(box_size)))
     }
 
     pub fn image(&self, asset: &str, size: f32) -> Div {

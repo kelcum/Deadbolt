@@ -1285,7 +1285,7 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
             profiles
                 .into_iter()
                 .filter(|entry| entry["key"][0] == arg1 && guild.is_none_or(|guild| entry["key"][1] == guild))
-                .max_by_key(|entry| (entry["key"][1].is_null(), entry["fetched_at_ms"].as_u64()))
+                .max_by_key(|entry| entry["fetched_at_ms"].as_u64())
                 .map_or_else(|| "null".to_owned(), |mut entry| entry["value"].take().to_string())
         }
         _ => "null".to_owned(),

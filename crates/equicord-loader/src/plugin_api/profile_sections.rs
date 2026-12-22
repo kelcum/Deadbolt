@@ -25,6 +25,7 @@ static CARD_USER: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROLES_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SCOPE_USER: AtomicU64 = AtomicU64::new(0);
+static SCOPE_APP: AtomicUsize = AtomicUsize::new(0);
 static SCOPE_SIDE_BAR: AtomicBool = AtomicBool::new(false);
 static CARD_MODE: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_SHOWN: AtomicBool = AtomicBool::new(false);
@@ -779,7 +780,8 @@ extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bo
         return;
     }
     let g = Gpui;
-    let Some(section) = profile_sections_div(&g, user_id, side_bar, placement) else {
+    let app = SCOPE_APP.load(Ordering::Relaxed) as *mut core::ffi::c_void;
+    let Some(section) = gpui::render_with_app(app, || profile_sections_div(&g, user_id, side_bar, placement)) else {
         return;
     };
     let outer = g.style(g.flex_col(g.flex(g.div())), |style| {
@@ -821,6 +823,8 @@ core::arch::global_asm!(
     "    cset w10, eq",
     crate::utils::arm64::page_access!("adrp x9, ", "strb w10, [x9, ", "{side_bar}", "]"),
     "1:",
+    "    ldr x10, [x3]",
+    crate::utils::arm64::page_access!("adrp x9, ", "str x10, [x9, ", "{app}", "]"),
     crate::utils::arm64::page_access!("adrp x9, ", "strb wzr, [x9, ", "{shown}", "]"),
     crate::utils::arm64::page_access!("adrp x9, ", "str x20, [x9, ", "{scope}", "]"),
     crate::utils::arm64::load_trampoline!("{pop_tramp}"),
@@ -880,6 +884,7 @@ core::arch::global_asm!(
     card_mode = sym CARD_MODE,
     side_bar = sym SCOPE_SIDE_BAR,
     scope = sym SCOPE_USER,
+    app = sym SCOPE_APP,
     shown = sym MEMBER_SINCE_SHOWN,
     eq_profile_popout_entry = sym eq_profile_popout_entry,
     eq_profile_modal_entry = sym eq_profile_modal_entry,
@@ -967,6 +972,8 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
     SCOPE_SIDE_BAR.store(side_bar, Ordering::Relaxed);
     MEMBER_SINCE_SHOWN.store(false, Ordering::Relaxed);
     SCOPE_USER.store(user, Ordering::Relaxed);
+    // SAFETY: `cx` is the card's `&mut Context`, which starts with its `&mut App`.
+    SCOPE_APP.store(unsafe { (cx as *const usize).read() }, Ordering::Relaxed);
     let result = original(out, card, a, b, cx);
     SCOPE_USER.store(0, Ordering::Relaxed);
     eq_profile_popout_post(out.cast(), user);

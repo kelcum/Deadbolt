@@ -1143,6 +1143,14 @@ extern "C-unwind" fn mana_theme_wrapper_detour(app: *const c_void) -> *const Man
     themed(theme)
 }
 
+pub(super) fn light_theme(app: *const c_void) -> bool {
+    if app.is_null() || WRAPPER_TRAMP.load(Ordering::Acquire) == 0 {
+        return crate::api::styles::host_light_mode();
+    }
+    // SAFETY: the checked wrapper returns the live theme for the app of the current native render.
+    unsafe { mana_theme_wrapper_detour(app).as_ref() }.is_some_and(|theme| theme.base_theme == 1)
+}
+
 /// # Safety
 /// The app must be borrowed from the current native render callback.
 pub(super) unsafe fn active_token(app: *const c_void, token: &str) -> Option<[f32; 4]> {

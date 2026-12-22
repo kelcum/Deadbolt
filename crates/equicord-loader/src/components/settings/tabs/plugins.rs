@@ -1523,10 +1523,10 @@ fn render_extension_node_at(
             let label = node["label"].as_str().unwrap_or_default().trim();
             let icon = g.valid_icon(node);
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            if let Some(image) = g.button_image(node) {
+            if let Some((image, size)) = g.button_image(node, 26.0) {
                 let tooltip = node["tooltip"].as_str().unwrap_or(label);
                 let (_, _, bg) = Gpui::slot_icon_colors(node);
-                return g.slot_glyph_button_owned(place, &token, tooltip, image, 26.0, 4.0, bg, ext_node_button);
+                return g.slot_glyph_button_owned(place, &token, tooltip, image, size, 4.0, bg, ext_node_button);
             }
             if let (Some(icon_path), true, false) = (icon, label.is_empty(), disabled) {
                 let tooltip = node["tooltip"].as_str().filter(|s| !s.is_empty()).unwrap_or(action);
@@ -1857,10 +1857,10 @@ pub(in crate::components::settings) fn render_ui_node(
             let raw_label = node["label"].as_str().unwrap_or_default().trim();
             let icon = g.valid_icon(node);
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            if let Some(image) = g.button_image(node) {
+            if let Some((image, size)) = g.button_image(node, 28.0) {
                 let tooltip = node["tooltip"].as_str().unwrap_or(raw_label);
                 let (_, _, bg) = Gpui::slot_icon_colors(node);
-                return g.slot_glyph_button(token, tooltip, image, 28.0, 4.0, bg, component_button);
+                return g.slot_glyph_button(token, tooltip, image, size, 4.0, bg, component_button);
             }
             if let (Some(icon_path), true, false) = (icon, raw_label.is_empty(), disabled) {
                 let tooltip = node["tooltip"].as_str().filter(|s| !s.is_empty()).unwrap_or(action);
