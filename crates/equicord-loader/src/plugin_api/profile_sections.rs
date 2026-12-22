@@ -29,6 +29,9 @@ static SCOPE_APP: AtomicUsize = AtomicUsize::new(0);
 static SCOPE_SIDE_BAR: AtomicBool = AtomicBool::new(false);
 static CARD_MODE: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_SHOWN: AtomicBool = AtomicBool::new(false);
+static BEFORE_ROLES: AtomicBool = AtomicBool::new(false);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static ROLE_SECTION: AtomicUsize = AtomicUsize::new(0);
 static ACTIVITY_SHOWN: AtomicBool = AtomicBool::new(false);
 #[cfg(all(windows, target_arch = "x86_64"))]
 static BANNER: AtomicUsize = AtomicUsize::new(0);
@@ -777,12 +780,12 @@ enum Placement {
     Card,
     Sections,
     Collections,
-    BeforeActivity,
+    BeforeContent,
     All,
 }
 
 fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Placement) -> Option<Div> {
-    let collections = matches!(placement, Placement::Collections | Placement::BeforeActivity);
+    let collections = matches!(placement, Placement::Collections | Placement::BeforeContent);
     let card = if collections {
         None
     } else {
@@ -850,7 +853,11 @@ extern "C" fn eq_profile_popout_post(out: *mut [u64; 4], user_id: u64) {
     let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
     let activity = ACTIVITY_SHOWN.swap(false, Ordering::Relaxed);
     if !MEMBER_SINCE_SHOWN.swap(false, Ordering::Relaxed) {
-        let placement = if activity { Placement::Sections } else { Placement::All };
+        let placement = if activity || BEFORE_ROLES.load(Ordering::Relaxed) {
+            Placement::Sections
+        } else {
+            Placement::All
+        };
         eq_profile_any_post(out, user_id, side_bar, placement);
     }
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
@@ -874,7 +881,10 @@ extern "C" fn eq_member_since_post(out: *mut [u64; 4]) {
     }
     MEMBER_SINCE_SHOWN.store(true, Ordering::Relaxed);
     let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
-    let placement = if ACTIVITY_SHOWN.load(Ordering::Relaxed) || had_activity(user_id, side_bar) {
+    let placement = if BEFORE_ROLES.load(Ordering::Relaxed)
+        || ACTIVITY_SHOWN.load(Ordering::Relaxed)
+        || had_activity(user_id, side_bar)
+    {
         Placement::Sections
     } else {
         Placement::All
@@ -889,6 +899,70 @@ fn had_activity(user: u64, side_bar: bool) -> bool {
         .profiles
         .get(&(user, side_bar))
         .is_some_and(|profile| profile.has_activity)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn role_section_calls(image: &Image, body: usize) -> Result<([usize; 2], usize), String> {
+    let roles = function_using(image, b"pb-roles-last-{}-{}")?;
+    let (_, end) = image.function_bounds(body).ok_or("profile body has no bounds")?;
+    let sites: Vec<_> = image
+        .calls_in(body, end)
+        .into_iter()
+        .filter_map(|(site, target)| (target == roles).then_some(site))
+        .collect();
+    let [first, second] = sites[..] else {
+        return Err(format!("expected two profile role calls, found {}", sites.len()));
+    };
+    crate::utils::arguments::forwards(image, roles, 13).map_err(|err| err.describe("profile roles"))?;
+    Ok(([first, second], roles))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(clippy::too_many_arguments)]
+extern "C-unwind" fn role_section(
+    out: *mut [u64; 4],
+    card: usize,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+    f: usize,
+    h: usize,
+    mode: u8,
+    i: usize,
+    j: usize,
+    k: usize,
+) -> *mut [u64; 4] {
+    // SAFETY: Both profile calls return an optional AnyElement and forward the same 13 arguments.
+    let original: extern "C-unwind" fn(
+        *mut [u64; 4],
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        u8,
+        usize,
+        usize,
+        usize,
+    ) -> *mut [u64; 4] = unsafe { core::mem::transmute(ROLE_SECTION.load(Ordering::Acquire)) };
+    let result = original(out, card, a, b, c, d, e, f, h, mode, i, j, k);
+    let user = SCOPE_USER.load(Ordering::Relaxed);
+    let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
+    if user != 0
+        && !ACTIVITY_SHOWN.load(Ordering::Relaxed)
+        && !had_activity(user, side_bar)
+        && !MEMBER_SINCE_SHOWN.load(Ordering::Relaxed)
+        && !BEFORE_ROLES.load(Ordering::Relaxed)
+        && eq_profile_any_post(out, user, side_bar, Placement::BeforeContent)
+    {
+        BEFORE_ROLES.store(true, Ordering::Relaxed);
+    }
+    result
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -1041,7 +1115,9 @@ extern "C-unwind" fn activity_card(
     let user = SCOPE_USER.load(Ordering::Relaxed);
     if user != 0 && !ACTIVITY_SHOWN.swap(true, Ordering::Relaxed) {
         let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
-        if !MEMBER_SINCE_SHOWN.load(Ordering::Relaxed) || had_activity(user, side_bar) {
+        if !BEFORE_ROLES.load(Ordering::Relaxed)
+            && (!MEMBER_SINCE_SHOWN.load(Ordering::Relaxed) || had_activity(user, side_bar))
+        {
             let presence = crate::api::state::query("presence", &user.to_string(), "");
             eq_profile_any_post(out, user, side_bar, collection_placement(&presence["activities"]));
         }
@@ -1056,38 +1132,39 @@ fn collection_placement(activities: &Json) -> Placement {
     {
         Placement::Collections
     } else {
-        Placement::BeforeActivity
+        Placement::BeforeContent
     }
 }
 
-extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool, placement: Placement) {
+extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool, placement: Placement) -> bool {
     if crate::plugin_api::extensions::is_snowflake(user_id) {
         crate::plugin_api::extensions::record_profile_user(user_id);
     }
     if out.is_null() || !gpui::is_ready() {
-        return;
+        return false;
     }
     // SAFETY: `out` holds the initialized 32-byte `AnyElement` (or `Option<AnyElement>`) from modal body.
     let orig = unsafe { *out };
     if orig[0] == 0 {
-        return;
+        return false;
     }
     let g = Gpui;
     let app = SCOPE_APP.load(Ordering::Relaxed) as *mut core::ffi::c_void;
     let Some(section) = gpui::render_with_app(app, || profile_sections_div(&g, user_id, side_bar, placement)) else {
-        return;
+        return false;
     };
     let outer = g.style(g.flex_col(g.flex(g.div())), |style| {
         style.width(1.0);
         style.px::<2>(style.layout.gap, 8.0);
     });
-    let outer = if placement == Placement::BeforeActivity {
+    let outer = if placement == Placement::BeforeContent {
         g.push_any(g.child(outer, section), orig)
     } else {
         g.child(g.push_any(outer, orig), section)
     };
     // SAFETY: `orig` was moved into `outer`; `into_any` writes the replacement `AnyElement` into `out`.
     g.into_any(outer, out.cast());
+    true
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1283,6 +1360,7 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
         PROFILE_LIGHT.store(contrast, Ordering::Relaxed);
     }
     MEMBER_SINCE_SHOWN.store(false, Ordering::Relaxed);
+    BEFORE_ROLES.store(false, Ordering::Relaxed);
     ACTIVITY_SHOWN.store(false, Ordering::Relaxed);
     SCOPE_USER.store(user, Ordering::Relaxed);
     // SAFETY: `cx` is the card's `&mut Context`, which starts with its `&mut App`.
@@ -1372,6 +1450,24 @@ pub fn install(image: &Image) -> String {
     match unsafe { Hook::install_all(&targets) } {
         Ok(()) => {
             #[cfg(windows)]
+            if let Err(err) = role_section_calls(image, bodies.popout_any).and_then(|(sites, target)| {
+                for site in sites {
+                    crate::utils::hook::replace_direct_call(
+                        image,
+                        site,
+                        target,
+                        role_section as *const () as usize,
+                        || {
+                            ROLE_SECTION.store(target, Ordering::Release);
+                            Ok(())
+                        },
+                    )?;
+                }
+                Ok(())
+            }) {
+                crate::log(&format!("profile_sections: {err}"));
+            }
+            #[cfg(windows)]
             if let Err(err) = banner_call(image, &bodies).and_then(|(site, target)| {
                 crate::utils::hook::replace_direct_call(image, site, target, banner as *const () as usize, || {
                     BANNER.store(target, Ordering::Release);
@@ -1441,6 +1537,7 @@ mod tests {
         let bodies = locate_profile_bodies(&image).unwrap();
         activity_call(&image, bodies.popout_any).unwrap();
         banner_call(&image, &bodies).unwrap();
+        role_section_calls(&image, bodies.popout_any).unwrap();
     }
 
     #[test]
@@ -1456,8 +1553,8 @@ mod tests {
     fn collections_precede_spotify_with_or_without_a_game() {
         let spotify = json!({"name": "Spotify", "type": 2});
         let game = json!({"name": "Gramophone", "type": 0});
-        assert!(collection_placement(&json!([spotify])) == Placement::BeforeActivity);
-        assert!(collection_placement(&json!([{"type":4}, spotify, game])) == Placement::BeforeActivity);
+        assert!(collection_placement(&json!([spotify])) == Placement::BeforeContent);
+        assert!(collection_placement(&json!([{"type":4}, spotify, game])) == Placement::BeforeContent);
         assert!(collection_placement(&json!([game, spotify])) == Placement::Collections);
     }
 
