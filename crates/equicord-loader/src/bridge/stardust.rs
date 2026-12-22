@@ -22,7 +22,9 @@ use client::Worker;
 const PRELUDE: &str = concat!(
     include_str!("stardust/fetch.js"),
     "\n",
-    include_str!("stardust/prelude.js")
+    include_str!("stardust/prelude.js"),
+    "\n",
+    include_str!("stardust/optional.js")
 );
 
 #[path = "stardust/trusted.rs"]
@@ -83,9 +85,8 @@ impl Loaded {
         {
             return;
         }
-        if let Some(worker) = self.worker.take()
-            && let Err(err) = worker.stop(TASK_LIMIT)
-        {
+        let Some(worker) = self.worker.take() else { return };
+        if let Err(err) = worker.stop(TASK_LIMIT) {
             log(&format!("{}: stop failed: {err}", self.source.name));
         }
         host::release(&self.source.name);
@@ -148,44 +149,59 @@ impl Engine {
             return;
         }
         let prefix = format!("plugins.{}.", source.name);
-        let settings = settings_model::with_read(|all| {
-            Value::Object(
-                all.iter()
+        let owner = source.name.clone();
+        let (settings, grants) = settings_model::with_read(|all| {
+            let settings = Value::Object(
+                all.range(prefix.clone()..)
+                    .take_while(|(key, _)| key.starts_with(&prefix))
                     .filter_map(|(k, v)| {
                         let key = k.strip_prefix(&prefix)?;
                         (key != "enabled").then(|| (key.to_owned(), v.clone()))
                     })
                     .collect(),
-            )
+            );
+            let grants: Vec<_> = host::METHODS
+                .iter()
+                .copied()
+                .filter(|method| {
+                    let builtin = !source.userplugin
+                        && matches!(
+                            *method,
+                            "host.pluginName"
+                                | "equicord.PluginManager.isPluginEnabled"
+                                | "host.log"
+                                | "host.styleOp"
+                                | "host.extension"
+                                | "equicord.audio.soundpacks"
+                                | "host.readStorage"
+                                | "host.writeStorage"
+                                | "host.readDataStore"
+                                | "host.writeDataStore"
+                        );
+                    all.get(&format!("stardust.grants.{owner}.{method}"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(builtin)
+                })
+                .collect();
+            (settings, grants)
         });
-        let owner = source.name.clone();
-        let grants: Vec<_> = host::METHODS
+        let prelude = if grants
             .iter()
-            .copied()
-            .filter(|method| {
-                let builtin = !source.userplugin
-                    && matches!(
-                        *method,
-                        "host.pluginName"
-                            | "equicord.PluginManager.isPluginEnabled"
-                            | "host.log"
-                            | "host.styleOp"
-                            | "host.extension"
-                            | "equicord.audio.soundpacks"
-                            | "host.readStorage"
-                            | "host.writeStorage"
-                            | "host.readDataStore"
-                            | "host.writeDataStore"
-                    );
-                settings_model::get_or(&format!("stardust.grants.{owner}.{method}"), builtin)
-            })
-            .collect();
+            .any(|grant| matches!(*grant, "host.webSocket" | "host.surface" | "host.audio" | "host.fetch"))
+        {
+            PRELUDE
+        } else {
+            concat!(
+                "globalThis.fetch = async function () { throw \"fetch is not granted\"; };\n",
+                include_str!("stardust/prelude.js")
+            )
+        };
         match Worker::start_with_host(
             &self.executable,
             &source.code,
             &settings,
             TASK_LIMIT,
-            PRELUDE,
+            prelude,
             &grants,
             move |method, args| host::call(&owner, method, args),
         ) {
@@ -384,6 +400,12 @@ impl Engine {
                 }
             }
             Task::Setting(key) => {
+                if matches!(
+                    key.as_str(),
+                    "themeLinks" | "themeNames" | "enabledThemes" | "enabledThemeLinks"
+                ) {
+                    self.dispatch("equicord:setting", &serde_json::json!(key).to_string(), None);
+                }
                 if let Some((name, _)) = key
                     .strip_prefix("plugins.")
                     .or_else(|| key.strip_prefix("stardust.grants."))
