@@ -1315,6 +1315,10 @@ fn decorations_in(
     parent
 }
 
+thread_local! {
+    static RENDERING_ROW: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
 static HEADER_DECORATIONS: AtomicBool = AtomicBool::new(false);
 
 struct HeaderDecorations {
@@ -1417,6 +1421,7 @@ fn extract_row_ids(row_self: *const u8) -> (u64, u64) {
 fn eq_message_row_pre(row_self: *const u8) -> bool {
     let (row_msg_id, row_ch_id) = extract_row_ids(row_self);
     remember_rendered(row_ch_id, row_msg_id);
+    RENDERING_ROW.set((row_ch_id, row_msg_id));
     if row_msg_id == 0 {
         return false;
     }
@@ -2050,10 +2055,11 @@ fn on_popover_tooltip(key: u64, entered: bool, _app: *mut c_void) {
     }
 }
 
-struct DeletedOverrideGuard(bool);
+struct RowRenderGuard(bool);
 
-impl Drop for DeletedOverrideGuard {
+impl Drop for RowRenderGuard {
     fn drop(&mut self) {
+        RENDERING_ROW.set((0, 0));
         if self.0 {
             crate::components::theme_engine::set_deleted_text_override(false);
         }
@@ -2071,7 +2077,7 @@ unsafe extern "C-unwind" fn eq_message_row_render_wrapper(
     let stack = unsafe { *stack };
     let row_self = saved[0] as *const u8;
     let did_override = eq_message_row_pre(row_self);
-    let override_guard = DeletedOverrideGuard(did_override);
+    let override_guard = RowRenderGuard(did_override);
     let tramp = MESSAGE_ROW_TRAMP.load(Ordering::Acquire);
     // SAFETY: `tramp` is Phoenix's `MessageRow::render` (`x0..x7`, at most `STACK_ARGUMENTS` stack
     // words, `x8` sret). The call keeps a CFI frame, so unwinds drop `override_guard` cleanly.
@@ -2175,7 +2181,7 @@ macro_rules! render_detour {
             type Render = extern "C-unwind" fn(*mut [u64; 4], *const u8, $($ty),+) -> *mut [u64; 4];
             // SAFETY: the matching trampoline is set before this entry is patched.
             let original: Render = unsafe { core::mem::transmute(MESSAGE_ROW_TRAMP.load(Ordering::Acquire)) };
-            let override_guard = DeletedOverrideGuard(eq_message_row_pre(row_self));
+            let override_guard = RowRenderGuard(eq_message_row_pre(row_self));
             let (ret, native_placed) = native_accessories::during_row(row_self, || original(out, row_self, $($arg),+));
             drop(override_guard);
             eq_message_row_post(out, row_self, native_placed);
