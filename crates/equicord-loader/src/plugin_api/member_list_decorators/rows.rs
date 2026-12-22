@@ -16,6 +16,7 @@ use crate::components::gpui::{self, Div, Gpui};
 use crate::components::theme_engine::hsl_to_rgba_u32;
 use crate::patches::better_activities::{self, Child};
 use crate::patches::{clickable_roles, force_owner_crown};
+use crate::plugin_api::message_decorations::append_icon;
 use crate::utils::arguments;
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image};
@@ -125,6 +126,8 @@ unsafe fn member_item(native: &better_activities::Targets, decoration: &Decorati
                 let [h, s, l, a] = decoration.color;
                 let color = hsl_to_rgba_u32(h * 360.0, s, l, (a * 255.0) as u8);
                 item = native.push_icon(item, id, color, decoration.size * scale);
+            } else if let Ok(path) = gpui::interned_asset(path) {
+                item = append_icon(item, path, decoration.size, decoration.color);
             }
         }
         Some(Icon::Picture(url)) => {

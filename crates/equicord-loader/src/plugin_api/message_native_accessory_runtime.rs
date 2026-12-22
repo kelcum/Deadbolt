@@ -119,6 +119,7 @@ struct AccessoryView {
 enum HostedContent {
     Accessory(AccessoryView),
     Decorations(HeaderDecorations),
+    Icon(&'static str, f32, [f32; 4]),
     #[cfg(any(
         all(target_arch = "x86_64", any(windows, target_os = "linux")),
         all(target_os = "macos", target_arch = "aarch64")
@@ -220,6 +221,10 @@ unsafe extern "C-unwind" fn eq_accessory_render(
         ))]
         HostedContent::Nickname(icons) => {
             g.into_any(crate::plugin_api::nickname_icons::render_icons(&g, icons), out.cast());
+            return out;
+        }
+        HostedContent::Icon(path, size, color) => {
+            g.into_any(g.hover_icon(path, *size, *color, *color), out.cast());
             return out;
         }
         HostedContent::Popover(entries, row) => {
@@ -326,6 +331,10 @@ impl PreparedView {
 ))]
 pub(crate) fn append_nickname_icons(node: usize, icons: Vec<crate::plugin_api::nickname_icons::Icon>) -> usize {
     append_view(node, HostedContent::Nickname(icons))
+}
+
+pub(crate) fn append_icon(node: usize, path: &'static str, size: f32, color: [f32; 4]) -> usize {
+    append_view(node, HostedContent::Icon(path, size, color))
 }
 
 fn append_view(node: usize, content: HostedContent) -> usize {

@@ -23,6 +23,14 @@ pub const CHEVRON_RIGHT: &str = "equicord/settings/chevron-right.svg";
 pub const PAINTBRUSH: &str = "equicord/settings/paintbrush.svg";
 pub const GAME_CONTROLLER: &str = "equicord/user-area/game-controller.svg";
 pub const GAME_CONTROLLER_SLASH: &str = "equicord/user-area/game-controller-slash.svg";
+macro_rules! platform_icon {
+    ($name:literal) => {
+        (
+            concat!("equicord/platform/", $name, ".svg"),
+            include_bytes!(concat!("../assets/platform/", $name, ".svg")),
+        )
+    };
+}
 macro_rules! song_logo {
     ($name:literal) => {
         (
@@ -54,6 +62,12 @@ static ASSETS: &[(&str, &[u8])] = &[
         GAME_CONTROLLER_SLASH,
         include_bytes!("../assets/game-controller-slash.svg"),
     ),
+    platform_icon!("desktop"),
+    platform_icon!("web"),
+    platform_icon!("mobile"),
+    platform_icon!("vr"),
+    platform_icon!("suncord"),
+    platform_icon!("vencord"),
     song_logo!("amazonMusic"),
     song_logo!("spotify"),
     song_logo!("itunes"),

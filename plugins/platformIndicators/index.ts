@@ -32,11 +32,13 @@ const PLATFORM_LABELS: Record<string, string> = {
 };
 
 const PLATFORM_ICONS: Record<string, string> = {
-    desktop: "icons/Screen.svg",
-    web: "icons/GlobeEarth.svg",
-    mobile: "icons/MobilePhone.svg",
-    embedded: "icons/GameController.svg",
-    vr: "icons/VrHeadset.svg",
+    desktop: "equicord/platform/desktop.svg",
+    web: "equicord/platform/web.svg",
+    mobile: "equicord/platform/mobile.svg",
+    embedded: "equicord/user-area/game-controller.svg",
+    vr: "equicord/platform/vr.svg",
+    suncord: "equicord/platform/suncord.svg",
+    vencord: "equicord/platform/vencord.svg",
 };
 
 const STATUS_PRIORITY: Record<string, number> = {
@@ -60,12 +62,18 @@ function statusColor(status: string | undefined): string {
     }
 }
 
+function platformIcon(platform: string, small: boolean) {
+    const { ConsoleIcon } = settings.store;
+    const name = platform === "embedded" && ConsoleIcon !== "equicord" ? ConsoleIcon : platform;
+    const size = name === "mobile" ? 17 : name === "suncord" ? 24 : 20;
+    return { icon: PLATFORM_ICONS[name] ?? PLATFORM_ICONS.desktop, size: size - (small ? 3 : 0) };
+}
+
 function platformIndicator(user: any, small: boolean): Equicord.UiNode | null {
     if (!user?.id || (user.bot && !settings.store.showBots)) return null;
     const children: Equicord.UiNode[] = Object.entries(getClientStatus(String(user.id)) ?? {}).map(([platform, status]) => ({
         type: "icon",
-        icon: PLATFORM_ICONS[platform] ?? PLATFORM_ICONS.desktop,
-        size: (platform === "mobile" ? 17 : 20) - (small ? 3 : 0),
+        ...platformIcon(platform, small),
         color: statusColor(status),
     }));
     return children.length ? { type: "row", gap: 2, align: "center", children } : null;
@@ -194,10 +202,9 @@ definePlugin({
     renderMemberListDecorator({ user }) {
         if (!settings.store.list || !user || (user.bot && !settings.store.showBots)) return null;
         return Object.entries(getClientStatus(user.id) ?? {}).map(([platform, status]) => ({
-            icon: PLATFORM_ICONS[platform] ?? PLATFORM_ICONS.desktop,
+            ...platformIcon(platform, true),
             tooltip: PLATFORM_LABELS[platform] ?? platform.charAt(0).toUpperCase() + platform.slice(1),
             color: statusColor(status),
-            size: platform === "mobile" ? 14 : 17,
         }));
     },
 

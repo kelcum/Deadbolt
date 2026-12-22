@@ -5099,12 +5099,12 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         assert!(
             children
                 .iter()
-                .any(|child| child["icon"] == "icons/Screen.svg" && child["size"] == size)
+                .any(|child| child["icon"] == "equicord/platform/desktop.svg" && child["size"] == size)
         );
         assert!(
             children
                 .iter()
-                .any(|child| child["icon"] == "icons/MobilePhone.svg" && child["size"] == size - 3)
+                .any(|child| child["icon"] == "equicord/platform/mobile.svg" && child["size"] == size - 3)
         );
     }
 
@@ -11670,9 +11670,9 @@ fn platform_indicators_appear_in_chat_once_the_presence_arrives() {
         rig.after(event, &data.to_string());
     }
     for (row, icon) in [
-        (FRIEND, "icons/MobilePhone.svg"),
-        (OWN, "icons/Screen.svg"),
-        (MEMBER, "icons/GlobeEarth.svg"),
+        (FRIEND, "equicord/platform/mobile.svg"),
+        (OWN, "equicord/platform/desktop.svg"),
+        (MEMBER, "equicord/platform/web.svg"),
     ] {
         icons(row);
         rig.pump();

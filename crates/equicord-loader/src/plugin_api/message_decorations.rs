@@ -38,6 +38,7 @@ mod native_accessories;
 #[path = "message_header.rs"]
 mod header;
 
+pub(crate) use native_accessories::runtime::append_icon;
 #[cfg(any(
     all(target_arch = "x86_64", any(windows, target_os = "linux")),
     all(target_os = "macos", target_arch = "aarch64")
