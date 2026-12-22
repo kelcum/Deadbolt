@@ -184,7 +184,7 @@ impl Dispatch {
     }
 }
 
-pub const LOCAL_EVENTS: [&str; 8] = [
+pub const LOCAL_EVENTS: [&str; 10] = [
     "MESSAGE_CREATE",
     "MESSAGE_UPDATE",
     "MESSAGE_DELETE",
@@ -193,6 +193,8 @@ pub const LOCAL_EVENTS: [&str; 8] = [
     "MESSAGE_REACTION_REMOVE",
     "TYPING_START",
     "PRESENCE_UPDATE",
+    "CHANNEL_UPDATE",
+    "THREAD_UPDATE",
 ];
 pub(crate) const LOCAL_QUEUE: usize = 64;
 

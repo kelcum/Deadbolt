@@ -3708,13 +3708,46 @@ fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
     // CleanChannelName
     settings_model::put("plugins.CleanChannelName.ignoredChannels", json!("keep-ch"));
     rig.builtin("CleanChannelName");
-    let ch = json!({ "id": "c1", "name": "🔥│ɢᴇɴᴇʀᴀʟ-ᴄʜᴀᴛ", "type": 0 }).to_string();
+    let ch = json!({ "id": "111", "name": "🔥│ɢᴇɴᴇʀᴀʟ-ᴄʜᴀᴛ", "type": 0 }).to_string();
     let Some(Verdict::Replace(out)) = rig.before("CHANNEL_CREATE", &ch) else {
         panic!("expected CleanChannelName rewrite");
     };
     assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["name"], "general-chat");
+    let save = json!({ "method": "PATCH", "url": "/channels/111", "body": { "name": "general-chat", "topic": "t" } });
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &save.to_string()) else {
+        panic!("expected the original name in the channel save");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["body"]["name"],
+        "🔥│ɢᴇɴᴇʀᴀʟ-ᴄʜᴀᴛ"
+    );
+    let rename = json!({ "method": "PATCH", "url": "/channels/111", "body": { "name": "renamed" } });
+    match rig.before("equicord:rest-before", &rename.to_string()) {
+        Some(Verdict::Pass) => {}
+        Some(Verdict::Replace(out)) => {
+            assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["body"]["name"], "renamed");
+        }
+        _ => panic!("a real rename must go through"),
+    }
     let kept = json!({ "id": "keep-ch", "name": "🔥│ɢᴇɴᴇʀᴀʟ", "type": 0 }).to_string();
     assert!(matches!(rig.before("CHANNEL_CREATE", &kept), Some(Verdict::Pass)));
+    crate::api::gateway::enable_local();
+    let mut set_ignored = |ids: &str| -> Vec<Value> {
+        let key = "plugins.CleanChannelName.ignoredChannels";
+        settings_model::put(key, json!(ids));
+        rig.engine.handle(Task::Setting(key.to_owned()));
+        std::iter::from_fn(crate::api::gateway::next_local_frame)
+            .map(|frame| serde_json::from_slice(&frame.bytes).unwrap())
+            .collect()
+    };
+    for ids in ["keep-ch,111", "keep-ch"] {
+        let frames = set_ignored(ids);
+        assert_eq!(frames.len(), 1, "one live update after ignoredChannels became {ids}");
+        assert_eq!(frames[0]["t"], "CHANNEL_UPDATE");
+        assert_eq!(frames[0]["d"]["id"], "111");
+        assert_eq!(frames[0]["d"]["name"], "🔥│ɢᴇɴᴇʀᴀʟ-ᴄʜᴀᴛ");
+    }
+    crate::api::gateway::disable_local();
     settings_model::put("plugins.CleanChannelName.ignoredChannels", json!(""));
     plugins::unregister("CleanChannelName");
 

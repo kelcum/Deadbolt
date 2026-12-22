@@ -1,6 +1,8 @@
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { dispatchGatewayEvent } from "@api/Gateway";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
+import { log } from "@utils/Logger";
 import definePlugin, { OptionType } from "@utils/types";
 
 const SMALL_CAPS: Record<string, string> = {
@@ -9,11 +11,14 @@ const SMALL_CAPS: Record<string, string> = {
     "ᴜ": "u", "ᴠ": "v", "ᴡ": "w", "x": "x", "ʏ": "y", "ᴢ": "z",
 };
 
+const THREAD_TYPES = new Set([10, 11, 12]);
+
 const settings = definePluginSettings({
     ignoredChannels: {
         type: OptionType.STRING,
         description: "Comma separated list of channel IDs to leave untouched.",
         default: "",
+        onChange: applyIgnored,
     },
 });
 
@@ -24,6 +29,24 @@ function getIgnored(): Set<string> {
         if (t) out.add(t);
     }
     return out;
+}
+
+const lastDecoratedPayloads = new Map<string, { payload: any; cleaned: string; }>();
+let applied = new Set<string>();
+
+function applyIgnored() {
+    const ignored = getIgnored();
+    for (const id of new Set([...ignored, ...applied])) {
+        if (ignored.has(id) === applied.has(id)) continue;
+        const channel = lastDecoratedPayloads.get(id)?.payload;
+        if (!channel) continue;
+        try {
+            dispatchGatewayEvent(THREAD_TYPES.has(channel.type) ? "THREAD_UPDATE" : "CHANNEL_UPDATE", channel);
+        } catch (e) {
+            log.warn(`CleanChannelName: could not update channel ${id} live: ${e}`);
+        }
+    }
+    applied = ignored;
 }
 
 const patchChannelContextMenu: NavContextMenuPatchCallback = (children, { channelId }) => {
@@ -54,24 +77,37 @@ function computeClean(name: string, type: number): string {
     return cleaned || name;
 }
 
-function cleanChannel(ch: any, ignored: Set<string>): boolean {
+function cleanChannel(ch: any, ignored: Set<string>, guildId?: string): boolean {
     if (!ch || typeof ch.id !== "string" || typeof ch.name !== "string" || !ch.name) return false;
-    if (ignored.has(ch.id)) return false;
     const cleaned = computeClean(ch.name, Number(ch.type) || 0);
-    if (cleaned !== ch.name) {
-        ch.name = cleaned;
-        return true;
+    if (cleaned === ch.name) {
+        lastDecoratedPayloads.delete(ch.id);
+        return false;
     }
-    return false;
+    lastDecoratedPayloads.set(ch.id, { payload: guildId && !ch.guild_id ? { ...ch, guild_id: guildId } : { ...ch }, cleaned });
+    if (ignored.has(ch.id)) return false;
+    ch.name = cleaned;
+    return true;
 }
 
-function cleanChannelList(list: any[] | undefined, ignored: Set<string>): boolean {
+function cleanChannelList(list: any[] | undefined, ignored: Set<string>, guildId?: string): boolean {
     if (!Array.isArray(list)) return false;
     let changed = false;
     for (const ch of list) {
-        if (cleanChannel(ch, ignored)) changed = true;
+        if (cleanChannel(ch, ignored, guildId)) changed = true;
     }
     return changed;
+}
+
+function cleanGuild(g: any, ignored: Set<string>): boolean {
+    const guildId = typeof g?.id === "string" ? g.id : undefined;
+    const chChanged = cleanChannelList(g?.channels, ignored, guildId);
+    const thChanged = cleanChannelList(g?.threads, ignored, guildId);
+    return chChanged || thChanged;
+}
+
+function forget(data: any) {
+    if (typeof data?.id === "string") lastDecoratedPayloads.delete(data.id);
 }
 
 definePlugin({
@@ -86,23 +122,34 @@ definePlugin({
         "thread-context": patchChannelContextMenu,
     },
 
+    start() {
+        applied = getIgnored();
+    },
+
+    stop() {
+        lastDecoratedPayloads.clear();
+    },
+
+    onBeforeRestRequest(req) {
+        if (req.method !== "PATCH" || !req.body || typeof req.body !== "object") return;
+        const id = /^\/channels\/(\d+)(?:\?|$)/.exec(req.url)?.[1];
+        const channel = id && lastDecoratedPayloads.get(id);
+        if (channel && req.body.name === channel.cleaned) req.body.name = channel.payload.name;
+    },
+
     gatewayBefore: {
         READY(data: any) {
             const ignored = getIgnored();
             let changed = false;
             if (Array.isArray(data?.guilds)) {
                 for (const g of data.guilds) {
-                    if (cleanChannelList(g?.channels, ignored)) changed = true;
-                    if (cleanChannelList(g?.threads, ignored)) changed = true;
+                    if (cleanGuild(g, ignored)) changed = true;
                 }
             }
             if (changed) return data;
         },
         GUILD_CREATE(data: any) {
-            const ignored = getIgnored();
-            const chChanged = cleanChannelList(data?.channels, ignored);
-            const thChanged = cleanChannelList(data?.threads, ignored);
-            if (chChanged || thChanged) return data;
+            if (cleanGuild(data, getIgnored())) return data;
         },
         CHANNEL_CREATE(data: any) {
             if (cleanChannel(data, getIgnored())) return data;
@@ -117,7 +164,13 @@ definePlugin({
             if (cleanChannel(data, getIgnored())) return data;
         },
         THREAD_LIST_SYNC(data: any) {
-            if (cleanChannelList(data?.threads, getIgnored())) return data;
+            const guildId = typeof data?.guild_id === "string" ? data.guild_id : undefined;
+            if (cleanChannelList(data?.threads, getIgnored(), guildId)) return data;
         },
+    },
+
+    gateway: {
+        CHANNEL_DELETE: forget,
+        THREAD_DELETE: forget,
     },
 });
