@@ -56,4 +56,5 @@ pub mod text_gamma;
 pub mod typing;
 pub mod unlimited_accounts;
 pub mod unlocked_avatar_zoom;
+pub mod vc_double_click;
 pub mod volume_booster;
