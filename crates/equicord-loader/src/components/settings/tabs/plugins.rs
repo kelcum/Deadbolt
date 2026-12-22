@@ -1381,9 +1381,12 @@ fn render_extension_node_at(
                 style.background([0.0, 0.0, 1.0, 0.14]);
             });
             collection = g.hover_background(collection, [0.0, 0.0, 1.0, 0.22]);
-            let title = g.style(g.text(label, 12.0, 500.0, TEXT), |style| {
-                style.put(style.layout.text_color, 0u32)
-            });
+            let foreground = if node["light"] == true {
+                [0.0, 0.0, 0.05, 1.0]
+            } else {
+                TEXT
+            };
+            let title = g.text(label, 12.0, 500.0, foreground);
             collection = g.child(collection, title);
             let mut tiles = g.style(row(g, 4.0, FLEX_END), |style| {
                 style.flex_shrink(0.0);

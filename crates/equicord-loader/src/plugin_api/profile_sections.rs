@@ -573,110 +573,130 @@ fn visible_profile_sections() -> Vec<crate::plugin_api::extensions::ExtensionEnt
         .collect()
 }
 
-#[repr(C)]
-struct RoleSection([u64; 4]);
+fn profile_is_light(profile: &Json) -> Option<bool> {
+    ["guild_member_profile", "user_profile"]
+        .into_iter()
+        .find_map(|field| profile[field]["theme_colors"][0].as_u64())
+        .map(|rgb| 299 * (rgb >> 16 & 255) + 587 * (rgb >> 8 & 255) + 114 * (rgb & 255) >= 127500)
+}
 
-#[allow(clippy::too_many_arguments)]
-extern "C-unwind" fn roles_detour(
-    card: usize,
-    props: usize,
-    key: usize,
-    len: usize,
-    roles: usize,
-    shown: usize,
-    widths: usize,
-    hidden: usize,
-    expanded: usize,
-    member: usize,
-    window: usize,
-    cx: usize,
-) -> RoleSection {
-    // SAFETY: the checked role builder returns its 32-byte element indirectly on all three ABIs.
-    let original: extern "C-unwind" fn(
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-    ) -> RoleSection = unsafe { core::mem::transmute(ROLES_TRAMP.load(Ordering::Acquire)) };
-    let mut section = original(
-        card, props, key, len, roles, shown, widths, hidden, expanded, member, window, cx,
-    );
-    let user = SCOPE_USER.load(Ordering::Relaxed);
-    if section.0[0] == 0 || !crate::plugin_api::extensions::is_snowflake(user) || !gpui::is_ready() {
-        return section;
+fn light_profile(user: u64, guild: u64) -> bool {
+    type ProfileColors = HashMap<(u64, u64), (Instant, Option<bool>)>;
+    static COLORS: LazyLock<Mutex<ProfileColors>> = LazyLock::new(Mutex::default);
+    let mut colors = COLORS.lock().unwrap_or_else(|err| err.into_inner());
+    let key = (user, guild);
+    let cached = colors.get(&key).copied();
+    if cached.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(10)) {
+        if colors.len() >= MAX_PROFILES {
+            colors.clear();
+        }
+        colors.insert(key, (Instant::now(), cached.and_then(|(_, light)| light)));
+        std::thread::spawn(move || {
+            let id = user.to_string();
+            let mut profile = crate::api::state::query(
+                "profile",
+                &id,
+                &if guild == 0 { String::new() } else { guild.to_string() },
+            );
+            if guild != 0 && profile.is_null() {
+                profile = crate::api::state::query("profile", &id, "");
+            }
+            let light = profile_is_light(&profile);
+            let mut colors = COLORS.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some((_, old)) = colors.get_mut(&key)
+                && *old != light
+            {
+                *old = light;
+                drop(colors);
+                gpui::redraw_workspace();
+            }
+        });
     }
-    let g = Gpui;
+    cached
+        .and_then(|(_, light)| light)
+        .unwrap_or_else(crate::api::styles::host_light_mode)
+}
+
+extern "C-unwind" fn append_role_control(mut list: usize, add_role: usize) -> usize {
+    use crate::plugin_api::member_list_decorators::{Decoration, Icon, rows};
+    // SAFETY: the checked two-argument append target is saved before redirecting this call.
+    let append: extern "C-unwind" fn(usize, usize) -> usize =
+        unsafe { core::mem::transmute(ROLES_TRAMP.load(Ordering::Acquire)) };
+    let user = SCOPE_USER.load(Ordering::Relaxed);
+    let Some(native) = crate::patches::better_activities::native() else {
+        return append(list, add_role);
+    };
+    if list == 0 || !crate::plugin_api::extensions::is_snowflake(user) || !gpui::is_ready() {
+        return append(list, add_role);
+    }
     let ctx = crate::plugin_api::extensions::live_context();
     if ctx.guild_id == 0 {
-        return section;
+        return append(list, add_role);
     }
-    let user = user.to_string();
     let guild = ctx.guild_id.to_string();
     let channel = ctx.channel_id.to_string();
-    let mut row = None;
-    let entries = crate::plugin_api::extensions::visible_for_slot("profile_section");
-    for entry in entries
+    let user_id = user.to_string();
+    for entry in crate::plugin_api::extensions::visible_for_slot("profile_section")
         .iter()
-        .filter(|e| e.meta["location"] == "roles" && entry_matches_profile_user(e, &user, &guild, &channel))
+        .filter(|e| e.meta["location"] == "roles" && entry_matches_profile_user(e, &user_id, &guild, &channel))
         .take(MAX_PROFILE_SECTIONS)
     {
-        let Some(icon) = g.valid_icon(&entry.meta) else {
+        let Some(icon) = Gpui.valid_icon(&entry.meta) else {
             continue;
         };
-        let Ok(place) = gpui::interned(&format!("profile-roles-{}-{}", entry.owner, entry.id)) else {
-            continue;
-        };
+        let light = light_profile(user, ctx.guild_id);
         let payload = json!({
             "slot": "profile_section", "owner": entry.owner, "id": entry.id,
-            "userId": user, "guildId": guild,
+            "userId": user_id, "guildId": guild,
         });
-        let (color, hover, _) = Gpui::slot_icon_colors(&entry.meta);
-        let button = g.slot_glyph_button_owned(
-            place,
-            &payload.to_string(),
-            &short_label(entry, 32),
-            g.hover_icon(icon, 16.0, color, hover),
-            24.0,
-            6.0,
-            Some([0.0, 0.0, 0.5, 0.12]),
-            |arg| {
-                if let Ok(payload) = serde_json::from_str(arg) {
-                    crate::bridge::dispatch_event("equicord:extension-click", payload);
-                }
-            },
-        );
-        let button = g.style(button, |style| style.border());
-        let line = row.take().unwrap_or_else(|| {
-            let line = g.style(g.flex(g.div()), |style| {
-                style.width(1.0);
-                style.put(style.layout.align_items, 4u8);
-                style.px::<2>(style.layout.gap, 4.0);
-            });
-            g.push_any(line, section.0)
-        });
-        row = Some(g.child(line, button));
+        let button = Decoration {
+            icon: Some(Icon::Native(icon.to_owned())),
+            text: None,
+            tooltip: Some(short_label(entry, 32)),
+            color: [0.0, 0.0, if light { 0.12 } else { 0.95 }, 0.8],
+            background: Some([0.0, 0.0, if light { 0.0 } else { 1.0 }, 0.09]),
+            size: 14.0,
+            click: Some(payload.to_string()),
+        };
+        // SAFETY: the role list owns each native element passed to its append function.
+        unsafe {
+            let item = rows::member_item(native, &button, native.scale());
+            list = append(
+                list,
+                native.styled(item, |style| {
+                    style.px::<4>(style.layout.padding, 5.0);
+                    style.px::<4>(style.layout.corner_radii, 6.0);
+                }),
+            );
+        }
     }
-    if let Some(row) = row {
-        g.into_any(row, section.0.as_mut_ptr().cast());
+    append(list, add_role)
+}
+
+fn role_control_call(image: &Image, section: usize) -> Result<(usize, usize), String> {
+    use crate::utils::image::Callees;
+    let list = function_using(image, b"pb-roles-list")?;
+    if !image.callees(section, Callees::DIRECT_AND_SLOT_CALLS).contains(&list) {
+        return Err("profile does not build the role list".into());
     }
-    section
+    let toggle = function_using(image, b"profile.roles-toggle")?;
+    let calls = image.branches_of(list, Callees::DIRECT_AND_SLOT_CALLS);
+    let [.., (_, build), (_, first), (site, last)] = calls[..] else {
+        return Err("role list has no final controls".into());
+    };
+    if build != toggle || first != last {
+        return Err("role list controls changed".into());
+    }
+    crate::utils::arguments::forwards(image, last, 2).map_err(|err| err.describe("role control"))?;
+    Ok((site, last))
 }
 
 pub fn install_roles(image: &Image, section: usize) -> Result<(), String> {
-    crate::utils::arguments::forwards(image, section, if image.arm64 { 12 } else { 13 })
-        .map_err(|err| err.describe("role section"))?;
-    // SAFETY: the card's role section was matched by its id and both call sites, and the detour forwards every argument.
-    let hook = unsafe { crate::utils::hook::Hook::install(section, roles_detour as *const () as usize, &ROLES_TRAMP) }?;
-    std::mem::forget(hook);
-    Ok(())
+    let (site, append) = role_control_call(image, section)?;
+    crate::utils::hook::replace_direct_call(image, site, append, append_role_control as *const () as usize, || {
+        ROLES_TRAMP.store(append, Ordering::Release);
+        Ok(())
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -708,8 +728,9 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
         style.width(1.0);
         style.px::<2>(style.layout.gap, 8.0);
     });
-    for (owner, id, node, collection) in &sections {
+    for (owner, id, node, collection) in &mut sections {
         let slot = if *collection {
+            node["light"] = light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id).into();
             "profile_collection"
         } else {
             "profile_section"
@@ -1233,12 +1254,30 @@ mod tests {
     }
 
     #[test]
+    fn profile_contrast_prefers_the_server_theme() {
+        let mut profile = json!({"user_profile": {"theme_colors": [0xbfbfbf, 0xaaaaaa]}});
+        assert_eq!(profile_is_light(&profile), Some(true));
+        profile["guild_member_profile"] = json!({"theme_colors": [0x252525, 0x303030]});
+        assert_eq!(profile_is_light(&profile), Some(false));
+        assert_eq!(profile_is_light(&Json::Null), None);
+    }
+
+    #[test]
     fn collections_precede_spotify_with_or_without_a_game() {
         let spotify = json!({"name": "Spotify", "type": 2});
         let game = json!({"name": "Gramophone", "type": 0});
         assert!(collection_placement(&json!([spotify])) == Placement::BeforeActivity);
         assert!(collection_placement(&json!([{"type":4}, spotify, game])) == Placement::BeforeActivity);
         assert!(collection_placement(&json!([game, spotify])) == Placement::Collections);
+    }
+
+    #[test]
+    fn locates_the_control_after_the_role_toggle() {
+        let Some((_mem, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let section = function_using(&image, b"pb-roles-last-{}-{}").unwrap();
+        role_control_call(&image, section).unwrap();
     }
 
     #[test]
