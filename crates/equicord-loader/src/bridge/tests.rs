@@ -2795,6 +2795,33 @@ fn ping_notifications_bypass_status_and_toast_notifications_route_toasts() {
 }
 
 #[test]
+fn desktop_message_notifications_fall_back_to_cards_and_skip_muted_dms() {
+    use crate::plugin_api::notifications::{CARDS, card};
+    use std::sync::atomic::Ordering;
+
+    let mut rig = Rig::new();
+    settings_model::set("plugins.ToastNotifications.useDesktopSettings", true);
+    settings_model::put("notifications.useNative", json!("always"));
+    rig.builtin("ToastNotifications");
+    rig.after("READY", r#"{"user":{"id":"848339671629299742"}}"#);
+    CARDS.store(true, Ordering::Relaxed);
+    let message = r#"{"channel_id":"dm","author":{"id":"1","username":"nobody"},"content":"hello"}"#;
+    rig.after("MESSAGE_CREATE", message);
+    rig.after(
+        "USER_GUILD_SETTINGS_UPDATE",
+        r#"{"guild_id":null,"channel_overrides":[{"channel_id":"dm","muted":true}]}"#,
+    );
+    rig.after("MESSAGE_CREATE", message);
+    CARDS.store(false, Ordering::Relaxed);
+    settings_model::remove("plugins.ToastNotifications.useDesktopSettings");
+    settings_model::remove("notifications.useNative");
+    let cards = card::drain();
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].toast.is_none());
+    assert_eq!(cards[0].body, "hello");
+}
+
+#[test]
 fn gateway_rewriters_ilovespam_disable_cameras_show_song_name_and_no_nitro_upsell() {
     let mut rig = Rig::new();
     rig.builtin("ILoveSpam");

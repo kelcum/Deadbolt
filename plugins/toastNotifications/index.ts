@@ -23,6 +23,7 @@ function avatarUrl(user: Record<string, any>): string {
 }
 
 function toastOptions() {
+    if (settings.store.useDesktopSettings) return undefined;
     return {
         position: settings.store.position ?? "bottom-left",
         opacity: settings.store.opacity / 100,
@@ -32,6 +33,11 @@ function toastOptions() {
 }
 
 const settings = definePluginSettings({
+    useDesktopSettings: {
+        type: OptionType.BOOLEAN,
+        description: "Follow Equicord's desktop notification settings instead of always showing a toast.",
+        default: false,
+    },
     position: {
         type: OptionType.SELECT,
         description: "The position of the toast notification.",
