@@ -36,6 +36,7 @@ anonymise_file_names.add_button = 0x8c1599b
 auto_zipper.add = 0x51be00f
 auto_zipper.drop = 0x51bbecf
 auto_zipper.stage = 0x122dd982
+badges.animated_offset = 0xa9
 badges.image = 0x1070fc74
 badges.items = 0x17335ff
 badges.reserve = 0x13b3bb3a

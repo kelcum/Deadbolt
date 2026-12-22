@@ -35,7 +35,7 @@ const NODE_CHILD: usize = 0xc0;
 const NODE_CHILDREN: usize = 0xe0;
 const IMAGE_NODE: u32 = 7;
 // In the image box, after its two reference counts.
-const IMAGE_ID: usize = 0x60;
+const IMAGE_STILL: usize = 0x60;
 const IMAGE_URL: usize = 0x78;
 const IMAGE_SIZE_AND_RADIUS: usize = 0x98;
 const MOST_ITEMS: usize = 1024;
@@ -59,7 +59,7 @@ const MOST_SHOWN_BADGES: usize = 32;
 static ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ITEMS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static IMAGE_HAS_ID: AtomicUsize = AtomicUsize::new(0);
+static IMAGE_ANIMATED: AtomicUsize = AtomicUsize::new(0);
 static RESERVE: AtomicUsize = AtomicUsize::new(0);
 static USER_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static MENU: Mutex<Option<String>> = Mutex::new(None);
@@ -398,13 +398,10 @@ extern "C-unwind" fn items_detour(
 
 type ImageBuilder = extern "C-unwind" fn(usize, usize, usize, *const SharedString, usize, usize, usize) -> *mut u8;
 
-fn image_flags(image: &Image, builder: usize) -> Option<usize> {
-    if !cfg!(windows) || image.arm64 {
-        return Some(0xa8);
-    }
+fn image_animated_flag(image: &Image, builder: usize) -> Option<usize> {
     let constructor = *image.callees(builder, Callees::CODE_CALLS).first()?;
     let mut id = None;
-    let mut flags = None;
+    let mut animated = None;
     for insn in crate::utils::ops::code(image, constructor, constructor + 0x100) {
         match insn.op {
             Op::Store {
@@ -414,11 +411,11 @@ fn image_flags(image: &Image, builder: usize) -> Option<usize> {
                 ..
             } => match (mem.accessed(), size, value) {
                 (0x50, 1, 0xff) => id = mem.base,
-                (offset @ (0x98 | 0x9a), 2, 0) => flags = Some((mem.base?, offset as usize + 0x10)),
+                (offset @ 0x98..=0x9a, 2, 0) => animated = Some((mem.base?, offset as usize + 0x11)),
                 _ => {}
             },
             Op::Return => {
-                let (base, offset) = flags?;
+                let (base, offset) = animated?;
                 return (id == Some(base)).then_some(offset);
             }
             _ => {}
@@ -441,22 +438,20 @@ extern "C-unwind" fn image_detour(
     // SAFETY: url is the cell's image, which the original copies into the node it builds.
     let source = unsafe { url.cast::<[usize; 3]>().read() };
     let node = original(group, group_len, index, url, disabled, tinted, tint);
-    let has_id = IMAGE_HAS_ID.load(Ordering::Relaxed);
+    let animated = IMAGE_ANIMATED.load(Ordering::Relaxed);
     // SAFETY: the node was just built and has one owner. Its only child is an image box when the kind matches, and
     // the box holds the URL we passed at the offset we know before we write the fields next to it. The box keeps the
-    // URL alive while the id becomes its second owner, which Phoenix drops with the box.
+    // URL alive while the still image becomes its second owner, which Phoenix drops with the box.
     unsafe {
         let child = node.add(NODE_CHILD);
         if node.add(NODE_CHILDREN).cast::<usize>().read() == 1 && child.cast::<u32>().read() == IMAGE_NODE {
             let image = child.add(0x10).cast::<*mut u8>().read();
-            let animated = has_id + 5;
             if image as usize > 0x10000
                 && let url = image.add(IMAGE_URL).cast::<[usize; 3]>().read()
                 && (url[0] as u8, &url[1..]) == (source[0] as u8, &source[1..])
-                && image.add(IMAGE_ID).read() == 0xff
-                && image.add(has_id).read() == 0
+                && image.add(IMAGE_STILL).read() == 0xff
                 && image.add(animated).read() == 0
-                && let Some(id) = SharedString::second_owner(source)
+                && let Some(still) = SharedString::second_owner(source)
             {
                 let dimensions = image.add(IMAGE_SIZE_AND_RADIUS).cast::<[f32; 3]>();
                 if dimensions.read() == [20.0, 20.0, 0.0]
@@ -468,8 +463,7 @@ extern "C-unwind" fn image_detour(
                 {
                     dimensions.write([18.0, 18.0, 9.0]);
                 }
-                image.add(IMAGE_ID).cast::<[usize; 3]>().write(id);
-                image.add(has_id).write(1);
+                image.add(IMAGE_STILL).cast::<[usize; 3]>().write(still);
                 image.add(animated).write(1);
             }
         }
@@ -1151,9 +1145,9 @@ pub fn install(image: &Image) -> String {
             return format!("badges: hook at {:#x} failed: {err}", items.build - image.base);
         }
         if let Some(target) = items.image
-            && let Some(flags) = image_flags(image, target)
+            && let Some(animated) = image_animated_flag(image, target)
         {
-            IMAGE_HAS_ID.store(flags, Ordering::Relaxed);
+            IMAGE_ANIMATED.store(animated, Ordering::Relaxed);
             // SAFETY: the target takes the seven words the detour passes on and returns the node's box.
             let hook =
                 unsafe { crate::utils::hook::Hook::install(target, image_detour as *const () as usize, &IMAGE_TRAMP) };
@@ -1320,12 +1314,10 @@ mod tests {
                 pins.address("items", items.build);
                 pins.address("reserve", items.reserve);
                 pins.pin("image", items.image.map(|at| Address(at - image.base)));
-                if variable == "EQUICORD_TEST_PE"
-                    && !image.arm64
-                    && let Some(target) = items.image
-                {
-                    assert!(matches!(image_flags(&image, target), Some(0xa8 | 0xaa)));
-                }
+                pins.pin(
+                    "animated_offset",
+                    items.image.and_then(|at| image_animated_flag(&image, at)).map(Offset),
+                );
                 if !image.arm64 {
                     assert_eq!(
                         crate::utils::arguments::forwards(&image, items.build, 6),
