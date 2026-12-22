@@ -21,7 +21,7 @@ use crate::plugins::{self, natives};
 use crate::utils::flow::{self, Value};
 use crate::utils::image::{Callees, Image, Slots};
 use crate::utils::leaked_text;
-use crate::utils::ops::{Mem, Op, Operand, Reg, Target};
+use crate::utils::ops::{Mem, Op, Reg, Target};
 
 const ROW_ARGUMENTS: usize = 7;
 const ITEMS_ARGUMENTS: usize = 6;
@@ -233,7 +233,10 @@ pub fn locate(image: &Image) -> Result<Row, String> {
             reserve: locate_reserve(image, builder)?,
             image: {
                 let mut found = functions_referencing(image, b"\xc0\x07-badge-\xc0");
-                found.retain(|&function| crate::utils::arguments::forwards(image, function, IMAGE_ARGUMENTS).is_ok());
+                found.retain(|&function| {
+                    crate::utils::arguments::forwards(image, function, IMAGE_ARGUMENTS).is_ok()
+                        && (!image.arm64 || image_animated_flag(image, function).is_some())
+                });
                 found.first().copied().filter(|_| found.len() == 1)
             },
         }),
@@ -424,26 +427,22 @@ fn image_animated_flag(image: &Image, builder: usize) -> Option<usize> {
     let constructor = *image.callees(builder, Callees::CODE_CALLS).first()?;
     let mut id = None;
     let mut animated = None;
-    for insn in crate::utils::ops::code(image, constructor, constructor + 0x100) {
+    flow::walk_with_output(image, constructor, constructor + 0x100, |insn, state| {
         match insn.op {
-            Op::Store {
-                src: Operand::Imm(value),
-                mem,
-                size,
-                ..
-            } => match (mem.accessed(), size, value) {
-                (0x50, 1, 0xff) => id = mem.base,
-                (offset @ 0x98..=0x9a, 2, 0) => animated = Some((mem.base?, offset as usize + 0x11)),
+            Op::Store { src, mem, size, .. } => match (mem.accessed(), size, state.operand(src)) {
+                (0x50, 1, Value::Constant(0xff)) => id = mem.base,
+                (offset @ 0x98..=0x9a, 2, Value::Constant(0)) => animated = Some((mem.base, offset as usize + 0x11)),
                 _ => {}
             },
             Op::Return => {
-                let (base, offset) = animated?;
-                return (id == Some(base)).then_some(offset);
+                return ControlFlow::Break(
+                    animated.and_then(|(base, offset)| (id.is_some() && id == base).then_some(offset)),
+                );
             }
             _ => {}
         }
-    }
-    None
+        ControlFlow::Continue(())
+    })?
 }
 
 extern "C-unwind" fn image_detour(
@@ -1354,7 +1353,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
-    use crate::utils::pins::{Address, Offset, Pins};
+    use crate::utils::pins::{Offset, Pins};
 
     const PRISM: u64 = 390_884_143_749_136_386;
     const NOBODY: u64 = 1;
@@ -1487,10 +1486,16 @@ mod tests {
             if let Some(items) = row.items {
                 pins.address("items", items.build);
                 pins.address("reserve", items.reserve);
-                pins.pin("image", items.image.map(|at| Address(at - image.base)));
+                let builder = items
+                    .image
+                    .unwrap_or_else(|| panic!("{variable}: missing badge image builder"));
+                pins.address("image", builder);
                 pins.pin(
                     "animated_offset",
-                    items.image.and_then(|at| image_animated_flag(&image, at)).map(Offset),
+                    Offset(
+                        image_animated_flag(&image, builder)
+                            .unwrap_or_else(|| panic!("{variable}: missing badge animation flag")),
+                    ),
                 );
                 if !image.arm64 {
                     assert_eq!(

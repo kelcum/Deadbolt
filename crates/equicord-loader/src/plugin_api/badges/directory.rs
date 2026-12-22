@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,8 +9,10 @@ use serde_json::{Value, json};
 
 use crate::patches::locate::functions_referencing;
 use crate::plugin_api::badges::{self, ProfileBadge, row};
-use crate::utils::image::{Callees, Image};
-use crate::utils::ops::{self, Op, Operand};
+use crate::utils::arm64::{self, Ins};
+use crate::utils::flow;
+use crate::utils::image::{Arm64Jumps, Callees, Image};
+use crate::utils::ops::{self, Op};
 
 const SELECT_ARGUMENTS: usize = 4;
 const DETAIL_ARGUMENTS: usize = 7;
@@ -18,7 +21,7 @@ const LEAST_SHARED: usize = 7;
 const LARGEST_LOOP: usize = 0x200;
 const PANEL_BADGES: usize = 0x20;
 const PANEL_LOADING: usize = 0x28;
-const JSON_DEPTH: i64 = 128;
+const JSON_DEPTH: u64 = 128;
 const MOST_BADGE_SIZE: usize = 0x1000;
 const MOST_NATIVE: usize = 4096;
 // Discord numbers its badges from the bottom of the u32 range.
@@ -76,16 +79,13 @@ pub fn locate(image: &Image) -> Result<Directory, String> {
         .filter_map(|site| image.function_start(site))
         .filter(|&function| {
             image.function_bounds(function).is_some_and(|(start, end)| {
-                ops::code(image, start, end).iter().any(|insn| {
-                    matches!(
-                        insn.op,
-                        Op::Store {
-                            src: Operand::Imm(JSON_DEPTH),
-                            size: 1,
-                            ..
-                        }
-                    )
+                flow::walk(image, start, end, |insn, state| match insn.op {
+                    Op::Store { src, size: 1, .. } if state.operand(src) == flow::Value::Constant(JSON_DEPTH) => {
+                        ControlFlow::Break(())
+                    }
+                    _ => ControlFlow::Continue(()),
                 })
+                .is_some()
             })
         })
         .collect();
@@ -111,11 +111,28 @@ pub fn locate(image: &Image) -> Result<Directory, String> {
 // The detail builds an animated picture on top of a still one. The grid's own still builder makes the same calls as
 // that one, and a small loop through the badges calls it.
 fn locate_icons(image: &Image, detail: usize, badge_size: usize) -> Result<(usize, usize), String> {
-    let calls = |function: usize| BTreeSet::from_iter(image.callees(function, Callees::CODE_CALLS));
+    let mut rule = Callees::CODE_CALLS;
+    rule.arm64.jumps = Arm64Jumps::Skipped;
+    let calls = |function: usize| BTreeSet::from_iter(image.callees(function, rule));
+    let through = |target: usize| {
+        if image.arm64
+            && let Some(word) = image.read(target, 4).and_then(|bytes| bytes.try_into().ok())
+            && let Ins::B(dest) = arm64::decode(u32::from_le_bytes(word), target)
+        {
+            return dest;
+        }
+        target
+    };
+    let builder = |&at: &usize| {
+        !image.arm64
+            || image
+                .function_bounds(at)
+                .is_some_and(|(start, end)| start == at && end - start < 0x500)
+    };
     let mut found = BTreeSet::new();
-    for animate in calls(detail) {
+    for animate in calls(detail).into_iter().map(through).filter(builder) {
         let called = calls(animate);
-        for &still in &called {
+        for still in called.iter().copied().filter(builder) {
             let shared = calls(still);
             if shared.len() < LEAST_SHARED || shared.difference(&called).count() > 1 {
                 continue;
@@ -127,14 +144,24 @@ fn locate_icons(image: &Image, detail: usize, badge_size: usize) -> Result<(usiz
                 .into_iter()
                 .filter(|&icon| icon != still && calls(icon) == shared)
                 .filter(|&icon| {
-                    image.callers(icon).into_iter().any(|site| {
-                        image.function_bounds(site).is_some_and(|(start, end)| {
-                            end - start < LARGEST_LOOP
-                                && ops::code(image, start, end)
-                                    .iter()
-                                    .any(|insn| matches!(insn.op, Op::Add { imm, .. } if imm == badge_size as i64))
+                    image
+                        .callers(icon)
+                        .into_iter()
+                        .flat_map(|site| {
+                            if through(site) == icon {
+                                image.call_refs(site)
+                            } else {
+                                vec![site]
+                            }
                         })
-                    })
+                        .any(|site| {
+                            image.function_bounds(site).is_some_and(|(start, end)| {
+                                end - start < LARGEST_LOOP
+                                    && ops::code(image, start, end)
+                                        .iter()
+                                        .any(|insn| matches!(insn.op, Op::Add { imm, .. } if imm == badge_size as i64))
+                            })
+                        })
                 });
             found.extend(icons.map(|icon| (icon, animate)));
         }
@@ -152,17 +179,20 @@ fn listed_badge_size(image: &Image, function: usize) -> Option<usize> {
     let mut steps = Vec::new();
     let mut badges = Vec::new();
     let mut loading = Vec::new();
-    for insn in ops::code(image, start, end) {
+    flow::walk::<()>(image, start, end, |insn, state| {
         match insn.op {
-            Op::Multiply {
-                by: Operand::Imm(by), ..
-            } => sizes.push(by),
+            Op::Multiply { by, .. } => {
+                if let flow::Value::Constant(size) = state.operand(by) {
+                    sizes.push(size as i64);
+                }
+            }
             Op::Add { imm, .. } => steps.push(imm),
             Op::Store { mem, size: 8, .. } if mem.accessed() == PANEL_BADGES as i64 => badges.push(mem.base),
             Op::Store { mem, size: 1, .. } if mem.accessed() == PANEL_LOADING as i64 => loading.push(mem.base),
             _ => {}
         }
-    }
+        ControlFlow::Continue(())
+    });
     let size = sizes.into_iter().find(|size| steps.contains(size))? as usize;
     ((1..=MOST_BADGE_SIZE).contains(&size) && badges.iter().any(|base| loading.contains(base))).then_some(size)
 }
@@ -197,7 +227,7 @@ unsafe fn decode(badge: &str, out: *mut u8) -> bool {
     // SAFETY: the caller vouches for the address, and the reader is the one Phoenix makes for a response body.
     unsafe {
         let decode: extern "C-unwind" fn(*mut usize, *const [usize; 6]) -> *mut usize =
-            core::mem::transmute(DECODE.load(Ordering::Relaxed));
+            core::mem::transmute(sret_target!(DECODE));
         decode(decoded.as_mut_ptr(), &reader);
         if decoded[0] == usize::MAX {
             return false;
@@ -278,7 +308,7 @@ extern "C-unwind" fn select_detour(out: *mut u8, state: usize, user: *const u64,
     // SAFETY: set before the entry is patched, and the selector starts by reading the user it is given.
     let (original, id) = unsafe {
         (
-            core::mem::transmute::<usize, Select>(SELECT_TRAMP.load(Ordering::Acquire)),
+            core::mem::transmute::<usize, Select>(sret_target!(SELECT_TRAMP)),
             user.read(),
         )
     };
@@ -311,11 +341,11 @@ extern "C-unwind" fn icon_detour(out: usize, url: *const u8, len: usize, size: f
     if ours.unwrap_or_default() {
         // SAFETY: `locate` found the builder the detail calls with these arguments.
         let animate: extern "C-unwind" fn(usize, *const u8, usize, bool, f32) -> usize =
-            unsafe { core::mem::transmute(ANIMATE.load(Ordering::Relaxed)) };
+            unsafe { core::mem::transmute(sret_target!(ANIMATE)) };
         return animate(out, url, len, true, size);
     }
     // SAFETY: set before the entry is patched.
-    let original: Icon = unsafe { core::mem::transmute(ICON_TRAMP.load(Ordering::Acquire)) };
+    let original: Icon = unsafe { core::mem::transmute(sret_target!(ICON_TRAMP)) };
     original(out, url, len, size)
 }
 
@@ -337,7 +367,7 @@ extern "C-unwind" fn detail_detour(
     let arg = ours.and_then(|index| row::slot_arg(index / row::MOST_SHOWN_BADGES, index % row::MOST_SHOWN_BADGES));
     SELECTED.set(arg);
     // SAFETY: set before the entry is patched.
-    let original: Detail = unsafe { core::mem::transmute(DETAIL_TRAMP.load(Ordering::Acquire)) };
+    let original: Detail = unsafe { core::mem::transmute(sret_target!(DETAIL_TRAMP)) };
     original(out, view, badge, owner, progress, window, app)
 }
 
@@ -350,9 +380,6 @@ pub fn installed() -> bool {
 }
 
 pub fn install(image: &Image) -> Result<(), String> {
-    if !cfg!(target_arch = "x86_64") {
-        return Ok(());
-    }
     let directory = locate(image)?;
     crate::utils::arguments::forwards(image, directory.select, SELECT_ARGUMENTS)
         .map_err(|refusal| refusal.describe("badge directory selector"))?;
@@ -364,13 +391,13 @@ pub fn install(image: &Image) -> Result<(), String> {
     DECODE.store(directory.decode, Ordering::Relaxed);
     BADGE_SIZE.store(directory.badge_size, Ordering::Relaxed);
     // SAFETY: the detour forwards the three arguments the check counted and the size, and returns what a builder returns.
-    unsafe { crate::utils::hook::Hook::install(directory.icon, icon_detour as *const () as usize, &ICON_TRAMP) }
+    unsafe { crate::utils::hook::Hook::install(directory.icon, sret_entry!(icon_detour), &ICON_TRAMP) }
         .map_err(|err| format!("badge directory icon hook failed: {err}"))?;
     // SAFETY: the detour forwards the seven arguments the check counted and returns what the detail returns.
-    unsafe { crate::utils::hook::Hook::install(directory.detail, detail_detour as *const () as usize, &DETAIL_TRAMP) }
+    unsafe { crate::utils::hook::Hook::install(directory.detail, sret_entry!(detail_detour), &DETAIL_TRAMP) }
         .map_err(|err| format!("badge detail hook failed: {err}"))?;
     // SAFETY: the detour forwards the four arguments the check counted and returns the panel the selector wrote.
-    unsafe { crate::utils::hook::Hook::install(directory.select, select_detour as *const () as usize, &SELECT_TRAMP) }
+    unsafe { crate::utils::hook::Hook::install(directory.select, sret_entry!(select_detour), &SELECT_TRAMP) }
         .map(drop)
         .map_err(|err| format!("badge directory hook failed: {err}"))
 }
@@ -383,13 +410,10 @@ mod tests {
 
     #[test]
     fn locates_the_badge_directory() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            if image.arm64 {
-                continue;
-            }
             let directory = locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let mut pins = Pins::open(&image, "badge_directory");
             pins.address("select", directory.select);

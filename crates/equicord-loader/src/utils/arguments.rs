@@ -1558,6 +1558,17 @@ impl Arm64Reader<'_, '_> {
                     Ins::Load {
                         rt: 31,
                         rn: 31,
+                        offset,
+                        mode: Addressing::PostIndex,
+                        simd: false,
+                        ..
+                    } if offset < 0 && self.frame.depth >= 8 => {
+                        self.frame.depth -= offset;
+                        return Ok(1);
+                    }
+                    Ins::Load {
+                        rt: 31,
+                        rn: 31,
                         offset: 0,
                         mode: Addressing::Offset,
                         simd: false,
@@ -3280,6 +3291,12 @@ mod tests {
             0xA8C1_7BFD,
             0xD65F_03C0,
         ]);
+        assert_eq!(read(&probed, 0x1000, Abi::Arm64, no_probe), Ok(9));
+    }
+
+    #[test]
+    fn a_post_indexed_stack_probe_reserves_the_last_part_of_the_frame() {
+        let probed = arm64_bytes(&[0xD140_07FF, 0xF859_07FF, 0xF948_3BE9, 0xD65F_03C0]);
         assert_eq!(read(&probed, 0x1000, Abi::Arm64, no_probe), Ok(9));
     }
 

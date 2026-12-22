@@ -2344,7 +2344,7 @@ impl Image {
                 }
             }
             // The linker pads some functions with zero words.
-            while end > addr && self.read(end - 4, 4) == Some(&[0; 4]) {
+            while self.arm64 && end > addr && self.read(end - 4, 4) == Some(&[0; 4]) {
                 end -= 4;
             }
             return (addr < end).then_some((self.base + starts[i] as usize, end));
@@ -2747,6 +2747,18 @@ mod tests {
                 .unwrap();
             assert!(image.call_refs(target).contains(&site));
         }
+    }
+
+    #[test]
+    fn intel_macho_keeps_the_zero_displacement_of_a_trailing_nop() {
+        let mut bytes = [0u8; 32];
+        bytes[..4].copy_from_slice(&0xfeedfacfu32.to_le_bytes());
+        bytes[4..6].copy_from_slice(&[16, 16]);
+        bytes[23..].copy_from_slice(&[0x66, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0]);
+        let base = bytes.as_ptr() as usize;
+        let mut image = super::Image::new(base, bytes.len());
+        image.unwind = Some((4, 2));
+        assert_eq!(image.function_bounds(base + 16), Some((base + 16, base + 32)));
     }
 
     #[test]

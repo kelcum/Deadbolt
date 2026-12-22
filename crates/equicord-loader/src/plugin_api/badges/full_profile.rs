@@ -14,7 +14,7 @@ use crate::utils::arguments;
 use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image};
-use crate::utils::ops::{self, Op, Operand};
+use crate::utils::ops::Op;
 
 const RENDER_ARGUMENTS: usize = 2;
 const CELLS_ARGUMENTS: usize = 2;
@@ -45,7 +45,8 @@ static CELLS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static PRESS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static USER_OFFSET: AtomicUsize = AtomicUsize::new(0);
 // Phoenix's hover vtable with our call in it, and the call it had.
-static HOVER: OnceLock<(HoverVtable, Hover)> = OnceLock::new();
+static HOVER_CALL: AtomicUsize = AtomicUsize::new(0);
+static HOVER: OnceLock<HoverVtable> = OnceLock::new();
 
 thread_local! {
     static PROFILE: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
@@ -64,7 +65,7 @@ struct HoverVtable {
     align: usize,
     call_once: usize,
     call_mut: usize,
-    call: Hover,
+    call: usize,
 }
 
 #[repr(C)]
@@ -114,9 +115,13 @@ pub fn locate(image: &Image) -> Result<FullProfile, String> {
 
     let multiplies = |function: usize, by: usize| {
         image.function_bounds(function).is_some_and(|(start, end)| {
-            ops::code(image, start, end)
-                .iter()
-                .any(|insn| matches!(insn.op, Op::Multiply { by: Operand::Imm(imm), .. } if imm == by as i64))
+            flow::walk(image, start, end, |insn, state| match insn.op {
+                Op::Multiply { by: factor, .. } if state.operand(factor) == Value::Constant(by as u64) => {
+                    ControlFlow::Break(())
+                }
+                _ => ControlFlow::Continue(()),
+            })
+            .is_some()
         })
     };
     let overflow = row::functions_referencing(image, b"PROFILE_USER_BADGES_OVERFLOW_COUNT");
@@ -281,16 +286,14 @@ unsafe fn build_cells(out: *mut Cells, native: *mut Badges, original: BuildCells
             (closure as *mut usize).add(CLOSURE_DATA).write(index);
             let Some(ours) = ours else { continue };
             let native = (vtable as *const HoverVtable).read();
-            let (patched, call) = HOVER.get_or_init(|| {
-                (
-                    HoverVtable {
-                        call: hovered,
-                        ..native
-                    },
-                    native.call,
-                )
+            let patched = HOVER.get_or_init(|| {
+                HOVER_CALL.store(native.call, Ordering::Release);
+                HoverVtable {
+                    call: sret_entry!(hovered),
+                    ..native
+                }
             });
-            if native.call as usize == *call as usize {
+            if native.call == HOVER_CALL.load(Ordering::Acquire) {
                 cell.add(CELL_HOVER + 8).cast::<*const HoverVtable>().write(patched);
             }
             let (_, badge, icon) = shown[ours];
@@ -302,7 +305,7 @@ unsafe fn build_cells(out: *mut Cells, native: *mut Badges, original: BuildCells
 
 extern "C-unwind" fn cells_detour(out: *mut Cells, native: *mut Badges) -> *mut Cells {
     // SAFETY: set before the entry is patched.
-    let original: BuildCells = unsafe { core::mem::transmute(CELLS_TRAMP.load(Ordering::Acquire)) };
+    let original: BuildCells = unsafe { core::mem::transmute(sret_target!(CELLS_TRAMP)) };
     // SAFETY: the detour hands on what Phoenix passed.
     unsafe { build_cells(out, native, original) }.unwrap_or_else(|| original(out, native))
 }
@@ -310,7 +313,9 @@ extern "C-unwind" fn cells_detour(out: *mut Cells, native: *mut Badges) -> *mut 
 extern "C-unwind" fn hovered(out: *mut u8, index: *const usize, entered: u8) -> *mut u8 {
     // SAFETY: only our cells carry this vtable, and their closure holds the index.
     HOVERED.set((entered & 1 != 0).then(|| (unsafe { index.read() }, MOUSE.get())));
-    HOVER.get().map_or(out, |(_, original)| original(out, index, entered))
+    // SAFETY: the original call is saved before the replacement vtable is published.
+    let original: Hover = unsafe { core::mem::transmute(sret_target!(HOVER_CALL)) };
+    original(out, index, entered)
 }
 
 extern "C-unwind" fn render_detour(view: *const u8, context: *mut c_void) -> *mut u8 {
@@ -366,9 +371,6 @@ pub fn mouse_input(position: [f32; 2], right_click: bool) {
 }
 
 pub fn install(image: &Image) -> Result<(), String> {
-    if !cfg!(target_arch = "x86_64") {
-        return Ok(());
-    }
     let found = locate(image)?;
     USER_OFFSET.store(found.user_offset, Ordering::Relaxed);
     for (name, target, count, detour, tramp) in [
@@ -383,7 +385,7 @@ pub fn install(image: &Image) -> Result<(), String> {
             "cells",
             found.cells,
             CELLS_ARGUMENTS,
-            cells_detour as *const () as usize,
+            sret_entry!(cells_detour),
             &CELLS_TRAMP,
         ),
         (
@@ -413,13 +415,10 @@ mod tests {
 
     #[test]
     fn locates_the_full_profile_badges() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            if image.arm64 {
-                continue;
-            }
             let found = locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let mut pins = Pins::open(&image, "full_profile_badges");
             pins.address("render", found.render);
