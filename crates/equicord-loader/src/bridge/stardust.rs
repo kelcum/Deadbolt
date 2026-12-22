@@ -236,6 +236,11 @@ impl Engine {
                     serde_json::json!({"op":"definitions"}),
                 ));
             }
+            let name = owner.clone();
+            let mut expected = settings.as_object().unwrap().clone();
+            worker.on_settings = Some(Box::new(move |changes, removed| {
+                settings_model::save_worker_settings(&name, &mut expected, changes, removed);
+            }));
             worker.start_with_host(
                 &source.code,
                 &settings,
@@ -762,8 +767,10 @@ fn bundled_worker_lifecycles() {
     for &(label, code) in super::BUILTIN {
         let source = super::parse_static(code).unwrap();
         let owner = source.name.clone();
-        let result = Worker::start_with_host(
-            &exe,
+        let mut pending = PendingWorker::spawn(&exe).unwrap();
+        pending.on_settings = Some(Box::new(|_, _| {}));
+        pending.initial_before = Some(("equicord:settings-bridge".into(), json!({"op":"definitions"})));
+        let result = pending.start_with_host(
             &source.code,
             &json!({}),
             TASK_LIMIT,
@@ -778,10 +785,7 @@ fn bundled_worker_lifecycles() {
                 _ => host::call(&owner, method, args),
             },
         )
-        .and_then(|mut worker| {
-            worker.before("equicord:settings-bridge", &json!({"op":"definitions"}), TASK_LIMIT)?;
-            worker.stop(TASK_LIMIT)
-        });
+        .and_then(|worker| worker.stop(TASK_LIMIT));
         host::release(&source.name);
         if let Err(error) = result {
             failures.push(format!("{label}: {error}"));
@@ -790,6 +794,67 @@ fn bundled_worker_lifecycles() {
     assert!(!super::BUILTIN.is_empty());
     eprintln!("{} bundled workers, {} failures", super::BUILTIN.len(), failures.len());
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a built worker and scratch profile"]
+fn plugin_writes_survive_restarts_and_respect_newer_edits() {
+    let mut engine = Engine {
+        executable: std::env::var_os("STARDUST_TEST_WORKER").unwrap().into(),
+        loaded: Vec::new(),
+        owner: gateway::Owner::new(),
+        subscriptions: Vec::new(),
+    };
+    let mut source = super::builtin("AlwaysAnimate").unwrap();
+    source.name = "StardustWriteback".into();
+    source.enabled = true;
+    source.code = std::borrow::Cow::Borrowed(
+        r#"
+        const settings = equicord.definePluginSettings({
+            count: {type: "number", default: 1, onChange(value) {
+                settings.store.count = value + 1;
+                settings.store.changed = (settings.store.changed ?? 0) + 1;
+            }},
+            unused: {type: "boolean", default: false}
+        });
+        settings.store.migrated = 12;
+        definePlugin({settings,
+            start() { settings.store.started = (settings.store.started ?? 0) + 1; },
+            gateway: {WRITE() {
+                settings.store.count = 4;
+                settings.store.enabled = false;
+                settings.store["other.enabled"] = true;
+                settings.store.saved = {n: 9};
+            }},
+            stop() { settings.store.count = 99; settings.store.stopped = true; }
+        });
+    "#,
+    );
+    let plugin = source.name.clone();
+    let key = format!("plugins.{plugin}.count");
+    let read = |name: &str| settings_model::value(&format!("plugins.{plugin}.{name}"));
+    engine.load(source);
+    assert_eq!(read("started"), Some(1.into()));
+    assert_eq!(read("unused"), None);
+    assert_eq!(read("migrated"), Some(12.into()));
+    engine.dispatch("WRITE", "{}", None);
+    assert_eq!(read("count"), Some(4.into()));
+    assert_eq!(read("saved"), Some(serde_json::json!({"n":9})));
+    assert_eq!(read("enabled"), None);
+    assert_eq!(read("other.enabled"), None);
+    settings_model::put(&key, 7.into());
+    engine.handle(Task::Setting(key));
+    assert_eq!(read("count"), Some(8.into()));
+    assert_eq!(read("changed"), Some(1.into()));
+    assert_eq!(read("started"), Some(2.into()));
+    assert_eq!(read("stopped"), Some(true.into()));
+    assert_eq!(engine.active_count(), 1);
+    engine.handle(Task::Reload {
+        name: plugin.clone(),
+        source: None,
+    });
+    assert_eq!(read("count"), Some(99.into()));
 }
 
 #[cfg(test)]

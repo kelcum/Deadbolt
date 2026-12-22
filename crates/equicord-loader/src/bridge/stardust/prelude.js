@@ -372,6 +372,7 @@ equicord.OptionType = Object.freeze({
     SELECT: "select", SLIDER: "slider", CUSTOM: "custom", COMPONENT: "component"
 });
 
+pluginSettings.defaults = {};
 equicord.definePluginSettings = function (def) {
     const store = pluginSettings.current;
     const defaults = {};
@@ -392,6 +393,7 @@ equicord.definePluginSettings = function (def) {
         }
         if (option.type === "bigint") value = String(value);
         defaults[key] = value;
+        pluginSettings.defaults[key] = value;
         if (store[key] === undefined) store[key] = value;
     }
     return { def, defaults, store, plain: store, withPrivateSettings() { return this; } };
