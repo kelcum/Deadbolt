@@ -40,7 +40,6 @@ struct MosaicCol {
     idx_ptr: *mut usize,
     idx_len: usize,
     width: f32,
-    _pad: u32,
 }
 
 #[repr(C)]
@@ -51,7 +50,6 @@ struct MosaicRow {
     cols_len: usize,
     height: f32,
     flag: u8,
-    _pad: [u8; 3],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -362,6 +360,16 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mosaic_rows_and_columns_match_phoenix() {
+        use std::mem::{offset_of, size_of};
+
+        assert_eq!(size_of::<super::MosaicRow>(), 32);
+        assert_eq!(offset_of!(super::MosaicRow, flag), 28);
+        assert_eq!(size_of::<super::MosaicCol>(), 32);
+        assert_eq!(offset_of!(super::MosaicCol, width), 24);
+    }
 
     #[test]
     fn locates_the_sites() {
