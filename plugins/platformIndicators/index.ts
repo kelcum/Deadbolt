@@ -1,4 +1,5 @@
 import { refreshMemberListDecorators } from "@api/MemberListDecorators";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import { PresenceStore, UserStore } from "@api/Stores";
 import { registerStyle } from "@api/Styles";
@@ -86,6 +87,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show indicators inside messages",
         default: true,
+        onChange: () => refreshMessageDecorations(),
     },
     colorMobileIndicator: {
         type: OptionType.BOOLEAN,
@@ -98,7 +100,10 @@ const settings = definePluginSettings({
         description: "Whether to show platform indicators on bots",
         default: false,
         restartNeeded: false,
-        onChange: () => refreshMemberListDecorators(),
+        onChange: () => {
+            refreshMemberListDecorators();
+            refreshMessageDecorations();
+        },
     },
     ConsoleIcon: {
         type: OptionType.SELECT,
@@ -227,6 +232,7 @@ definePlugin({
                     for (const p of g.presences) recordClientStatus(p?.user?.id ?? p?.user_id, p?.client_status);
                 }
             }
+            refreshMessageDecorations();
         },
         READY_SUPPLEMENTAL(data: {
             merged_presences?: { friends?: any[]; guilds?: any[][] };
@@ -239,22 +245,36 @@ definePlugin({
                     for (const p of g.presences) recordClientStatus(p?.user?.id ?? p?.user_id, p?.client_status);
                 }
             }
+            refreshMessageDecorations();
         },
         GUILD_CREATE(g: { presences?: { user?: { id?: string }; user_id?: string; client_status?: Record<string, unknown> }[] }) {
             if (!Array.isArray(g?.presences)) return;
             for (const p of g.presences) recordClientStatus(p?.user?.id ?? p?.user_id, p?.client_status);
+            refreshMessageDecorations();
+        },
+        GUILD_MEMBER_LIST_UPDATE(data: { ops?: { item?: any; items?: any[] }[] }) {
+            for (const op of data?.ops ?? []) {
+                for (const item of op.items ?? [op.item]) {
+                    recordClientStatus(item?.member?.user?.id, item?.member?.presence?.client_status);
+                }
+            }
+            refreshMessageDecorations();
         },
         PRESENCE_UPDATE(p: { user?: { id?: string }; user_id?: string; client_status?: Record<string, unknown> }) {
             const uid = p?.user?.id ?? p?.user_id;
             recordClientStatus(uid, p?.client_status);
-            if (typeof uid === "string") refreshMemberListDecorators(uid);
+            if (typeof uid !== "string") return;
+            refreshMemberListDecorators(uid);
+            refreshMessageDecorations(uid);
         },
         PRESENCES_REPLACE(presences: { user?: { id?: string }; user_id?: string; client_status?: Record<string, unknown> }[]) {
             if (!Array.isArray(presences)) return;
             for (const p of presences) recordClientStatus(p?.user?.id ?? p?.user_id, p?.client_status);
+            refreshMessageDecorations();
         },
         SESSIONS_REPLACE(sessions: unknown[]) {
             recordOwnSessions(sessions);
+            refreshMessageDecorations();
         },
     },
 });

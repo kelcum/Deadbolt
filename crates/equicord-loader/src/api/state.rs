@@ -1651,7 +1651,10 @@ pub(crate) fn hydrate_accessory_history(channel: u64, message: u64) {
         .spawn(move || {
             loop {
                 let mut active = crate::plugin_api::extensions::live_context().channel_id;
-                if !crate::plugin_api::extensions::has_visible_slot("message_accessory") {
+                if !["message_accessory", "message_decoration"]
+                    .into_iter()
+                    .any(crate::plugin_api::extensions::has_visible_slot)
+                {
                     active = 0;
                 }
                 match next_history_read(worker, active, Instant::now()) {

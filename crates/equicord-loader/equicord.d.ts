@@ -1172,6 +1172,8 @@ declare namespace Equicord {
     interface MessageDecorationRegistry extends UiSlotRegistry {
         addMessageDecoration(id: string, render: MessageDecorationFactory): void;
         removeMessageDecoration(id: string): boolean;
+        /** Asks again for the messages of a user, or for all of them, when what a decoration reads has changed. */
+        refresh(userId?: string): void;
     }
 
     interface MessagePopoverButtonItem {

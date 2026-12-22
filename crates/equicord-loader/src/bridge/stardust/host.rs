@@ -248,6 +248,10 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
                 );
                 return Ok(json!(true));
             }
+            if action == "refreshMessageDecorations" {
+                message_accessories::refresh_decorations(payload["userId"].as_str());
+                return Ok(json!(true));
+            }
             let id = payload["id"].as_str().unwrap_or_default();
             let target = payload["target"].as_str().unwrap_or_default();
             let slot = payload["slot"].as_str().unwrap_or_default();

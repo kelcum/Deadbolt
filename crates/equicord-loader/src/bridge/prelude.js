@@ -2307,6 +2307,9 @@
                     }
                     return decorationSlot.remove(key);
                 },
+                refresh(userId) {
+                    host.extensionOp("refreshMessageDecorations", JSON.stringify({ userId }));
+                },
             });
             const popoverSlot = makeSlot("message_popover");
             function renderPopover({ channelId, messageId, request, factories }) {

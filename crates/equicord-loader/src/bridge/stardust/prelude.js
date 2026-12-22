@@ -61,7 +61,7 @@ declareMethods("ui.gifPicker", "add list openMenu remove update");
 declareMethods("ui.headerBar", "addChannelToolbarButton addHeaderBarButton list openMenu remove update");
 declareMethods("ui.memberList", "add list openMenu remove update");
 declareMethods("ui.messageAccessories", "add addMessageAccessory list openMenu remove removeMessageAccessory update");
-declareMethods("ui.messageDecorations", "list openMenu update addMessageDecoration removeMessageDecoration");
+declareMethods("ui.messageDecorations", "list openMenu update addMessageDecoration refresh removeMessageDecoration");
 declareMethods("ui.messagePopover", "add list openMenu remove update addMessagePopoverButton removeMessagePopoverButton");
 declareMethods("ui.modals", "alert confirm open");
 declareMethods("ui.overlay", "viewport");
@@ -434,6 +434,7 @@ if (typeof host !== "undefined" && host.extension) {
         return host.extension("setHidden", { slot, id, hidden: Boolean(hidden) });
     };
     equicord.memberListDecorators.refresh = function (userId) { return host.extension("refreshMembers", { userId: userId ?? null }); };
+    equicord.ui.messageDecorations.refresh = function (userId) { return host.extension("refreshMessageDecorations", { userId: userId ?? null }); };
     const slots = {
         chatBox: "chat_button", contextMenus: "context_menu", expressionPicker: "expression_picker",
         gifPicker: "gif_picker", userArea: "user_area", memberList: "member_list", serverList: "server_list",

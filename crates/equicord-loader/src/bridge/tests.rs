@@ -11613,3 +11613,70 @@ fn disabling_a_plugin_clears_only_its_overlay() {
     drop(rig);
     assert!(!has_frame("TestOverlayB"));
 }
+
+#[test]
+fn platform_indicators_appear_in_chat_once_the_presence_arrives() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
+
+    const CHANNEL: u64 = 234567890123456789;
+    const FRIEND: (u64, &str) = (123456789012345678, "200000000000000001");
+    const OWN: (u64, &str) = (345678901234567890, "200000000000000002");
+    const MEMBER: (u64, &str) = (456789012345678901, "200000000000000003");
+    let icons = |(message, _): (u64, &str)| {
+        resolve_nodes(DECORATION, CHANNEL, message, visible_for_slot(DECORATION))
+            .into_iter()
+            .map(|entry| entry.meta["node"]["children"][0]["icon"].clone())
+            .collect::<Vec<_>>()
+    };
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let ready = json!({ "user": { "id": OWN.1, "username": "own" } }).to_string();
+    crate::api::state::ingest("READY", &ready);
+    for (message, author) in [FRIEND, OWN, MEMBER] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({
+                "id": message.to_string(), "channel_id": CHANNEL.to_string(), "content": "hi",
+                "author": { "id": author, "username": "someone" },
+            })
+            .to_string(),
+        );
+    }
+    rig.builtin("PlatformIndicators");
+    for row in [FRIEND, OWN, MEMBER] {
+        icons(row);
+        rig.pump();
+        assert!(icons(row).is_empty());
+    }
+    let status = json!({ "mobile": "online" });
+    let member = json!({
+        "user": { "id": MEMBER.1 },
+        "presence": { "user": { "id": MEMBER.1 }, "status": "idle", "client_status": { "web": "idle" } },
+    });
+    let sessions = json!([{ "status": "online", "client_info": { "client": "desktop" } }]);
+    for (event, data) in [
+        (
+            "PRESENCE_UPDATE",
+            json!({ "user": { "id": FRIEND.1 }, "status": "online", "client_status": status }),
+        ),
+        ("SESSIONS_REPLACE", sessions),
+        (
+            "GUILD_MEMBER_LIST_UPDATE",
+            json!({ "ops": [{ "op": "UPDATE", "item": { "member": member } }] }),
+        ),
+    ] {
+        crate::api::state::ingest(event, &data.to_string());
+        rig.after(event, &data.to_string());
+    }
+    for (row, icon) in [
+        (FRIEND, "icons/MobilePhone.svg"),
+        (OWN, "icons/Screen.svg"),
+        (MEMBER, "icons/GlobeEarth.svg"),
+    ] {
+        icons(row);
+        rig.pump();
+        assert_eq!(icons(row), [json!(icon)]);
+    }
+    plugins::unregister("PlatformIndicators");
+}

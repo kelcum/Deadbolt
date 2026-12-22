@@ -70,6 +70,28 @@ pub(crate) fn invalidate_slot(slot: &'static str, channel: u64, message: u64) ->
     true
 }
 
+pub(crate) fn refresh_decorations(author: Option<&str>) {
+    let rows: Vec<RowId> = CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .flat_map(|cache| cache.rows.keys())
+        .filter(|(slot, ..)| *slot == DECORATION)
+        .copied()
+        .collect();
+    let mut redraw = false;
+    for (slot, channel, message) in rows {
+        if author.is_none()
+            || crate::api::state::message_author(&channel.to_string(), &message.to_string()).as_deref() == author
+        {
+            redraw |= invalidate_slot(slot, channel, message);
+        }
+    }
+    if redraw {
+        super::message_decorations::request_redraw();
+    }
+}
+
 pub(crate) struct AccessoryChild {
     pub position: Option<f64>,
     pub entry: Option<ExtensionEntry>,
@@ -144,6 +166,13 @@ pub(crate) fn resolve_nodes_with(
             "equicord:render-message-decorations"
         };
         crate::bridge::dispatch_event(event, request);
+        #[cfg(all(
+            not(test),
+            any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))
+        ))]
+        if slot == DECORATION {
+            crate::api::state::hydrate_accessory_history(channel, message);
+        }
     }
     resolved.into_iter().flatten().collect()
 }
