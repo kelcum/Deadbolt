@@ -11199,13 +11199,19 @@ fn timezones_shows_local_or_the_remote_time_and_offset_for_known_profiles() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1, "timezones-profile");
     let node = &rows[0].2;
-    assert_eq!(node["action"], user.to_string());
-    assert_eq!(node["children"][0]["text"], "local");
+    assert!(node.get("action").is_none());
+    assert_eq!(node["text"], "local");
+    assert!(node["tooltip"].as_str().unwrap().contains(" at "));
     let remote = 1 << 51;
     assert!(test_sections(remote, false).is_empty());
     rig.pump();
     let rows = test_sections(remote, false);
-    let label = rows[0].2["children"][0]["text"].as_str().unwrap();
+    let label = rows[0].2["text"].as_str().unwrap();
+    let tooltip = rows[0].2["tooltip"].as_str().unwrap();
+    assert!(
+        tooltip.contains(", ") && tooltip.ends_with(label.split(" GMT").next().unwrap()),
+        "{tooltip}"
+    );
     assert!(
         label.contains(':') && (label.ends_with(" GMT-3") || label.ends_with(" GMT-4")),
         "{label}"

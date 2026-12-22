@@ -3,7 +3,7 @@ import { showNotification } from "@api/Notifications";
 import { addProfileSection, removeProfileSection } from "@api/ProfileSections";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, UserStore } from "@api/Stores";
-import { copyToClipboard, readClipboard } from "@utils/clipboard";
+import { readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { confirmAction } from "@utils/modal";
@@ -396,11 +396,13 @@ definePlugin({
         addProfileSection(PROFILE_ID, ({ userId }) => {
             if (!started || !settings.store.showProfileTime) return null;
             const zone = effectiveZone(userId);
-            const text = zone && formatTimeForZone(zone, new Date(), true);
+            if (!zone) return null;
+            const now = new Date();
+            const text = formatTimeForZone(zone, now, true);
             if (!text) return null;
             return {
-                type: "row", action: userId,
-                children: [{ type: "text", text, size: 11 }],
+                type: "text", text, size: 11,
+                tooltip: formatLongTimeForZone(zone, now),
             };
         });
     },
@@ -412,29 +414,6 @@ definePlugin({
         loadedDatabase = "";
         pendingDatabase = undefined;
         customZoneInput = "";
-    },
-
-    gateway: {
-        "equicord:extension-click"({ slot, owner, action }: Equicord.UiClickEvent) {
-            if (slot !== "profile_section" || owner !== "Timezones" || !action) return;
-            const zone = effectiveZone(action);
-            if (!zone) return;
-            const user = UserStore.getUser(action);
-            const displayName = user?.global_name || user?.username || action;
-            const formatted = formatTimeForZone(zone) || zone;
-            const longDate = formatLongTimeForZone(zone);
-            const isLocal = zone === getSystemTimezone() && !settings.store.showLocalTimezone;
-            const detailLine = longDate ? `\nFull date: ${longDate}${isLocal ? " (Your local timezone)" : ""}` : "";
-            confirmAction({
-                title: `Local Time - ${displayName}`,
-                body: `Current time: ${formatted}${detailLine}\nTimezone: ${zone}\nFormat: ${settings.store.twentyFourHourFormat ? "24-hour" : "12-hour"}`,
-                confirmText: "Copy Local Time",
-                onConfirm() {
-                    copyToClipboard?.(`${displayName}: ${formatted}`);
-                    showToast?.(`Copied local time for ${displayName}.`, "success");
-                },
-            });
-        },
     },
 
     renderMessageDecoration({ message, channel }) {

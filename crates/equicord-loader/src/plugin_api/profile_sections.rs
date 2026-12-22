@@ -34,6 +34,8 @@ static BEFORE_ROLES: AtomicBool = AtomicBool::new(false);
 static ROLE_SECTION: AtomicUsize = AtomicUsize::new(0);
 static ACTIVITY_SHOWN: AtomicBool = AtomicBool::new(false);
 #[cfg(all(windows, target_arch = "x86_64"))]
+static BANNER_HEIGHT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
 static BANNER: AtomicUsize = AtomicUsize::new(0);
 #[cfg(all(windows, target_arch = "x86_64"))]
 static ACTIVITY_CARD: AtomicUsize = AtomicUsize::new(0);
@@ -966,17 +968,26 @@ extern "C-unwind" fn role_section(
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn banner_call(image: &Image, bodies: &ProfileBodies) -> Result<(usize, usize), String> {
+fn banner_call(image: &Image, bodies: &ProfileBodies) -> Result<(usize, usize, usize), String> {
     let target = function_using(image, b"profile-banner-host")?;
     let [site] = image.call_refs(target)[..] else {
         return Err("profile banner call is not unique".into());
     };
     crate::utils::arguments::forwards(image, target, 5).map_err(|err| err.describe("profile banner"))?;
     let (_, end) = image.function_bounds(target).ok_or("profile banner has no bounds")?;
+    let mut dimensions = BTreeSet::new();
     let mut card = false;
     let mut div = false;
     flow::walk_with_output::<()>(image, target, end, |insn, state| {
         match insn.op {
+            Op::Load {
+                dst,
+                mem: mem @ Mem { base: Some(base), .. },
+                size: 4,
+                ..
+            } if dst.0 >= 32 && state.value(base) == Value::Argument(1) && mem.accessed() > 0 => {
+                dimensions.insert(mem.accessed() as usize);
+            }
             Op::Load {
                 mem: mem @ Mem { base: Some(base), .. },
                 size: 8,
@@ -994,7 +1005,13 @@ fn banner_call(image: &Image, bodies: &ProfileBodies) -> Result<(usize, usize), 
     if !card || !div {
         return Err(format!("unrecognized profile banner (card {card}, div {div})"));
     }
-    Ok((site, target))
+    let mut heights = dimensions
+        .iter()
+        .filter(|&&offset| dimensions.contains(&(offset + size_of::<f32>())));
+    let (Some(&height), None) = (heights.next(), heights.next()) else {
+        return Err("profile banner height is not unique".into());
+    };
+    Ok((site, target, height))
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -1013,23 +1030,28 @@ extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: u
             (cx as *const *mut core::ffi::c_void).read(),
         )
     };
-    let text = REGISTRY
+    let label = REGISTRY
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .profiles
         .get(&(user, side_bar))
         .and_then(|profile| profile.nodes.get(&(false, "timezones-profile".to_owned())))
-        .and_then(|node| node["children"][0]["text"].as_str())
-        .map(str::to_owned);
-    let Some(text) = text else {
+        .and_then(|node| Some((node["text"].as_str()?.to_owned(), node["tooltip"].as_str()?.to_owned())));
+    let Some((text, tooltip)) = label else {
         return result;
     };
+    // SAFETY: The banner builder reads this float from its live profile props.
+    let height = unsafe { ((a + BANNER_HEIGHT.load(Ordering::Relaxed)) as *const f32).read_unaligned() };
+    if !(24.0..=1024.0).contains(&height) {
+        return result;
+    }
     gpui::render_with_app(app, || {
         let g = Gpui;
         let badge = g.style(g.div(), |style| {
             style.put(style.layout.position, 1u8);
             style.px::<1>(style.layout.inset + 8, 8.0);
-            style.px::<1>(style.layout.inset + 16, 2.0);
+            style.px::<1>(style.layout.inset, height - 24.0);
+            style.px::<1>(style.layout.size + 8, 20.0);
             style.px::<4>(style.layout.corner_radii, 4.0);
             style.px::<4>(style.layout.padding, 2.0);
             style.px::<1>(style.layout.padding + 8, 6.0);
@@ -1037,12 +1059,7 @@ extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: u
             style.background([0., 0., 0., 0.5]);
         });
         let badge = g.child(badge, g.text(&text, 11., 500., [0., 0., 1., 1.]));
-        let badge = g.attach_left_click_owned(badge, &user.to_string(), |user, _| {
-            crate::bridge::dispatch_event(
-                "equicord:extension-click",
-                json!({"slot":"profile_section","owner":"Timezones","action":user,"userId":user}),
-            );
-        });
+        let badge = g.child(badge, g.cover_button("timezones-profile", &tooltip, 2, |_| {}));
         let div = out.cast::<Div>();
         // SAFETY: The original initialized the verified Div return slot. Move it back with the badge attached.
         unsafe { div.write(g.child(div.read(), badge)) };
@@ -1468,8 +1485,9 @@ pub fn install(image: &Image) -> String {
                 crate::log(&format!("profile_sections: {err}"));
             }
             #[cfg(windows)]
-            if let Err(err) = banner_call(image, &bodies).and_then(|(site, target)| {
+            if let Err(err) = banner_call(image, &bodies).and_then(|(site, target, height)| {
                 crate::utils::hook::replace_direct_call(image, site, target, banner as *const () as usize, || {
+                    BANNER_HEIGHT.store(height, Ordering::Relaxed);
                     BANNER.store(target, Ordering::Release);
                     Ok(())
                 })
