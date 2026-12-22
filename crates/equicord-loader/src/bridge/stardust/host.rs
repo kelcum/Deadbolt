@@ -28,6 +28,9 @@ pub(super) const METHODS: &[&str] = &[
     "equicord.stores.windowFocused",
     "equicord.stores.cachedDmSummaries",
     "equicord.stores.me",
+    "equicord.stores.message",
+    "equicord.stores.messages",
+    "equicord.messages.updateMessage",
     "equicord.stores.status",
     "equicord.stores.guilds",
     "equicord.stores.channels",
@@ -109,7 +112,15 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
     if method == "host.webSocket" {
         return Ok(socket(owner, args).unwrap_or_else(|error| json!({"error": error})));
     }
+    let valid_id = |id: &str| {
+        !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok()
+    };
     match (method, args) {
+        ("equicord.messages.updateMessage", [Value::String(channel), Value::String(message), patch])
+            if valid_id(channel) && valid_id(message) && patch.is_object() && patch.to_string().len() <= 256 << 10 =>
+        {
+            return Ok(json!(super::super::update_message(channel, message, patch.clone())));
+        }
         ("host.image", _) => {
             return Ok(crate::plugin_api::images::stardust::run(args).unwrap_or_else(|error| json!({"error":error})));
         }
@@ -370,7 +381,21 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
     let op = method
         .strip_prefix("equicord.stores.")
         .ok_or("unsupported host request")?;
+    let mut extra = String::new();
     let (query, arg) = match (op, args) {
+        ("message", [Value::String(channel), Value::String(message)]) if valid_id(channel) && valid_id(message) => {
+            extra.clone_from(message);
+            (op, channel.as_str())
+        }
+        ("messages", [Value::String(channel), rest @ ..]) if valid_id(channel) => {
+            let limit = match rest {
+                [] => 50,
+                [n] => n.as_u64().ok_or("invalid message limit")?.min(100),
+                _ => return Err("invalid message query".into()),
+            };
+            extra = limit.to_string();
+            (op, channel.as_str())
+        }
         ("me" | "status" | "guilds" | "channels" | "cachedDmSummaries", []) | ("channels", [Value::Null]) => (op, ""),
         ("friends", []) => ("relationships", "1"),
         ("blocked", []) => ("relationships", "2"),
@@ -378,16 +403,10 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
             "user" | "guild" | "channel" | "channels" | "relationship" | "voiceState" | "voiceChannelUsers"
             | "presence",
             [Value::String(id)],
-        ) if !id.is_empty()
-            && id.len() <= 20
-            && id.bytes().all(|b| b.is_ascii_digit())
-            && id.parse::<u64>().is_ok() =>
-        {
-            (op, id.as_str())
-        }
+        ) if valid_id(id) => (op, id.as_str()),
         _ => return Err("unsupported store request".into()),
     };
-    let raw = state::query_json(query, arg, "");
+    let raw = state::query_json(query, arg, &extra);
     if raw.len() > 4 << 20 {
         return Err("store response too large".into());
     }
@@ -399,6 +418,21 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
     for record in records {
         let Some(fields) = record.as_object_mut() else { continue };
         let allowed: &[&str] = match query {
+            "message" | "messages" => &[
+                "id",
+                "channel_id",
+                "guild_id",
+                "author",
+                "content",
+                "timestamp",
+                "edited_timestamp",
+                "attachments",
+                "embeds",
+                "mentions",
+                "flags",
+                "type",
+                "message_reference",
+            ],
             "cachedDmSummaries" => &["channel_id", "id", "authorId", "hasQuestion", "isBot", "group"],
             "me" | "user" => &[
                 "id",
@@ -473,4 +507,36 @@ pub(super) fn release(owner: &str) {
     extensions::clear_owner(owner);
     SECTIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(owner);
     crate::plugin_api::profile_sections::clear_owner(owner);
+}
+
+#[cfg(test)]
+#[test]
+fn cached_message_reads_and_local_edits() {
+    let _lock = crate::api::settings_model::tests::LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let channel = "123456789012345678";
+    let id = "234567890123456789";
+    state::reset();
+    state::ingest(
+        "MESSAGE_CREATE",
+        &json!({"id":id, "channel_id":channel, "content":"old", "nonce":"private"}).to_string(),
+    );
+    let args = [json!(channel), json!(id)];
+    let msg = call("Test", "equicord.stores.message", &args).unwrap();
+    assert_eq!(msg["content"], "old");
+    assert!(msg.get("nonce").is_none());
+    assert_eq!(
+        call(
+            "Test",
+            "equicord.messages.updateMessage",
+            &[json!(channel), json!(id), json!({"content":"local"})]
+        )
+        .unwrap(),
+        true
+    );
+    let recent = call("Test", "equicord.stores.messages", &[json!(channel), json!(1)]).unwrap();
+    assert_eq!(recent[0]["content"], "local");
+    assert!(call("Test", "equicord.stores.message", &[json!(channel), json!("invalid")]).is_err());
+    state::reset();
 }

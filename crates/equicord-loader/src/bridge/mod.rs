@@ -327,6 +327,20 @@ pub(crate) fn surface_focus(
     }
 }
 
+fn update_message(channel_id: &str, message_id: &str, patch: Value) -> bool {
+    if !crate::api::state::patch_message(channel_id, message_id, &patch) {
+        return false;
+    }
+    if let Value::Object(mut fields) = patch
+        && !fields.is_empty()
+    {
+        fields.insert("id".to_owned(), Value::from(message_id));
+        fields.insert("channel_id".to_owned(), Value::from(channel_id));
+        send_after("MESSAGE_UPDATE", &Value::Object(fields).to_string());
+    }
+    true
+}
+
 fn send_priority(task: Task) -> bool {
     let high = HIGH_TASKS.lock().ok().and_then(|tasks| tasks.clone());
     if let Some(high_sender) = high {

@@ -23,10 +23,12 @@ function declareMethods(namespace, methods) {
 declareMethods("native");
 if (typeof host !== "undefined" && host.pluginName) {
     declareMethods("stores");
-    for (const name of "me status user guild channel activeChannelId relationship voiceState presence".split(" ")) {
+    declareMethods("messages");
+    if (!equicord.messages.updateMessage) equicord.messages.updateMessage = () => false;
+    for (const name of "me status user guild channel activeChannelId relationship voiceState presence message".split(" ")) {
         if (!equicord.stores[name]) equicord.stores[name] = () => null;
     }
-    for (const name of "guilds channels cachedDmSummaries friends blocked voiceChannelUsers".split(" ")) {
+    for (const name of "guilds channels cachedDmSummaries friends blocked voiceChannelUsers messages".split(" ")) {
         if (!equicord.stores[name]) equicord.stores[name] = () => [];
     }
     if (!equicord.stores.windowFocused) equicord.stores.windowFocused = () => false;
@@ -70,7 +72,8 @@ declareMethods("PluginManager", "isPluginEnabled isPluginRequired startPlugin st
 declareMethods("ui.profileSections", "addProfileSection list openMenu removeProfileSection update");
 declareMethods("ui.serverList", "add list openMenu remove update");
 declareMethods("ui.userArea", "add list openMenu remove update");
-declareMethods("users", "get");
+declareMethods("users");
+if (!equicord.users.get) equicord.users.get = id => equicord.stores.user(String(id));
 declareMethods("userSettings", "definitions updateSetting getProto update");
 
 equicord.PlainSettings = { plugins: {} };

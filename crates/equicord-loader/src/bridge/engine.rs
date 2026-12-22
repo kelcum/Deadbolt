@@ -991,17 +991,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                 let Ok(patch @ Value::Object(_)) = serde_json::from_str(&patch_json) else {
                     return false;
                 };
-                if !crate::api::state::patch_message(&channel_id, &message_id, &patch) {
-                    return false;
-                }
-                if let Value::Object(mut fields) = patch
-                    && !fields.is_empty()
-                {
-                    fields.insert("id".to_owned(), Value::from(message_id));
-                    fields.insert("channel_id".to_owned(), Value::from(channel_id));
-                    super::send_after("MESSAGE_UPDATE", &Value::Object(fields).to_string());
-                }
-                true
+                super::update_message(&channel_id, &message_id, patch)
             },
         )?,
     )?;
