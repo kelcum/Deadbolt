@@ -161,11 +161,11 @@ fn main() {
         Some("--install") => report(
             app_dir().and_then(|app| {
                 let loader = std::env::current_exe().map_err(SetupError::NoInstallerPath)?;
-                print!("equicord-inject: apply Equicord branding? [Y/n] ");
+                print!("equicord-inject: apply Equicord branding? [y/N] ");
                 let _ = std::io::Write::flush(&mut std::io::stdout());
                 let mut answer = String::new();
                 let _ = std::io::stdin().read_line(&mut answer);
-                let brand = !matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no");
+                let brand = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
                 install(&app, &loader.with_file_name("equicord.dll"), brand).map(Some)
             }),
             "installed. Launch Equicord normally.",
@@ -371,6 +371,9 @@ fn install(app: &std::path::Path, loader: &std::path::Path, brand: bool) -> Resu
     let flags = load_config::load_flags(&exe).ok_or_else(|| SetupError::LoadFlagsNotFound(exe.clone()))?;
     let val = flags.value;
     let mut patching = open_for_patching(&exe)?;
+    if !brand {
+        branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Equicord branding backup", err))?;
+    }
     let staged = app.join("version.dll.new");
     std::fs::copy(loader, &staged)
         .and_then(|_| std::fs::rename(&staged, app.join("version.dll")))
@@ -520,11 +523,6 @@ fn launch_and_inject() {
 
     let app = app_dir().unwrap_or_else(|err| fail(err));
     let exe = phoenix_exe(&app).unwrap_or_else(|err| fail(err));
-    if open_for_patching(&exe).is_ok()
-        && let Err(err) = branding::install(&app, &exe)
-    {
-        eprintln!("equicord-inject: could not apply Equicord branding: {err}");
-    }
 
     let exe_w = wide(exe.as_os_str());
     let mut cmd_w = wide(&OsString::from(format!("\"{}\"", exe.display())));
@@ -684,6 +682,22 @@ mod tests {
         assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
         assert!(!app.join("version.dll").exists());
         assert!(!app.join(load_config::RECORD).exists());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn install_without_branding_drops_the_branding_record() {
+        let (app, loader) = app_with("no-branding", &shipped());
+        let record = app.join(load_config::BRANDING_RECORD);
+        let mut bytes = b"EQB1".to_vec();
+        bytes.extend([0; 12]);
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend([0, 1]);
+        std::fs::write(&record, bytes).unwrap();
+
+        install(&app, &loader, false).unwrap();
+        assert!(!record.exists());
+        assert!(app.join("version.dll").exists());
         std::fs::remove_dir_all(&app).unwrap();
     }
 

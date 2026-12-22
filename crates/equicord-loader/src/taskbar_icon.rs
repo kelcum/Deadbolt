@@ -5,6 +5,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::patches::repatch::load_config::BRANDING_RECORD;
+
 type Handle = *mut c_void;
 type Event = extern "system" fn(Handle, u32, Handle, i32, i32, u32, u32);
 
@@ -224,6 +226,9 @@ extern "system" fn shown(_: Handle, _: u32, window: Handle, object: i32, child: 
 }
 
 pub(crate) fn start() {
+    if !std::env::current_exe().is_ok_and(|exe| exe.with_file_name(BRANDING_RECORD).is_file()) {
+        return;
+    }
     std::thread::spawn(|| {
         let create = |size| {
             let image = icon_image(size)?;

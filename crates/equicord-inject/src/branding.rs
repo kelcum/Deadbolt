@@ -4,8 +4,9 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
+use super::load_config::BRANDING_RECORD as RECORD;
+
 const ICON: &[u8] = include_bytes!("../../equicord-loader/src/assets/equicord.ico");
-const RECORD: &str = "equicord-branding.bak";
 const MAX_SECTION: usize = 4 << 20;
 const TAG: &[u8; 4] = b"EQB1";
 
