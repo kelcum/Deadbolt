@@ -602,8 +602,8 @@ fn authorize_for(setup: usize, id: String) {
     if state()["secrets"][format!("{base}:{id}")].is_string() {
         return connect(setup);
     }
-    let request = json!({ "method": "GET", "path": format!("{base}/v1/oauth/settings") });
-    rest::external(&request, move |result| {
+    let url = format!("{base}/v1/oauth/settings");
+    let done = move |result: Result<Response, String>| {
         let config = result
             .ok()
             .filter(|response| response.status == 200)
@@ -647,7 +647,17 @@ fn authorize_for(setup: usize, id: String) {
             }
         });
         finish();
-    });
+    };
+    #[cfg(feature = "quickjs")]
+    rest::external(&json!({"method":"GET","path":url}), done);
+    #[cfg(not(feature = "quickjs"))]
+    crate::api::fetch::dispatch(
+        move || {
+            let worker = crate::home().join(format!("stardust-worker{}", std::env::consts::EXE_SUFFIX));
+            crate::bridge::fetch_public(&worker, url)
+        },
+        done,
+    );
 }
 
 struct Grant {

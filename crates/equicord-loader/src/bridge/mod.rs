@@ -5,6 +5,8 @@ mod engine;
 mod engine;
 #[cfg(feature = "quickjs")]
 mod prelude_bytecode;
+#[cfg(not(feature = "quickjs"))]
+pub(crate) use engine::fetch_public;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};

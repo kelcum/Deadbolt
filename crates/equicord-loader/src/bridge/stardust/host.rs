@@ -6,6 +6,7 @@ static SECTIONS: std::sync::Mutex<std::collections::BTreeMap<String, std::collec
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 pub(super) const METHODS: &[&str] = &[
+    "host.fetch",
     "host.pluginName",
     "host.userSettings",
     "host.surface",
@@ -39,9 +40,42 @@ pub(super) const METHODS: &[&str] = &[
     "equicord.stores.presence",
 ];
 
+pub(super) fn fetch(request: &Value, allow: impl FnOnce(&str, &str) -> bool) -> Result<Value, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let url = request["path"].as_str().ok_or("missing URL")?;
+    let origin = crate::api::fetch::origin(url)?;
+    if !allow(&origin, url) {
+        return Err("fetch origin is not granted".into());
+    }
+    if url.len() > 8192 || request["headers"].to_string().len() > 32768 {
+        return Err("request headers or URL too large".into());
+    }
+    let body = match &request["body"] {
+        Value::Null => None,
+        Value::String(b64) if b64.len() <= 2 << 20 => Some((
+            STANDARD.decode(b64).map_err(|_| "invalid request body")?,
+            "application/octet-stream",
+        )),
+        _ => return Err("invalid or oversized request body".into()),
+    };
+    let mut response = crate::api::fetch::send(request, body, crate::api::fetch::Mode::Plugin)?;
+    response.headers.remove("set-cookie");
+    Ok(json!({"status": response.status, "headers": response.headers, "body": STANDARD.encode(response.bytes)}))
+}
+
 pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, String> {
     use crate::plugin_api::{surface_classes, user_settings};
     match (method, args) {
+        ("host.fetch", [request]) => {
+            let result = fetch(request, |origin, _| {
+                crate::api::settings_model::with_read(|all| {
+                    all.get(&format!("stardust.fetchOrigins.{owner}"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|origins| origins.iter().any(|v| v.as_str() == Some(origin)))
+                })
+            });
+            return Ok(result.unwrap_or_else(|error| json!({"error":error})));
+        }
         ("host.pluginName", []) => return Ok(json!(owner)),
         ("equicord.PluginManager.isPluginEnabled", [Value::String(name)]) => {
             return Ok(json!(

@@ -19,6 +19,57 @@ mod client {
 }
 use client::Worker;
 
+const PRELUDE: &str = concat!(
+    include_str!("stardust/fetch.js"),
+    "\n",
+    include_str!("stardust/prelude.js")
+);
+
+pub(crate) fn fetch_public(executable: &std::path::Path, url: String) -> Result<crate::api::rest::Response, String> {
+    let expected = url.clone();
+    let mut worker = Worker::start_with_host(
+        executable,
+        r#"definePlugin({gatewayBefore:{async GET(url) {
+            const response = await fetch(url);
+            return {status: response.status, headers: Object.fromEntries(response.headers.entries()), body: (await response.bytes()).toBase64()};
+        }}})"#,
+        &serde_json::json!({}),
+        TASK_LIMIT,
+        include_str!("stardust/fetch.js"),
+        &["host.fetch"],
+        move |method, args| match (method, args) {
+            ("host.fetch", [request])
+                if request["method"] == "GET"
+                    && request["body"].is_null()
+                    && request["headers"].as_object().is_some_and(|h| h.is_empty()) =>
+            {
+                host::fetch(request, |_, url| url == expected)
+            }
+            _ => Err("unexpected public fetch request".into()),
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let reply = worker
+        .before("GET", &Value::String(url), TASK_LIMIT)
+        .map_err(|e| e.to_string())?
+        .ok_or("missing fetch response")?;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let bytes = STANDARD
+        .decode(reply["body"].as_str().ok_or("missing fetch body")?)
+        .map_err(|_| "invalid fetch body")?;
+    let headers = serde_json::from_value(reply["headers"].clone()).map_err(|_| "invalid fetch headers")?;
+    let status = reply["status"]
+        .as_u64()
+        .and_then(|v| u16::try_from(v).ok())
+        .ok_or("invalid HTTP status")?;
+    Ok(crate::api::rest::Response {
+        status,
+        headers,
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        bytes,
+    })
+}
+
 #[derive(Debug)]
 enum Error {
     Closed,
@@ -171,7 +222,7 @@ impl Engine {
             &source.code,
             &settings,
             TASK_LIMIT,
-            include_str!("stardust/prelude.js"),
+            PRELUDE,
             &grants,
             move |method, args| host::call(&owner, method, args),
         ) {
@@ -650,7 +701,7 @@ fn bundled_worker_lifecycles() {
             &source.code,
             &json!({}),
             TASK_LIMIT,
-            include_str!("stardust/prelude.js"),
+            PRELUDE,
             host::METHODS,
             move |method, args| match method {
                 "equicord.stores.me" => Ok(json!({"id":"12345678912345678","username":"offline"})),
@@ -735,4 +786,72 @@ fn settings_round_trip_through_worker() {
         name: plugin,
         source: None,
     });
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a built worker and scratch profile"]
+fn stardust_fetch_and_oauth() {
+    use serde_json::json;
+    use tiny_http::{Header, Response, Server};
+    let exe = PathBuf::from(std::env::var_os("STARDUST_TEST_WORKER").unwrap());
+    let home = PathBuf::from(std::env::var_os("EQUICORD_HOME").unwrap());
+    assert!(home.starts_with(PathBuf::from(env!("STARDUST_DIR")).join("target")));
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", server.server_addr());
+    let fixture = std::thread::spawn(move || {
+        for path in ["/v1/oauth/settings", "/binary", "/status", "/redirect"] {
+            let mut req = server.recv_timeout(Duration::from_secs(8)).unwrap().unwrap();
+            assert_eq!(req.url(), path);
+            assert!(
+                !req.headers()
+                    .iter()
+                    .any(|h| h.field.equiv("authorization") || h.field.equiv("cookie"))
+            );
+            let response = match path {
+                "/v1/oauth/settings" => Response::from_data(
+                    br#"{"clientId":"fixture","redirectUri":"https://example.test/callback"}"#.to_vec(),
+                ),
+                "/binary" => {
+                    assert_eq!(req.method().as_str(), "POST");
+                    let mut bytes = Vec::new();
+                    req.as_reader().read_to_end(&mut bytes).unwrap();
+                    assert_eq!(bytes, [0, 255, 3]);
+                    Response::from_data(bytes).with_header(Header::from_bytes("X-Test", "yes").unwrap())
+                }
+                "/status" => Response::from_data(br#"{"message":"no"}"#.to_vec()).with_status_code(404),
+                _ => Response::from_data(Vec::new())
+                    .with_status_code(302)
+                    .with_header(Header::from_bytes("Location", "/unexpected").unwrap()),
+            };
+            req.respond(response).unwrap();
+        }
+    });
+    let config = fetch_public(&exe, format!("{origin}/v1/oauth/settings")).unwrap();
+    assert_eq!(config.status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&config.text).unwrap()["clientId"],
+        "fixture"
+    );
+    let key = "stardust.fetchOrigins.FetchTest";
+    settings_model::write_quiet(key, Some(json!([origin])));
+    let mut worker = Worker::start_with_host(&exe,r#"
+        definePlugin({gatewayBefore:{async RUN(url) {
+            const binary = await fetch(url+"/binary", {method:"post",body:new Uint8Array([0,255,3])});
+            const bytes = new Uint8Array(await binary.arrayBuffer());
+            const missing = await fetch(url+"/status");
+            const data = await missing.json();
+            const redirect = await fetch(url+"/redirect");
+            return [binary.headers.get("X-Test"),bytes[1],binary.bodyUsed,missing.ok,missing.status,data.message,redirect.status];
+        }}})
+    "#,&json!({}),TASK_LIMIT,PRELUDE,&["host.fetch"],|method,args|host::call("FetchTest",method,args)).unwrap();
+    let result = worker.before("RUN", &json!(origin), TASK_LIMIT);
+    settings_model::write_quiet(key, None);
+    assert_eq!(result.unwrap(), Some(json!(["yes", 255, true, false, 404, "no", 302])));
+    fixture.join().unwrap();
+    let request = json!({"path":origin,"method":"GET","headers":{},"body":null});
+    assert_eq!(
+        host::call("FetchTest", "host.fetch", &[request]).unwrap()["error"],
+        "fetch origin is not granted"
+    );
 }
