@@ -787,6 +787,9 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
     {
         return Some("channel-context");
     }
+    if has("Folder Settings") || has("Mark Folder As Read") || has("Collapse Folder") || has("Delete Folder") {
+        return Some("folder-context");
+    }
     if has("Copy Server ID")
         || has("Server Settings")
         || has("Leave Server")
@@ -796,9 +799,6 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
         || has("Create Category")
         || has("Hide Muted Channels")
         || has("Edit Server Profile")
-        || has("Folder Settings")
-        || has("Mark Folder As Read")
-        || has("Collapse Folder")
     {
         return Some("guild-context");
     }
@@ -896,7 +896,7 @@ fn nav_ids(menu_target: &str) -> &'static [&'static str] {
         "channel-category-context" => &["channel-context"],
         "channel-context" => &["channel-mention-context", "thread-context", "forum-tag"],
         "gdm-context" => &["channel-context"],
-        "guild-context" => &["guild-header-popout", "folder-context"],
+        "guild-context" => &["guild-header-popout"],
         "image-context" => &["attachment-context", "attachment-link-context"],
         "dev-context" => &["role-context"],
         "guild-settings-role-context" => &["role-context", "dev-context"],
@@ -4531,6 +4531,14 @@ mod tests {
             classify_menu(&s(&["Server Settings", "Mute Server", "Leave Server"])),
             Some("guild-context")
         );
+        for label in [
+            "Mark Folder As Read",
+            "Folder Settings",
+            "Collapse Folder",
+            "Delete Folder",
+        ] {
+            assert_eq!(classify_menu(&s(&[label])), Some("folder-context"));
+        }
         assert_eq!(
             classify_menu(&s(&["Copy Image", "Save Image", "Copy Image Link"])),
             Some("image-context")
@@ -4612,10 +4620,8 @@ mod tests {
                 "channel-category-context",
                 &["channel-category-context", "channel-context"][..],
             ),
-            (
-                "guild-context",
-                &["guild-context", "guild-header-popout", "folder-context"][..],
-            ),
+            ("guild-context", &["guild-context", "guild-header-popout"][..]),
+            ("folder-context", &["folder-context"][..]),
             (
                 "image-context",
                 &["image-context", "attachment-context", "attachment-link-context"][..],
@@ -4652,6 +4658,9 @@ mod tests {
             }
         }
         assert!(!target_matches_menu("user-context", "gdm-context"));
+        assert!(!target_matches_menu("folder-context", "guild-context"));
+        assert!(!target_matches_menu("folder-context", "guild-header-popout"));
+        assert!(!target_matches_menu("guild-context", "folder-context"));
         assert!(!target_matches_menu("channel-context", "gdm-context"));
         assert!(!target_matches_menu("channel-context", "channel-category-context"));
 
