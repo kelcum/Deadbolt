@@ -11139,10 +11139,11 @@ fn unmodified_keybinds_require_known_non_text_focus() {
 }
 
 #[test]
-fn timezones_only_shows_a_clock_for_a_known_profile() {
+fn timezones_shows_local_or_the_remote_time_and_offset_for_known_profiles() {
     use crate::plugin_api::profile_sections::test_sections;
 
     let mut rig = Rig::new();
+    plugins::natives::register("resolveTimeZone", plugins::natives::resolve_time_zone);
     settings_model::set("plugins.Timezones.enabled", true);
     let (_, code) = BUILTIN
         .iter()
@@ -11154,7 +11155,10 @@ fn timezones_only_shows_a_clock_for_a_known_profile() {
             "((fetch) => {\n",
             code,
             r#"
-            })(async () => ({ ok: true, json: async () => ({ "848339671629299742": { timezone: "UTC" } }) }));
+            })(async () => ({ ok: true, json: async () => ({
+                "848339671629299742": { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+                "2251799813685248": { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone === "Etc/GMT+3" ? "Etc/GMT+4" : "Etc/GMT+3" }
+            }) }));
             "#,
         ]
         .concat(),
@@ -11164,10 +11168,19 @@ fn timezones_only_shows_a_clock_for_a_known_profile() {
     rig.pump();
     let rows = test_sections(user, false);
     assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, "timezones-profile");
     let node = &rows[0].2;
     assert_eq!(node["action"], user.to_string());
-    assert_eq!(node["children"][0]["icon"], "icons/Clock.svg");
-    assert!(node["children"][1]["text"].as_str().unwrap().contains(':'));
+    assert_eq!(node["children"][0]["text"], "local");
+    let remote = 1 << 51;
+    assert!(test_sections(remote, false).is_empty());
+    rig.pump();
+    let rows = test_sections(remote, false);
+    let label = rows[0].2["children"][0]["text"].as_str().unwrap();
+    assert!(
+        label.contains(':') && (label.ends_with(" GMT-3") || label.ends_with(" GMT-4")),
+        "{label}"
+    );
     let unknown = 1 << 50;
     assert!(test_sections(unknown, false).is_empty());
     rig.pump();

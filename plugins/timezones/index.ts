@@ -44,17 +44,19 @@ function getTimezoneAbbreviation(tz: string, date: Date): string {
     }
 }
 
-function formatTimeForZone(tz: string, date = new Date()): string | null {
+function formatTimeForZone(tz: string, date = new Date(), banner = false): string | null {
     try {
+        const isLocal = tz === getSystemTimezone() && !settings.store.showLocalTimezone;
+        if (banner && isLocal) return "local";
         const fmt = new Intl.DateTimeFormat("en-US", {
             timeZone: tz,
             hour: "numeric",
             minute: "2-digit",
             hour12: !settings.store.twentyFourHourFormat,
+            timeZoneName: banner && settings.store.showTimezoneInfo ? "shortOffset" : undefined,
         });
         const formatted = fmt.format(date);
-        if (!settings.store.showTimezoneInfo) return formatted;
-        const isLocal = tz === getSystemTimezone() && !settings.store.showLocalTimezone;
+        if (banner || !settings.store.showTimezoneInfo) return formatted;
         if (isLocal) return `${formatted} (local)`;
         const abbr = getTimezoneAbbreviation(tz, date);
         return abbr && abbr !== tz ? `${formatted} ${abbr} (${tz})` : `${formatted} (${tz})`;
@@ -394,14 +396,11 @@ definePlugin({
         addProfileSection(PROFILE_ID, ({ userId }) => {
             if (!started || !settings.store.showProfileTime) return null;
             const zone = effectiveZone(userId);
-            const text = zone && formatTimeForZone(zone);
+            const text = zone && formatTimeForZone(zone, new Date(), true);
             if (!text) return null;
             return {
-                type: "row", gap: 6, align: "center", action: userId,
-                children: [
-                    { type: "icon", icon: "icons/Clock.svg", size: 14 },
-                    { type: "text", text, size: 13 },
-                ],
+                type: "row", action: userId,
+                children: [{ type: "text", text, size: 11 }],
             };
         });
     },

@@ -412,7 +412,7 @@ fn show_item_in_folder(args: &Value) -> Result<Value, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn resolve_time_zone(args: &Value) -> Result<Value, String> {
+pub(crate) fn resolve_time_zone(args: &Value) -> Result<Value, String> {
     use core::ffi::c_void;
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
     const CF_EPOCH_OFFSET_SECS: f64 = 978_307_200.0; // 2001-01-01T00:00:00Z - 1970-01-01T00:00:00Z
@@ -496,7 +496,7 @@ fn resolve_time_zone(args: &Value) -> Result<Value, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn resolve_time_zone(args: &Value) -> Result<Value, String> {
+pub(crate) fn resolve_time_zone(args: &Value) -> Result<Value, String> {
     use jiff::{Timestamp, tz::TimeZone};
 
     let name = args[0].as_str().unwrap_or_default().trim();

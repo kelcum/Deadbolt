@@ -31,6 +31,8 @@ static CARD_MODE: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_SHOWN: AtomicBool = AtomicBool::new(false);
 static ACTIVITY_SHOWN: AtomicBool = AtomicBool::new(false);
 #[cfg(all(windows, target_arch = "x86_64"))]
+static BANNER: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
 static ACTIVITY_CARD: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_PROFILE_SECTIONS: usize = 8;
@@ -790,6 +792,10 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
         return card;
     }
     let mut sections = std::panic::catch_unwind(|| resolve(user_id, side_bar)).unwrap_or_default();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if BANNER.load(Ordering::Acquire) != 0 {
+        sections.retain(|(owner, _, _, collection)| owner != "Timezones" || *collection);
+    }
     sections.retain(|(_, _, _, collection)| placement == Placement::All || *collection == collections);
     if sections.is_empty() {
         return card;
@@ -883,6 +889,91 @@ fn had_activity(user: u64, side_bar: bool) -> bool {
         .profiles
         .get(&(user, side_bar))
         .is_some_and(|profile| profile.has_activity)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn banner_call(image: &Image, bodies: &ProfileBodies) -> Result<(usize, usize), String> {
+    let target = function_using(image, b"profile-banner-host")?;
+    let [site] = image.call_refs(target)[..] else {
+        return Err("profile banner call is not unique".into());
+    };
+    crate::utils::arguments::forwards(image, target, 5).map_err(|err| err.describe("profile banner"))?;
+    let (_, end) = image.function_bounds(target).ok_or("profile banner has no bounds")?;
+    let mut card = false;
+    let mut div = false;
+    flow::walk_with_output::<()>(image, target, end, |insn, state| {
+        match insn.op {
+            Op::Load {
+                mem: mem @ Mem { base: Some(base), .. },
+                size: 8,
+                ..
+            } if state.value(base) == Value::Argument(0) && mem.accessed() as usize == bodies.card_user => card = true,
+            Op::Call(crate::utils::ops::Target::Direct(callee)) if state.argument(0) == Value::Output => {
+                div |= image
+                    .function_bounds(callee)
+                    .is_some_and(|(a, b)| gpui::surface_layers::returns_div(image, a, b));
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+    if !card || !div {
+        return Err(format!("unrecognized profile banner (card {card}, div {div})"));
+    }
+    Ok((site, target))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: usize) -> *mut u8 {
+    // SAFETY: The checked call target is saved before patching the call.
+    let original: Body = unsafe { core::mem::transmute(BANNER.load(Ordering::Acquire)) };
+    let result = original(out, card, a, b, cx);
+    let user = card_user(card);
+    if user == 0 || out.is_null() || !gpui::is_ready() {
+        return result;
+    }
+    // SAFETY: The banner uses the same card and Context as the profile body.
+    let (side_bar, app) = unsafe {
+        (
+            ((card + CARD_MODE.load(Ordering::Relaxed)) as *const u8).read() == 2,
+            (cx as *const *mut core::ffi::c_void).read(),
+        )
+    };
+    let text = REGISTRY
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .profiles
+        .get(&(user, side_bar))
+        .and_then(|profile| profile.nodes.get(&(false, "timezones-profile".to_owned())))
+        .and_then(|node| node["children"][0]["text"].as_str())
+        .map(str::to_owned);
+    let Some(text) = text else {
+        return result;
+    };
+    gpui::render_with_app(app, || {
+        let g = Gpui;
+        let badge = g.style(g.div(), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset + 8, 8.0);
+            style.px::<1>(style.layout.inset + 16, 2.0);
+            style.px::<4>(style.layout.corner_radii, 4.0);
+            style.px::<4>(style.layout.padding, 2.0);
+            style.px::<1>(style.layout.padding + 8, 6.0);
+            style.px::<1>(style.layout.padding + 24, 6.0);
+            style.background([0., 0., 0., 0.5]);
+        });
+        let badge = g.child(badge, g.text(&text, 11., 500., [0., 0., 1., 1.]));
+        let badge = g.attach_left_click_owned(badge, &user.to_string(), |user, _| {
+            crate::bridge::dispatch_event(
+                "equicord:extension-click",
+                json!({"slot":"profile_section","owner":"Timezones","action":user,"userId":user}),
+            );
+        });
+        let div = out.cast::<Div>();
+        // SAFETY: The original initialized the verified Div return slot. Move it back with the badge attached.
+        unsafe { div.write(g.child(div.read(), badge)) };
+    });
+    result
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -1281,6 +1372,15 @@ pub fn install(image: &Image) -> String {
     match unsafe { Hook::install_all(&targets) } {
         Ok(()) => {
             #[cfg(windows)]
+            if let Err(err) = banner_call(image, &bodies).and_then(|(site, target)| {
+                crate::utils::hook::replace_direct_call(image, site, target, banner as *const () as usize, || {
+                    BANNER.store(target, Ordering::Release);
+                    Ok(())
+                })
+            }) {
+                crate::log(&format!("profile_sections: {err}"));
+            }
+            #[cfg(windows)]
             if let Err(err) = activity_call(image, bodies.popout_any).and_then(|(site, target)| {
                 crate::utils::hook::replace_direct_call(
                     image,
@@ -1334,12 +1434,13 @@ mod tests {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
-    fn locates_the_profile_activity_card_call() {
+    fn locates_the_profile_activity_and_banner_calls() {
         let Some((_mem, image)) = load("EQUICORD_TEST_PE") else {
             return;
         };
-        let body = locate_profile_bodies(&image).unwrap().popout_any;
-        activity_call(&image, body).unwrap();
+        let bodies = locate_profile_bodies(&image).unwrap();
+        activity_call(&image, bodies.popout_any).unwrap();
+        banner_call(&image, &bodies).unwrap();
     }
 
     #[test]
