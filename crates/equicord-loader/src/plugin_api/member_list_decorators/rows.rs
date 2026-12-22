@@ -15,6 +15,7 @@ use crate::api::SharedString;
 use crate::components::gpui::{self, Div, Gpui};
 use crate::components::theme_engine::hsl_to_rgba_u32;
 use crate::patches::better_activities::{self, Child};
+use crate::patches::locate::follow_tail_branches;
 use crate::patches::{clickable_roles, force_owner_crown};
 use crate::plugin_api::message_decorations::append_icon;
 use crate::utils::arguments;
@@ -62,7 +63,9 @@ fn locate_member(image: &Image) -> Result<Targets, String> {
         tooltip = tooltip.or_else(|| {
             row.iter().find_map(|&callee| {
                 let crown = image.callees(callee, Callees::CALLS);
-                let scale = crown.iter().position(|&callee| callee == leyline.scale)?;
+                let scale = crown
+                    .iter()
+                    .position(|&callee| follow_tail_branches(image, callee) == leyline.scale)?;
                 let icon = crown.iter().position(|&callee| callee == leyline.push_icon)?;
                 (crown.first() == Some(&leyline.element) && scale < icon)
                     .then(|| crown[..scale].last().copied())

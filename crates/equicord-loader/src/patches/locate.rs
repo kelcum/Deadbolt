@@ -113,7 +113,7 @@ pub(super) fn box_pool_click_field(
 }
 
 /// Follow up to 3 unconditional tail-jump thunks.
-pub(super) fn follow_tail_branches(image: &Image, mut func: usize) -> usize {
+pub(crate) fn follow_tail_branches(image: &Image, mut func: usize) -> usize {
     for _ in 0..3 {
         let Some((start, end)) = image.function_bounds(func) else {
             break;
