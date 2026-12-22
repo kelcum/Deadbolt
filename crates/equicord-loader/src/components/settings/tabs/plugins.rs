@@ -1378,9 +1378,9 @@ fn render_extension_node_at(
                 style.width(1.0);
                 style.px::<4>(style.layout.padding, 8.0);
                 style.px::<4>(style.layout.corner_radii, 8.0);
-                style.background([0.0, 0.0, 1.0, 0.14]);
+                style.background([0.0, 0.0, 1.0, 0.04]);
             });
-            collection = g.hover_background(collection, [0.0, 0.0, 1.0, 0.22]);
+            collection = g.hover_background(collection, [0.0, 0.0, 1.0, 0.08]);
             let foreground = if node["light"] == true {
                 [0.0, 0.0, 0.05, 1.0]
             } else {
