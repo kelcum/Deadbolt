@@ -11099,6 +11099,42 @@ fn unmodified_keybinds_require_known_non_text_focus() {
 }
 
 #[test]
+fn timezones_only_shows_a_clock_for_a_known_profile() {
+    use crate::plugin_api::profile_sections::test_sections;
+
+    let mut rig = Rig::new();
+    settings_model::set("plugins.Timezones.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name Timezones\n"))
+        .unwrap();
+    rig.load(
+        "Timezones",
+        &[
+            "((fetch) => {\n",
+            code,
+            r#"
+            })(async () => ({ ok: true, json: async () => ({ "848339671629299742": { timezone: "UTC" } }) }));
+            "#,
+        ]
+        .concat(),
+    );
+    let user = 848339671629299742;
+    assert!(test_sections(user, false).is_empty());
+    rig.pump();
+    let rows = test_sections(user, false);
+    assert_eq!(rows.len(), 1);
+    let node = &rows[0].2;
+    assert_eq!(node["action"], user.to_string());
+    assert_eq!(node["children"][0]["icon"], "icons/Clock.svg");
+    assert!(node["children"][1]["text"].as_str().unwrap().contains(':'));
+    let unknown = 1 << 50;
+    assert!(test_sections(unknown, false).is_empty());
+    rig.pump();
+    assert!(test_sections(unknown, false).is_empty());
+}
+
+#[test]
 fn profile_collections_preview_three_items_in_profile_order() {
     use crate::plugin_api::profile_sections::test_sections;
 

@@ -497,16 +497,28 @@ fn resolve_time_zone(args: &Value) -> Result<Value, String> {
 
 #[cfg(not(target_os = "macos"))]
 fn resolve_time_zone(args: &Value) -> Result<Value, String> {
-    let zone = args[0].as_str().map(str::trim).unwrap_or("UTC");
-    if zone.is_empty() || zone.eq_ignore_ascii_case("UTC") || zone.eq_ignore_ascii_case("GMT") {
-        return Ok(serde_json::json!({
-            "valid": true,
-            "timeZone": "UTC",
-            "offsetSeconds": 0,
-            "abbreviation": "UTC",
-        }));
-    }
-    Ok(serde_json::json!({ "valid": false }))
+    use jiff::{Timestamp, tz::TimeZone};
+
+    let name = args[0].as_str().unwrap_or_default().trim();
+    let zone = if name.is_empty() {
+        TimeZone::try_system()
+    } else {
+        TimeZone::get(name)
+    };
+    let Ok(zone) = zone else {
+        return Ok(serde_json::json!({ "valid": false }));
+    };
+    let at = match args[1].as_i64() {
+        Some(ms) => Timestamp::from_millisecond(ms).map_err(|error| error.to_string())?,
+        None => Timestamp::now(),
+    };
+    let info = zone.to_offset_info(at);
+    Ok(serde_json::json!({
+        "valid": true,
+        "timeZone": zone.iana_name().unwrap_or(name),
+        "offsetSeconds": info.offset().seconds(),
+        "abbreviation": info.abbreviation(),
+    }))
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -562,4 +574,24 @@ pub fn register_os() {
     register("setExternalMusicState", set_external_music_state);
     #[cfg(any(windows, target_os = "macos"))]
     register("toggleDevTools", toggle_devtools);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_time_zone;
+    use serde_json::json;
+
+    #[test]
+    fn timezone_offset_follows_the_requested_date() {
+        let winter = resolve_time_zone(&json!(["America/New_York", 1704067200000_i64])).unwrap();
+        let summer = resolve_time_zone(&json!(["America/New_York", 1719792000000_i64])).unwrap();
+        assert_eq!(winter["offsetSeconds"], -18000);
+        assert_eq!(summer["offsetSeconds"], -14400);
+    }
+
+    #[test]
+    fn unknown_timezone_is_invalid() {
+        let zone = resolve_time_zone(&json!(["Equicord/Nowhere"])).unwrap();
+        assert_eq!(zone["valid"], false);
+    }
 }

@@ -35,3 +35,6 @@ ab_glyph = "0.2.32"
 read-fonts = "0.43.3"
 ureq = "3"
 base64 = { version = "0.23", optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+jiff = "0.2"
