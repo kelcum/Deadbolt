@@ -709,7 +709,7 @@ fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize
 extern "C-unwind" fn eq_message_row_theme_detour(theme_rc_ptr: *const *mut u8, flag1: u8, flag2: u8) -> *mut u8 {
     let tramp = ROW_THEME_TRAMP.load(Ordering::Acquire);
     let orig: extern "C-unwind" fn(*const *mut u8, u8, u8) -> *mut u8 = unsafe { core::mem::transmute(tramp) };
-    if !crate::components::theme_engine::is_deleted_text_override() || theme_rc_ptr.is_null() {
+    if !DELETED_TEXT_OVERRIDE.get() || theme_rc_ptr.is_null() {
         return orig(theme_rc_ptr, flag1, flag2);
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1316,6 +1316,7 @@ fn decorations_in(
 }
 
 thread_local! {
+    static DELETED_TEXT_OVERRIDE: Cell<bool> = const { Cell::new(false) };
     static RENDERING_ROW: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
@@ -1430,7 +1431,7 @@ fn eq_message_row_pre(row_self: *const u8) -> bool {
         && !ov.highlight_hidden
         && ov.delete_style != "overlay"
     {
-        crate::components::theme_engine::set_deleted_text_override(true);
+        DELETED_TEXT_OVERRIDE.set(true);
         return true;
     }
     false
@@ -2061,7 +2062,7 @@ impl Drop for RowRenderGuard {
     fn drop(&mut self) {
         RENDERING_ROW.set((0, 0));
         if self.0 {
-            crate::components::theme_engine::set_deleted_text_override(false);
+            DELETED_TEXT_OVERRIDE.set(false);
         }
     }
 }
