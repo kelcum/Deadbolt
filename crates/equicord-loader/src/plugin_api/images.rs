@@ -12,11 +12,23 @@ use image::{
 #[cfg(feature = "quickjs")]
 use rquickjs::{Array, Ctx, Exception, Object, TypedArray};
 
+#[cfg(not(feature = "quickjs"))]
+pub(crate) mod stardust;
+
 const PIXELS: usize = 4096 * 4096;
 const FRAMES: usize = 120;
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Slot;
+
+impl Slot {
+    fn acquire() -> Result<Self, &'static str> {
+        ACTIVE
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 2).then_some(n + 1))
+            .map_err(|_| "Two image jobs are already running.")?;
+        Ok(Self)
+    }
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -83,10 +95,7 @@ impl Job {
         height: u32,
     ) -> rquickjs::Result<(Slot, Self)> {
         let invalid = |message: &str| Exception::throw_range(ctx, message);
-        ACTIVE
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 2).then_some(n + 1))
-            .map_err(|_| invalid("Two image jobs are already running."))?;
-        let slot = Slot;
+        let slot = Slot::acquire().map_err(invalid)?;
         if op == "decode" {
             return Ok((slot, Self::Decode(copy(ctx, args.get(0)?, 8 << 20)?)));
         }

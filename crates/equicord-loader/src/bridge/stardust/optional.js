@@ -141,3 +141,31 @@ if (typeof host !== "undefined" && host.audio) {
         if (data.kind === "error") player.options.onError?.(data.data);
     });
 }
+
+if (typeof host !== "undefined" && host.image) {
+    function imageFrame(image) {
+        return { width: image.width, height: image.height, data: image.data.toBase64(), delay: image.delay ?? 0 };
+    }
+    function imageJob(op, items, width = 0, height = 0) {
+        const result = host.image(op, items, width, height);
+        if (result.error) throw result.error;
+        if (typeof result === "string") return Uint8Array.fromBase64(result);
+        for (const frame of result) frame.data = Uint8Array.fromBase64(frame.data);
+        return result;
+    }
+    equicord.images = Object.freeze({
+        async decode(bytes) { return imageJob("decode", [bytes.toBase64()]); },
+        async text(width, text, options = {}) {
+            const { font = "sans-serif", size = 16, padding = 0, color = 255, background = 0 } = options;
+            return imageJob("text", [{ text, font, size, padding, color, background }], width)[0];
+        },
+        async canvas(width, height, layers = []) {
+            return imageJob("canvas", layers.map(layer => ({
+                image: imageFrame(layer.image), x: layer.x, y: layer.y, width: layer.width, height: layer.height,
+                rotate: layer.rotate ?? 0, flipX: layer.flipX, flipY: layer.flipY
+            })), width, height)[0];
+        },
+        async encodePng(image) { return imageJob("png", [imageFrame(image)]); },
+        async encodeGif(frames) { return imageJob("gif", frames.map(imageFrame), frames[0]?.width, frames[0]?.height); }
+    });
+}

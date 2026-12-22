@@ -35,7 +35,7 @@ declareMethods("stores", "me status user guild guilds channel channels cachedDmS
 declareMethods("composer");
 declareMethods("commands.uploads");
 declareMethods("settings");
-declareMethods("images", "decode canvas encodePng encodeGif");
+declareMethods("images", "decode text canvas encodePng encodeGif");
 declareMethods("audio", "soundpacks addAudioProcessor createAudioPlayer defaultAudioNames identifyAudioType playAudio removeAudioProcessor");
 declareMethods("badges", "addProfileBadge get list removeProfileBadge");
 declareMethods("commands", "generateId list register sendBotMessage unregister");

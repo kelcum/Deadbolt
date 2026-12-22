@@ -217,10 +217,12 @@ impl Engine {
                 .collect();
             (settings, grants)
         });
-        let prelude = if grants
-            .iter()
-            .any(|grant| matches!(*grant, "host.webSocket" | "host.surface" | "host.audio" | "host.fetch"))
-        {
+        let prelude = if grants.iter().any(|grant| {
+            matches!(
+                *grant,
+                "host.webSocket" | "host.surface" | "host.audio" | "host.image" | "host.fetch"
+            )
+        }) {
             PRELUDE
         } else {
             concat!(
@@ -1123,4 +1125,43 @@ fn local_websocket_round_trip() {
     host::release(owner);
     super::TASKS.lock().unwrap().take();
     settings_model::write_quiet(&key, None);
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a built worker"]
+fn image_worker_round_trip() {
+    use serde_json::json;
+    let exe = PathBuf::from(std::env::var_os("STARDUST_TEST_WORKER").unwrap());
+    let mut worker = Worker::start_with_host(
+        &exe,
+        r#"
+        let result;
+        definePlugin({
+            async start() {
+                const { canvas, decode, text, encodeGif, encodePng } = equicord.images;
+                const pixel = { width: 1, height: 1, data: new Uint8Array([255, 0, 0, 255]) };
+                const frame = await canvas(2, 1, [{ image: pixel, x: 1, y: 0, width: 1, height: 1 }]);
+                const [png] = await decode(await encodePng(frame));
+                const gif = await decode(await encodeGif([{ ...png, delay: 27 }, { ...frame, delay: 50 }]));
+                const caption = await text(128, "Test", { padding: 3 });
+                let rejected = false;
+                try { await canvas(4097, 1); } catch { rejected = true; }
+                result = [png.data[3], gif[0].data[4], gif[0].delay, gif[1].delay, caption.width, rejected];
+            },
+            read() { return result; }
+        });
+        "#,
+        &json!({}),
+        TASK_LIMIT,
+        PRELUDE,
+        &["host.image"],
+        |method, args| host::call("ImageTest", method, args),
+    )
+    .unwrap();
+    assert_eq!(
+        worker.call("read", &[], TASK_LIMIT).unwrap(),
+        json!([0, 255, 30, 50, 128, true])
+    );
+    worker.stop(TASK_LIMIT).unwrap();
 }

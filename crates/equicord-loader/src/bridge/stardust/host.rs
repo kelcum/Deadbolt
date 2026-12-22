@@ -6,6 +6,7 @@ static SECTIONS: std::sync::Mutex<std::collections::BTreeMap<String, std::collec
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 pub(super) const METHODS: &[&str] = &[
+    "host.image",
     "host.fetch",
     "host.webSocket",
     "host.pluginName",
@@ -109,6 +110,9 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
         return Ok(socket(owner, args).unwrap_or_else(|error| json!({"error": error})));
     }
     match (method, args) {
+        ("host.image", _) => {
+            return Ok(crate::plugin_api::images::stardust::run(args).unwrap_or_else(|error| json!({"error":error})));
+        }
         ("host.fetch", [request]) => {
             let result = fetch(request, |origin, _| {
                 crate::api::settings_model::with_read(|all| {
