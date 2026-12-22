@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
 use crate::utils::arm64::{self, Ins};
@@ -25,16 +27,17 @@ fn access_gate(image: &Image) -> String {
 }
 
 fn access(image: &Image) -> Result<usize, String> {
-    let refs: Vec<usize> = image
-        .find(b"desktop_access_gate_blocked")
+    let blocked: BTreeSet<_> = [&b"desktop_access_gate_blocked"[..], b"access gate shown"]
         .into_iter()
+        .flat_map(|text| image.find(text))
         .flat_map(|at| image.lea_refs(at))
+        .filter_map(|lea| image.function_bounds(lea))
         .collect();
-    let [lea] = refs.as_slice() else {
-        return Err(format!("access gate: blocked string not unique ({} refs)", refs.len()));
-    };
-    let Some((start, end)) = image.function_bounds(*lea) else {
-        return Err(format!("access gate: no function around {lea:#x}"));
+    let [(start, end)] = blocked.iter().copied().collect::<Vec<_>>()[..] else {
+        return Err(format!(
+            "access gate: blocked function not unique ({} matches)",
+            blocked.len()
+        ));
     };
     let calls = image.calls_in(start, end);
     let mut found = Vec::new();
@@ -47,6 +50,7 @@ fn access(image: &Image) -> Result<usize, String> {
             if !calls.iter().any(|&(_, called)| called == target) {
                 continue;
             }
+            // Another verdict in the same function is compared with 2 without a branch, to report it.
             let compares = if image.arm64 {
                 let word = |at: usize| {
                     image.read(at, 4).map_or(Ins::Other, |word| {
@@ -67,7 +71,7 @@ fn access(image: &Image) -> Result<usize, String> {
                             rn,
                             imm: -2,
                             flags: true,
-                        } if rn == register => break true,
+                        } if rn == register => break !matches!(word(at + 4), Ins::Csinc { .. }),
                         // Newer builds test the low bit of the verdict in a helper, 2 still clears it.
                         Ins::Bl(helper) if register == 0 && at > site + 4 => at = helper.wrapping_sub(4),
                         Ins::And { rn: 0, imm: 1, .. } if register == 0 && word(at + 4) == Ins::Ret => break true,
@@ -76,19 +80,17 @@ fn access(image: &Image) -> Result<usize, String> {
                     at += 4;
                 }
             } else {
-                image
-                    .read(site, 20)
-                    .and_then(|code| {
-                        Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
-                            .into_iter()
-                            .nth(1)
-                    })
-                    .is_some_and(|ins| {
+                image.read(site, 20).is_some_and(|code| {
+                    let mut after = Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
+                        .into_iter()
+                        .skip(1);
+                    after.next().is_some_and(|ins| {
                         ins.mnemonic() == Mnemonic::Cmp
                             && ins.op0_register() == Register::AL
                             && ins.op1_kind() == OpKind::Immediate8
                             && ins.immediate8() == 2
-                    })
+                    }) && after.next().is_some_and(|ins| ins.is_jcc_short_or_near())
+                })
             };
             if compares {
                 found.push(target);
