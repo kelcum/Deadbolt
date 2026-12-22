@@ -1,11 +1,13 @@
 use super::rest::{Response, is_allowed_external_url};
 use serde_json::Value;
+#[cfg(any(not(test), not(feature = "quickjs")))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use ureq::http::{Request, Uri};
 
 type Result<T> = std::result::Result<T, String>;
 
+#[cfg(any(not(test), not(feature = "quickjs")))]
 pub(crate) fn dispatch(
     work: impl FnOnce() -> Result<Response> + Send + 'static,
     done: impl FnOnce(Result<Response>) + Send + 'static,
