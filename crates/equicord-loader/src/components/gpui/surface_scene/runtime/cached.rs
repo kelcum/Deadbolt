@@ -177,10 +177,6 @@ impl Scope {
     }
 }
 
-pub(super) fn drawing(window: usize) -> bool {
-    PENDING.with_borrow(|pending| pending.window == window)
-}
-
 pub(super) fn remember_clip(window: usize, scope: usize, index: usize, clip: RawClip) {
     PENDING.with_borrow_mut(|pending| {
         if pending.window == window {
