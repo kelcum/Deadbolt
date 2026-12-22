@@ -1937,12 +1937,8 @@ impl Gpui {
     ) -> Div {
         let box_size = if title_bar { 20.0 } else { 24.0 };
         let icon_size = button.icon_size.unwrap_or(16.0).clamp(1.0, box_size);
-        let color = if button.selected {
-            [0.0, 0.0, 0.83, 1.0]
-        } else {
-            [0.646, 0.04, 0.604, 1.0]
-        };
-        let hover = [0.0, 0.0, 0.83, 1.0];
+        let (color, hover, _) = Self::bar_icon_colors(&serde_json::Value::Null, title_bar);
+        let color = if button.selected { hover } else { color };
         let mut cell = if button.disabled {
             self.hover_icon(button.icon, icon_size, color, color)
         } else {
@@ -2733,6 +2729,32 @@ impl Gpui {
         known.map(String::as_str).or_else(|| interned_asset(path).ok())
     }
 
+    pub(crate) fn bar_icon_colors(meta: &serde_json::Value, title_bar: bool) -> ([f32; 4], [f32; 4], Option<[f32; 4]>) {
+        let colors = Self::slot_icon_colors(meta);
+        if meta["active"] == true || meta["color"].as_str().is_some_and(|name| name != "default") {
+            return colors;
+        }
+        let app = IMAGE_APP.get() as *const c_void;
+        let token = if title_bar {
+            "text-muted"
+        } else {
+            "interactive-icon-default"
+        };
+        let (base, hover) = if title_bar {
+            ([0.646, 0.04, 0.604, 1.0], [0.0, 0.0, 0.83, 1.0])
+        } else {
+            (colors.0, colors.1)
+        };
+        // SAFETY: render_with_app scopes IMAGE_APP to the current render callback.
+        unsafe {
+            (
+                super::theme_engine::active_token(app, token).unwrap_or(base),
+                super::theme_engine::active_token(app, "interactive-icon-hover").unwrap_or(hover),
+                None,
+            )
+        }
+    }
+
     /// Resolve Discord-native HSLA `(base, hover, optional_bg)` colors from plugin slot metadata
     /// (`active?: boolean`, `color?: "default" | "brand" | "danger" | "positive" | "muted"`).
     pub fn slot_icon_colors(meta: &serde_json::Value) -> ([f32; 4], [f32; 4], Option<[f32; 4]>) {
@@ -3346,6 +3368,18 @@ mod tests {
 
     fn press(arg: &str) {
         *PRESSED.lock().unwrap() = arg.to_owned();
+    }
+
+    #[test]
+    fn bar_icons_keep_explicit_and_active_colors() {
+        for meta in [
+            serde_json::json!({"color": "danger"}),
+            serde_json::json!({"active": true}),
+        ] {
+            for title_bar in [true, false] {
+                assert_eq!(Gpui::bar_icon_colors(&meta, title_bar), Gpui::slot_icon_colors(&meta));
+            }
+        }
     }
 
     #[test]

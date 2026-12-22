@@ -116,7 +116,7 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
                 .as_str()
                 .filter(|text| !text.trim().is_empty())
                 .map_or_else(|| display_label(entry), |text| text.chars().take(160).collect());
-            let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+            let (color, hover, bg) = Gpui::bar_icon_colors(&entry.meta, false);
             if disabled {
                 let glyph = g.hover_icon(icon_path, 20.0, color, color);
                 let area = g.style(g.flex(g.div()), |style| {
