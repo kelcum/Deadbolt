@@ -774,6 +774,9 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
     if has("Leave Group") {
         return Some("gdm-context");
     }
+    if has("Join Thread") || has("Leave Thread") || has("Edit Thread") || has("Delete Thread") {
+        return Some("thread-context");
+    }
     if has("Copy Channel ID")
         || has("Mute Channel")
         || has("Unmute Channel")
@@ -810,6 +813,13 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
         || has("Hide Stream Preview")
     {
         return Some("stream-context");
+    }
+    if has("Switch Accounts")
+        || has("Set Custom Status")
+        || has("Edit Custom Status")
+        || (has("Online") && has("Idle") && has("Do Not Disturb"))
+    {
+        return Some("account");
     }
     if has("Copy User ID")
         || has("Remove Friend")
@@ -860,13 +870,6 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
     if has("Hide Member List") || has("Show Member List") || has("Collapsible UI") {
         return Some("vc-collapsible-ui-toolbar-menu");
     }
-    if has("Switch Accounts")
-        || has("Set Custom Status")
-        || has("Edit Custom Status")
-        || (has("Online") && has("Idle") && has("Do Not Disturb"))
-    {
-        return Some("account");
-    }
     if has("User Settings")
         || has("Log Out")
         || (has("Appearance") && has("Voice & Video"))
@@ -888,20 +891,11 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
 fn nav_ids(menu_target: &str) -> &'static [&'static str] {
     match menu_target {
         "message" => &["", "message-actions"],
-        "user-context" => &[
-            "user-profile-actions",
-            "user-profile-overflow-menu",
-            "avatar-edit-context",
-        ],
-        "channel-category-context" => &["channel-context"],
-        "channel-context" => &["channel-mention-context", "thread-context", "forum-tag"],
-        "gdm-context" => &["channel-context"],
         "guild-context" => &["guild-header-popout"],
-        "image-context" => &["attachment-context", "attachment-link-context"],
+        "attachment-link-context" => &["image-context", "attachment-context"],
         "dev-context" => &["role-context"],
         "guild-settings-role-context" => &["role-context", "dev-context"],
         "activity-context" => &["activity-menu", "activity-context-menu"],
-        "expression-picker" => &["forum-tag"],
         _ => &[],
     }
 }
@@ -1707,11 +1701,16 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
             ctx.user_id = CHAT_MSG_AUTHOR.load(Ordering::Acquire);
         }
         if target == "channel-context" && ctx.channel_id != 0 {
-            let is_gdm = LAST_GDM_CHANNEL_ID.load(Ordering::Acquire) == ctx.channel_id
-                || crate::api::state::query("channel", &ctx.channel_id.to_string(), "")["type"].as_u64() == Some(3);
-            if is_gdm {
-                target = "gdm-context";
-            }
+            target = if LAST_GDM_CHANNEL_ID.load(Ordering::Acquire) == ctx.channel_id {
+                "gdm-context"
+            } else {
+                match crate::api::state::query("channel", &ctx.channel_id.to_string(), "")["type"].as_u64() {
+                    Some(3) => "gdm-context",
+                    Some(4) => "channel-category-context",
+                    Some(10..=12) => "thread-context",
+                    _ => target,
+                }
+            };
         }
         let msg_ov = if target == "message" {
             crate::api::state::message_override(ctx.message_id)
@@ -1753,14 +1752,17 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
         if is_deleted_message {
             strip_menu_entries(&mut buf, DELETED_MSG_BUTTONS_TO_REMOVE, true);
         }
-        let items: Vec<_> = select_menu_entries(extensions::all_entries(), target, MAX_INJECTED_ITEMS)
-            .into_iter()
-            .filter(|ext| entry_matches_context(&ext.meta, &ctx, msg_ov.as_ref()))
-            .collect();
         let details = MenuDetails {
             selection: take_selection(target, &ctx, &buf),
             subject: menu_subject(target, &buf, ROLE_CALLBACKS.get().map_or(&[], Vec::as_slice)),
         };
+        if target == "image-context" && matches!(details.subject, Some(("attachmentId", _))) {
+            target = "attachment-link-context";
+        }
+        let items: Vec<_> = select_menu_entries(extensions::all_entries(), target, MAX_INJECTED_ITEMS)
+            .into_iter()
+            .filter(|ext| entry_matches_context(&ext.meta, &ctx, msg_ov.as_ref()))
+            .collect();
         *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some((ctx, details.clone()));
         let items = rendered_entries(target, &ctx, items, &details);
         // The server list menu already got these as leyline rows.
@@ -4515,6 +4517,11 @@ mod tests {
             classify_menu(&s(&["Profile", "Message", "Copy User ID"])),
             Some("user-context")
         );
+        assert_eq!(classify_menu(&s(&["Switch Accounts", "Copy User ID"])), Some("account"));
+        assert_eq!(
+            classify_menu(&s(&["Leave Thread", "Copy Channel ID"])),
+            Some("thread-context")
+        );
         assert_eq!(
             classify_menu(&s(&["Mute Channel", "Edit Channel", "Copy Channel ID"])),
             Some("channel-context")
@@ -4593,37 +4600,24 @@ mod tests {
         assert_eq!(classify_menu(&s(&["Unrelated Option"])), None);
         assert_eq!(classify_menu(&[]), None);
 
-        // Verify all Equicord plugin context-menu targets match at least one classified menu,
-        // without bleeding `gdm-context` into `user-context` or `channel-category-context` into `channel-context`.
+        for menu in [
+            "user-context",
+            "channel-context",
+            "channel-category-context",
+            "thread-context",
+            "gdm-context",
+            "image-context",
+            "expression-picker",
+        ] {
+            assert!(nav_ids(menu).is_empty(), "{menu}");
+            assert!(target_matches_menu(menu, menu));
+        }
         for (menu, expected_targets) in [
             ("message", &["message", "message-actions"][..]),
-            (
-                "user-context",
-                &[
-                    "user-context",
-                    "user-profile-actions",
-                    "user-profile-overflow-menu",
-                    "avatar-edit-context",
-                ][..],
-            ),
-            (
-                "channel-context",
-                &[
-                    "channel-context",
-                    "channel-mention-context",
-                    "thread-context",
-                    "forum-tag",
-                ][..],
-            ),
-            ("gdm-context", &["gdm-context", "channel-context"][..]),
-            (
-                "channel-category-context",
-                &["channel-category-context", "channel-context"][..],
-            ),
             ("guild-context", &["guild-context", "guild-header-popout"][..]),
             ("folder-context", &["folder-context"][..]),
             (
-                "image-context",
+                "attachment-link-context",
                 &["image-context", "attachment-context", "attachment-link-context"][..],
             ),
             ("dev-context", &["dev-context", "role-context"][..]),
@@ -4637,7 +4631,6 @@ mod tests {
             ),
             ("stream-context", &["stream-context"][..]),
             ("channel-attach", &["channel-attach"][..]),
-            ("expression-picker", &["expression-picker", "forum-tag"][..]),
             ("gif-picker", &["gif-picker"][..]),
             ("quests-entry", &["quests-entry"][..]),
             ("sound-button-context", &["sound-button-context"][..]),
@@ -4675,22 +4668,17 @@ mod tests {
         };
         let picked = select_menu_entries(
             vec![
-                mk("ReviewDB", "user-context", "vc-rdb-user-reviews", "View Reviews"),
+                mk("ReviewDB", "guild-context", "vc-rdb-guild-reviews", "View Reviews"),
                 mk(
                     "ReviewDB",
-                    "user-profile-actions",
-                    "vc-rdb-user-reviews",
+                    "guild-header-popout",
+                    "vc-rdb-guild-reviews",
                     "View Reviews",
                 ),
-                mk(
-                    "ReviewDB",
-                    "user-profile-overflow-menu",
-                    "vc-rdb-alt-id",
-                    "view reviews",
-                ),
-                mk("OtherPlugin", "user-context", "vc-rdb-user-reviews", "View Reviews"),
+                mk("ReviewDB", "guild-header-popout", "vc-rdb-alt-id", "view reviews"),
+                mk("OtherPlugin", "guild-context", "vc-rdb-guild-reviews", "View Reviews"),
             ],
-            "user-context",
+            "guild-context",
             MAX_INJECTED_ITEMS,
         );
         assert_eq!(picked.len(), 2);
