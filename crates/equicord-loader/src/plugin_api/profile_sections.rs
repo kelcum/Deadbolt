@@ -573,6 +573,70 @@ fn visible_profile_sections() -> Vec<crate::plugin_api::extensions::ExtensionEnt
         .collect()
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+static THEME_FIELDS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+static PROFILE_LIGHT: AtomicUsize = AtomicUsize::new(2);
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn theme_fields(image: &Image, body: usize) -> Option<(usize, usize)> {
+    use crate::utils::ops::{Operand, Target};
+    let roles = function_using(image, b"pb-roles-last-{}-{}").ok()?;
+    let mut common = None::<BTreeSet<_>>;
+    for start in [roles, body] {
+        let (_, end) = image.function_bounds(start)?;
+        let mut candidates = BTreeSet::new();
+        let mut modes = HashMap::new();
+        flow::walk_with_output::<()>(image, start, end, |insn, state| {
+            match insn.op {
+                Op::Compare {
+                    lhs,
+                    rhs: Operand::Imm(value @ (2 | 255)),
+                } => {
+                    if let Value::Loaded {
+                        from: flow::Holder::Argument(1),
+                        offset,
+                        size: 1,
+                    } = state.operand(lhs)
+                    {
+                        modes.entry(offset).or_insert_with(BTreeSet::new).insert(value);
+                    }
+                }
+                Op::Call(Target::Direct(target)) => {
+                    if let Value::Loaded {
+                        from: flow::Holder::Argument(1),
+                        offset,
+                        size: 4,
+                    } = state.argument(0)
+                        && modes.get(&(offset + 8)).is_some_and(|seen| seen.len() == 2)
+                        && offset > 0
+                    {
+                        candidates.insert((target, offset as usize, offset as usize + 8));
+                    }
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        if let Some(previous) = common.take() {
+            candidates.retain(|field| previous.contains(field));
+        }
+        common = Some(candidates);
+    }
+    let fields = common?;
+    let &(_, rgb, mode) = fields.first()?;
+    (fields.len() == 1).then_some((rgb, mode))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn profile_contrast(mode: u8, rgb: u32) -> usize {
+    match mode {
+        0 => 1,
+        1 => 0,
+        2 => usize::from(299 * (rgb >> 16 & 255) + 587 * (rgb >> 8 & 255) + 114 * (rgb & 255) >= 127500),
+        _ => 2,
+    }
+}
+
 fn profile_is_light(profile: &Json) -> Option<bool> {
     ["guild_member_profile", "user_profile"]
         .into_iter()
@@ -581,6 +645,11 @@ fn profile_is_light(profile: &Json) -> Option<bool> {
 }
 
 fn light_profile(user: u64, guild: u64) -> bool {
+    match PROFILE_LIGHT.load(Ordering::Relaxed) {
+        0 => return false,
+        1 => return true,
+        _ => {}
+    }
     type ProfileColors = HashMap<(u64, u64), (Instant, Option<bool>)>;
     static COLORS: LazyLock<Mutex<ProfileColors>> = LazyLock::new(Mutex::default);
     let mut colors = COLORS.lock().unwrap_or_else(|err| err.into_inner());
@@ -653,8 +722,8 @@ extern "C-unwind" fn append_role_control(mut list: usize, add_role: usize) -> us
             icon: Some(Icon::Native(icon.to_owned())),
             text: None,
             tooltip: Some(short_label(entry, 32)),
-            color: [0.0, 0.0, if light { 0.12 } else { 0.95 }, 0.8],
-            background: Some([0.0, 0.0, if light { 0.0 } else { 1.0 }, 0.09]),
+            color: [0.72, 0.08, if light { 0.18 } else { 0.9 }, 0.8],
+            background: None,
             size: 14.0,
             click: Some(payload.to_string()),
         };
@@ -664,8 +733,9 @@ extern "C-unwind" fn append_role_control(mut list: usize, add_role: usize) -> us
             list = append(
                 list,
                 native.styled(item, |style| {
-                    style.px::<4>(style.layout.padding, 5.0);
+                    style.px::<4>(style.layout.padding, 4.0);
                     style.px::<4>(style.layout.corner_radii, 6.0);
+                    style.border_with_color([0.0, 0.0, if light { 0.0 } else { 1.0 }, 0.13]);
                 }),
             );
         }
@@ -1105,6 +1175,22 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
     // SAFETY: `card` is the card Phoenix is rendering, and the mode offset was located in this body.
     let side_bar = card >= 0x10000 && unsafe { ((card + CARD_MODE.load(Ordering::Relaxed)) as *const u8).read() } == 2;
     SCOPE_SIDE_BAR.store(side_bar, Ordering::Relaxed);
+    #[cfg(windows)]
+    if let Some(&(rgb, mode)) = THEME_FIELDS.get()
+        && a >= 0x10000
+    {
+        // SAFETY: both builders read these fields from the same live profile props argument.
+        let contrast = unsafe {
+            let mode = ((a + mode) as *const u8).read();
+            let rgb = if mode == 2 {
+                ((a + rgb) as *const u32).read_unaligned()
+            } else {
+                0
+            };
+            profile_contrast(mode, rgb)
+        };
+        PROFILE_LIGHT.store(contrast, Ordering::Relaxed);
+    }
     MEMBER_SINCE_SHOWN.store(false, Ordering::Relaxed);
     ACTIVITY_SHOWN.store(false, Ordering::Relaxed);
     SCOPE_USER.store(user, Ordering::Relaxed);
@@ -1113,6 +1199,7 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
     let result = original(out, card, a, b, cx);
     SCOPE_USER.store(0, Ordering::Relaxed);
     eq_profile_popout_post(out.cast(), user);
+    PROFILE_LIGHT.store(2, Ordering::Relaxed);
     result
 }
 
@@ -1171,6 +1258,10 @@ pub fn install(image: &Image) -> String {
     }
     CARD_USER.store(bodies.card_user, Ordering::Relaxed);
     CARD_MODE.store(bodies.card_mode, Ordering::Relaxed);
+    #[cfg(windows)]
+    if let Some(fields) = theme_fields(image, bodies.popout_any) {
+        let _ = THEME_FIELDS.set(fields);
+    }
     // SAFETY: every target starts a builder found by its strings, returns its element in the sret it takes
     // first, and its detour forwards every argument the check counted.
     let mut targets = vec![(bodies.popout_any, popout_detour as *const () as usize, &POPOUT_TRAMP)];
@@ -1276,6 +1367,25 @@ mod tests {
         };
         let section = function_using(&image, b"pb-roles-last-{}-{}").unwrap();
         role_control_call(&image, section).unwrap();
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn profile_theme_uses_the_same_fields_for_roles_and_activities() {
+        let Some((_mem, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let body = locate_profile_bodies(&image).unwrap().popout_any;
+        assert!(theme_fields(&image, body).is_some());
+    }
+
+    #[test]
+    fn profile_contrast_respects_explicit_and_automatic_modes() {
+        assert_eq!(profile_contrast(0, 0), 1);
+        assert_eq!(profile_contrast(1, 0xffffff), 0);
+        assert_eq!(profile_contrast(2, 0xbfbfbf), 1);
+        assert_eq!(profile_contrast(2, 0x111111), 0);
+        assert_eq!(profile_contrast(255, 0), 2);
     }
 
     #[test]

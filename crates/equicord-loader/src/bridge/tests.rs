@@ -7295,7 +7295,7 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
         .unwrap();
     assert_eq!(shield.meta["location"], "roles");
     assert_eq!(shield.meta["iconOnly"], true);
-    assert_eq!(shield.meta["icon"], "icons/Shield.svg");
+    assert_eq!(shield.meta["icon"], "equicord/permissions.svg");
 
     for (nav, expected) in [
         (
