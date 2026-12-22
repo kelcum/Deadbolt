@@ -511,7 +511,8 @@ fn locate_signals(image: &Image) -> Result<(usize, usize), String> {
     Ok((action, closed))
 }
 
-// The voice session lookup falls back to any signed-in account with a warning that names "voice".
+// The voice session lookup falls back to any signed-in account with a warning that names "voice". The fallback panics
+// when there is no account window, so this returns the getter the lookup tries first, which returns null then.
 fn locate_session(image: &Image) -> Result<usize, String> {
     let mut lookups = Vec::new();
     for fallback in image
@@ -536,7 +537,12 @@ fn locate_session(image: &Image) -> Result<usize, String> {
             if let Some(Value::Address(text)) = asker
                 && image.read(text, 5) == Some(b"voice")
             {
-                lookups.push(start);
+                lookups.extend(
+                    image
+                        .branches(start, site, Callees::DIRECT_AND_SLOT_CALLS)
+                        .first()
+                        .map(|&(_, getter)| getter),
+                );
             }
         }
     }
