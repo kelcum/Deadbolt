@@ -116,20 +116,6 @@ fn save_active_answers(host: &Image) -> Option<String> {
     save_answers(host, active.as_deref()?)
 }
 
-#[cfg(windows)]
-fn save_delayed_answers(host: Image) {
-    if let Err(err) = std::thread::Builder::new()
-        .name("equicord-locator-save".into())
-        .spawn(move || {
-            if let Some(saved) = save_active_answers(&host) {
-                log(&saved);
-            }
-        })
-    {
-        log(&format!("locate cache: could not start background save: {err}"));
-    }
-}
-
 fn on_attach() {
     let attach_started = Instant::now();
     let host = Image::host();
