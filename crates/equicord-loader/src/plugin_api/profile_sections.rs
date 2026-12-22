@@ -920,9 +920,7 @@ extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bo
         style.width(1.0);
         style.px::<2>(style.layout.gap, 8.0);
     });
-    let outer = if placement == Placement::BeforeActivity
-        || (SCOPE_USER.load(Ordering::Relaxed) == 0 && placement != Placement::Card)
-    {
+    let outer = if placement == Placement::BeforeActivity {
         g.push_any(g.child(outer, section), orig)
     } else {
         g.child(g.push_any(outer, orig), section)
