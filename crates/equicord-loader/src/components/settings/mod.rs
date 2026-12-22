@@ -201,7 +201,7 @@ pub(crate) fn tab_title(owner: &str) -> Option<&'static str> {
     (ACTIVE_TABS.load(Ordering::Relaxed) & (1 << index) != 0).then_some(PAGE_LABELS[CORE_PAGES + index].0)
 }
 
-pub(crate) fn render_tab(g: &gpui::Gpui, title: &str) -> gpui::Div {
+pub(crate) fn render_tab(g: &gpui::Gpui, title: &str, scroll: Option<(f32, f32)>) -> gpui::Div {
     let Some(owner) = TAB_OWNERS.into_iter().find(|name| tab_title(name) == Some(title)) else {
         return g.div();
     };
@@ -214,7 +214,7 @@ pub(crate) fn render_tab(g: &gpui::Gpui, title: &str) -> gpui::Div {
     let Some(tree) = crate::bridge::render_ui(owner, "$tab") else {
         return g.div();
     };
-    tabs::plugins::render_ui_node(g, owner, "$tab", &tree, 0)
+    tabs::plugins::render_ui_node(g, owner, "$tab", &tree, 0, scroll)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -495,7 +495,7 @@ fn render_section(sret: *mut u8, view: *mut u8, window: *mut core::ffi::c_void, 
                 Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
                     render_when_ready(&g, name, tabs::backup_restore::render)
                 }
-                Some(&(name, ..)) => render_tab(&g, name),
+                Some(&(name, ..)) => render_tab(&g, name, outer_scroll()),
                 _ => g.div(),
             }
         })

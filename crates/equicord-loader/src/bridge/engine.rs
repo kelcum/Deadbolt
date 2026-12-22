@@ -854,13 +854,20 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                 "open" => {
                     return settings::tab_title(&owner).is_some_and(|title| {
                         gpui::open_custom_view_modal(title, gpui::MODAL_SIZE_XL, |g, title| {
+                            const HEIGHT: f32 = 540.0;
+                            #[cfg(all(windows, target_arch = "x86_64"))]
+                            let scroll = g
+                                .tracks_scroll_offsets()
+                                .then(|| (-g.menu_scroll_offset("settings-tab"), HEIGHT));
+                            #[cfg(not(all(windows, target_arch = "x86_64")))]
+                            let scroll = None;
                             g.scroll_box(
                                 "settings-tab",
                                 None,
-                                Some(540.0),
+                                Some(HEIGHT),
                                 None,
                                 false,
-                                settings::render_tab(g, title),
+                                settings::render_tab(g, title, scroll),
                             )
                         })
                     });

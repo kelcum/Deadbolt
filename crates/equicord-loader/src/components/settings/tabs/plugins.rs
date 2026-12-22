@@ -620,6 +620,8 @@ const ROW_STRIDE: f32 = CARD_HEIGHT + ROW_GAP;
 const OVERSCAN_ROWS: usize = 8;
 const PLUGINS_HEADER_ESTIMATE: f32 = 440.0;
 const VIRTUALIZE_THRESHOLD_ROWS: usize = 24;
+const ICON_COLUMNS: usize = 9;
+const ICON_ROW_STRIDE: f32 = 84.0;
 pub(super) const SWITCH_LEFT_PADDING: f32 = 13.0;
 
 fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled: bool) -> Div {
@@ -1504,6 +1506,7 @@ pub(in crate::components::settings) fn render_ui_node(
     key: &'static str,
     node: &Value,
     depth: usize,
+    scroll: Option<(f32, f32)>,
 ) -> Div {
     if depth >= MAX_UI_NODE_DEPTH {
         return g.div();
@@ -1514,7 +1517,7 @@ pub(in crate::components::settings) fn render_ui_node(
             let gap = node["gap"].as_f64().unwrap_or(8.0) as f32;
             let mut stack = g.stack(gap);
             for child in node["children"].as_array().into_iter().flatten() {
-                stack = g.child(stack, render_ui_node(g, plugin, key, child, depth + 1));
+                stack = g.child(stack, render_ui_node(g, plugin, key, child, depth + 1, scroll));
             }
             stack
         }
@@ -1531,7 +1534,7 @@ pub(in crate::components::settings) fn render_ui_node(
                 container = g.style(container, |style| style.put(style.layout.flex_wrap, 1u8));
             }
             for child in node["children"].as_array().into_iter().flatten() {
-                container = g.child(container, render_ui_node(g, plugin, key, child, depth + 1));
+                container = g.child(container, render_ui_node(g, plugin, key, child, depth + 1, scroll));
             }
             container
         }
@@ -1541,7 +1544,7 @@ pub(in crate::components::settings) fn render_ui_node(
             let bordered = node["bordered"].as_bool().unwrap_or(true);
             let mut container = g.card(gap, padding, SURFACE, bordered);
             for child in node["children"].as_array().into_iter().flatten() {
-                container = g.child(container, render_ui_node(g, plugin, key, child, depth + 1));
+                container = g.child(container, render_ui_node(g, plugin, key, child, depth + 1, scroll));
             }
             container
         }
@@ -1698,7 +1701,10 @@ pub(in crate::components::settings) fn render_ui_node(
             });
             let mut input = node.clone();
             input["type"] = "input".into();
-            let field = g.child(row(g, 8.0, START), render_ui_node(g, plugin, key, &input, depth + 1));
+            let field = g.child(
+                row(g, 8.0, START),
+                render_ui_node(g, plugin, key, &input, depth + 1, scroll),
+            );
             let action = node["action"].as_str().unwrap_or_default();
             let (false, Ok(token)) = (node["disabled"] == true, node_token(plugin, key, action, node)) else {
                 return g.child(field, swatch);
@@ -1833,8 +1839,57 @@ pub(in crate::components::settings) fn render_ui_node(
                 }
             }
         }
+        "icon_grid" => {
+            let icons = node["icons"].as_array().map_or(&[][..], Vec::as_slice);
+            let total_rows = icons.len().div_ceil(ICON_COLUMNS);
+            let rows = visible_icon_rows(total_rows, scroll);
+            let mut list = g.child(g.stack(0.0), spacer(g, rows.start as f32 * ICON_ROW_STRIDE));
+            for icons in icons.chunks(ICON_COLUMNS).take(rows.end).skip(rows.start) {
+                let mut line = g.style(g.flex(g.div()), |style| {
+                    style.px::<1>(style.layout.size + 8, ICON_ROW_STRIDE);
+                    style.flex_shrink(0.0);
+                });
+                for icon in icons {
+                    let cell = g.style(g.stack(4.0), |style| {
+                        style.width(1.0 / ICON_COLUMNS as f32);
+                        style.flex_shrink(0.0);
+                        style.put(style.layout.align_items, CENTER);
+                    });
+                    let action = icon.as_str().unwrap_or_default();
+                    let (Some(path), Ok(token)) = (
+                        g.valid_icon(&serde_json::json!({ "icon": icon })),
+                        interned(&format!("{plugin}\x1f{key}\x1f{action}")),
+                    ) else {
+                        line = g.child(line, cell);
+                        continue;
+                    };
+                    let name = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".svg");
+                    let button =
+                        g.slot_icon_button(token, name, path, 56.0, 32.0, 8.0, ICON, TEXT, None, component_button);
+                    let label = g.style(g.text(name, 12.0, 600.0, TEXT), |style| {
+                        style.px::<1>(style.layout.max_size, 64.0);
+                        style.put(style.layout.overflow, [2u8; 2]);
+                        style.put(style.layout.white_space, 1u8);
+                        style.put(style.layout.text_overflow, 0u64);
+                        style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
+                    });
+                    line = g.child(line, g.child(g.child(cell, button), label));
+                }
+                list = g.child(list, line);
+            }
+            g.child(list, spacer(g, (total_rows - rows.end) as f32 * ICON_ROW_STRIDE))
+        }
         _ => g.div(),
     }
+}
+
+fn visible_icon_rows(total_rows: usize, scroll: Option<(f32, f32)>) -> std::ops::Range<usize> {
+    let Some((scroll_y, viewport_h)) = scroll else {
+        return 0..total_rows;
+    };
+    let visible_rows = (viewport_h / ICON_ROW_STRIDE).ceil() as usize + 2;
+    let first_visible = ((scroll_y / ICON_ROW_STRIDE) as usize).min(total_rows.saturating_sub(visible_rows));
+    first_visible.saturating_sub(OVERSCAN_ROWS)..(first_visible + visible_rows + OVERSCAN_ROWS).min(total_rows)
 }
 
 fn setting_row(
@@ -1849,7 +1904,7 @@ fn setting_row(
     if matches!(setting.default, Literal::Component(_)) {
         let short_key = setting.key.rsplit('.').next().unwrap_or(setting.key);
         return match bridge::render_ui(plugin_name, short_key) {
-            Some(tree) => render_ui_node(g, plugin_name, short_key, &tree, 0),
+            Some(tree) => render_ui_node(g, plugin_name, short_key, &tree, 0, None),
             None => g.text(
                 &format!("Enable {plugin_name} to configure this section."),
                 13.0,
@@ -2075,7 +2130,7 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
     );
     let mut body = g.child(g.stack(16.0), about);
     if let Some(tree) = bridge::render_ui(plugin.name, "") {
-        body = g.child(body, render_ui_node(g, plugin.name, "", &tree, 0));
+        body = g.child(body, render_ui_node(g, plugin.name, "", &tree, 0, None));
     }
     if !plugin.authors.is_empty() {
         let authors_row = g.style(row(g, 6.0, START), |style| {
@@ -2452,6 +2507,16 @@ pub fn render(g: &Gpui) -> Div {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_icon_grid_draws_only_rows_near_the_viewport() {
+        assert_eq!(super::visible_icon_rows(80, None), 0..80);
+        assert_eq!(super::visible_icon_rows(80, Some((0.0, 540.0))), 0..17);
+        assert_eq!(super::visible_icon_rows(80, Some((2520.0, 540.0))), 22..47);
+        assert_eq!(super::visible_icon_rows(80, Some((99999.0, 540.0))), 63..80);
+        assert_eq!(super::visible_icon_rows(3, Some((2520.0, 540.0))), 0..3);
+        assert_eq!(super::visible_icon_rows(0, Some((0.0, 540.0))), 0..0);
+    }
+
     #[test]
     fn picking_a_channel_preserves_the_other_channels_and_optional_alpha() {
         let token = "plugin\x1fkey\x1faction\x1fid";

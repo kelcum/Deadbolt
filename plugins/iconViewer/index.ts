@@ -26,18 +26,16 @@ definePlugin({
         render() {
             const icons = equicord.iconNames();
             const words = search.toLowerCase().trim().split(/\s+/);
-            const children: Equicord.UiNode[] = [
-                { type: "heading", title: "Icon Finder" },
-                { type: "input", id: "icon-search", placeholder: "Search " + icons.length + " icons...", value: search, action: "search" },
-            ];
-            const matches: Equicord.UiNode[] = [];
-            for (const icon of icons) {
-                const name = icon.replace(/^icons\//, "").replace(/\.svg$/, "");
-                if (!words.every(word => name.toLowerCase().includes(word))) continue;
-                matches.push({ type: "button", id: icon, label: name, icon, action: icon, variant: "secondary" });
-                if (matches.length === 64) break;
-            }
-            return { type: "stack", gap: 10, children: [...children, ...matches] };
+            const matches = icons.filter(icon => {
+                const name = icon.replace(/^icons\//, "").replace(/\.svg$/, "").toLowerCase();
+                return words.every(word => name.includes(word));
+            });
+            return {
+                type: "stack", gap: 16, children: [
+                    { type: "input", id: "icon-search", placeholder: "Search " + icons.length + " icons...", value: search, action: "search" },
+                    { type: "icon_grid", icons: matches },
+                ],
+            };
         },
         onAction(action, value) {
             if (action === "search") search = value ?? "";

@@ -196,6 +196,7 @@ fn assert_valid_ui_node(node: &Value, ctx: &str) {
                 assert_valid_ui_node(child, &format!("{ctx}.scroll[{i}]"));
             }
         }
+        "icon_grid" => assert!(node["icons"].is_array(), "{ctx}: `icon_grid` missing `icons`: {node}"),
         "divider" | "heading" | "text" | "notice" | "icon" | "info_icon" | "tabs" | "avatar" | "user_mention" => {}
         "image" => assert!(node["src"].as_str().is_some(), "{ctx}: `image` missing `src`: {node}"),
         "code" | "markdown" => assert!(
@@ -519,7 +520,8 @@ fn settings_tabs_follow_plugin_lifetimes_and_route_actions() {
     }
     rig.ui_action("IconViewer", "$tab", "search", Some("Clock"));
     let icons = rig.render_ui("IconViewer", "$tab").unwrap();
-    assert_eq!(icons["children"][1]["value"], "Clock");
+    assert_eq!(icons["children"][0]["value"], "Clock");
+    assert_eq!(icons["children"][1]["type"], "icon_grid");
     let themes = rig.render_ui("ThemeLibrary", "$tab").unwrap();
     assert_eq!(themes["children"][1]["type"], "card");
     rig.engine.handle(Task::Settled {
