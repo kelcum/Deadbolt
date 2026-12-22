@@ -470,9 +470,6 @@ extern "C-unwind" fn image_detour(
             if image as usize > 0x10000
                 && let url = image.add(IMAGE_URL).cast::<[usize; 3]>().read()
                 && (url[0] as u8, &url[1..]) == (source[0] as u8, &source[1..])
-                && image.add(IMAGE_STILL).read() == 0xff
-                && image.add(animated).read() == 0
-                && let Some(still) = SharedString::second_owner(source)
             {
                 let dimensions = image.add(IMAGE_SIZE_AND_RADIUS).cast::<[f32; 3]>();
                 if dimensions.read() == [20.0, 20.0, 0.0]
@@ -484,8 +481,13 @@ extern "C-unwind" fn image_detour(
                 {
                     dimensions.write([18.0, 18.0, 9.0]);
                 }
-                image.add(IMAGE_STILL).cast::<[usize; 3]>().write(still);
-                image.add(animated).write(1);
+                if image.add(IMAGE_STILL).read() == 0xff
+                    && image.add(animated).read() == 0
+                    && let Some(still) = SharedString::second_owner(source)
+                {
+                    image.add(IMAGE_STILL).cast::<[usize; 3]>().write(still);
+                    image.add(animated).write(1);
+                }
             }
         }
     }
@@ -606,7 +608,7 @@ pub(super) fn remember_style(source: [usize; 3], badge: &ProfileBadge, url: &str
         if images.len() >= MOST_ITEMS {
             images.clear();
         }
-        if badge.text("style") == Some("round") && url.len() <= 4096 {
+        if badge.is_round() && url.len() <= 4096 {
             images.insert(source, url.to_owned());
         } else {
             images.remove(&source);
@@ -863,11 +865,7 @@ fn icon(g: &Gpui, user: u64, guild: &str, index: usize, badge: &ProfileBadge) ->
         return g.div();
     };
     let arg = badge_arg(user, guild, index);
-    let round = match &badge.source {
-        Source::EquicordDonor | Source::VencordDonor => true,
-        Source::Contributor => badge.text("id") != Some("vencord_contributor_badge"),
-        Source::Plugin { .. } => badge.text("style") == Some("round"),
-    };
+    let round = badge.is_round();
     let image = match badge.text("iconSrc") {
         Some(url)
             if url
@@ -1391,6 +1389,20 @@ mod tests {
             (profiles.slots[newcomer].0, profiles.slots[newcomer].1.as_str()),
             (u64::MAX, "")
         );
+    }
+
+    #[test]
+    fn injected_donors_are_round_without_a_plugin_style() {
+        let image = [1, 2, 3];
+        let url = "https://test/a.png";
+        for source in [Source::EquicordDonor, Source::VencordDonor] {
+            let badge = ProfileBadge {
+                source,
+                value: json!({ "iconSrc": url }),
+            };
+            remember_style(image, &badge, url);
+            ROUND_IMAGES.with_borrow_mut(|round| assert_eq!(round.remove(&image).as_deref(), Some(url)));
+        }
     }
 
     #[test]
