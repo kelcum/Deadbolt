@@ -17,7 +17,7 @@ mod plugin_settings;
 mod client {
     include!(concat!(env!("STARDUST_DIR"), "/src/worker.rs"));
 }
-use client::Worker;
+use client::{PendingWorker, Worker};
 
 const PRELUDE: &str = concat!(
     include_str!("stardust/fetch.js"),
@@ -118,7 +118,39 @@ impl Engine {
         self.loaded.iter().filter(|p| p.worker.is_some()).count()
     }
 
+    pub fn load_all(&mut self, sources: Vec<Source>, mut before: impl FnMut(&Source)) {
+        let count = sources.iter().filter(|source| source.enabled()).count();
+        let executable = self.executable.clone();
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(0);
+            let lanes = count.min(4);
+            for lane in 0..lanes {
+                let tx = tx.clone();
+                let path = &executable;
+                let _ = std::thread::Builder::new()
+                    .name("stardust-launch".into())
+                    .spawn_scoped(scope, move || {
+                        for _ in (lane..count).step_by(lanes) {
+                            if tx.send(PendingWorker::spawn(path)).is_err() {
+                                break;
+                            }
+                        }
+                    });
+            }
+            drop(tx);
+            let mut pending = rx.into_iter();
+            for source in sources {
+                before(&source);
+                self.load_with_pending(source, &mut pending);
+            }
+        });
+    }
+
     pub fn load(&mut self, source: Source) {
+        self.load_with_pending(source, &mut std::iter::empty());
+    }
+
+    fn load_with_pending(&mut self, source: Source, pending: &mut impl Iterator<Item = Result<PendingWorker, Error>>) {
         let plugin = Box::leak(Box::new(plugins::Plugin {
             name: source.name.clone().leak(),
             description: source.manifest["description"].as_str().unwrap_or("").to_string().leak(),
@@ -138,10 +170,10 @@ impl Engine {
             settings_loaded: false,
             cleanup: None,
         });
-        self.sync(self.loaded.len() - 1);
+        self.sync(self.loaded.len() - 1, pending);
     }
 
-    fn sync(&mut self, index: usize) {
+    fn sync(&mut self, index: usize, pending: &mut impl Iterator<Item = Result<PendingWorker, Error>>) {
         let loaded = &mut self.loaded[index];
         loaded.shutdown();
         let source = &loaded.source;
@@ -196,41 +228,34 @@ impl Engine {
                 include_str!("stardust/prelude.js")
             )
         };
-        match Worker::start_with_host(
-            &self.executable,
-            &source.code,
-            &settings,
-            TASK_LIMIT,
-            prelude,
-            &grants,
-            move |method, args| host::call(&owner, method, args),
-        ) {
+        let process = pending.next().unwrap_or_else(|| PendingWorker::spawn(&self.executable));
+        match process.and_then(|mut worker| {
+            if !loaded.settings_loaded {
+                worker.initial_before = Some((
+                    "equicord:settings-bridge".into(),
+                    serde_json::json!({"op":"definitions"}),
+                ));
+            }
+            worker.start_with_host(
+                &source.code,
+                &settings,
+                TASK_LIMIT,
+                prelude,
+                &grants,
+                move |method, args| host::call(&owner, method, args),
+            )
+        }) {
             Ok(mut worker) => {
                 if !loaded.settings_loaded {
-                    let metadata = worker.before(
-                        "equicord:settings-bridge",
-                        &serde_json::json!({"op":"definitions"}),
-                        TASK_LIMIT,
-                    );
-                    match metadata {
-                        Ok(Some(defs))
-                            if defs.as_array().is_some_and(|a| !a.is_empty() && a.len() <= 512)
-                                && defs.to_string().len() <= 256 << 10 =>
-                        {
-                            if let Some(plugin) = plugins::all().into_iter().find(|p| p.name == source.name) {
-                                plugins::register(Box::leak(Box::new(plugins::Plugin {
-                                    settings: plugin_settings::settings(&source.name, &defs),
-                                    ..*plugin
-                                })));
-                            }
-                        }
-                        Err(err) => {
-                            log(&format!("{}: cannot load settings: {err}", source.name));
-                            loaded.worker = Some(worker);
-                            loaded.retire();
-                            return;
-                        }
-                        _ => {}
+                    if let Some(defs) = worker.startup_result.take()
+                        && defs.as_array().is_some_and(|a| !a.is_empty() && a.len() <= 512)
+                        && defs.to_string().len() <= 256 << 10
+                        && let Some(plugin) = plugins::all().into_iter().find(|p| p.name == source.name)
+                    {
+                        plugins::register(Box::leak(Box::new(plugins::Plugin {
+                            settings: plugin_settings::settings(&source.name, &defs),
+                            ..*plugin
+                        })));
                     }
                     loaded.settings_loaded = true;
                 }
@@ -275,9 +300,10 @@ impl Engine {
         if event == "equicord:settings-bridge" {
             return Verdict::Pass;
         }
-        let Ok(mut payload) = serde_json::from_str::<Value>(data) else {
+        let Ok(payload) = serde_json::from_str::<Value>(data) else {
             return Verdict::Pass;
         };
+        let mut frame = client::EventFrame::new(event, std::borrow::Cow::Owned(payload), deadline.is_some());
         let wildcard = if event.starts_with("equicord:out:") {
             Some("equicord:out:*")
         } else if event.starts_with("equicord:") {
@@ -298,15 +324,16 @@ impl Engine {
             if !events.iter().any(|k| k == event || Some(k.as_str()) == wildcard) {
                 continue;
             }
-            let result = if let Some(end) = deadline {
+            let timeout = if let Some(end) = deadline {
                 let left = end.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     break;
                 }
-                worker.before(event, &payload, left)
+                left
             } else {
-                worker.after(event, &payload, TASK_LIMIT).map(|_| None)
+                TASK_LIMIT
             };
+            let result = worker.dispatch(&mut frame, timeout);
             refresh |= worker.subscriptions_changed;
             match result {
                 Ok(None) => {}
@@ -315,7 +342,7 @@ impl Engine {
                     break;
                 }
                 Ok(Some(v)) => {
-                    payload = v;
+                    frame.replace(v);
                     changed = true;
                 }
                 Err(e) => {
@@ -331,7 +358,7 @@ impl Engine {
         if dropped {
             Verdict::Drop
         } else if changed {
-            Verdict::Replace(payload.to_string())
+            Verdict::Replace(frame.into_data().to_string())
         } else {
             Verdict::Pass
         }
@@ -413,7 +440,7 @@ impl Engine {
                     .or_else(|| key.strip_prefix("stardust.wsPorts.").map(|name| (name, "")))
                     && let Some(i) = self.loaded.iter().position(|p| p.source.name == name)
                 {
-                    self.sync(i);
+                    self.sync(i, &mut std::iter::empty());
                     self.subscribe();
                 }
             }
@@ -543,6 +570,40 @@ impl Drop for Engine {
             loaded.shutdown();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a built worker and scratch profile"]
+fn startup_preserves_order_across_failed_and_disabled_plugins() {
+    assert!(home().starts_with(PathBuf::from(env!("STARDUST_DIR")).join("target")));
+    let mut engine = Engine {
+        executable: std::env::var_os("STARDUST_TEST_WORKER")
+            .expect("set STARDUST_TEST_WORKER")
+            .into(),
+        loaded: Vec::new(),
+        owner: gateway::Owner::new(),
+        subscriptions: Vec::new(),
+    };
+    let sources = (0..8).map(|i| {
+        let mut source = super::parse(&format!("// @name Startup{i}\n// @enabled true\ndefinePlugin({{ gatewayBefore: {{ STARTUP(data) {{ data.order += '{i}'; return data; }} }} }});"), false).unwrap();
+        if i == 1 {
+            source.enabled = false;
+        }
+        if i == 2 {
+            source.code = "throw 'unavailable'".into();
+        }
+        source
+    }).collect();
+    let mut order = Vec::new();
+    engine.load_all(sources, |source| order.push(source.name.clone()));
+    assert_eq!(order, (0..8).map(|i| format!("Startup{i}")).collect::<Vec<_>>());
+    assert_eq!(engine.active_count(), 6);
+    let Verdict::Replace(data) = engine.dispatch("STARTUP", r#"{"order":""}"#, Some(Instant::now() + TASK_LIMIT))
+    else {
+        panic!("startup handlers did not run");
+    };
+    assert_eq!(data, r#"{"order":"034567"}"#);
 }
 
 #[cfg(test)]

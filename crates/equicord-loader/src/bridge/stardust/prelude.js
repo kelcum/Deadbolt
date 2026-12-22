@@ -88,9 +88,8 @@ equicord.SettingsStore = {
     },
     removeChangeListener(key, listener) { settingListeners.get(key)?.delete(listener); }
 };
-if (typeof host !== "undefined" && host.pluginName) {
-    equicord.PlainSettings.plugins[host.pluginName()] = pluginSettings.current;
-}
+const stardustPluginName = typeof host !== "undefined" && host.pluginName ? host.pluginName() : undefined;
+if (stardustPluginName !== undefined) equicord.PlainSettings.plugins[stardustPluginName] = pluginSettings.current;
 
 if (typeof host !== "undefined" && host.userSettings) {
     equicord.userSettings.get = (key, fallback) => host.userSettings("get", String(key)) ?? fallback;
@@ -409,7 +408,7 @@ equicord.commands.ApplicationCommandOptionType = Object.freeze({
 equicord.badges.BadgePosition = Object.freeze({ START: 0, END: 1 });
 equicord.badges.BadgeRarity = Object.freeze({ COMMON: 1, RARE: 2, EPIC: 3, MYTHIC: 5 });
 if (typeof host !== "undefined" && host.extension) {
-    const owner = host.extension("owner", {});
+    const owner = stardustPluginName ?? host.extension("owner", {});
     equicord.ui.setHidden = function (slot, id, hidden, targetOwner) {
         if (targetOwner && targetOwner !== owner) throw "cannot change another plugin's extension";
         return host.extension("setHidden", { slot, id, hidden: Boolean(hidden) });

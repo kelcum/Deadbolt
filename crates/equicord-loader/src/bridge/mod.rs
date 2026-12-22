@@ -814,16 +814,19 @@ pub fn start() {
             let mut meta_cache = load_meta_cache(&cache_path);
             #[cfg(feature = "quickjs")]
             let mut cache_dirty = prune_meta_cache(&mut meta_cache, &list);
-            for source in list {
+            let apply_patches = |source: &Source| {
                 if let (true, Some(host)) = (source.userplugin, &host)
                     && let Some(status) = declared::load(host, &source.name, &source.patches, source.enabled())
                 {
                     log(&status);
                 }
-                #[cfg(feature = "quickjs")]
+            };
+            #[cfg(not(feature = "quickjs"))]
+            engine.load_all(list, apply_patches);
+            #[cfg(feature = "quickjs")]
+            for source in list {
+                apply_patches(&source);
                 engine.load_with_cache(source, &mut meta_cache, &mut cache_dirty);
-                #[cfg(not(feature = "quickjs"))]
-                engine.load(source);
             }
             drop(host);
             #[cfg(feature = "quickjs")]
