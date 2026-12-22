@@ -108,12 +108,15 @@ fn repatch(root: &Path, running: &Path, record: &Path, lib: &Path) -> Result<Opt
     Ok(match patch(lib, &exe)? {
         Patched::Now => {
             #[cfg(windows)]
-            if running.join(load_config::BRANDING_RECORD).is_file() {
-                std::fs::copy(
-                    running.join(load_config::BRANDING_RECORD),
-                    dir.join(load_config::BRANDING_RECORD),
-                )
-                .map_err(|err| format!("could not keep Equicord branding in {}: {err}", dir.display()))?;
+            for name in [
+                load_config::BRANDING_RECORD,
+                load_config::BRANDING_NAME,
+                load_config::BRANDING_ICON,
+            ] {
+                if running.join(name).is_file() {
+                    std::fs::copy(running.join(name), dir.join(name))
+                        .map_err(|err| format!("could not keep Equicord branding in {}: {err}", dir.display()))?;
+                }
             }
             Some(format!("repatch: patched {}", exe.display()))
         }

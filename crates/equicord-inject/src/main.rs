@@ -13,7 +13,9 @@ fn main() {
     #[cfg(not(target_os = "macos"))]
     const LIB: &str = "libequicord.so";
 
-    let mut args = std::env::args_os().skip(1).map(PathBuf::from).peekable();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let brand = brand::Brand::from_args(&mut args).unwrap_or_else(|err| fail(err));
+    let mut args = args.into_iter().map(PathBuf::from).peekable();
     let lib = library(
         args.next_if(|p| p.extension().is_some_and(|e| e == "so" || e == "dylib")),
         LIB,
@@ -30,7 +32,7 @@ fn main() {
     });
     #[cfg(not(target_os = "macos"))]
     let Some(target) = args.next() else {
-        fail("usage: equicord-inject [LIBRARY] <discord-binary> [args...]");
+        fail("usage: equicord-inject [--name NAME] [--icon IMAGE] [LIBRARY] <discord-binary> [args...]");
     };
     if !target.exists() {
         fail(format_args!("Discord Phoenix not found at {}", target.display()));
@@ -40,23 +42,46 @@ fn main() {
     #[cfg(target_os = "macos")]
     let target = if target.extension().is_some_and(|e| e == "app") {
         use std::os::unix::fs::MetadataExt;
+        if target.join("Contents/Resources/equicord-source").exists() {
+            fail(format_args!(
+                "{} is an Equicord copy. Pass the original Discord Phoenix app",
+                target.display()
+            ));
+        }
         let apps = std::env::var_os("HOME")
             .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
             .join("Applications");
-        let copy = apps.join("Equicord Phoenix.app");
+        let copy = apps.join(
+            brand
+                .as_ref()
+                .map_or("Equicord Phoenix.app".into(), |brand| format!("{}.app", brand.name)),
+        );
+        let icns = brand.as_ref().map(|brand| brand.icns().unwrap_or_else(|err| fail(err)));
         let exe_rel = bundle::executable(&target).unwrap_or_else(|err| fail(err));
         let meta = match std::fs::metadata(target.join(&exe_rel)) {
             Ok(meta) => meta,
             Err(err) => fail(format_args!("{} is not Discord Phoenix: {err}", target.display())),
         };
-        let stamp = format!(
+        let mut stamp = format!(
             "{} {} {} {}",
             meta.size(),
             meta.mtime(),
             exe_rel.display(),
             lib.display()
         );
+        if let Some(icns) = &icns {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hash = DefaultHasher::new();
+            icns.hash(&mut hash);
+            stamp.push_str(&format!(" {} {:x}", copy.display(), hash.finish()));
+        }
         let stamp_file = copy.join("Contents/Resources/equicord-source");
+        if brand.is_some() && copy.exists() && !stamp_file.exists() {
+            fail(format_args!(
+                "{} is another app. Use a different name or remove it",
+                copy.display()
+            ));
+        }
         let adhoc = Command::new("/usr/bin/codesign")
             .arg("-dv")
             .arg(&copy)
@@ -64,20 +89,34 @@ fn main() {
             .is_ok_and(|out| String::from_utf8_lossy(&out.stderr).contains("Signature=adhoc"));
         if !adhoc || std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
             println!("equicord-inject: copying {} to {}", target.display(), copy.display());
+            for old in std::fs::read_dir(&apps).into_iter().flatten().flatten() {
+                if old.path().join("Contents/Resources/equicord-source").is_file() {
+                    let _ = std::fs::remove_dir_all(old.path());
+                }
+            }
             let _ = std::fs::remove_dir_all(&copy);
             let _ = std::fs::create_dir_all(&apps);
+            let mut plist = vec![
+                ("LSEnvironment.DYLD_INSERT_LIBRARIES", lib.as_os_str()),
+                ("LSEnvironment.DISCORD_DESKTOP_MALLOC_REEXEC", "1".as_ref()),
+            ];
+            if let Some(brand) = &brand {
+                plist.extend([
+                    ("CFBundleName", brand.name.as_ref().as_ref()),
+                    ("CFBundleDisplayName", brand.name.as_ref().as_ref()),
+                    ("CFBundleIconFile", "equicord-branding".as_ref()),
+                ]);
+            }
             let ready = Command::new("/usr/bin/ditto")
                 .arg(&target)
                 .arg(&copy)
                 .status()
                 .is_ok_and(|s| s.success())
                 && std::fs::write(&stamp_file, &stamp).is_ok()
-                && [
-                    ("LSEnvironment.DYLD_INSERT_LIBRARIES", lib.as_os_str()),
-                    ("LSEnvironment.DISCORD_DESKTOP_MALLOC_REEXEC", "1".as_ref()),
-                ]
-                .iter()
-                .all(|(key, value)| {
+                && icns.is_none_or(|icns| {
+                    std::fs::write(copy.join("Contents/Resources/equicord-branding.icns"), icns).is_ok()
+                })
+                && plist.iter().all(|(key, value)| {
                     Command::new("/usr/bin/plutil")
                         .arg("-replace")
                         .arg(key)
@@ -87,6 +126,12 @@ fn main() {
                         .status()
                         .is_ok_and(|s| s.success())
                 })
+                && (brand.is_none()
+                    || Command::new("/usr/bin/plutil")
+                        .args(["-remove", "CFBundleIconName"])
+                        .arg(copy.join("Contents/Info.plist"))
+                        .output()
+                        .is_ok())
                 && Command::new("/usr/bin/xattr")
                     .arg("-cr")
                     .arg(&copy)
@@ -109,7 +154,20 @@ fn main() {
 
     let mut cmd = Command::new(&target);
     // AppImages need FUSE; extract-and-run avoids it and keeps the preload valid.
-    if target.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage")) {
+    let appimage = target.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage"));
+    #[cfg(target_os = "linux")]
+    {
+        let done = match (desktop::data_home(), &brand) {
+            (Some(data), Some(brand)) => desktop::install(&data, brand, &lib, &target, appimage),
+            (Some(data), None) => desktop::restore(&data),
+            (None, Some(_)) => fail("HOME is not set"),
+            (None, None) => Ok(()),
+        };
+        if let Err(err) = done {
+            fail(format_args!("could not update the desktop entry: {err}"));
+        }
+    }
+    if appimage {
         cmd.arg("--appimage-extract-and-run");
     }
     cmd.args(args);
@@ -152,24 +210,51 @@ mod packaging;
 #[cfg(any(target_os = "macos", test))]
 mod bundle;
 
+mod brand;
+
 #[cfg(windows)]
 mod branding;
 
+#[cfg(target_os = "linux")]
+mod desktop;
+
 #[cfg(windows)]
 fn main() {
-    match std::env::args().nth(1).as_deref() {
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let brand = brand::Brand::from_args(&mut args).unwrap_or_else(|err| fail(err));
+    if let [install, extra, ..] = args.as_slice()
+        && install == "--install"
+    {
+        fail(format_args!("unexpected argument {}", extra.display()));
+    }
+    match args.first().and_then(|arg| arg.to_str()) {
         Some("--install") => report(
             app_dir().and_then(|app| {
                 let loader = std::env::current_exe().map_err(SetupError::NoInstallerPath)?;
-                print!("equicord-inject: apply Equicord branding? [y/N] ");
-                let _ = std::io::Write::flush(&mut std::io::stdout());
-                let mut answer = String::new();
-                let _ = std::io::stdin().read_line(&mut answer);
-                let brand = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-                install(&app, &loader.with_file_name("equicord.dll"), brand).map(Some)
+                let ask = |question: &str| {
+                    print!("equicord-inject: {question} ");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                    let mut answer = String::new();
+                    let _ = std::io::stdin().read_line(&mut answer);
+                    answer.trim().to_owned()
+                };
+                let brand = if brand.is_some() {
+                    brand
+                } else if matches!(
+                    ask("apply Equicord branding? [y/N]").to_ascii_lowercase().as_str(),
+                    "y" | "yes"
+                ) {
+                    let name = ask("name [Equicord]:");
+                    let image = ask("image file [Equicord icon]:");
+                    Some(brand::Brand::new(&name, image.trim_matches('"').as_ref()).map_err(SetupError::Brand)?)
+                } else {
+                    None
+                };
+                install(&app, &loader.with_file_name("equicord.dll"), brand.as_ref()).map(Some)
             }),
             "installed. Launch Equicord normally.",
         ),
+        _ if brand.is_some() => fail("--name, --icon and --image only work with --install"),
         Some("--uninstall") => report(app_dir().and_then(|app| uninstall(&app)), "uninstalled."),
         _ => launch_and_inject(),
     }
@@ -195,6 +280,7 @@ enum SetupError {
     ExeNotWritable(std::path::PathBuf, std::io::Error),
     ExeWrite(std::path::PathBuf, std::io::Error),
     Write(&'static str, std::io::Error),
+    Brand(String),
 }
 
 #[cfg(windows)]
@@ -220,6 +306,7 @@ impl std::fmt::Display for SetupError {
             ),
             SetupError::ExeWrite(exe, err) => write!(f, "could not write {}: {err}", exe.display()),
             SetupError::Write(what, err) => write!(f, "could not write {what}: {err}"),
+            SetupError::Brand(err) => write!(f, "{err}. Nothing was changed"),
         }
     }
 }
@@ -363,7 +450,11 @@ fn remove_if_present(path: &std::path::Path, what: &'static str) -> Result<(), S
 }
 
 #[cfg(windows)]
-fn install(app: &std::path::Path, loader: &std::path::Path, brand: bool) -> Result<Installed, SetupError> {
+fn install(
+    app: &std::path::Path,
+    loader: &std::path::Path,
+    brand: Option<&brand::Brand>,
+) -> Result<Installed, SetupError> {
     if !loader.is_file() {
         return Err(SetupError::LoaderMissing(loader.to_owned()));
     }
@@ -371,9 +462,7 @@ fn install(app: &std::path::Path, loader: &std::path::Path, brand: bool) -> Resu
     let flags = load_config::load_flags(&exe).ok_or_else(|| SetupError::LoadFlagsNotFound(exe.clone()))?;
     let val = flags.value;
     let mut patching = open_for_patching(&exe)?;
-    if !brand {
-        branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Equicord branding backup", err))?;
-    }
+    branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Equicord branding backup", err))?;
     let staged = app.join("version.dll.new");
     std::fs::copy(loader, &staged)
         .and_then(|_| std::fs::rename(&staged, app.join("version.dll")))
@@ -383,8 +472,8 @@ fn install(app: &std::path::Path, loader: &std::path::Path, brand: bool) -> Resu
         })?;
     if val.allows_app_dir() {
         drop(patching);
-        if brand {
-            branding::install(app, &exe).map_err(|err| SetupError::Write("Equicord branding", err))?;
+        if let Some(brand) = brand {
+            branding::install(app, &exe, brand).map_err(|err| SetupError::Write("Equicord branding", err))?;
         }
         return Ok(Installed::AlreadyAllowsAppDir);
     }
@@ -393,8 +482,8 @@ fn install(app: &std::path::Path, loader: &std::path::Path, brand: bool) -> Resu
     let patched = val.with_app_dir();
     write_flags(&exe, &mut patching, flags.offset, patched)?;
     drop(patching);
-    if brand {
-        branding::install(app, &exe).map_err(|err| SetupError::Write("Equicord branding", err))?;
+    if let Some(brand) = brand {
+        branding::install(app, &exe, brand).map_err(|err| SetupError::Write("Equicord branding", err))?;
     }
     Ok(Installed::Patched { from: val, to: patched })
 }
@@ -626,6 +715,10 @@ mod tests {
 
     const RECORD: &str = "8286 2048 1610612737";
     const FILE_SHARE_READ: u32 = 1;
+    const EQUICORD: brand::Brand = brand::Brand {
+        name: std::borrow::Cow::Borrowed("Equicord"),
+        image: None,
+    };
 
     fn shipped() -> Vec<u8> {
         discord_exe(BUILD, 0x3010, SHIPPED_FLAGS)
@@ -660,7 +753,7 @@ mod tests {
         let (app, loader) = app_with("roundtrip", &shipped);
 
         assert_eq!(
-            install(&app, &loader, true).unwrap(),
+            install(&app, &loader, Some(&EQUICORD)).unwrap(),
             Installed::Patched {
                 from: DependentFlags(SHIPPED_FLAGS),
                 to: DependentFlags(0x0A00)
@@ -672,7 +765,10 @@ mod tests {
         assert_eq!(std::fs::read(app.join("version.dll")).unwrap(), b"loader bytes");
         assert_eq!(std::fs::read_to_string(app.join(load_config::RECORD)).unwrap(), RECORD);
 
-        assert_eq!(install(&app, &loader, true).unwrap(), Installed::AlreadyAllowsAppDir);
+        assert_eq!(
+            install(&app, &loader, Some(&EQUICORD)).unwrap(),
+            Installed::AlreadyAllowsAppDir
+        );
         assert_eq!(std::fs::read_to_string(app.join(load_config::RECORD)).unwrap(), RECORD);
 
         assert_eq!(
@@ -695,7 +791,7 @@ mod tests {
         bytes.extend([0, 1]);
         std::fs::write(&record, bytes).unwrap();
 
-        install(&app, &loader, false).unwrap();
+        install(&app, &loader, None).unwrap();
         assert!(!record.exists());
         assert!(app.join("version.dll").exists());
         std::fs::remove_dir_all(&app).unwrap();
@@ -708,7 +804,7 @@ mod tests {
         let running = hold_like_a_running_image(&app.join("Discord.exe"));
 
         assert!(matches!(
-            install(&app, &loader, true),
+            install(&app, &loader, Some(&EQUICORD)),
             Err(SetupError::ExeNotWritable(..))
         ));
         drop(running);
@@ -725,7 +821,7 @@ mod tests {
         std::fs::remove_file(&loader).unwrap();
 
         assert!(matches!(
-            install(&app, &loader, true),
+            install(&app, &loader, Some(&EQUICORD)),
             Err(SetupError::LoaderMissing(_))
         ));
         assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
@@ -736,7 +832,7 @@ mod tests {
     #[test]
     fn uninstall_keeps_its_record_while_discord_holds_its_exe() {
         let (app, loader) = app_with("uninstall-locked", &shipped());
-        install(&app, &loader, true).unwrap();
+        install(&app, &loader, Some(&EQUICORD)).unwrap();
         let installed = std::fs::read(app.join("Discord.exe")).unwrap();
         let running = hold_like_a_running_image(&app.join("Discord.exe"));
 
@@ -761,7 +857,7 @@ mod tests {
         ];
         for (case, (updated, other_flags)) in later_builds.into_iter().enumerate() {
             let (app, loader) = app_with(&format!("updated-{case}"), &shipped());
-            install(&app, &loader, true).unwrap();
+            install(&app, &loader, Some(&EQUICORD)).unwrap();
             std::fs::write(app.join("Discord.exe"), &updated).unwrap();
             let exe = app.join("Discord.exe");
             let left_alone = match other_flags {
@@ -824,7 +920,7 @@ mod tests {
     #[test]
     fn uninstall_keeps_its_record_when_discord_cannot_be_read() {
         let (app, loader) = app_with("unreadable", &shipped());
-        install(&app, &loader, true).unwrap();
+        install(&app, &loader, Some(&EQUICORD)).unwrap();
         std::fs::write(app.join("Discord.exe"), b"MZ, cut short by an update").unwrap();
 
         assert!(matches!(uninstall(&app), Err(SetupError::LoadFlagsNotFound(exe)) if exe == app.join("Discord.exe")));
@@ -835,7 +931,7 @@ mod tests {
     #[test]
     fn uninstall_restores_from_a_record_without_a_build() {
         let (app, loader) = app_with("old-record", &shipped());
-        install(&app, &loader, true).unwrap();
+        install(&app, &loader, Some(&EQUICORD)).unwrap();
         std::fs::write(app.join(load_config::RECORD), "8286 2048").unwrap();
 
         uninstall(&app).unwrap();
@@ -849,7 +945,7 @@ mod tests {
         std::fs::remove_file(app.join("Discord.exe")).unwrap();
 
         assert!(
-            matches!(install(&app, &loader, true), Err(SetupError::DiscordMissing(path)) if path == app.join("Discord.exe"))
+            matches!(install(&app, &loader, Some(&EQUICORD)), Err(SetupError::DiscordMissing(path)) if path == app.join("Discord.exe"))
         );
         assert!(matches!(uninstall(&app), Err(SetupError::DiscordMissing(_))));
         assert!(!app.join("version.dll").exists());
@@ -867,7 +963,7 @@ mod tests {
         )
         .unwrap();
 
-        install(&app, &loader, true).unwrap();
+        install(&app, &loader, Some(&EQUICORD)).unwrap();
         assert_ne!(std::fs::read(app.join("DiscordCanary.exe")).unwrap(), shipped);
         assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
         uninstall(&app).unwrap();
@@ -884,7 +980,7 @@ mod tests {
             r#"{"runtime_executable": "DiscordCanary.exe"}"#,
         )
         .unwrap();
-        install(&app, &loader, true).unwrap();
+        install(&app, &loader, Some(&EQUICORD)).unwrap();
         std::fs::write(app.join("DiscordCanary.exe"), b"MZ, cut short by an update").unwrap();
 
         let err = uninstall(&app).unwrap_err().to_string();
@@ -903,7 +999,7 @@ mod tests {
         std::fs::write(&loader_copy, b"loader bytes").unwrap();
 
         for err in [
-            install(&app, &loader_copy, true).unwrap_err(),
+            install(&app, &loader_copy, Some(&EQUICORD)).unwrap_err(),
             uninstall(&app).unwrap_err(),
         ] {
             assert!(matches!(&err, SetupError::NotInstalled(path) if *path == app));
@@ -932,7 +1028,7 @@ mod tests {
                         packaging.display()
                     ))
         };
-        assert!(missing(install(&app, &loader, true).map(|_| ())));
+        assert!(missing(install(&app, &loader, Some(&EQUICORD)).map(|_| ())));
         assert!(missing(uninstall(&app).map(|_| ())));
         assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
         assert!(!app.join("version.dll").exists());

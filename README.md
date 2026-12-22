@@ -69,6 +69,15 @@ just launch "/path/to/Discord Phoenix.app"
 
 It copies Phoenix to `~/Applications/Equicord Phoenix.app`, signs the copy and starts it with Equicord loaded.
 
+To use your own name and icon, add `--name` and `--icon` (or `--image`). PNG, JPEG, WebP, GIF and ICO files work.
+
+```shell
+target\release\equicord-inject.exe --install --name "My Chat" --icon C:\path\to\icon.png
+just launch --name "My Chat" --icon /path/to/icon.png /path/to/discord-phoenix
+```
+
+On Windows, `just inject` also takes them, but a name with spaces only works with the command above. On Linux and macOS, launching without them goes back to the default.
+
 The log is in `~/.local/share/equicord/equicord.log` on Linux and macOS.
 
 ## Contributing
