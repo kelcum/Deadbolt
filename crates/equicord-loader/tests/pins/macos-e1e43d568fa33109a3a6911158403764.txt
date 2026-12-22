@@ -26,6 +26,7 @@ always_expand_profiles.drop_view = 0x5c5c780
 always_expand_profiles.modal = 0x5db496c
 always_expand_profiles.popout = 0x5db7710
 always_expand_profiles.user_offset = 0x118
+always_expand_roles.section = 0xe55a28
 always_expand_roles.toggle = 0x75b1c8c
 always_expand_roles.visible = 0x75b34b0
 always_trust.server_name_check = 0x1dd8a04

@@ -496,6 +496,8 @@ definePlugin({
     start() {
         cleanups.push(
             addProfileSection("vc-profile-view-perms", {
+                location: "roles",
+                iconOnly: true,
                 icon: "icons/Shield.svg",
                 label: "View Permissions",
                 tooltip: "View Permissions",

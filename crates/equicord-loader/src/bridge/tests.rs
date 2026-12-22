@@ -7211,6 +7211,15 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
         rig.builtin(p);
     }
 
+    let sections = crate::plugin_api::extensions::visible_for_slot("profile_section");
+    let shield = sections
+        .iter()
+        .find(|entry| entry.id == "vc-profile-view-perms")
+        .unwrap();
+    assert_eq!(shield.meta["location"], "roles");
+    assert_eq!(shield.meta["iconOnly"], true);
+    assert_eq!(shield.meta["icon"], "icons/Shield.svg");
+
     for (nav, expected) in [
         (
             "guild-context",
@@ -8708,7 +8717,6 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
         ("chat_button", "BetterBackreading"),
         ("header_bar", "CollapsibleUI"),
         ("header_bar", "SidebarChat"),
-        ("profile_section", "SongSpotlight"),
         ("context_menu", "VoiceMessages"),
     ] {
         assert!(
@@ -11051,6 +11059,62 @@ fn unmodified_keybinds_require_known_non_text_focus() {
             Some(Verdict::Pass)
         ));
     }
+}
+
+#[test]
+fn profile_collections_preview_three_items_in_profile_order() {
+    use crate::plugin_api::profile_sections::test_sections;
+
+    let mut rig = Rig::new();
+    for name in ["SongSpotlight", "GitHubRepos", "ReviewDB"] {
+        settings_model::set(&format!("plugins.{name}.enabled"), true);
+        let (_, code) = BUILTIN
+            .iter()
+            .find(|(_, code)| code.starts_with(&format!("// @name {name}\n")))
+            .unwrap();
+        rig.load(name, &[
+            "((equicord, fetch) => {\n",
+            code,
+            r#"
+            })({
+                ...equicord,
+                stores: {
+                    ...equicord.stores,
+                    profile: () => ({ connected_accounts: [{ type: "github", name: "thororen" }] }),
+                },
+            }, async url => {
+                const path = String(url);
+                let data = [];
+                if (path.includes("reviewdb")) data = { reviewCount: 28, reviews: [3, 0, 0, 0].map(type => ({ type, sender: { username: "nobody", discordID: "1" } })) };
+                else if (path.includes("/repos?")) data = ["TypeScript", "Markdown", "TypeScript", "Rust"].map(language => ({ language }));
+                else if (path.endsWith("/thororen")) data = { login: "thororen", public_repos: 30 };
+                else if (path.includes("/api/data/")) data = Array(6).fill("https://open.spotify.com/track/example");
+                else if (path.includes("/oembed?")) data = { thumbnail_url: "https://example.com/art.jpg" };
+                return { ok: true, headers: { get: () => null }, json: async () => data };
+            });
+            "#,
+        ].concat());
+    }
+    let user = 848339671629299742;
+    assert!(test_sections(user, false).is_empty());
+    rig.pump();
+    let rows = test_sections(user, false);
+    let summaries: Vec<_> = rows
+        .iter()
+        .map(|(_, _, node, collection)| {
+            assert!(*collection);
+            assert_eq!(node["type"], "profile_collection");
+            assert_eq!(node["previews"].as_array().unwrap().len(), 3);
+            (node["label"].as_str().unwrap(), node["count"].as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        summaries,
+        [("User Reviews", 28), ("GitHub Repositories", 30), ("Song Spotlight", 6)]
+    );
+    assert_eq!(rows[0].2["previews"][0]["userId"], "1");
+    assert_eq!(rows[1].2["previews"][0]["text"], "TS");
+    assert_eq!(rows[2].2["previews"][0]["src"], "https://example.com/art.jpg");
 }
 
 #[test]

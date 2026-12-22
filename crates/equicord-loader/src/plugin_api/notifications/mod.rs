@@ -317,6 +317,7 @@ pub fn loaded_image(url: &str) -> Option<(&'static str, f32)> {
             .unwrap_or_else(|err| err.into_inner())
             .get_or_insert_default()
             .insert(url, Some(asset));
+        crate::components::gpui::redraw_workspace();
         let _ = crate::components::gpui::redraw_view();
     });
     None

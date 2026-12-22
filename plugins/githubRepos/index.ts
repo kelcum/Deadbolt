@@ -199,19 +199,24 @@ definePlugin({
     settings,
 
     renderProfileCollection: {
+        priority: 1,
         async render({ user }) {
             const profile = equicord.stores.profile(user.id);
             const connection = profile?.connected_accounts?.find((account: GitHubConnection & { type: string }) => account.type === "github");
             if (!connection?.name) return null;
             const key = `${connection.id ?? ""}:${connection.name.toLowerCase()}`;
             const loaded = await loadProfileRepos(connection, key);
-            if (!active || !loaded.groups.some(group => group.key === PERSONAL_GROUP_KEY)) return null;
+            const personal = loaded.groups.find(group => group.key === PERSONAL_GROUP_KEY);
+            if (!active || !personal) return null;
             return {
-                type: "button",
-                id: "github-repos",
+                type: "profile_collection",
                 label: "GitHub Repositories",
-                icon: "icons/AngleBrackets.svg",
                 action: key,
+                count: Math.max(loaded.totalRepos, personal.repos.length),
+                previews: personal.repos.slice(0, 3).map(({ language }) => ({
+                    text: language === "Markdown" ? "M↓" : language?.match(/[A-Z]/g)?.join("").slice(0, 2) || language?.slice(0, 2) || "<>",
+                    background: getLanguageColor(language),
+                })),
             };
         },
     },

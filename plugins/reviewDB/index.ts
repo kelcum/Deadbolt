@@ -224,6 +224,7 @@ const settings = definePluginSettings({
 });
 
 const reviewTargetCache = new Map<number, string>();
+const previews = new Map<string, { at: number; node: Equicord.UiNode | null }>();
 let startupTimer: number | null = null;
 
 async function fetchReviewVotes(userId: string): Promise<Map<number, boolean>> {
@@ -438,6 +439,35 @@ definePlugin({
         "user-profile-overflow-menu": userContextPatch,
     },
 
+    renderProfileCollection: {
+        priority: 2,
+        async render({ user }) {
+            if (user.bot) return null;
+            const cached = previews.get(user.id);
+            if (cached && Date.now() - cached.at < 60_000) return cached.node;
+            const data = await fetchReviews(user.id, { limit: 4 }).catch(() => undefined);
+            if (!running) return null;
+            const node: Equicord.UiNode | null = data?.hasOptedOut ? null : {
+                type: "profile_collection",
+                label: "User Reviews",
+                action: user.id,
+                count: data?.reviewCount ?? 0,
+                previews: (data?.reviews ?? []).filter(r => r.type !== ReviewType.System).slice(0, 3).map(({ sender }) => {
+                    const id = sender?.discordID;
+                    const avatar = id && UserStore.getUser(id)?.avatar;
+                    return {
+                        userId: id,
+                        src: avatar ? `https://cdn.discordapp.com/avatars/${id}/${avatar}.png?size=64` : undefined,
+                        text: sender?.username?.slice(0, 1).toUpperCase() || "?",
+                    };
+                }),
+            };
+            if (previews.size >= 128) previews.delete(previews.keys().next().value!);
+            previews.set(user.id, { at: Date.now(), node });
+            return node;
+        },
+    },
+
     start() {
         running = true;
         startupTimer = setTimeout(() => {
@@ -448,6 +478,11 @@ definePlugin({
 
     gateway: {
         READY: checkNewReviews,
+        "equicord:extension-click"(event: Equicord.UiClickEvent) {
+            if (event.slot === "profile_collection" && event.owner === "ReviewDB" && event.action) {
+                openUserReviews({ ...event, userId: event.action });
+            }
+        },
     },
 
     stop() {
@@ -457,5 +492,6 @@ definePlugin({
             startupTimer = null;
         }
         reviewTargetCache.clear();
+        previews.clear();
     },
 });

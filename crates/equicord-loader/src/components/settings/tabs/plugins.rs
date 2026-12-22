@@ -1355,6 +1355,69 @@ fn render_extension_node_at(
     }
     let kind = node["type"].as_str().unwrap_or_default();
     match kind {
+        "profile_collection" if slot == "profile_collection" => {
+            let action = node["action"].as_str().unwrap_or_default();
+            let Some((_, token)) = control(next, slot, owner, id, action) else {
+                return g.div();
+            };
+            let label = node["label"].as_str().unwrap_or_default();
+            let mut collection = g.style(row(g, 4.0, SPACE_BETWEEN), |style| {
+                style.width(1.0);
+                style.px::<4>(style.layout.padding, 8.0);
+                style.px::<4>(style.layout.corner_radii, 8.0);
+                style.background([0.0, 0.0, 1.0, 0.14]);
+            });
+            collection = g.hover_background(collection, [0.0, 0.0, 1.0, 0.22]);
+            let title = g.style(g.text(label, 12.0, 500.0, TEXT), |style| {
+                style.put(style.layout.text_color, 0u32)
+            });
+            collection = g.child(collection, title);
+            let mut tiles = g.style(row(g, 4.0, FLEX_END), |style| {
+                style.flex_shrink(0.0);
+                style.px::<1>(style.layout.size + 8, 24.0);
+            });
+            let previews = node["previews"].as_array().map_or(&[][..], Vec::as_slice);
+            let shown = previews.len().min(3);
+            let remaining = node["count"].as_u64().unwrap_or_default().saturating_sub(shown as u64);
+            let more = serde_json::json!({ "text": format!("+{remaining}") });
+            for preview in previews.iter().take(shown).chain((remaining > 0).then_some(&more)) {
+                let background = crate::components::plugin_modal::parse_color(
+                    preview["background"].as_str(),
+                    [0.0, 0.0, 0.08, 0.72],
+                );
+                let mut tile = g.style(row(g, 0.0, CENTER), |style| {
+                    style.px::<2>(style.layout.size, 24.0);
+                    style.px::<4>(style.layout.corner_radii, 4.0);
+                    style.background(background);
+                });
+                let text = preview["text"].as_str().unwrap_or_default();
+                let image = preview["src"]
+                    .as_str()
+                    .filter(|url| url.starts_with("https://"))
+                    .and_then(crate::plugin_api::notifications::loaded_image);
+                let content = if let Some((asset, _)) = image {
+                    g.rounded_image_with_radius(asset, 24.0, 4.0)
+                } else if let Some(user) = preview["userId"].as_str().and_then(|id| id.parse().ok())
+                    && crate::plugin_api::extensions::is_snowflake(user)
+                    && let Some(avatar) = g.native_avatar(user, text, 1)
+                {
+                    avatar
+                } else if let Some(icon) = g.valid_icon(preview) {
+                    g.hover_icon(icon, 16.0, TEXT, TEXT)
+                } else {
+                    let color = if background[2] > 0.6 {
+                        [0.0, 0.0, 0.1, 1.0]
+                    } else {
+                        TEXT
+                    };
+                    g.text(text, if text.len() > 3 { 10.0 } else { 12.0 }, 700.0, color)
+                };
+                tile = g.child(tile, content);
+                tiles = g.child(tiles, tile);
+            }
+            collection = g.child(collection, tiles);
+            g.attach_left_click_owned(collection, &token, |token, _| ext_node_button(token))
+        }
         "stack" => {
             let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
             let mut stack = g.stack(gap);
