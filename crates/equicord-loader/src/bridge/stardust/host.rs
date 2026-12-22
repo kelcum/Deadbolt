@@ -7,6 +7,7 @@ static SECTIONS: std::sync::Mutex<std::collections::BTreeMap<String, std::collec
 
 pub(super) const METHODS: &[&str] = &[
     "host.fetch",
+    "host.webSocket",
     "host.pluginName",
     "host.userSettings",
     "host.surface",
@@ -63,8 +64,50 @@ pub(super) fn fetch(request: &Value, allow: impl FnOnce(&str, &str) -> bool) -> 
     Ok(json!({"status": response.status, "headers": response.headers, "body": STANDARD.encode(response.bytes)}))
 }
 
+fn socket(owner: &str, args: &[Value]) -> Result<Value, String> {
+    match args {
+        [Value::String(action), Value::String(url)] if action == "open" => {
+            use crate::api::{local_net, settings_model};
+            if url.len() > 4096 || url.contains('#') {
+                return Err("invalid WebSocket URL".into());
+            }
+            let (addr, _, _) = local_net::parse_localhost_ws_url(url)?;
+            let ports = settings_model::value(&format!("stardust.wsPorts.{owner}"));
+            if !ports
+                .as_ref()
+                .and_then(Value::as_array)
+                .is_some_and(|ports| ports.iter().any(|port| port.as_u64() == Some(u64::from(addr.port()))))
+            {
+                return Err("WebSocket port is not granted".into());
+            }
+            let plugin = owner.to_owned();
+            let sink = std::sync::Arc::new(move |id, kind: &str, data: Value| {
+                super::super::send(super::Task::LocalWsEvent {
+                    plugin: plugin.clone(),
+                    id,
+                    kind: kind.into(),
+                    data: data.to_string(),
+                });
+            });
+            local_net::connect_ws(owner, url, sink).map(Value::from)
+        }
+        [Value::String(action), id, Value::String(text)] if action == "send" && text.len() <= 256 << 10 => {
+            crate::api::local_net::send_ws(owner, id.as_u64().ok_or("invalid socket ID")?, text)?;
+            Ok(Value::Null)
+        }
+        [Value::String(action), id] if action == "close" => Ok(json!(crate::api::local_net::close_ws(
+            owner,
+            id.as_u64().ok_or("invalid socket ID")?
+        ))),
+        _ => Err("invalid WebSocket request".into()),
+    }
+}
+
 pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, String> {
     use crate::plugin_api::{surface_classes, user_settings};
+    if method == "host.webSocket" {
+        return Ok(socket(owner, args).unwrap_or_else(|error| json!({"error": error})));
+    }
     match (method, args) {
         ("host.fetch", [request]) => {
             let result = fetch(request, |origin, _| {
@@ -417,6 +460,7 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
 }
 
 pub(super) fn release(owner: &str) {
+    crate::api::local_net::clear_owner(owner);
     audio_player::clear_owner(owner);
     if !crate::plugin_api::surface_classes::release(owner).is_empty() {
         crate::plugin_api::surface_classes::redraw();

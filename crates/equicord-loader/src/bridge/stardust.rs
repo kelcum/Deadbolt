@@ -363,6 +363,16 @@ impl Engine {
                 super::after_taken();
                 self.dispatch(&event, &data, None);
             }
+            Task::LocalWsEvent { plugin, id, kind, data } => {
+                if let Ok(payload) = serde_json::from_str::<Value>(&data) {
+                    self.deliver(
+                        &plugin,
+                        "equicord:local-ws",
+                        serde_json::json!({"id":id,"kind":kind,"payload":payload}),
+                        None,
+                    );
+                }
+            }
             Task::AudioEvent { plugin, id, kind, data } => {
                 if let Ok(data) = serde_json::from_str::<Value>(&data) {
                     self.deliver(
@@ -378,6 +388,7 @@ impl Engine {
                     .strip_prefix("plugins.")
                     .or_else(|| key.strip_prefix("stardust.grants."))
                     .and_then(|k| k.split_once('.'))
+                    .or_else(|| key.strip_prefix("stardust.wsPorts.").map(|name| (name, "")))
                     && let Some(i) = self.loaded.iter().position(|p| p.source.name == name)
                 {
                     self.sync(i);
@@ -823,4 +834,106 @@ fn stardust_fetch_and_oauth() {
         host::call("FetchTest", "host.fetch", &[request]).unwrap()["error"],
         "fetch origin is not granted"
     );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a built worker and scratch profile"]
+fn local_websocket_round_trip() {
+    use serde_json::json;
+    use std::io::{Read, Write};
+    let root = PathBuf::from(std::env::var_os("EQUICORD_HOME").unwrap());
+    assert!(root.starts_with(PathBuf::from(env!("STARDUST_DIR")).join("target")));
+    let owner = "StardustSocketTest";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let url = format!("ws://127.0.0.1:{port}/test");
+    assert_eq!(
+        host::call(owner, "host.webSocket", &[json!("open"), json!(url)]).unwrap()["error"],
+        "WebSocket port is not granted"
+    );
+    let key = format!("stardust.wsPorts.{owner}");
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(super::TASKS.lock().unwrap().replace(tx).is_none());
+    let mut worker = Worker::start_with_host(
+        &PathBuf::from(std::env::var_os("STARDUST_TEST_WORKER").unwrap()),
+        r#"
+        let ws, result;
+        definePlugin({
+            denied(url) {
+                try { equicord.localSocket.connectWs(url); } catch (error) { return error; }
+            },
+            connect(url) {
+                ws = new WebSocket(url);
+                ws.onopen = () => ws.send("hi");
+                ws.addEventListener("message", event => { result = event.data; });
+                return ws.id;
+            },
+            read() { return [ws.readyState, result]; },
+            stop() { ws.close(); }
+        });
+        "#,
+        &json!({}),
+        TASK_LIMIT,
+        PRELUDE,
+        &["host.webSocket"],
+        move |method, args| host::call(owner, method, args),
+    )
+    .unwrap();
+    assert_eq!(
+        worker.call("denied", &[json!(url)], TASK_LIMIT).unwrap(),
+        "WebSocket port is not granted"
+    );
+    settings_model::write_quiet(&key, Some(json!([port])));
+    let id = worker.call("connect", &[json!(url)], TASK_LIMIT).unwrap();
+    let fixture = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut headers = Vec::new();
+        while !headers.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            headers.push(byte[0]);
+            assert!(headers.len() < 8192);
+        }
+        socket
+            .write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+            .unwrap();
+        let mut frame = [0; 8];
+        socket.read_exact(&mut frame).unwrap();
+        assert_eq!([frame[0], frame[1]], [0x81, 0x82]);
+        assert_eq!([frame[6] ^ frame[2], frame[7] ^ frame[3]], *b"hi");
+        socket.write_all(b"\x81\x02ok").unwrap();
+        let mut close = [0; 6];
+        socket.read_exact(&mut close).unwrap();
+        assert_eq!(close[0], 0x88);
+    });
+    for expected in ["open", "message"] {
+        let Task::LocalWsEvent {
+            plugin,
+            id: actual,
+            kind,
+            data,
+        } = rx.recv_timeout(TASK_LIMIT).unwrap()
+        else {
+            panic!("missing WebSocket event")
+        };
+        assert_eq!(plugin, owner);
+        assert_eq!(id, actual);
+        assert_eq!(kind, expected);
+        assert!(!crate::api::local_net::close_ws("AnotherPlugin", actual));
+        worker
+            .after(
+                "equicord:local-ws",
+                &json!({"id":actual,"kind":kind,"payload":serde_json::from_str::<Value>(&data).unwrap()}),
+                TASK_LIMIT,
+            )
+            .unwrap();
+    }
+    assert_eq!(worker.call("read", &[], TASK_LIMIT).unwrap(), json!([1, "ok"]));
+    worker.stop(TASK_LIMIT).unwrap();
+    fixture.join().unwrap();
+    host::release(owner);
+    super::TASKS.lock().unwrap().take();
+    settings_model::write_quiet(&key, None);
 }

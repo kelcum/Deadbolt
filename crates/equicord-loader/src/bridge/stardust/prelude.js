@@ -173,6 +173,72 @@ function subscribe(group, event, handler) {
         if (listeners.delete(entry) && !listeners.size) hooks[event] = undefined;
     };
 }
+if (typeof host !== "undefined" && host.webSocket) {
+    const sockets = new Map();
+    globalThis.WebSocket = function WebSocket(url, protocols) {
+        if (protocols !== undefined) throw "WebSocket subprotocols are unsupported";
+        const socket = this;
+        const listeners = new Map();
+        socket.url = String(url);
+        socket.readyState = 0;
+        const id = host.webSocket("open", socket.url);
+        if (id?.error) throw id.error;
+        socket.id = id;
+        function emit(type, data) {
+            if (!sockets.has(id)) return;
+            if (type === "open") socket.readyState = 1;
+            if (type === "close") {
+                socket.readyState = 3;
+                sockets.delete(id);
+            }
+            const event = { ...data, type, target: socket };
+            const name = "on" + type;
+            if (typeof socket[name] === "function") socket[name](event);
+            for (const handler of listeners.get(type) ?? []) handler(event);
+        }
+        sockets.set(id, emit);
+        socket.addEventListener = function (type, handler) {
+            if (typeof handler !== "function") return;
+            if (!listeners.has(type)) listeners.set(type, new Set());
+            listeners.get(type).add(handler);
+        };
+        socket.removeEventListener = (type, handler) => listeners.get(type)?.delete(handler);
+        socket.send = function (text) {
+            if (socket.readyState !== 1) throw "WebSocket is not open";
+            if (typeof text !== "string") throw "WebSocket requires a text message";
+            const result = host.webSocket("send", id, text);
+            if (result?.error) throw result.error;
+        };
+        socket.close = function () {
+            if (socket.readyState >= 2) return false;
+            socket.readyState = 2;
+            const closed = host.webSocket("close", id);
+            emit("close", { code: closed ? 1000 : 1006 });
+            return closed;
+        };
+    };
+    WebSocket.CONNECTING = 0;
+    WebSocket.OPEN = 1;
+    WebSocket.CLOSING = 2;
+    WebSocket.CLOSED = 3;
+    equicord.localSocket.connectWs = function (url, callbacks = {}) {
+        const socket = new WebSocket(url);
+        socket.onopen = () => callbacks.onOpen?.();
+        socket.onmessage = event => callbacks.onMessage?.(event.data);
+        socket.onerror = event => callbacks.onError?.(event.message);
+        socket.onclose = event => callbacks.onClose?.(event.code);
+        return {
+            id: socket.id,
+            send(payload) { socket.send(typeof payload === "string" ? payload : JSON.stringify(payload)); },
+            close() { socket.onclose = undefined; return socket.close(); }
+        };
+    };
+    subscribe("gateway", "equicord:local-ws", data => {
+        const emit = sockets.get(data.id);
+        if (emit) emit(data.kind, data.payload);
+    });
+}
+
 if (typeof host !== "undefined" && host.surface) {
     const providers = new Map();
     const events = ["onMouseDownCapture", "onMouseOverCapture", "onMouseOutCapture", "onFocusCapture", "onBlurCapture", "onMouseMoveCapture", "onMouseEnterCapture", "onMouseLeaveCapture"];
