@@ -124,11 +124,21 @@ fn fetch_donors(fresh: bool) -> Vec<(u8, Vec<u8>)> {
     ]
     .into_iter()
     .filter_map(|(url, flag)| {
-        let data = download(&if fresh {
+        let url = if fresh {
             format!("{url}?{stamp}")
         } else {
             url.to_owned()
-        })?;
+        };
+        #[cfg(feature = "quickjs")]
+        let data = download(&url)?;
+        #[cfg(not(feature = "quickjs"))]
+        let data = {
+            let response = crate::bridge::fetch_public(serde_json::json!({"method":"GET","path":url})).ok()?;
+            if response.status != 200 {
+                return None;
+            }
+            response.bytes
+        };
         let ingested = if flag == EQUICORD_DONOR {
             crate::plugin_api::badges::ingest_equicord_donors(&data)
         } else {

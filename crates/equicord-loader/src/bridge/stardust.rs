@@ -25,49 +25,12 @@ const PRELUDE: &str = concat!(
     include_str!("stardust/prelude.js")
 );
 
-pub(crate) fn fetch_public(executable: &std::path::Path, url: String) -> Result<crate::api::rest::Response, String> {
-    let expected = url.clone();
-    let mut worker = Worker::start_with_host(
-        executable,
-        r#"definePlugin({gatewayBefore:{async GET(url) {
-            const response = await fetch(url);
-            return {status: response.status, headers: Object.fromEntries(response.headers.entries()), body: (await response.bytes()).toBase64()};
-        }}})"#,
-        &serde_json::json!({}),
-        TASK_LIMIT,
-        include_str!("stardust/fetch.js"),
-        &["host.fetch"],
-        move |method, args| match (method, args) {
-            ("host.fetch", [request])
-                if request["method"] == "GET"
-                    && request["body"].is_null()
-                    && request["headers"].as_object().is_some_and(|h| h.is_empty()) =>
-            {
-                host::fetch(request, |_, url| url == expected)
-            }
-            _ => Err("unexpected public fetch request".into()),
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    let reply = worker
-        .before("GET", &Value::String(url), TASK_LIMIT)
-        .map_err(|e| e.to_string())?
-        .ok_or("missing fetch response")?;
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    let bytes = STANDARD
-        .decode(reply["body"].as_str().ok_or("missing fetch body")?)
-        .map_err(|_| "invalid fetch body")?;
-    let headers = serde_json::from_value(reply["headers"].clone()).map_err(|_| "invalid fetch headers")?;
-    let status = reply["status"]
-        .as_u64()
-        .and_then(|v| u16::try_from(v).ok())
-        .ok_or("invalid HTTP status")?;
-    Ok(crate::api::rest::Response {
-        status,
-        headers,
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-        bytes,
-    })
+#[path = "stardust/trusted.rs"]
+mod trusted;
+
+pub(crate) fn fetch_public(request: Value) -> Result<crate::api::rest::Response, String> {
+    let executable = home().join(format!("stardust-worker{}", std::env::consts::EXE_SUFFIX));
+    trusted::fetch(&executable, request)
 }
 
 #[derive(Debug)]
@@ -539,6 +502,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        trusted::shutdown();
         for id in self.subscriptions.drain(..) {
             gateway::remove(id)
         }
@@ -827,7 +791,12 @@ fn stardust_fetch_and_oauth() {
             req.respond(response).unwrap();
         }
     });
-    let config = fetch_public(&exe, format!("{origin}/v1/oauth/settings")).unwrap();
+    let config = trusted::fetch(
+        &exe,
+        json!({"path":format!("{origin}/v1/oauth/settings"),"method":"GET"}),
+    )
+    .unwrap();
+    trusted::shutdown();
     assert_eq!(config.status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&config.text).unwrap()["clientId"],

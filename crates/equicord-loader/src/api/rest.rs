@@ -77,6 +77,13 @@ pub(crate) fn send_history(channel: u64, message: u64, done: impl FnOnce(Result<
     native::send(&request, false, Box::new(done));
 }
 
+pub(crate) fn public_get(request: Value, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
+    #[cfg(feature = "quickjs")]
+    external(&request, done);
+    #[cfg(not(feature = "quickjs"))]
+    super::fetch::dispatch(move || crate::bridge::fetch_public(request), done);
+}
+
 pub fn external(request: &Value, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
     let body = (!request["body"].is_null()).then(|| (request["body"].to_string().into_bytes(), "application/json"));
     fetch(request, body, Box::new(done));

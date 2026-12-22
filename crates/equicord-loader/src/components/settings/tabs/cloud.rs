@@ -648,16 +648,7 @@ fn authorize_for(setup: usize, id: String) {
         });
         finish();
     };
-    #[cfg(feature = "quickjs")]
-    rest::external(&json!({"method":"GET","path":url}), done);
-    #[cfg(not(feature = "quickjs"))]
-    crate::api::fetch::dispatch(
-        move || {
-            let worker = crate::home().join(format!("stardust-worker{}", std::env::consts::EXE_SUFFIX));
-            crate::bridge::fetch_public(&worker, url)
-        },
-        done,
-    );
+    rest::public_get(json!({"method":"GET","path":url}), done);
 }
 
 struct Grant {
