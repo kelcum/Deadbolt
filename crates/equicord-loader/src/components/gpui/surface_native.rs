@@ -4,6 +4,7 @@ use super::surface_style_layout::ComputedFields;
 use crate::utils::image::Image;
 
 struct Sites {
+    children: Option<usize>,
     resolver: usize,
     element_id: usize,
     div_interactivity: usize,
@@ -102,6 +103,7 @@ fn locate(image: &Image) -> Result<Sites, String> {
         .map_err(|_| "GPUI Div ancestry unavailable")
         .and_then(|drawable| super::surface_offset::OffsetStack::resolve(image, drawable.prepaint));
     Ok(Sites {
+        children: super::surface_layers::children_field(image, &basics).ok(),
         offset_stack,
         resolver: resolver.entry,
         element_id,
@@ -136,6 +138,7 @@ unsafe fn apply_style(
             let state = super::surface_css::State {
                 hovered,
                 focus_within: super::surface_refs::focus_within(window, inter as usize, name, key),
+                ..Default::default()
             };
             super::surface_refs::render_providers(name);
             super::surface_css::apply_native(out, &sites.fields, window, app, inter as usize, name, key, state);
@@ -502,7 +505,17 @@ mod runtime {
                         let div = drawable.add(ancestry.interactivity - sites.div_interactivity);
                         crate::plugin_api::badges::row::append_directory(div.cast(), app, key);
                     }
-                    track.then(|| surface_css::enter(inter as usize, id))
+                    track.then(|| {
+                        surface_css::enter(inter as usize, id, drawable as usize, || {
+                            sites
+                                .children
+                                .map(|field| {
+                                    let div = drawable.add(ancestry.interactivity - sites.div_interactivity);
+                                    super::super::surface_layers::child_positions(div.cast(), field)
+                                })
+                                .unwrap_or_default()
+                        })
+                    })
                 })
             }
         }))

@@ -328,7 +328,7 @@ unsafe extern "C-unwind" fn request_layout(drawable: *mut u8, window: usize, app
             return None;
         }
         // SAFETY: the layout locator verified this Drawable's live Div Interactivity field.
-        unsafe { css_ancestor(drawable, offset, sites.id_field) }
+        unsafe { css_ancestor(drawable, offset, sites) }
     });
     unsafe { original(drawable, window, app) }
 }
@@ -437,7 +437,7 @@ unsafe extern "C-unwind" fn paint_drawable(drawable: *mut u8, window: usize, app
             return None;
         }
         // SAFETY: paint and layout belong to the same validated Drawable<Div> vtable.
-        unsafe { css_ancestor(drawable, offset, sites.id_field) }
+        unsafe { css_ancestor(drawable, offset, sites) }
     }))
     .ok()
     .flatten();
@@ -451,7 +451,7 @@ unsafe extern "C-unwind" fn translate_prepaint(drawable: *mut u8, window: usize,
     let _scopes = SURFACE_STYLE.get().and_then(|sites| {
         let (_, field, stack) = sites.translation.as_ref().ok()?;
         let ancestry = (surface_css::needs_ancestry() && !drawable.is_null())
-            .then(|| unsafe { css_ancestor(drawable, *field, sites.id_field) })
+            .then(|| unsafe { css_ancestor(drawable, *field, sites) })
             .flatten();
         // SAFETY: the hook checked both live native objects and the vector layout.
         let offset = unsafe {
@@ -478,14 +478,31 @@ unsafe extern "C-unwind" fn translate_prepaint(drawable: *mut u8, window: usize,
     unsafe { original(drawable, window, app) };
 }
 
-unsafe fn css_ancestor(element: *const u8, div_field: usize, id_field: usize) -> Option<surface_css::ElementScope> {
+unsafe fn css_ancestor(
+    element: *const u8,
+    div_field: usize,
+    sites: &locate::StyleSites,
+) -> Option<surface_css::ElementScope> {
     // SAFETY: both offsets were located for the caller's live Drawable or Div.
     let inter = unsafe { element.add(div_field).cast::<*const u8>().read_unaligned() };
     if inter.is_null() {
         return None;
     }
-    // SAFETY: the parent layout or paint call keeps this Interactivity alive.
-    Some(unsafe { with_id(inter.add(id_field), |name, _| surface_css::enter(inter as usize, name)) })
+    let div = element.wrapping_add(div_field.checked_sub(sites.div_field)?);
+    let drawable = sites
+        .request_layout
+        .and_then(|(_, offset)| (element as usize + div_field).checked_sub(offset))
+        .unwrap_or_default();
+    // SAFETY: the parent layout or paint call keeps the Div and its Interactivity alive.
+    Some(unsafe {
+        with_id(inter.add(sites.id_field), |name, _| {
+            surface_css::enter(inter as usize, name, drawable, || {
+                super::surface_layers::prepared_children()
+                    .map(|field| super::surface_layers::child_positions(div.cast_mut().cast(), field))
+                    .unwrap_or_default()
+            })
+        })
+    })
 }
 
 unsafe extern "C-unwind" fn prepaint(
@@ -505,7 +522,7 @@ unsafe extern "C-unwind" fn prepaint(
             return None;
         }
         // SAFETY: this call passes the live Div checked by the prepaint locator.
-        unsafe { css_ancestor(div, sites.div_field, sites.id_field) }
+        unsafe { css_ancestor(div, sites.div_field, sites) }
     });
     let mut mount_scope = None;
     let mut focus_scope = None;
@@ -613,6 +630,7 @@ unsafe extern "C-unwind" fn resolve_style(
                 let state = surface_css::State {
                     hovered,
                     focus_within: surface_refs::focus_within(window, inter as usize, name, key),
+                    ..Default::default()
                 };
                 surface_refs::render_providers(name);
                 surface_css::apply_native(out, &sites.style, window, app, inter as usize, name, key, state);

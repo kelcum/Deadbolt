@@ -20,6 +20,7 @@ static STYLESHEET: RwLock<Stylesheet> = RwLock::new(Stylesheet {
     styles_ids: false,
 });
 static NEEDS_ANCESTRY: AtomicBool = AtomicBool::new(false);
+static NEEDS_POSITION: AtomicBool = AtomicBool::new(false);
 static NEEDS_HOVER: AtomicBool = AtomicBool::new(false);
 static NEEDS_FOCUS: AtomicBool = AtomicBool::new(false);
 static HOVER_REQUIRES_ATTRIBUTES: AtomicBool = AtomicBool::new(false);
@@ -41,6 +42,7 @@ thread_local! {
 }
 
 struct Element {
+    children: BTreeMap<usize, (usize, usize)>,
     identity: usize,
     id: String,
     attributes: Variables,
@@ -144,6 +146,7 @@ fn pointer_events_in(path: &[Element], identity: usize) -> bool {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct State {
+    pub(super) position: Option<(usize, usize)>,
     pub(super) hovered: bool,
     pub(super) focus_within: bool,
 }
@@ -152,7 +155,7 @@ impl From<bool> for State {
     fn from(hovered: bool) -> Self {
         Self {
             hovered,
-            focus_within: false,
+            ..Self::default()
         }
     }
 }
@@ -178,7 +181,12 @@ pub(super) fn profile_overlay(width: impl FnOnce() -> Option<f32>) -> bool {
     false
 }
 
-pub(super) fn enter(identity: usize, id: &str) -> ElementScope {
+pub(super) fn enter(
+    identity: usize,
+    id: &str,
+    drawable: usize,
+    children: impl FnOnce() -> BTreeMap<usize, (usize, usize)>,
+) -> ElementScope {
     if ANCESTORS.with_borrow(|ancestors| ancestors.last().is_some_and(|last| last.identity == identity)) {
         return ElementScope(false);
     }
@@ -186,12 +194,23 @@ pub(super) fn enter(identity: usize, id: &str) -> ElementScope {
         (attributes, inline_variables(styles))
     });
     ANCESTORS.with_borrow_mut(|ancestors| {
+        let position = ancestors
+            .last()
+            .and_then(|parent| parent.children.get(&drawable).copied());
         ancestors.push(Element {
+            children: if NEEDS_POSITION.load(Ordering::Acquire) {
+                children()
+            } else {
+                BTreeMap::new()
+            },
             identity,
             id: id.to_owned(),
             attributes,
             inline,
-            state: State::default(),
+            state: State {
+                position,
+                ..State::default()
+            },
             prepaint_hover: None,
             profile_width: None,
             last_child_hover: false,
@@ -246,8 +265,16 @@ impl Attribute {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Index {
+    Number(usize),
+    Odd,
+    Even,
+}
+
 #[derive(Clone)]
 enum Pseudo {
+    Child { reverse: bool, index: Index },
     Hover,
     FocusWithin,
     Is(Vec<Compound>),
@@ -259,14 +286,14 @@ impl Pseudo {
     fn branches(&self) -> &[Compound] {
         match self {
             Self::Is(branches) | Self::Not(branches) | Self::Where(branches) => branches,
-            Self::Hover | Self::FocusWithin => &[],
+            Self::Hover | Self::FocusWithin | Self::Child { .. } => &[],
         }
     }
 
-    fn specificity(&self) -> (usize, usize) {
+    fn specificity(&self) -> (usize, usize, usize) {
         match self {
-            Self::Hover | Self::FocusWithin => (0, 1),
-            Self::Where(_) => (0, 0),
+            Self::Hover | Self::FocusWithin | Self::Child { .. } => (0, 1, 0),
+            Self::Where(_) => (0, 0, 0),
             Self::Is(branches) | Self::Not(branches) => {
                 branches.iter().map(Compound::specificity).max().unwrap_or_default()
             }
@@ -276,6 +303,7 @@ impl Pseudo {
 
 #[derive(Clone, Default)]
 struct Compound {
+    div: bool,
     id: Option<String>,
     attributes: Vec<Attribute>,
     pseudos: Vec<Pseudo>,
@@ -284,42 +312,76 @@ struct Compound {
 impl Compound {
     fn matches(&self, id: &str, attributes: &Variables, state: State) -> bool {
         let any = |branches: &[Compound]| branches.iter().any(|branch| branch.matches(id, attributes, state));
-        self.id.as_deref().is_none_or(|name| name == id)
-            && self.attributes.iter().all(|attribute| attribute.matches(attributes))
-            && self.pseudos.iter().all(|pseudo| match pseudo {
-                Pseudo::Hover => state.hovered,
-                Pseudo::FocusWithin => state.focus_within,
-                Pseudo::Is(branches) | Pseudo::Where(branches) => any(branches),
-                Pseudo::Not(branches) => !any(branches),
+        self.id.as_deref().is_none_or(|name| {
+            let Some((prefix, rest)) = name.split_once('*') else {
+                return name == id;
+            };
+            let Some(remaining) = id.strip_prefix(prefix).filter(|_| !id.is_empty()) else {
+                return false;
+            };
+            let Some((middle, suffix)) = rest.rsplit_once('*') else {
+                return remaining.ends_with(rest);
+            };
+            remaining.strip_suffix(suffix).is_some_and(|text| {
+                middle
+                    .split('*')
+                    .try_fold(text, |tail, part| tail.split_once(part).map(|(_, rest)| rest))
+                    .is_some()
             })
+        }) && self.attributes.iter().all(|attribute| {
+            if attribute.name == "id" {
+                !id.is_empty()
+            } else {
+                attribute.matches(attributes)
+            }
+        }) && self.pseudos.iter().all(|pseudo| match pseudo {
+            Pseudo::Child { reverse, index } => state.position.is_some_and(|(start, end)| {
+                let n = if *reverse { end } else { start };
+                match index {
+                    Index::Number(expected) => n == *expected,
+                    Index::Odd => n % 2 == 1,
+                    Index::Even => n % 2 == 0,
+                }
+            }),
+            Pseudo::Hover => state.hovered,
+            Pseudo::FocusWithin => state.focus_within,
+            Pseudo::Is(branches) | Pseudo::Where(branches) => any(branches),
+            Pseudo::Not(branches) => !any(branches),
+        })
     }
 
-    fn specificity(&self) -> (usize, usize) {
+    fn specificity(&self) -> (usize, usize, usize) {
         self.pseudos.iter().map(Pseudo::specificity).fold(
-            (usize::from(self.id.is_some()), self.attributes.len()),
-            |(ids, others), (a, b)| (ids + a, others + b),
+            (
+                usize::from(self.id.is_some()),
+                self.attributes.len(),
+                usize::from(self.div),
+            ),
+            |(ids, others, types), (a, b, c)| (ids + a, others + b, types + c),
         )
     }
 
     fn has_data(&self) -> bool {
-        !self.attributes.is_empty()
+        self.attributes.iter().any(|attr| attr.name != "id")
             || self
                 .pseudos
                 .iter()
                 .any(|pseudo| pseudo.branches().iter().any(Self::has_data))
     }
 
-    fn has_id(&self) -> bool {
+    fn targets_native(&self) -> bool {
         // No native element has the id of the web client's root.
-        self.id.as_deref().is_some_and(|id| id != "app-mount")
+        self.div
+            || self.attributes.iter().any(|attr| attr.name == "id")
+            || self.id.as_deref().is_some_and(|id| id != "app-mount")
             || self.pseudos.iter().any(|pseudo| {
                 matches!(pseudo, Pseudo::Is(branches) | Pseudo::Where(branches)
-                if !branches.is_empty() && branches.iter().all(Self::has_id))
+                if !branches.is_empty() && branches.iter().all(Self::targets_native))
             })
     }
 
     fn requires_attributes(&self) -> bool {
-        !self.attributes.is_empty()
+        self.attributes.iter().any(|attr| attr.name != "id")
             || self.pseudos.iter().any(|pseudo| {
                 matches!(pseudo, Pseudo::Is(branches) | Pseudo::Where(branches)
                 if !branches.is_empty() && branches.iter().all(Self::requires_attributes))
@@ -343,7 +405,7 @@ enum Relation {
 struct Selector {
     target: Compound,
     ancestors: Vec<(Compound, Relation)>,
-    specificity: (usize, usize),
+    specificity: (usize, usize, usize),
     has_data: bool,
 }
 
@@ -471,7 +533,7 @@ fn selector<'i>(input: &mut Parser<'i, '_>) -> Result<Selector, ParseError<'i, (
     let mut node = compound(input, 0)?;
     let mut ancestors = Vec::new();
     let mut has_data = node.has_data();
-    let mut has_id = node.has_id();
+    let mut native = node.targets_native();
     let mut specificity = node.specificity();
     loop {
         let before = input.position();
@@ -493,13 +555,14 @@ fn selector<'i>(input: &mut Parser<'i, '_>) -> Result<Selector, ParseError<'i, (
         };
         ancestors.push((node, relation));
         node = compound(input, 0)?;
-        let (ids, others) = node.specificity();
+        let (ids, others, types) = node.specificity();
         specificity.0 += ids;
         specificity.1 += others;
+        specificity.2 += types;
         has_data |= node.has_data();
-        has_id |= node.has_id();
+        native |= node.targets_native();
     }
-    if !has_data && !has_id {
+    if !has_data && !native {
         return Err(input.new_custom_error(()));
     }
     Ok(Selector {
@@ -515,18 +578,64 @@ fn compound<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<Compound, Pa
         return Err(input.new_custom_error(()));
     }
     let start = input.position();
-    let mut node = Compound::default();
-    let _ = input.try_parse(|parser| parser.expect_delim('*'));
+    let mut node = Compound {
+        div: input.try_parse(|parser| parser.expect_ident_matching("div")).is_ok(),
+        ..Default::default()
+    };
+    if !node.div {
+        let _ = input.try_parse(|parser| parser.expect_delim('*'));
+    }
     loop {
         let state = input.state();
         match input.next_including_whitespace().cloned() {
-            Ok(Token::IDHash(id)) if node.id.is_none() => node.id = Some(id.to_string()),
+            Ok(Token::IDHash(id) | Token::Hash(id)) if node.id.is_none() => node.id = Some(id.to_string()),
+            Ok(Token::Delim('#'))
+                if node.id.is_none() && matches!(input.next_including_whitespace(), Ok(Token::Delim('*'))) =>
+            {
+                node.id = Some("*".into())
+            }
+            Ok(Token::Delim('*')) if node.id.is_some() => node.id.get_or_insert_default().push('*'),
+            Ok(Token::Ident(part)) if node.id.as_ref().is_some_and(|name| name.ends_with('*')) => {
+                node.id.get_or_insert_default().push_str(&part)
+            }
+            Ok(Token::Number { .. } | Token::Dimension { .. })
+                if node.id.as_ref().is_some_and(|name| name.ends_with('*')) =>
+            {
+                let part = input.slice_from(state.position());
+                if !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    return Err(input.new_custom_error(()));
+                }
+                node.id.get_or_insert_default().push_str(part);
+            }
             Ok(Token::SquareBracketBlock) => node.attributes.push(input.parse_nested_block(attribute)?),
             Ok(Token::Colon) => {
                 let pseudo = match input.next_including_whitespace()?.clone() {
                     Token::Ident(name) if name.eq_ignore_ascii_case("hover") => Pseudo::Hover,
+                    Token::Ident(name)
+                        if name.eq_ignore_ascii_case("first-child") || name.eq_ignore_ascii_case("last-child") =>
+                    {
+                        Pseudo::Child {
+                            reverse: name.eq_ignore_ascii_case("last-child"),
+                            index: Index::Number(1),
+                        }
+                    }
                     Token::Ident(name) if name.eq_ignore_ascii_case("focus-within") => Pseudo::FocusWithin,
                     Token::Function(name) => input.parse_nested_block(|input| {
+                        if name.eq_ignore_ascii_case("nth-child") || name.eq_ignore_ascii_case("nth-last-child") {
+                            let index = match input.next()? {
+                                Token::Number { int_value: Some(n), .. } if *n > 0 => Index::Number(*n as usize),
+                                Token::Ident(name) if name.eq_ignore_ascii_case("odd") => Index::Odd,
+                                Token::Ident(name) if name.eq_ignore_ascii_case("even") => Index::Even,
+                                _ => return Err(input.new_custom_error(())),
+                            };
+                            return Ok(Pseudo::Child {
+                                reverse: name.eq_ignore_ascii_case("nth-last-child"),
+                                index,
+                            });
+                        }
                         let parse_branch = |input: &mut Parser<'i, '_>| {
                             input.skip_whitespace();
                             compound(input, depth + 1)
@@ -561,7 +670,7 @@ fn compound<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<Compound, Pa
 
 fn attribute<'i>(input: &mut Parser<'i, '_>) -> Result<Attribute, ParseError<'i, ()>> {
     let name = input.expect_ident_cloned()?.to_string();
-    if !name.starts_with("data-") {
+    if !(name.starts_with("data-") || name == "id" && input.is_exhausted()) {
         return Err(input.new_custom_error(()));
     }
     if input.is_exhausted() {
@@ -878,7 +987,9 @@ pub(crate) fn refresh(revision: u64) {
         needs_hover && all_rules().all(|rule| rule.selector.pseudo_requires_attributes(hover));
     let focus_requires_attributes =
         needs_focus && all_rules().all(|rule| rule.selector.pseudo_requires_attributes(focus));
-    let needs_ancestry = scoped_variables
+    let needs_position = all_rules().any(|rule| rule.selector.uses(|pseudo| matches!(pseudo, Pseudo::Child { .. })));
+    let needs_ancestry = needs_position
+        || scoped_variables
         || hover_requires_attributes
         || focus_requires_attributes
         || all_rules().any(|rule| !rule.selector.ancestors.is_empty());
@@ -914,6 +1025,7 @@ pub(crate) fn refresh(revision: u64) {
     }) || (has_placement && variables_hover);
     *STYLESHEET.write().unwrap_or_else(|error| error.into_inner()) = sheet;
     NEEDS_ANCESTRY.store(needs_ancestry, Ordering::Release);
+    NEEDS_POSITION.store(needs_position, Ordering::Release);
     NEEDS_HOVER.store(needs_hover, Ordering::Release);
     HOVER_REQUIRES_ATTRIBUTES.store(hover_requires_attributes, Ordering::Release);
     NEEDS_FOCUS.store(needs_focus, Ordering::Release);
@@ -1279,6 +1391,7 @@ fn apply_style(identity: usize, id: &str, state: State, absolute: bool, mut appl
                     element.inline.clone_from(&inline);
                 }
                 element.state = State {
+                    position: element.state.position,
                     hovered: element.prepaint_hover.unwrap_or(state.hovered),
                     ..state
                 };
@@ -1492,6 +1605,65 @@ fn attribute_rules_use_live_values_specificity_and_importance() {
 }
 
 #[test]
+fn div_selectors_distinguish_named_and_anonymous_children() {
+    for (selector, named, anonymous) in [
+        ("div", true, true),
+        ("div[id]", true, false),
+        ("div:not([id])", false, true),
+        ("#chat-row-*", true, false),
+        ("#*row*42", true, false),
+        ("#chat*chat-row-42", false, false),
+        ("#*42", true, false),
+        ("div:is([id], :hover)", true, false),
+    ] {
+        let sheet = compile(&format!("{selector} {{ opacity: 0; }}"));
+        assert!(sheet.styles_ids, "{selector}");
+        for (id, expected) in [("chat-row-42", named), ("", anonymous)] {
+            let mut matched = false;
+            visit_rules(&sheet, id, &Variables::new(), false, &[], false, |_, _| matched = true);
+            assert_eq!(matched, expected, "{selector} on {id}");
+        }
+    }
+}
+
+#[test]
+fn child_positions_count_from_either_end_and_survive_state_updates() {
+    let _parent = enter(10, "list", 100, BTreeMap::new);
+    ANCESTORS.with_borrow_mut(|path| {
+        path[0].children.insert(200, (2, 3));
+    });
+    let _child = enter(20, "", 200, BTreeMap::new);
+    apply(20, "", true.into(), |_, _| {});
+    for (selector, expected) in [
+        ("#list > div:nth-child(2)", true),
+        ("div:nth-child(even):not(:first-child)", true),
+        ("div:nth-last-child(odd)", true),
+        ("div:nth-last-child(3)", true),
+        ("div:last-child", false),
+        ("div:nth-child(odd)", false),
+        ("div:first-child", false),
+    ] {
+        let sheet = compile(&format!("{selector} {{ opacity: 0; }}"));
+        ANCESTORS.with_borrow(|path| {
+            let selector = &sheet.rules[0].selector;
+            assert_eq!(
+                selector.matches("", &Variables::new(), path[1].state, &path[..1]),
+                expected
+            );
+            assert!(!selector.matches("", &Variables::new(), State::default(), &path[..1]));
+        });
+    }
+    for invalid in [
+        "div:nth-child(2n+1)",
+        "div:nth-child(-1)",
+        "div:nth-child()",
+        "div:unknown",
+    ] {
+        assert!(compile(&format!("{invalid} {{ opacity: 0; }}")).rules.is_empty());
+    }
+}
+
+#[test]
 fn selector_ancestry_keeps_child_boundaries_and_considers_farther_matches() {
     let rules = compile(
         r#"
@@ -1508,6 +1680,7 @@ fn selector_ancestry_keeps_child_boundaries_and_considers_farther_matches() {
         state: State::default(),
         prepaint_hover: None,
         profile_width: None,
+        children: BTreeMap::new(),
         last_child_hover: false,
         pointer_events: None,
         own: false,
@@ -1570,6 +1743,7 @@ fn hover_rules_require_native_hover_on_the_selected_element() {
         state: State::default(),
         prepaint_hover: None,
         profile_width: None,
+        children: BTreeMap::new(),
         last_child_hover: false,
         pointer_events: None,
         own: false,
@@ -1592,7 +1766,7 @@ fn hover_rules_require_native_hover_on_the_selected_element() {
     });
     assert_eq!(applied, [style::Value::Scalar(1, 0.25)]);
 
-    let _scope = enter(1, "workspace");
+    let _scope = enter(1, "workspace", 0, BTreeMap::new);
     ANCESTORS.with_borrow_mut(|path| path[0].prepaint_hover = Some(true));
     apply(1, "workspace", State::default(), |_, _| {});
     ANCESTORS.with_borrow(|path| assert!(path[0].state.hovered));
@@ -1629,6 +1803,7 @@ fn surface_css_custom_properties_follow_their_declaring_surface() {
         state: State::default(),
         prepaint_hover: None,
         profile_width: None,
+        children: BTreeMap::new(),
         last_child_hover: false,
         pointer_events: None,
         own: false,
@@ -1678,6 +1853,7 @@ fn surface_css_focus_within_composes_with_hover_and_selector_lists() {
         state: State::default(),
         prepaint_hover: None,
         profile_width: None,
+        children: BTreeMap::new(),
         last_child_hover: false,
         pointer_events: None,
         own: false,
@@ -1760,6 +1936,7 @@ fn surface_css_inline_custom_properties_cascade_across_providers_and_children() 
             state: State::default(),
             prepaint_hover: None,
             profile_width: None,
+            children: BTreeMap::new(),
             last_child_hover: false,
             pointer_events: None,
             own: false,
@@ -1904,6 +2081,7 @@ fn surface_pointer_events_inherit_and_explicit_auto_restores_hit_testing() {
         state: State::default(),
         prepaint_hover: None,
         profile_width: None,
+        children: BTreeMap::new(),
         last_child_hover: false,
         pointer_events: None,
         own: false,
@@ -1962,7 +2140,7 @@ fn surface_grid_uses_scoped_variables_and_important_cascade_order() {
             inline: &inline,
             state: State {
                 hovered,
-                focus_within: false,
+                ..Default::default()
             },
             ancestors: &[],
         };
@@ -2008,6 +2186,7 @@ fn surface_css_names_elements_by_id_without_plugin_attributes() {
         state: State::default(),
         prepaint_hover: None,
         profile_width: None,
+        children: BTreeMap::new(),
         last_child_hover: false,
         pointer_events: None,
         own: false,

@@ -374,8 +374,13 @@ struct Children {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn prepared_children() -> Option<usize> {
+    CHILDREN.get().copied()
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn children_ready() -> bool {
-    CHILDREN.get().is_some()
+    prepared_children().is_some()
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -399,6 +404,23 @@ pub(super) unsafe fn last_child_first(div: *mut Div) {
         // SAFETY: the count covers initialized elements of the vector this call has to itself.
         unsafe { std::slice::from_raw_parts_mut(children.elements, children.count) }.rotate_right(1);
     }
+}
+
+pub(super) unsafe fn child_positions(div: *mut Div, field: usize) -> std::collections::BTreeMap<usize, (usize, usize)> {
+    // SAFETY: the caller supplies the verified children field of a live Div.
+    let Some(list) = (unsafe { children(div, field) }) else {
+        return Default::default();
+    };
+    if list.count > 16384 {
+        return Default::default();
+    }
+    (0..list.count)
+        .map(|i| {
+            // SAFETY: each initialized AnyElement stores its Drawable pointer before the vtable.
+            let drawable = unsafe { list.elements.add(i).cast::<usize>().add(1).read() };
+            (drawable, (i + 1, list.count - i))
+        })
+        .collect()
 }
 
 impl Layer {
@@ -531,6 +553,8 @@ fn surface_layers_move_only_the_new_account_child() {
         inline.write(sibling);
         inline.add(1).write(account);
         capacity.write(2);
+        assert_eq!(child_positions(host, 0)[&11], (1, 2));
+        assert_eq!(child_positions(host, 0)[&21], (2, 1));
         pending(2).defer(host);
         assert_eq!(inline.add(1).read(), account);
         pending(1).defer(host);
@@ -545,6 +569,7 @@ fn surface_layers_move_only_the_new_account_child() {
         data.cast::<*mut AnyElement>().write(heap.as_mut_ptr());
         data.add(size_of::<usize>()).cast::<usize>().write(heap.len());
         capacity.write(heap.len());
+        assert_eq!(child_positions(host, 0)[&21], (3, 1));
         pending(2).defer(host);
     }
     assert_eq!(heap, [sibling, sibling, expected]);

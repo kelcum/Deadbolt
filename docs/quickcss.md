@@ -24,6 +24,10 @@ Phoenix has no DOM and no web class names, so selectors like `[class*="chatConte
 
 Ids combine with `>`, descendant selectors, `:hover`, `:focus-within`, `:is`, `:not` and `:where`. An id that repeats, like `#guild` or `#dm-item`, matches every one of them.
 
+`div` matches any GPUI container. Use `div[id]` for containers with a QuickCSS id and `div:not([id])` for the rest. A `*` in an id matches any number of characters, as in `#chat-row-*`.
+
+`#dm-list > div:nth-child(odd)` selects containers in odd positions. Positions start at 1 and count all direct children, including text and icons. Use `:first-child`, `:last-child`, `:nth-child(2)` or `:nth-last-child(2)`. Both nth selectors accept a positive integer, `odd` or `even`.
+
 Supported properties: `opacity`, `color`, `background` and `background-color`, `border-color`, `border-width`, `border-radius`, `box-shadow` (px lengths), `padding`, `gap`, sizes, `inset`, `position`, `display`, `flex`, `flex-wrap`, `align-items`, `justify-content`, `overflow`, `font-size`, `font-weight`, `transform`, `transition`, `pointer-events`, `z-index` and `grid-template-rows` and `-columns`.
 
 Pictures need an `https://` URL and work on Windows only for now:

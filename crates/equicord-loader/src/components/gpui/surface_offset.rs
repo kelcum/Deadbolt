@@ -89,6 +89,7 @@ impl OffsetStack {
                 let state = super::surface_css::State {
                     hovered,
                     focus_within: super::surface_refs::focus_within(window, inter as usize, id, key),
+                    ..Default::default()
                 };
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 let (account_indicator, account_foreground, account_reveal) = if id == "account-row" {
