@@ -240,10 +240,16 @@ fn modifiers_offset(case: &[Instruction]) -> Option<usize> {
 
 #[test]
 fn locates_the_mouse_button_fields() {
+    use crate::utils::pins::{Address, Offset, Pins};
     let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
         return;
     };
     let layout = locate(&image).expect("layout");
-    assert_eq!(layout.down_button, 0x10);
-    assert_eq!(layout.move_button, 0x08);
+    let mut pins = Pins::open(&image, "surface.mouse");
+    pins.pin("dispatch", Address(layout.control.entry - image.base));
+    pins.pin("prevent_default_offset", Offset(layout.control.prevent));
+    pins.pin("propagate_offset", Offset(layout.control.propagate));
+    pins.pin("down_button_offset", Offset(layout.down_button));
+    pins.pin("move_button_offset", Offset(layout.move_button));
+    pins.pin("window_position_offset", layout.window_position.map(Offset));
 }

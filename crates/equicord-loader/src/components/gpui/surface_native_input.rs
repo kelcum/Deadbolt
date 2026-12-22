@@ -644,8 +644,22 @@ pub(super) fn sites() -> Option<&'static Sites> {
 
 #[test]
 fn resolves_message_click_listeners() {
-    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
-        return;
-    };
-    Sites::resolve(&image).unwrap();
+    use crate::utils::pins::{Address, Offset, Pins};
+    for variable in ["EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+        let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+            continue;
+        };
+        let Sites { listeners, event } = Sites::resolve(&image).unwrap();
+        let mut pins = Pins::open(&image, "surface.mouse");
+        pins.pin("dispatch", Address(event.control.entry - image.base));
+        pins.pin("prevent_default_offset", Offset(event.control.prevent));
+        pins.pin("propagate_offset", Offset(event.control.propagate));
+        pins.pin("down_button_offset", Offset(event.down_button));
+        pins.pin("move_button_offset", Offset(event.move_button));
+        pins.pin("down_listeners_offset", Offset(listeners.down));
+        pins.pin("up_listeners_offset", Offset(listeners.up));
+        pins.pin("move_listeners_offset", Offset(listeners.movement));
+        pins.pin("exit_listeners_offset", Offset(listeners.exit));
+        pins.pin("grow_listeners", Address(listeners.grow - image.base));
+    }
 }
