@@ -13,6 +13,8 @@ declare namespace Equicord {
     type ChannelAck = {
         channel_id: string;
         message_id: string;
+        /** Null outside a server. */
+        guild_id: string | null;
     };
 
     type FrecencySettings = {

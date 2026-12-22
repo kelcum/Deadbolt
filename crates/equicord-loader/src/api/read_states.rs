@@ -150,16 +150,20 @@ impl ReadStates {
         }
     }
 
-    pub(super) fn cached(user: u64) -> Option<Vec<[u64; 4]>> {
+    pub(super) fn cached(user: u64) -> Option<Vec<[u64; 5]>> {
         crate::sqlite::Db::cache(user)?.rows(
-            c"SELECT k,
+            c"WITH guilds AS MATERIALIZED (
+                SELECT substr(k, 22) AS channel, substr(k, 1, 20) AS guild FROM channels
+            )
+            SELECT k,
             json_extract(CAST(v AS TEXT), '$.last_message_id'),
             json_extract(CAST(v AS TEXT), '$.ack_message_id'),
-            json_extract(CAST(v AS TEXT), '$.mention_count') FROM read_states",
+            json_extract(CAST(v AS TEXT), '$.mention_count'),
+            guild FROM read_states LEFT JOIN guilds ON channel = k",
         )
     }
 
-    pub(super) fn merge_cache(&mut self, rows: Vec<[u64; 4]>) {
+    pub(super) fn merge_cache(&mut self, rows: Vec<[u64; 5]>) {
         if rows.is_empty() {
             return;
         }
@@ -169,8 +173,9 @@ impl ReadStates {
                 state.latest = 0;
             }
         }
-        for [channel, latest, acked, mentions] in rows {
+        for [channel, latest, acked, mentions, guild] in rows {
             let state = self.0.entry(channel).or_default();
+            state.guild = state.guild.or((guild != 0).then_some(guild));
             state.eligible.get_or_insert(true);
             state.latest = state.latest.max(latest);
             if acked >= state.acked {
@@ -190,6 +195,7 @@ impl ReadStates {
                         json!({
                             "channel_id": channel.to_string(),
                             "message_id": target.to_string(),
+                            "guild_id": state.guild.map(|guild| guild.to_string()),
                         })
                     })
                 })
@@ -205,5 +211,27 @@ impl ReadStates {
             batch
         };
         serde_json::to_string(&unread).unwrap_or_else(|_| "[]".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_channels_keep_their_guild_after_a_partial_ready() {
+        let mut states = ReadStates::default();
+        states.ready(&json!({ "read_state": { "entries": [], "partial": true } }));
+        states.merge_cache(vec![[11, 15, 10, 0, 90], [12, 16, 10, 0, 0], [13, 10, 10, 0, 90]]);
+
+        let mut unread: Vec<Value> = serde_json::from_str(&states.unread("")).unwrap();
+        unread.sort_by_key(|ack| id(&ack["channel_id"]));
+        assert_eq!(
+            unread,
+            [
+                json!({ "channel_id": "11", "message_id": "15", "guild_id": "90" }),
+                json!({ "channel_id": "12", "message_id": "16", "guild_id": null }),
+            ]
+        );
     }
 }
