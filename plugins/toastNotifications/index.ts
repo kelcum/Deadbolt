@@ -294,7 +294,8 @@ definePlugin({
                     }
                 }
             }
-            const ugs = data?.user_guild_settings?.entries ?? data?.user_guild_settings;
+            const guilds = data?.user_guild_settings;
+            const ugs = Array.isArray(guilds) ? guilds : guilds?.entries;
             if (Array.isArray(ugs)) {
                 for (const entry of ugs) recordGuildSettings(entry);
             }

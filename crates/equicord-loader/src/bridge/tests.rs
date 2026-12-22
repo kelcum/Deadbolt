@@ -2667,6 +2667,35 @@ fn new_guild_settings_ignores_existing_guilds_and_handles_new_join() {
 }
 
 #[test]
+fn toast_notifications_read_both_guild_settings_formats() {
+    use crate::plugin_api::notifications::{CARDS, card};
+    use std::sync::atomic::Ordering;
+
+    let mut rig = Rig::new();
+    rig.builtin("ToastNotifications");
+    CARDS.store(true, Ordering::Relaxed);
+    for (guild, settings) in [
+        ("a", json!([{"guild_id":"a","message_notifications":0}])),
+        ("b", json!({"entries":[{"guild_id":"b","message_notifications":0}]})),
+    ] {
+        rig.after(
+            "READY",
+            &json!({"user":{"id":"848339671629299742"},"user_guild_settings":settings}).to_string(),
+        );
+        rig.after(
+            "MESSAGE_CREATE",
+            &json!({"guild_id":guild,"channel_id":guild,"author":{"id":"1","username":"nobody"},"content":guild})
+                .to_string(),
+        );
+    }
+    CARDS.store(false, Ordering::Relaxed);
+    assert_eq!(
+        card::drain().into_iter().map(|card| card.body).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+}
+
+#[test]
 fn ping_notifications_bypass_status_and_toast_notifications_route_toasts() {
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();

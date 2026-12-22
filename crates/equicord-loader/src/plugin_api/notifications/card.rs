@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;
 use std::ops::ControlFlow;
 use std::sync::Mutex;
@@ -72,9 +72,22 @@ pub struct Card {
     pub toast: Option<Toast>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct ToastTimer(Option<Instant>);
+
+impl ToastTimer {
+    fn elapsed(self, now: Instant) -> Duration {
+        self.0.map_or(Duration::ZERO, |start| now.duration_since(start))
+    }
+
+    fn shown(&mut self, now: Instant) {
+        self.0.get_or_insert(now);
+    }
+}
+
 struct State {
     cards: VecDeque<Card>,
-    toasts: Vec<(Card, Duration)>,
+    toasts: Vec<(Card, ToastTimer)>,
     elapsed: Duration,
     drawn: bool,
     missed: usize,
@@ -137,7 +150,7 @@ pub fn push(card: Card) {
     let mut state = state();
     let mut dropped = Vec::new();
     if let Some(toast) = card.toast {
-        state.toasts.push((card, Duration::ZERO));
+        state.toasts.push((card, ToastTimer::default()));
         let beside = |card: &Card| card.toast.is_some_and(|other| other.corner == toast.corner);
         let mut over = state
             .toasts
@@ -164,6 +177,16 @@ pub fn push(card: Card) {
     }
     redraw();
     super::wake();
+}
+
+pub(super) fn set_toast_icon(id: u64, icon: &'static str) {
+    let mut state = state();
+    let Some((card, _)) = state.toasts.iter_mut().find(|(card, _)| card.id == id) else {
+        return;
+    };
+    card.icon = Some(icon);
+    drop(state);
+    redraw();
 }
 
 pub fn miss() {
@@ -237,17 +260,17 @@ fn tick(state: &mut State) {
             let mut state = self::state();
             let hovered = TOAST_HOVERED.load(Ordering::Relaxed);
             let mut expired = Vec::new();
-            state.toasts.retain_mut(|(card, elapsed)| {
+            let now = Instant::now();
+            state.toasts.retain_mut(|(card, timer)| {
                 let limit = card.toast.and_then(|toast| toast.timeout).unwrap_or_else(timeout);
                 if card.id == hovered {
-                    *elapsed = Duration::ZERO;
+                    timer.0 = timer.0.map(|_| now);
                     return true;
                 }
                 if card.permanent || limit.is_zero() {
                     return true;
                 }
-                *elapsed += passed;
-                if *elapsed < limit {
+                if timer.elapsed(now) < limit {
                     return true;
                 }
                 expired.push(card.id);
@@ -508,6 +531,8 @@ pub fn overlay() -> Vec<[u64; 4]> {
         settings_model::value("notifications.position").is_none_or(|position| position.as_str() != Some("top-right"));
     let queued = if bottom { Corner::BottomRight } else { Corner::TopRight };
     let mut columns = Vec::new();
+    let now = Instant::now();
+    let mut shown = HashSet::new();
     columns.extend(crate::plugin_api::notices::banner::overlay());
     for corner in [
         Corner::TopLeft,
@@ -519,12 +544,14 @@ pub fn overlay() -> Vec<[u64; 4]> {
         let mut frames: Vec<Div> = card
             .iter()
             .filter(|_| corner == queued)
+            .map(|(card, elapsed)| (card, *elapsed))
             .chain(
                 toasts
                     .iter()
-                    .filter(|(card, _)| card.toast.is_some_and(|toast| toast.corner == corner)),
+                    .filter(|(card, _)| card.toast.is_some_and(|toast| toast.corner == corner))
+                    .map(|(card, timer)| (card, timer.elapsed(now))),
             )
-            .map(|(card, elapsed)| frame(&g, card, *elapsed))
+            .map(|(card, elapsed)| frame(&g, card, elapsed))
             .collect();
         if frames.is_empty() {
             continue;
@@ -550,7 +577,23 @@ pub fn overlay() -> Vec<[u64; 4]> {
                 style.px::<1>(style.layout.padding, 48.0);
             }
         });
-        columns.extend(g.deferred(frames.into_iter().fold(column, |column, frame| g.child(column, frame))));
+        if let Some(element) = g.deferred(frames.into_iter().fold(column, |column, frame| g.child(column, frame))) {
+            columns.push(element);
+            shown.extend(
+                toasts
+                    .iter()
+                    .filter(|(card, timer)| timer.0.is_none() && card.toast.is_some_and(|toast| toast.corner == corner))
+                    .map(|(card, _)| card.id),
+            );
+        }
+    }
+    if !shown.is_empty() {
+        let now = Instant::now();
+        for (card, timer) in &mut state().toasts {
+            if shown.contains(&card.id) {
+                timer.shown(now);
+            }
+        }
     }
     columns
 }
@@ -566,6 +609,18 @@ pub fn drain() -> Vec<Card> {
 mod tests {
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Offset, Pins};
+
+    #[test]
+    fn a_toast_starts_timing_on_its_first_frame() {
+        use std::time::{Duration, Instant};
+
+        let mut timer = super::ToastTimer::default();
+        let first = Instant::now() + Duration::from_secs(10);
+        assert_eq!(timer.elapsed(first), Duration::ZERO);
+        timer.shown(first);
+        timer.shown(first + Duration::from_secs(1));
+        assert_eq!(timer.elapsed(first + Duration::from_secs(2)), Duration::from_secs(2));
+    }
 
     #[test]
     fn locates_the_window_size() {
