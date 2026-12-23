@@ -39,6 +39,12 @@ static BANNER_HEIGHT: AtomicUsize = AtomicUsize::new(0);
 static BANNER: AtomicUsize = AtomicUsize::new(0);
 #[cfg(all(windows, target_arch = "x86_64"))]
 static ACTIVITY_CARD: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static PROFILE_PALETTE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    pub(crate) static COLLECTION_COLORS: std::cell::Cell<[Option<[f32; 4]>; 2]> = const { std::cell::Cell::new([None; 2]) };
+}
 
 const MAX_PROFILE_SECTIONS: usize = 8;
 #[cfg(target_arch = "x86_64")]
@@ -1068,7 +1074,7 @@ extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: u
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn activity_call(image: &Image, body: usize) -> Result<(usize, usize), String> {
+fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool), String> {
     let (_, end) = image.function_bounds(body).ok_or("profile body has no bounds")?;
     let cards = functions_referencing(image, b"activity-spotify-track");
     let calls: Vec<_> = image
@@ -1080,7 +1086,34 @@ fn activity_call(image: &Image, body: usize) -> Result<(usize, usize), String> {
         return Err(format!("expected one profile activity call, found {}", calls.len()));
     };
     crate::utils::arguments::forwards(image, target, 19).map_err(|err| err.describe("profile activity"))?;
-    Ok((site, target))
+    use crate::components::theme_engine::ManaTheme;
+    let props = flow::walk_with_output(image, body, end, |insn, state| {
+        if let Op::Call(crate::utils::ops::Target::Direct(callee)) = insn.op
+            && callee == target
+        {
+            return ControlFlow::Break(state.argument(5));
+        }
+        ControlFlow::Continue(())
+    });
+    let mut fields = BTreeSet::new();
+    if let Some((_, end)) = image.function_bounds(target) {
+        flow::walk_with_output::<()>(image, target, end, |insn, state| {
+            if let Op::Load {
+                mem: mem @ Mem { base: Some(base), .. },
+                size: 8,
+                ..
+            } = insn.op
+                && state.value(base) == Value::Argument(4)
+            {
+                fields.insert(mem.accessed() as usize);
+            }
+            ControlFlow::Continue(())
+        });
+    }
+    let palette = props == Some(Value::Argument(1))
+        && fields.contains(&std::mem::offset_of!(ManaTheme, palette_tag))
+        && fields.contains(&std::mem::offset_of!(ManaTheme, palette_ptr));
+    Ok((site, target, palette))
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -1376,6 +1409,24 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
         };
         PROFILE_LIGHT.store(contrast, Ordering::Relaxed);
     }
+    #[cfg(windows)]
+    let previous_colors = {
+        use crate::components::theme_engine::{ManaTheme, palette_token};
+        let colors = if PROFILE_PALETTE.load(Ordering::Relaxed) && a >= 0x10000 {
+            let theme = a as *const ManaTheme;
+            // SAFETY: the activity builder reads both palette fields from these live profile props.
+            unsafe {
+                [
+                    "user-profile-overlay-background",
+                    "user-profile-overlay-background-hover",
+                ]
+                .map(|token| palette_token((*theme).palette_tag, (*theme).palette_ptr, token))
+            }
+        } else {
+            [None; 2]
+        };
+        COLLECTION_COLORS.replace(colors)
+    };
     MEMBER_SINCE_SHOWN.store(false, Ordering::Relaxed);
     BEFORE_ROLES.store(false, Ordering::Relaxed);
     ACTIVITY_SHOWN.store(false, Ordering::Relaxed);
@@ -1385,6 +1436,8 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
     let result = original(out, card, a, b, cx);
     SCOPE_USER.store(0, Ordering::Relaxed);
     eq_profile_popout_post(out.cast(), user);
+    #[cfg(windows)]
+    COLLECTION_COLORS.set(previous_colors);
     PROFILE_LIGHT.store(2, Ordering::Relaxed);
     result
 }
@@ -1495,7 +1548,8 @@ pub fn install(image: &Image) -> String {
                 crate::log(&format!("profile_sections: {err}"));
             }
             #[cfg(windows)]
-            if let Err(err) = activity_call(image, bodies.popout_any).and_then(|(site, target)| {
+            if let Err(err) = activity_call(image, bodies.popout_any).and_then(|(site, target, palette)| {
+                PROFILE_PALETTE.store(palette, Ordering::Relaxed);
                 crate::utils::hook::replace_direct_call(
                     image,
                     site,
@@ -1553,7 +1607,8 @@ mod tests {
             return;
         };
         let bodies = locate_profile_bodies(&image).unwrap();
-        activity_call(&image, bodies.popout_any).unwrap();
+        let (_, _, palette) = activity_call(&image, bodies.popout_any).unwrap();
+        assert!(palette);
         banner_call(&image, &bodies).unwrap();
         role_section_calls(&image, bodies.popout_any).unwrap();
     }

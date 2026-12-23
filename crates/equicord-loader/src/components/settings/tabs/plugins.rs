@@ -1375,14 +1375,18 @@ fn render_extension_node_at(
             };
             let label = node["label"].as_str().unwrap_or_default();
             let light = node["light"] == true;
-            let tint = if light { 0.24 } else { 0.04 };
+            let [background, hover] = crate::plugin_api::profile_sections::COLLECTION_COLORS.get();
             let mut collection = g.style(row(g, 4.0, SPACE_BETWEEN), |style| {
                 style.width(1.0);
                 style.px::<4>(style.layout.padding, 8.0);
                 style.px::<4>(style.layout.corner_radii, 8.0);
-                style.background([0.0, 0.0, 1.0, tint]);
+                if let Some(color) = background.or_else(|| g.theme_color("user-profile-overlay-background")) {
+                    style.background(color);
+                }
             });
-            collection = g.hover_background(collection, [0.0, 0.0, 1.0, tint + 0.04]);
+            if let Some(color) = hover.or_else(|| g.theme_color("user-profile-overlay-background-hover")) {
+                collection = g.hover_background(collection, color);
+            }
             let foreground = if light { [0.0, 0.0, 0.05, 1.0] } else { TEXT };
             let title = g.text(label, 12.0, 500.0, foreground);
             collection = g.child(collection, title);

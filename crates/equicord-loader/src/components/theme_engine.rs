@@ -1069,24 +1069,27 @@ pub(super) unsafe fn active_token(app: *const c_void, token: &str) -> Option<[f3
     if app.is_null() || WRAPPER_TRAMP.load(Ordering::Acquire) == 0 {
         return None;
     }
+    // SAFETY: the checked wrapper returns the live theme for the borrowed app.
+    let theme = unsafe { mana_theme_wrapper_detour(app).as_ref() }?;
+    unsafe { palette_token(theme.palette_tag, theme.palette_ptr, token) }
+}
+
+pub(crate) unsafe fn palette_token(tag: u64, palette: *const Palette, token: &str) -> Option<[f32; 4]> {
     let index = TOKEN_NAMES
         .get()?
         .binary_search_by(|name| name.as_str().cmp(token))
         .ok()?;
-    // SAFETY: the checked wrapper returns the live theme for the borrowed app.
-    let theme = unsafe { mana_theme_wrapper_detour(app).as_ref() }?;
-    if theme.palette_tag > 2 || theme.palette_ptr.is_null() || index >= current_layout().color_count() {
+    if tag > 2 || palette.is_null() || index >= current_layout().color_count() {
         return None;
     }
-    // SAFETY: the named token is within the palette borrowed from the live theme.
-    let offset = match theme.palette_tag {
+    let offset = match tag {
         1 => 0x10 + current_layout().palette_offset,
         2 => 0x10,
         _ => 0,
     };
+    // SAFETY: the named token is within the palette borrowed from the live theme.
     let rgba = unsafe {
-        theme
-            .palette_ptr
+        palette
             .cast::<u8>()
             .add(offset + index * 4)
             .cast::<u32>()
@@ -1740,7 +1743,13 @@ mod tests {
             let names = locate_token_names(&image, targets.layout.color_count())
                 .unwrap_or_else(|err| panic!("{variable}: {err}"));
             assert!(names.is_sorted() && names.iter().any(|name| name == "white"));
-            for token in ["text-muted", "interactive-icon-default", "interactive-icon-hover"] {
+            for token in [
+                "text-muted",
+                "interactive-icon-default",
+                "interactive-icon-hover",
+                "user-profile-overlay-background",
+                "user-profile-overlay-background-hover",
+            ] {
                 assert!(names.iter().any(|name| name == token), "{variable}: missing {token}");
             }
             locate_view_render(&image, &ROOT_NAMES).unwrap_or_else(|err| panic!("{variable}: {err}"));

@@ -2690,6 +2690,11 @@ impl Gpui {
         }
     }
 
+    pub(crate) fn theme_color(&self, token: &str) -> Option<[f32; 4]> {
+        // SAFETY: render_with_app scopes IMAGE_APP to the current render callback.
+        unsafe { super::theme_engine::active_token(IMAGE_APP.get() as *const c_void, token) }
+    }
+
     pub fn hover_icon(&self, asset: &'static str, size: f32, color: [f32; 4], hover: [f32; 4]) -> Div {
         let group = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
         self.hover_svg_layer(group, asset, Some(hover), |style| {
