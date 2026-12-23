@@ -222,14 +222,26 @@ mod desktop;
 fn main() {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     let brand = brand::Brand::from_args(&mut args).unwrap_or_else(|err| fail(err));
-    if let [install, extra, ..] = args.as_slice()
-        && install == "--install"
-    {
+    let command = args
+        .first()
+        .is_some_and(|arg| arg == "--install" || arg == "--uninstall")
+        .then(|| args.remove(0));
+    let dll = args
+        .first()
+        .is_some_and(|arg| {
+            command.is_none()
+                && std::path::Path::new(arg)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("dll"))
+        })
+        .then(|| args.remove(0).into());
+    if let Some(extra) = args.get(1) {
         fail(format_args!("unexpected argument {}", extra.display()));
     }
-    match args.first().and_then(|arg| arg.to_str()) {
+    let app = app_dir(args.pop());
+    match command.as_ref().and_then(|command| command.to_str()) {
         Some("--install") => report(
-            app_dir().and_then(|app| {
+            app.and_then(|app| {
                 let loader = std::env::current_exe().map_err(SetupError::NoInstallerPath)?;
                 let ask = |question: &str| {
                     print!("equicord-inject: {question} ");
@@ -255,8 +267,8 @@ fn main() {
             "installed. Launch Equicord normally.",
         ),
         _ if brand.is_some() => fail("--name, --icon and --image only work with --install"),
-        Some("--uninstall") => report(app_dir().and_then(|app| uninstall(&app)), "uninstalled."),
-        _ => launch_and_inject(),
+        Some("--uninstall") => report(app.and_then(|app| uninstall(&app)), "uninstalled."),
+        _ => launch_and_inject(dll, &app.unwrap_or_else(|err| fail(err))),
     }
 }
 
@@ -364,7 +376,14 @@ impl std::fmt::Display for Uninstalled {
 }
 
 #[cfg(windows)]
-fn app_dir() -> Result<std::path::PathBuf, SetupError> {
+fn app_dir(given: Option<std::ffi::OsString>) -> Result<std::path::PathBuf, SetupError> {
+    if let Some(given) = given {
+        let mut app = std::path::absolute(&given).unwrap_or_else(|_| given.into());
+        if app.is_file() {
+            app.pop();
+        }
+        return Ok(app);
+    }
     let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(SetupError::NoLocalAppData)?);
     let standalone = local.join("DiscordPhoenix").join("app");
     if standalone.is_dir() {
@@ -532,12 +551,10 @@ fn report(result: Result<Option<impl std::fmt::Display>, SetupError>, closing: &
 }
 
 #[cfg(windows)]
-fn launch_and_inject() {
-    use std::env;
+fn launch_and_inject(dll: Option<std::path::PathBuf>, app: &std::path::Path) {
     use std::ffi::{OsStr, OsString, c_void};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::path::PathBuf;
     use std::ptr;
 
     type Handle = *mut c_void;
@@ -602,16 +619,8 @@ fn launch_and_inject() {
         s.encode_wide().chain(std::iter::once(0)).collect()
     }
 
-    let dll = library(
-        env::args_os()
-            .nth(1)
-            .map(PathBuf::from)
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"))),
-        "equicord.dll",
-    );
-
-    let app = app_dir().unwrap_or_else(|err| fail(err));
-    let exe = phoenix_exe(&app).unwrap_or_else(|err| fail(err));
+    let dll = library(dll, "equicord.dll");
+    let exe = phoenix_exe(app).unwrap_or_else(|err| fail(err));
 
     let exe_w = wide(exe.as_os_str());
     let mut cmd_w = wide(&OsString::from(format!("\"{}\"", exe.display())));
@@ -779,6 +788,20 @@ mod tests {
         assert!(!app.join("version.dll").exists());
         assert!(!app.join(load_config::RECORD).exists());
         std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn a_given_install_is_used_by_its_folder_or_its_executable() {
+        let (app, _) = app_with("given path", &shipped());
+        let exe = app.join("Discord.exe");
+        for given in [&app, &exe] {
+            let found = app_dir(Some(given.into())).unwrap();
+            assert_eq!(found, app);
+            assert_eq!(phoenix_exe(&found).unwrap(), exe);
+        }
+        std::fs::remove_dir_all(&app).unwrap();
+        let missing = app_dir(Some(app.clone().into())).unwrap();
+        assert!(matches!(phoenix_exe(&missing), Err(SetupError::NotInstalled(path)) if path == app));
     }
 
     #[test]

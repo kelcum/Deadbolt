@@ -53,6 +53,12 @@ just inject
 
 Close Discord Phoenix first. `just uninject` removes it, and `just launch` starts Phoenix with Equicord loaded once.
 
+All three take the folder of a Phoenix install that is somewhere else.
+
+```shell
+just inject C:\path\to\discord-phoenix
+```
+
 Linux
 
 ```shell
@@ -76,7 +82,7 @@ target\release\equicord-inject.exe --install --name "My Chat" --icon C:\path\to\
 just launch --name "My Chat" --icon /path/to/icon.png /path/to/discord-phoenix
 ```
 
-On Windows, `just inject` also takes them, but a name with spaces only works with the command above. On Linux and macOS, launching without them goes back to the default.
+On Windows, `just inject` also takes them, but a name or path with spaces only works with the command above. On Linux and macOS, launching without them goes back to the default.
 
 The log is in `~/.local/share/equicord/equicord.log` on Linux and macOS.
 
