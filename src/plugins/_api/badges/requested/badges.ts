@@ -6,6 +6,7 @@
 
 import img_0a17108bb5b80dae from "file://0a17108bb5b80dae.png?base64";
 import img_1bed8f455807d0d8 from "file://1bed8f455807d0d8.png?base64";
+import img_01ffc35793ef57eb from "file://01ffc35793ef57eb.gif?base64";
 import img_2b00d99c3945b462 from "file://2b00d99c3945b462.jpg?base64";
 import img_2b648a5d9b113c32 from "file://2b648a5d9b113c32.gif?base64";
 import img_2e9aa52581c65bcc from "file://2e9aa52581c65bcc.jpg?base64";
@@ -437,5 +438,12 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "landsmen",
         image: `data:image/gif;base64,${img_3a601cb1d76433cf}`,
         design: { shape: "circle", background: "solid", colors: [0x32298a, 0x1e1a4d], effects: ["shine", "glint", "pulse", "float"], speed: 1, zoom: 1.55, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "01ffc35793ef57eb",
+        users: ["195516525631897600"],
+        name: "X",
+        image: `data:image/gif;base64,${img_01ffc35793ef57eb}`,
+        design: { shape: "none", background: "none", colors: [0xd0d8df, 0x384044, 0xbed9db, 0x72ced5], effects: [], speed: 1, zoom: 1.5, x: 0, y: 0, rotate: 0 },
     },
 ];
