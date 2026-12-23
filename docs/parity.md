@@ -35,17 +35,16 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-362 plugins: 90 at parity, 173 partial, 96 stubs, 3 with no upstream.
+362 plugins: 91 at parity, 172 partial, 96 stubs, 3 with no upstream.
 
 ### At parity
 
-advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, animalese, anonymiseFileNames, autoDndWhilePlaying, autoJumpToMessage, autoZipper, baseDecoder, betterGifPicker, biggerStreamPreview, blockKrisp, bypassPinPrompt, bypassStatus, cleanerChannelGroups, clearURLs, clickableRoles, clientTheme, collapsibleUi, colorSighted, copyProfileColors, copyUserMention, copyUserURLs, customSounds, dontRoundMyTimestamps, duplicateCategory, equissant, fixFileExtensions, fontLoader, forceOwnerCrown, friendInvites, friendshipRanks, gifPaste, gifProviderSwitcher, googleThat, husk, idleAutoRestart, ingtoninator, jumpTo, keyboardSounds, messageLatency, messageNotifier, micLoopbackTester, moyai, musicRichPresence, neverPausePreviews, noNitroUpsell, noPushToTalk, noRPC, notificationVolume, noTypingAnimation, overrideForumDefaults, pauseInvitesForever, pendingFriendRequest, pingNotifications, plainFolderIcon, polishWording, quickMention, readAllNotificationsButton, repeatMessages, replyPingControl, saveFavoriteGIFs, secretRingTone, serverListIndicators, showMessageEmbeds, showResourceChannels, signature, silenceUsers, silentMessageToggle, songLink, spotifyShareCommands, statusWhileActive, steamStatusSync, stopAutoUnread, streamerModeOnStream, streamingCodecDisabler, translatePlus, triviaAI, unitConverter, unlimitedAccounts, unlockedAvatarZoom, unsuppressEmbeds, voiceChatUtils, voiceDownload, voiceJoinMessages, voiceStats, volumeBooster, writeUpperCase, xsOverlay.
+accountPanelServerProfile, advancedPermissions, altKrispSwitch, alwaysExpandProfiles, alwaysExpandRoles, animalese, anonymiseFileNames, autoDndWhilePlaying, autoJumpToMessage, autoZipper, baseDecoder, betterGifPicker, biggerStreamPreview, blockKrisp, bypassPinPrompt, bypassStatus, cleanerChannelGroups, clearURLs, clickableRoles, clientTheme, collapsibleUi, colorSighted, copyProfileColors, copyUserMention, copyUserURLs, customSounds, dontRoundMyTimestamps, duplicateCategory, equissant, fixFileExtensions, fontLoader, forceOwnerCrown, friendInvites, friendshipRanks, gifPaste, gifProviderSwitcher, googleThat, husk, idleAutoRestart, ingtoninator, jumpTo, keyboardSounds, messageLatency, messageNotifier, micLoopbackTester, moyai, musicRichPresence, neverPausePreviews, noNitroUpsell, noPushToTalk, noRPC, notificationVolume, noTypingAnimation, overrideForumDefaults, pauseInvitesForever, pendingFriendRequest, pingNotifications, plainFolderIcon, polishWording, quickMention, readAllNotificationsButton, repeatMessages, replyPingControl, saveFavoriteGIFs, secretRingTone, serverListIndicators, showMessageEmbeds, showResourceChannels, signature, silenceUsers, silentMessageToggle, songLink, spotifyShareCommands, statusWhileActive, steamStatusSync, stopAutoUnread, streamerModeOnStream, streamingCodecDisabler, translatePlus, triviaAI, unitConverter, unlimitedAccounts, unlockedAvatarZoom, unsuppressEmbeds, voiceChatUtils, voiceDownload, voiceJoinMessages, voiceStats, volumeBooster, writeUpperCase, xsOverlay.
 
 ### Partial
 
 | Plugin | Missing |
 | --- | --- |
-| accountPanelServerProfile | shows a text alert instead of the real server profile popout, left click on the account panel ignores prioritizeServerProfile, view item not disabled outside a guild |
 | addAttachments | no Add Attachments button in the edit chat bar and no upload on paste while editing |
 | alwaysTrust | confirmModal setting not read (no own delete confirm modal, noDeleteSafety only skips the name check) |
 | atSomeone | @someone autocomplete suggestion, @someone parsed as a mention in markdown |

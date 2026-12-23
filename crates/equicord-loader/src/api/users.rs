@@ -2,7 +2,6 @@
 // read-lock the store through the client handle, look the id up in the users map,
 // fall back to the signed in user, release the lock. See docs/re/avatars.md.
 
-#[cfg(any(windows, target_os = "macos"))]
 use std::sync::OnceLock;
 
 #[cfg(target_arch = "x86_64")]
@@ -15,7 +14,6 @@ use crate::components::gpui::{abi, call_target};
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{Image, Survivors, choose};
 
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 #[derive(PartialEq)]
 struct Store {
     read: usize,
@@ -26,10 +24,8 @@ struct Store {
     id: usize,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 static STORE: OnceLock<Option<Store>> = OnceLock::new();
 
-#[cfg(any(windows, target_os = "macos"))]
 #[repr(C)]
 struct Location {
     file: *const u8,
@@ -39,10 +35,8 @@ struct Location {
 }
 
 // SAFETY: points at a static string.
-#[cfg(any(windows, target_os = "macos"))]
 unsafe impl Sync for Location {}
 
-#[cfg(any(windows, target_os = "macos"))]
 static LOCATION: Location = Location {
     file: "equicord".as_ptr(),
     len: 8,
@@ -477,12 +471,10 @@ unsafe fn text(field: *const u8) -> Option<String> {
 }
 
 // Locates the store off the UI thread, so the first lookup from a render is cheap.
-#[cfg(any(windows, target_os = "macos"))]
 pub fn prepare(host: &Image) {
     store(Some(host));
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 fn store(host: Option<&Image>) -> Option<&'static Store> {
     STORE
         .get_or_init(|| {
@@ -511,7 +503,6 @@ fn store(host: Option<&Image>) -> Option<&'static Store> {
 }
 
 // SAFETY: `client` must be a live client. The record is only valid while `run` runs.
-#[cfg(any(windows, target_os = "macos"))]
 unsafe fn read_store<R>(client: usize, run: impl FnOnce(&Store, usize) -> R) -> Option<R> {
     let store = store(None)?;
     let mut guard = [0usize; 4];
@@ -541,10 +532,16 @@ unsafe fn read_store<R>(client: usize, run: impl FnOnce(&Store, usize) -> R) -> 
     Some(out)
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 unsafe fn current_record(store: &Store, base: usize) -> Option<usize> {
     let record = base + store.current;
     ((record as *const u64).read_unaligned() != 2).then_some(record)
+}
+
+pub unsafe fn current(client: usize) -> Option<u64> {
+    read_store(client, |store, base| {
+        current_record(store, base).map(|record| ((record + store.id) as *const u64).read_unaligned())
+    })
+    .flatten()
 }
 
 // None before Phoenix has a client, or when the user is not cached.

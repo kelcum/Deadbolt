@@ -36,13 +36,6 @@ pub(crate) struct Vtable {
 // SAFETY: the vtable contains only immutable function pointers and layout data.
 unsafe impl Sync for Vtable {}
 
-static IN_WORKSPACE: Vtable = Vtable {
-    drop: 0,
-    size: size_of::<Target>(),
-    align: align_of::<Target>(),
-    call: [in_workspace as *const c_void; 3],
-};
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Target {
     guild: u64,
@@ -208,23 +201,52 @@ extern "C-unwind" fn show_detour(workspace: *mut c_void, channel: u64, tag: u64,
     }
 }
 
-unsafe extern "C-unwind" fn in_workspace(
-    target: *const Target,
-    workspace: *mut c_void,
-    _vtable: *const c_void,
-    app: *mut c_void,
-) {
-    let [id, counts, low, high] = *HANDLE.lock().unwrap_or_else(|err| err.into_inner());
-    let mut cx = [app as u64, id, counts, low, high];
-    // SAFETY: open() keeps the target alive for the update, and Phoenix leases the workspace to this closure.
-    unsafe {
-        let Target {
-            guild,
-            channel,
-            message,
-        } = *target;
-        let open: extern "C-unwind" fn(*mut c_void, u64, u64, u64, u64, u64, u64, *mut [u64; 5]) =
-            std::mem::transmute(OPEN.load(Ordering::Relaxed));
+type Update = extern "C-unwind" fn(*mut c_void, *const [u64; 4], *const u8, usize, *mut c_void, *const Vtable);
+
+// Phoenix panics when the entity is leased already, so call it from the top of the main thread.
+pub(crate) fn update<F: FnMut(*mut c_void, *mut c_void)>(app: *mut c_void, handle: [u64; 4], name: &str, run: F) {
+    unsafe extern "C-unwind" fn call<F: FnMut(*mut c_void, *mut c_void)>(
+        data: *mut ([u64; 4], F),
+        entity: *mut c_void,
+        _vtable: *const c_void,
+        app: *mut c_void,
+    ) {
+        // SAFETY: update() keeps its closure alive for the call and nothing else holds it.
+        let ([id, counts, low, high], run) = unsafe { &mut *data };
+        let mut cx = [app as u64, *id, *counts, *low, *high];
+        run(entity, cx.as_mut_ptr().cast());
+    }
+    let vtable = Vtable {
+        drop: 0,
+        size: size_of::<([u64; 4], F)>(),
+        align: align_of::<([u64; 4], F)>(),
+        call: [call::<F> as *const c_void; 3],
+    };
+    let mut data = (handle, run);
+    // SAFETY: the type-erased App::update_entity takes the app, the entity, its type name and a boxed closure's data
+    // and vtable. Phoenix handed out this handle, and the closure is only borrowed for the call.
+    let update: Update = unsafe { std::mem::transmute(UPDATE.load(Ordering::Relaxed)) };
+    update(app, &handle, name.as_ptr(), name.len(), (&raw mut data).cast(), &vtable);
+}
+
+pub(crate) fn update_workspace(app: *mut c_void, run: impl FnMut(*mut c_void, *mut c_void)) {
+    let handle = *HANDLE.lock().unwrap_or_else(|err| err.into_inner());
+    if handle[0] == 0 {
+        return crate::log("open_channel: Phoenix has no workspace yet");
+    }
+    update(app, handle, WORKSPACE, run);
+}
+
+fn open(app: *mut c_void, target: Target) {
+    let Target {
+        guild,
+        channel,
+        message,
+    } = target;
+    update_workspace(app, |workspace, cx| {
+        // SAFETY: Phoenix's own open_channel_link, called with the workspace leased to this closure and its context.
+        let open: extern "C-unwind" fn(*mut c_void, u64, u64, u64, u64, u64, u64, *mut c_void) =
+            unsafe { std::mem::transmute(OPEN.load(Ordering::Relaxed)) };
         open(
             workspace,
             (guild != 0) as u64,
@@ -233,30 +255,9 @@ unsafe extern "C-unwind" fn in_workspace(
             (message != 0) as u64,
             message,
             0,
-            &mut cx,
+            cx,
         );
-    }
-}
-
-fn open(app: *mut c_void, target: Target) {
-    let handle = *HANDLE.lock().unwrap_or_else(|err| err.into_inner());
-    if handle[0] == 0 {
-        return crate::log("open_channel: Phoenix has no workspace yet");
-    }
-    // SAFETY: the type-erased App::update_entity takes the app, the entity, its type name and a boxed closure's data
-    // and vtable. Phoenix handed out this handle, and the closure only borrows the target.
-    unsafe {
-        let update: extern "C-unwind" fn(*mut c_void, *const [u64; 4], *const u8, usize, *const Target, *const Vtable) =
-            std::mem::transmute(UPDATE.load(Ordering::Relaxed));
-        update(
-            app,
-            &handle,
-            WORKSPACE.as_ptr(),
-            WORKSPACE.len(),
-            &target,
-            &IN_WORKSPACE,
-        );
-    }
+    });
 }
 
 fn parse(args: &Value) -> Result<Target, String> {
