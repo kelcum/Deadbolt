@@ -124,6 +124,8 @@ fn on_attach() {
     let mut status = vec![
         host.as_ref()
             .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open),
+        host.as_ref()
+            .map_or_else(|| "app access: host image not found".to_owned(), patches::app_access::open),
     ];
     status.extend(answers.iter().map(|answers| match answers {
         Ok((_, restored)) => restored.clone(),

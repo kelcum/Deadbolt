@@ -44,7 +44,7 @@ Stable, PTB and Canary switched to Phoenix run from a `phoenix-<version>` folder
 `lib.rs` holds the entry points (`DllMain` on Windows, a constructor elsewhere) and `on_attach`, which runs before Phoenix's own code does:
 
 1. Read the host image (`utils/image.rs`) and restore the answers saved for this build from `cache/locate-<build>.bin`.
-2. Open the access gate (`patches/gate.rs`) and apply the patches that built-in plugins declare (`patches/declared.rs`). These have to be in place before Phoenix runs.
+2. Open the access gate (`patches/gate.rs`), grant the app access experiments (`patches/app_access.rs`) and apply the patches that built-in plugins declare (`patches/declared.rs`). These have to be in place before Phoenix runs.
 3. Install the hooks: gateway, REST, typing, notifications, messages, the event gate of NoTrack and the settings sidebar. Which of them run depends on the platform, see the `cfg` lines in `on_attach`.
 4. On a background thread: write one status line per step to the log, run the hook self-test, start the plugin engine and the updater, prepare the GPUI controls, and save the located answers for the next start.
 

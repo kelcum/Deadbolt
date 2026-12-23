@@ -33,6 +33,7 @@ always_trust.server_name_check = 0xc6482fd
 always_trust.suspicious_download = 0x18e5c3c0
 always_trust.trusted_domain = 0x16c1bf54
 anonymise_file_names.add_button = 0x125e9933
+app_access.evaluator = 0x1652eae9
 auto_zipper.add = 0xea15adf
 auto_zipper.drop = 0xea140fa
 auto_zipper.stage = 0x11249334
