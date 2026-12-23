@@ -627,6 +627,7 @@ users.avatar_url.store.current_offset = 0x3880
 users.avatar_url.store.lookup = 0xcc54ce0
 users.avatar_url.store.read = 0xc845b20
 users.avatar_url.store.release = 0x40ff
+users.avatar_url.store.user_id_offset = 0x28
 users.avatar_url.store.users_offset = 0x3aa0
 users.media_sites.refused.location_is_not_passed_to_the_store_read.0 = 0xdb00d91
 users.media_sites.refused.location_is_not_passed_to_the_store_read.count = 1
