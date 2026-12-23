@@ -589,6 +589,7 @@ users.avatar_url.store.current_offset = 0x3760
 users.avatar_url.store.lookup = 0xdb2761c
 users.avatar_url.store.read = 0xb9e25ec
 users.avatar_url.store.release = 0x90c04e0
+users.avatar_url.store.user_id_offset = 0x28
 users.avatar_url.store.users_offset = 0x40c0
 vc_double_click.check = 0x4431c8c
 volume_booster.amp_to_perceptual = 0x8dc6a80
