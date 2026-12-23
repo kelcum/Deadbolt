@@ -352,6 +352,9 @@ declare namespace Equicord {
          * "equicord:speaking" is sent with { userId: string, speakingFlags: number } when someone in your call, you
          * included, starts or stops speaking.
          * "equicord:draft-change" is sent with { channelId: string, draft: string } when a chat input's text changes.
+         * "equicord:message-edit" is sent with { channelId: string, messageId: string } when you start editing a message.
+         * "equicord:edit-paste" is sent with { channelId: string, messageId: string, files?: { name: string, bytesBase64: string }[], error?: string }
+         * when files are pasted while editing a message and AddAttachments is on.
          * "equicord:channel-select" is sent with { channelId: string, guildId: string | null } when Phoenix opens a channel.
          * "equicord:messages-loaded" is sent with { channelId: string } when a page of a channel's history lands. */
         gateway?: Record<string, Listener>;
@@ -1077,8 +1080,10 @@ declare namespace Equicord {
         danger?: boolean;
         /** headerBar: the title bar ("headerbar", the default) or the channel toolbar ("channeltoolbar"). */
         location?: "headerbar" | "channeltoolbar" | "roles";
-        /** chatBox: only the main chat ("main"), or the main chat and the thread sidebar ("any"). Every composer when unset. */
-        chat?: "main" | "any";
+        /** chatBox: only the main chat ("main"), the main chat and the thread sidebar ("any"), or the box a message is edited in ("edit"), where clicks carry channelId and messageId. Every composer when unset. */
+        chat?: "main" | "any" | "edit";
+        /** chatBox: with chat "edit", only while one of these messages is edited. */
+        messageIds?: string[];
         chatBarButtonWrapper?: { open: boolean; priority?: number; hideWhenDisabled?: boolean; };
         /** userArea: colors the icon like a muted button (redGlow) or in Discord's warning orange (orangeGlow). */
         redGlow?: boolean;

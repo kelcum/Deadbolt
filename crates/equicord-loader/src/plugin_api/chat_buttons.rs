@@ -282,7 +282,11 @@ fn composer_entries() -> Vec<ExtensionEntry> {
     let main = main_channel == 0 || COMPOSER_CHANNEL.load(Ordering::Relaxed) == main_channel;
     extensions::visible_for_slot("chat_button")
         .into_iter()
-        .filter(|entry| main || entry.meta["chat"].as_str() != Some("main"))
+        .filter(|entry| match entry.meta["chat"].as_str() {
+            Some("main") => main,
+            Some("edit") => false,
+            _ => true,
+        })
         .collect()
 }
 

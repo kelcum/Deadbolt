@@ -21,7 +21,7 @@ dev = []
 
 [dependencies]
 memchr = "2"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "encoder", "block_encoder", "instr_info"] }
 
 rquickjs = { optional = true, version = "0.15", default-features = false, features = ["std"] }

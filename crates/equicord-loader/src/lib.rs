@@ -288,6 +288,7 @@ fn on_attach() {
         status.push(crate::plugin_api::self_video::install(host));
         status.push(patches::anonymise_file_names::install(host));
         status.push(patches::auto_zipper::install(host));
+        status.push(patches::edit_attachments::install(host));
     } else {
         status.push("native_plugins: host image not found".to_owned());
     }
