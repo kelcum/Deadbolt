@@ -164,6 +164,7 @@ mod native {
 
     const OPTIONS_LIMIT: usize = 0x1000;
     const SPAWN_ARGUMENTS: usize = 6;
+    const SPAWN_CALL_BYTES: usize = 0x40;
     const BYTES_SIZE: usize = 0x20;
     const HEADER_SIZE: usize = std::mem::size_of::<[usize; 6]>();
     const STRING_SIZE: usize = 0x18;
@@ -853,12 +854,13 @@ mod native {
             return Err(format!("spawn caller not unique ({} matches)", sites.len()));
         };
         let (start, end) = image.function_bounds(site).ok_or("spawn caller has no unwind info")?;
-        let calls = image.calls_in(site, end).into_iter().map(|(_, target)| target);
+        let calls = image.branches(site, end, Callees::DIRECT_AND_SLOT_CALLS);
         match calls
-            .filter(|target| !(start..end).contains(target))
+            .into_iter()
+            .filter(|(_, target)| !(start..end).contains(target))
             .collect::<Vec<_>>()[..]
         {
-            [spawn, join_drop, ..] => Ok([spawn, join_drop]),
+            [(at, spawn), (_, join_drop), ..] if at < site + SPAWN_CALL_BYTES => Ok([spawn, join_drop]),
             _ => Err("spawn call not found".to_owned()),
         }
     }
@@ -870,7 +872,7 @@ mod native {
             return Err(format!("spawn caller not unique ({} matches)", sites.len()));
         };
         let (_, end) = image.function_bounds(site).ok_or("spawn caller has no unwind info")?;
-        let end = end.min(site + 0x40);
+        let end = end.min(site + SPAWN_CALL_BYTES);
         let &(_, location) = flow::addresses(image, site, end)
             .first()
             .ok_or("spawn Location argument not found")?;
