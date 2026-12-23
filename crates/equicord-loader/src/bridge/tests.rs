@@ -11823,3 +11823,173 @@ fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() 
     .map(|(id, name, icon)| (id.to_owned(), name.to_owned(), icon.to_owned()));
     assert_eq!(shown, expected);
 }
+
+#[test]
+fn deadbolt_command_plugins_reply_only_to_you() {
+    let mut rig = Rig::new();
+    plugins::natives::register_os();
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    static COPIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    COPIED.lock().unwrap().clear();
+    plugins::natives::register("copyToClipboard", |args| {
+        COPIED
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Bool(true))
+    });
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "5", "username": "me" },
+            "guilds": [{ "id": "175928847299117063", "name": "Bolt", "roles": [{ "id": "1" }, { "id": "2" }],
+                "channels": [{ "id": "1", "type": 0, "name": "general" }] }],
+            "users": [{ "id": "7", "username": "karnak", "global_name": "Karnak" }],
+            "relationships": [{ "id": "7", "type": 1, "user": { "id": "7", "username": "karnak", "global_name": "Karnak" } }],
+        })
+        .to_string(),
+    );
+    for name in [
+        "BetterFormatting",
+        "BetterFriendList",
+        "CaseConvert",
+        "CoinFlip",
+        "DiceRoll",
+        "EightBall",
+        "JsonFormat",
+        "LinkInspector",
+        "LocalAliases",
+        "MessageTemplates",
+        "MockText",
+        "OnlineFriendCount",
+        "PasswordGen",
+        "PersonalChecklist",
+        "PickOne",
+        "QuickNotes",
+        "RandomColor",
+        "ReverseText",
+        "ServerCounter",
+        "ServerDetails",
+        "Slugify",
+        "TextRedactor",
+        "UnixTime",
+        "WordStats",
+    ] {
+        rig.builtin(name);
+    }
+    for (content, reply) in [
+        ("/coinflip", "🪙"),
+        ("/roll count:3 sides:4", "3d4"),
+        ("/8ball will it work", "will it work"),
+        ("/pick tacos, tacos", "I pick: **tacos**"),
+        ("/randomcolor", "rgb("),
+        ("/reverse abc", "cba"),
+        ("/mock hello", "HeLlO"),
+        ("/slug Héllo Wörld", "hello-world"),
+        ("/case snake Hello World", "hello_world"),
+        ("/timestamp 2026-12-25T09:00:00Z", "1798189200"),
+        ("/json {\"a\":1}", "Valid JSON"),
+        ("/wordstats one two. three", "Words: **3**"),
+        ("/genpass length:12", "🔐"),
+        ("/dbformat bold hi", "copied"),
+        ("/dblinkinspect http://xn--a.com", "Internationalized"),
+        ("/dbredact mail me at a@b.co", "Redacted"),
+        ("/dbtemplate save name:hey text:yo", "Saved locally: hey"),
+        ("/dbtemplate copy name:hey", "Copied template"),
+        ("/dbnote save name:todo text:ship", "Saved locally: todo"),
+        ("/dbnote read name:todo", "ship"),
+        ("/dbchecklist add text:port", "Task added"),
+        ("/dbchecklist list", "Open"),
+        ("/dbalias save name:k kind:user id:195516525631897600", "Alias saved"),
+        ("/dbservers", "Joined servers: 1"),
+        ("/dbfriends", "Friends: 1"),
+        ("/dbfriendsearch karn", "Karnak (@karnak)"),
+        ("/dbserverdetails", "Cached roles: 2"),
+    ] {
+        TOASTS.lock().unwrap().clear();
+        let send = json!({ "channelId": "1", "content": content, "nonce": "2" }).to_string();
+        assert!(
+            matches!(rig.before("equicord:send", &send), Some(Verdict::Drop)),
+            "{content}"
+        );
+        for _ in 0..4 {
+            rig.engine.fire_all_timers();
+            rig.pump();
+        }
+        let toasts = TOASTS.lock().unwrap();
+        assert!(
+            toasts.iter().any(|toast| toast.contains(reply)),
+            "{content}: {toasts:?}"
+        );
+    }
+    assert_eq!(*COPIED.lock().unwrap(), ["**hi**", "mail me at [email]", "yo"]);
+}
+
+#[test]
+fn deadbolt_send_guards_hold_a_message_until_it_is_sent_again() {
+    let mut rig = Rig::new();
+    crate::api::state::ingest("READY", &json!({ "user": { "id": "5", "username": "me" } }).to_string());
+    rig.builtin("ConfirmMassMention");
+    let passes = |rig: &mut Rig, content: &str| {
+        let message = json!({ "channelId": "1", "content": content, "nonce": "2" }).to_string();
+        !matches!(rig.before("equicord:send", &message), Some(Verdict::Drop))
+    };
+    assert!(passes(&mut rig, "mail me@everyone.com"));
+    assert!(!passes(&mut rig, "hi @everyone"));
+    assert!(passes(&mut rig, "hi @everyone"));
+    rig.disable("ConfirmMassMention");
+
+    rig.builtin("DoubleSendGuard");
+    assert!(passes(&mut rig, "again"));
+    let sent = json!({ "id": "9", "channel_id": "1", "content": "again", "author": { "id": "5" } }).to_string();
+    rig.after("MESSAGE_CREATE", &sent);
+    assert!(passes(&mut rig, "different"));
+    assert!(!passes(&mut rig, "again"));
+    assert!(passes(&mut rig, "again"));
+}
+
+#[test]
+fn deadbolt_auto_spoiler_and_link_guard() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.AutoSpoiler.everywhere", true);
+    settings_model::put("plugins.AutoSpoiler.fileTypes", json!("images"));
+    rig.builtin("AutoSpoiler");
+    let request = json!({
+        "method": "POST", "url": "/channels/123/messages",
+        "body": { "nonce": "1", "attachments": [{ "filename": "a.png" }, { "filename": "b.txt" }, { "filename": "SPOILER_c.jpg" }] }
+    });
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &request.to_string()) else {
+        panic!("expected renamed attachments");
+    };
+    let sent = serde_json::from_str::<Value>(&out).unwrap()["body"]["attachments"].clone();
+    assert_eq!(
+        sent,
+        json!([{ "filename": "SPOILER_a.png" }, { "filename": "b.txt" }, { "filename": "SPOILER_c.jpg" }])
+    );
+    settings_model::set("plugins.AutoSpoiler.everywhere", false);
+    settings_model::put("plugins.AutoSpoiler.fileTypes", json!("all"));
+    plugins::unregister("AutoSpoiler");
+
+    rig.builtin("LinkGuard");
+    let node = rig.message_accessory(
+        "LinkGuard",
+        1,
+        50,
+        json!({ "content": "[discord.com](https://dlscord.com/x)", "author": { "id": "7" } }),
+    );
+    assert_valid_ui_node(&node, "LinkGuard");
+    let text = node.to_string();
+    assert!(text.contains("Looks a lot like discord.com"), "{text}");
+    assert!(
+        text.contains("The text says discord.com but the link goes to dlscord.com"),
+        "{text}"
+    );
+}

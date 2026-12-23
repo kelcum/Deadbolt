@@ -815,6 +815,8 @@ declare namespace Equicord {
         showItemInFolder?(path: string): boolean;
         copyToClipboard?(text: string): boolean;
         readClipboard?(): string;
+        /** Up to 1024 bytes from the system's secure random source. */
+        randomBytes?(length: number): number[];
         toggleDevTools?(): boolean;
         resolveTimeZone?(zone?: string, ms?: number): {
             valid: boolean;
