@@ -1,22 +1,34 @@
+use std::ops::ControlFlow;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::{FEW_CALLERS_SITES_MAX, OUTSIDE_DIRECT_AND_SLOT_CALLS, functions_referencing, read_u32, x86_code};
+use super::locate::{FEW_CALLERS_SITES_MAX, OUTSIDE_DIRECT_AND_SLOT_CALLS, functions_referencing};
 use crate::api::settings_model;
 use crate::utils::arguments::forwards;
-use crate::utils::arm64::{self, Ins};
+use crate::utils::arm64;
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Bounded, Image, Survivors};
+use crate::utils::image::{Bounded, Callees, Image, Survivors};
+use crate::utils::ops::{self, Cond, Condition, Op};
 
 static DOWNLOAD_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static DOMAIN_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static NAME_CHECK: Mutex<Option<NameCheck>> = Mutex::new(None);
+static OPEN_DELETE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static DELETE: AtomicUsize = AtomicUsize::new(0);
+static NAME_PROMPT: Mutex<Option<NamePrompt>> = Mutex::new(None);
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct NameCheck {
+pub struct NamePrompt {
     pub site: usize,
     pub original: Vec<u8>,
     pub skip: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeleteTargets {
+    pub open: usize,
+    pub name_prompt: NamePrompt,
+    pub delete: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,64 +126,140 @@ pub fn locate(image: &Image) -> Result<AlwaysTrustTargets, String> {
     })
 }
 
-pub fn locate_name_check(image: &Image) -> Result<NameCheck, String> {
-    let anchor = b"You didn't enter the server name correctly";
-    let mut found: Vec<NameCheck> = Vec::new();
-    for load in image.find(anchor).into_iter().flat_map(|at| image.lea_refs(at)) {
-        let Some((start, end)) = image.function_bounds(load) else {
-            continue;
-        };
-        if image.arm64 {
-            for pc in (start..end).step_by(4) {
-                let Some(word) = read_u32(image, pc) else { continue };
-                if let Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. } =
-                    arm64::decode(word, pc)
-                    && target == load
-                {
-                    found.push(NameCheck {
-                        site: pc,
-                        original: word.to_le_bytes().to_vec(),
-                        skip: arm64::NOP.to_le_bytes().to_vec(),
-                    });
-                }
-            }
-        } else {
-            for ins in x86_code(image, start, end) {
-                if ins.is_jcc_short_or_near() && ins.near_branch_target() as usize == load {
-                    let site = ins.ip() as usize;
-                    found.push(NameCheck {
-                        site,
-                        original: image.read(site, ins.len()).unwrap_or_default().to_vec(),
-                        skip: vec![0x90; ins.len()],
-                    });
-                }
-            }
-        }
-    }
-    found.dedup();
-    match &found[..] {
-        [check] if check.original.len() == check.skip.len() => Ok(check.clone()),
-        _ => Err(format!("server name check not unique ({} matches)", found.len())),
-    }
+pub fn locate_delete(image: &Image) -> Result<DeleteTargets, String> {
+    let file: &[&[u8]] = &[b"src/delete_server.rs"];
+    let titles = functions_referencing(image, b"Delete '{name}'");
+    let (open, name_prompt) = image
+        .choose_in_file(file, 37, Survivors::One, |(start, end)| {
+            Ok((start, locate_name_prompt(image, start, end, &titles)?))
+        })
+        .named("delete server dialog")?;
+    let clicks = functions_referencing(image, b"You didn't enter the server name correctly");
+    let delete = image
+        .choose_in_file(file, 16, Survivors::One, |(start, _)| {
+            clicks
+                .iter()
+                .filter_map(|&click| image.function_bounds(click))
+                .any(|(from, to)| {
+                    let calls = image.branches(from, to, Callees::DIRECT_AND_SLOT_CALLS);
+                    flow::walk(image, from, to, |insn, state| {
+                        if calls.contains(&(insn.at, start))
+                            && state.argument(0) == Value::Argument(0)
+                            && matches!(
+                                state.argument(1),
+                                Value::Loaded {
+                                    from: Holder::Argument(0),
+                                    size: 8,
+                                    ..
+                                }
+                            )
+                            && matches!(
+                                state.argument(2),
+                                Value::Offset {
+                                    from: Holder::Argument(0),
+                                    ..
+                                }
+                            )
+                            && state.argument(3) == Value::Argument(2)
+                        {
+                            return ControlFlow::Break(());
+                        }
+                        ControlFlow::Continue(())
+                    })
+                    .is_some()
+                })
+                .then_some(start)
+                .ok_or_else(|| "not called by the dialog's delete button".to_string())
+        })
+        .named("delete server request")?;
+    Ok(DeleteTargets {
+        open,
+        name_prompt,
+        delete,
+    })
 }
 
-fn apply_name_check() {
-    let Some(check) = NAME_CHECK.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+// Both ways out of this branch build the same title first, and it is taken when the name has to be typed.
+fn locate_name_prompt(
+    image: &Image,
+    start: usize,
+    end: usize,
+    titles: &std::collections::BTreeSet<usize>,
+) -> Result<NamePrompt, String> {
+    let calls = image.branches(start, end, Callees::DIRECT_AND_SLOT_CALLS);
+    let title_first = |from: usize| {
+        calls
+            .iter()
+            .find(|&&(site, _)| site >= from)
+            .is_some_and(|(_, target)| titles.contains(target))
+    };
+    let found: Vec<(usize, usize)> = ops::code(image, start, end)
+        .into_iter()
+        .filter(|insn| {
+            matches!(insn.op, Op::Branch(target) if target > insn.at && title_first(target))
+                && title_first(insn.at + insn.len)
+                && matches!(
+                    insn.condition,
+                    Some(Condition::Flags(Cond::Equal) | Condition::Compared(_, Cond::Equal))
+                )
+        })
+        .map(|insn| (insn.at, insn.len))
+        .collect();
+    let [(site, len)] = found[..] else {
+        return Err(format!("name prompt branch not unique ({} matches)", found.len()));
+    };
+    name_prompt(image, site, len)
+}
+
+fn locate_name_check(image: &Image) -> Result<NamePrompt, String> {
+    let mut found: Vec<(usize, usize)> = image
+        .find(b"You didn't enter the server name correctly")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|load| Some((load, image.function_bounds(load)?)))
+        .flat_map(|(load, (start, end))| {
+            ops::code(image, start, end)
+                .into_iter()
+                .filter(move |insn| matches!(insn.op, Op::Branch(target) if target == load))
+                .map(|insn| (insn.at, insn.len))
+        })
+        .collect();
+    found.dedup();
+    let [(site, len)] = found[..] else {
+        return Err(format!("server name check not unique ({} matches)", found.len()));
+    };
+    name_prompt(image, site, len)
+}
+
+fn name_prompt(image: &Image, site: usize, len: usize) -> Result<NamePrompt, String> {
+    Ok(NamePrompt {
+        site,
+        original: image.read(site, len).ok_or("server name branch unreadable")?.to_vec(),
+        skip: if image.arm64 {
+            arm64::NOP.to_le_bytes().to_vec()
+        } else {
+            vec![0x90; len]
+        },
+    })
+}
+
+fn apply_name_prompt() {
+    let Some(prompt) = NAME_PROMPT.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
         return;
     };
     let bytes = if enabled("noDeleteSafety") {
-        &check.skip
+        &prompt.skip
     } else {
-        &check.original
+        &prompt.original
     };
-    // SAFETY: the site is the conditional branch to the wrong name error found above, and both
-    // byte runs have its length.
-    let _ = unsafe { crate::utils::sys::write_code(check.site, bytes) };
+    // SAFETY: the site is the conditional branch to the name field or to its error found above, and both byte
+    // runs have its length.
+    let _ = unsafe { crate::utils::sys::write_code(prompt.site, bytes) };
 }
 
 fn on_setting_change(path: &str) {
     if path == "plugins.AlwaysTrust.enabled" || path == "plugins.AlwaysTrust.noDeleteSafety" {
-        apply_name_check();
+        apply_name_prompt();
     }
 }
 
@@ -200,6 +288,68 @@ extern "C-unwind" fn trusted_domain_detour(links: usize, url: *const u8, len: us
     original(links, url, len)
 }
 
+extern "C-unwind" fn open_delete_detour(
+    window: usize,
+    settings: usize,
+    guild: u64,
+    on_close: *const [(*mut usize, *const usize); 2],
+    app: usize,
+) {
+    if enabled("noDeleteSafety") && !enabled("confirmModal") {
+        // SAFETY: set before the entry is patched. The delete button of Phoenix's own dialog passes the same
+        // four values, and the two callbacks were moved to us, so they are released once it returned.
+        unsafe {
+            let delete: extern "C-unwind" fn(usize, u64, *const [(*mut usize, *const usize); 2], usize) =
+                std::mem::transmute(DELETE.load(Ordering::Acquire));
+            delete(settings, guild, on_close, app);
+            for (callback, vtable) in *on_close {
+                *callback -= 1;
+                let [drop, _, align] = *vtable.cast::<[usize; 3]>();
+                if *callback == 0 && drop != 0 {
+                    let drop: extern "C-unwind" fn(usize) = std::mem::transmute(drop);
+                    drop(callback as usize + align.max(16));
+                }
+            }
+        }
+        return;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, usize, u64, *const [(*mut usize, *const usize); 2], usize) =
+        unsafe { std::mem::transmute(OPEN_DELETE_TRAMP.load(Ordering::Acquire)) };
+    original(window, settings, guild, on_close, app)
+}
+
+fn install_delete(image: &Image) -> Result<String, String> {
+    let targets = locate_delete(image)?;
+    forwards(image, targets.open, 5)
+        .and(forwards(image, targets.delete, 4))
+        .map_err(|refusal| refusal.describe("delete server"))?;
+    DELETE.store(targets.delete, Ordering::Release);
+    // SAFETY: the target starts the function found above, which takes the five arguments of the detour and
+    // returns nothing.
+    unsafe {
+        Hook::install(
+            targets.open,
+            open_delete_detour as *const () as usize,
+            &OPEN_DELETE_TRAMP,
+        )
+    }
+    .map_err(|e| format!("delete server hook failed: {e}"))?;
+    let line = format!(
+        "AlwaysTrust: hooked the delete server dialog at {:#x}, name prompt at {:#x}",
+        targets.open - image.base,
+        targets.name_prompt.site - image.base
+    );
+    skip_name_prompt(targets.name_prompt);
+    Ok(line)
+}
+
+fn skip_name_prompt(prompt: NamePrompt) {
+    *NAME_PROMPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(prompt);
+    apply_name_prompt();
+    settings_model::on_change(on_setting_change);
+}
+
 fn hookable(image: &Image, targets: &AlwaysTrustTargets) -> Result<(), String> {
     forwards(image, targets.suspicious_download, 3)
         .and(forwards(image, targets.trusted_domain, 3))
@@ -207,16 +357,17 @@ fn hookable(image: &Image, targets: &AlwaysTrustTargets) -> Result<(), String> {
 }
 
 pub fn install(image: &Image) -> Vec<String> {
-    let name_check = match locate_name_check(image) {
+    let delete = install_delete(image).unwrap_or_else(|e| match locate_name_check(image) {
         Ok(check) => {
-            let line = format!("AlwaysTrust: server name check found at {:#x}", check.site - image.base);
-            *NAME_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some(check);
-            apply_name_check();
-            settings_model::on_change(on_setting_change);
+            let line = format!(
+                "AlwaysTrust: {e}, only the server name check at {:#x} is skipped",
+                check.site - image.base
+            );
+            skip_name_prompt(check);
             line
         }
-        Err(e) => format!("AlwaysTrust: {e}"),
-    };
+        Err(check) => format!("AlwaysTrust: {e}, {check}"),
+    });
     let links = match locate(image) {
         Err(e) => format!("AlwaysTrust: {e}"),
         Ok(targets) => {
@@ -248,7 +399,7 @@ pub fn install(image: &Image) -> Vec<String> {
             }
         }
     };
-    vec![name_check, links]
+    vec![delete, links]
 }
 
 #[cfg(test)]
@@ -256,7 +407,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn locates_the_link_checks() {
+    fn locates_the_link_checks_and_the_delete_dialog() {
         use crate::utils::pins::{Address, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
@@ -271,7 +422,20 @@ mod tests {
             let mut pins = Pins::open(&image, "always_trust");
             pins.pin("suspicious_download", found.map(|t| at(t.suspicious_download)));
             pins.pin("trusted_domain", found.map(|t| at(t.trusted_domain)));
-            pins.pin("server_name_check", locate_name_check(&image).ok().map(|c| at(c.site)));
+            if image.functions_in_file(b"src/delete_server.rs").is_empty() {
+                let check = locate_name_check(&image)
+                    .inspect_err(|e| println!("{variable}: {e}"))
+                    .ok();
+                pins.pin("server_name_check", check.map(|check| at(check.site)));
+                continue;
+            }
+            let delete = locate_delete(&image)
+                .inspect_err(|e| println!("{variable}: {e}"))
+                .ok()
+                .filter(|t| forwards(&image, t.open, 5).and(forwards(&image, t.delete, 4)).is_ok());
+            pins.pin("delete_dialog", delete.as_ref().map(|t| at(t.open)));
+            pins.pin("delete_name_prompt", delete.as_ref().map(|t| at(t.name_prompt.site)));
+            pins.pin("delete_request", delete.map(|t| at(t.delete)));
         }
     }
 }
