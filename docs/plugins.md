@@ -94,6 +94,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Read a slash command's reply target | `ctx.messageReference` in `execute(args, ctx)` | `plugins/spotifyShareCommands` keeps the target by returning content |
 | Add slash commands, with replies only you see | `commands` in the manifest, or `registerCommand` from `@api/Commands` | `plugins/betterCommands` |
 | Add buttons to the chat input bar | `addChatBarButton` from `@api/ChatButtons` | `plugins/silentMessageToggle` |
+| Add buttons to the box a message is edited in, or know when an edit starts | `addChatBarButton` with `chat: "edit"`, the `equicord:message-edit` event | `plugins/addAttachments` |
 | Wrap the native and plugin chat buttons | Pass `chatBarButtonWrapper: { open, priority?, hideWhenDisabled? }` to `addChatBarButton` or `updateChatBarButton`. Higher priorities wrap lower ones. The default is zero. Wrappers require a nonempty native action list. `hideWhenDisabled` hides the wrapper when Send is disabled, only its optional divider accompanies it and no plugin button is enabled. Unknown native actions keep the wrapper visible. | `plugins/hideChatButtons` |
 | Add buttons to the expression picker or the GIF picker | `addExpressionPickerButton` from `@api/ExpressionPicker`, `addGifPickerButton` from `@api/GifPicker` | `plugins/favoriteAnything`, `plugins/gifProviderSwitcher` |
 | Add buttons to the bar over a hovered message | `messagePopoverButton` in the manifest, or `addMessagePopoverButton` from `@api/MessagePopover` | `plugins/baseDecoder` |

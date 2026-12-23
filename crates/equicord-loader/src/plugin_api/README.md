@@ -156,6 +156,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
   - send a Spotify link and a custom tag as replies with mentions on and off. Check that the reply bar clears after each send
   - saved drafts on Linux and macOS, and before opening a channel on arm64
   - getDraft, getDrafts and equicord:draft-change with the thread sidebar open
+  - the Add Attachments button while editing, and pasting files and images into an edit, on Linux and macOS
   - insertText and setDraft at the cursor and undo on Linux x64, and with a selection, the typing indicator and that a closed input is refused on Windows x64 and Linux x64
 
 - MessageEvents

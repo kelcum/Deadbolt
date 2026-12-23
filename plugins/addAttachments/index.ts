@@ -1,3 +1,4 @@
+import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
 import { pickFiles } from "@api/Files";
 import { RestAPI } from "@api/RestAPI";
 import { ChannelStore, MessageStore, PermissionStore, UserStore } from "@api/Stores";
@@ -73,6 +74,8 @@ function canAddAttachments(msg: Record<string, any>) {
     );
 }
 
+let editable: string[] = [];
+
 definePlugin({
     name: "AddAttachments",
     description: "Allows you to add new attachments while editing messages",
@@ -94,4 +97,42 @@ definePlugin({
             };
         },
     },
+
+    start() {
+        editable = [];
+        addChatBarButton("AddAttachments", {
+            chat: "edit",
+            messageIds: editable,
+            icon: "icons/Upload.svg",
+            tooltip: "Add Attachments",
+            onClick({ channelId, messageId }) {
+                if (!channelId || !messageId) return;
+
+                const msg = MessageStore.getMessage(channelId, messageId);
+                if (msg) void chooseAttachments(channelId, messageId, msg.attachments?.length ?? 0);
+            }
+        });
+    },
+
+    gateway: {
+        "equicord:message-edit"({ channelId, messageId }: { channelId: string; messageId: string; }) {
+            const msg = MessageStore.getMessage(channelId, messageId);
+            editable = editable.filter(id => id !== messageId).slice(-7);
+            if (msg && canAddAttachments(msg)) editable.push(messageId);
+            updateChatBarButton("AddAttachments", { messageIds: editable });
+        },
+        "equicord:edit-paste"({ channelId, messageId, files, error }: { channelId: string; messageId: string; files?: { name: string; bytesBase64: string; }[]; error?: string; }) {
+            if (!files) {
+                showToast?.(error ?? "The files could not be read.", "critical");
+                return;
+            }
+
+            void addAttachments(
+                channelId,
+                messageId,
+                MessageStore.getMessage(channelId, messageId)?.attachments?.length ?? 0,
+                files.map(({ name, bytesBase64 }) => ({ name, bytes: Uint8Array.from(atob(bytesBase64), char => char.charCodeAt(0)) }))
+            );
+        }
+    }
 });
