@@ -9,7 +9,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/Equicord/Equicord-2"
+repository = "https://github.com/kelcum/Deadbolt"
 publish = false
 
 [workspace.lints.rust]

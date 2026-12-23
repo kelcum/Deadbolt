@@ -187,7 +187,7 @@ extern "C" fn set_title_detour(this: Id, sel: Sel, title: Id) {
         let prefix = settings_model::value("plugins.Title.title")
             .and_then(|v| v.as_str().map(str::to_owned))
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Equicord".to_owned());
+            .unwrap_or_else(|| "Deadbolt".to_owned());
         let sel_utf8 = SEL_UTF8_STRING.load(Ordering::Relaxed) as Sel;
         let sel_mk = SEL_STRING_WITH_UTF8.load(Ordering::Relaxed) as Sel;
         let ns_str_cls = CLS_NSSTRING.load(Ordering::Relaxed) as Id;

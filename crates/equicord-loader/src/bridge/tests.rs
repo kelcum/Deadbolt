@@ -11781,3 +11781,45 @@ fn platform_indicators_appear_in_chat_once_the_presence_arrives() {
     }
     plugins::unregister("PlatformIndicators");
 }
+
+#[test]
+fn deadbolt_team_badges_come_before_custom_badges_and_hidden_ones_stay_hidden() {
+    let mut rig = Rig::new();
+    crate::api::datastore::set(
+        None,
+        "deadbolt-badges".to_owned(),
+        json!({
+            "custom": [
+                { "id": "aa", "users": ["195516525631897600"], "name": "Mine" },
+                { "id": "bb", "users": ["195516525631897600"], "name": "Hidden" },
+                { "id": "cc", "users": ["195516525631897600"], "name": "Not drawn" },
+            ],
+            "rendered": { "badges": { "aa": "aa-1.gif", "bb": "bb-1.png" }, "roles": { "owner": "owner-1.png" } },
+            "roles": { "owner": { "name": "The Owner", "detail": "" } },
+            "prefs": { "195516525631897600": { "hidden": ["requested_bb", "vesper_creator_badge"] } },
+        }),
+    )
+    .unwrap();
+    rig.builtin("DeadboltBadges");
+    rig.pump();
+    let user = "195516525631897600";
+    rig.after("equicord:badges", &json!({ "userId": user, "guildId": "" }).to_string());
+    let shown: Vec<_> = crate::plugin_api::badges::for_profile(user, "")
+        .into_iter()
+        .filter(|badge| badge.value["owner"] == "DeadboltBadges")
+        .map(|badge| {
+            (
+                badge.text("id").unwrap().to_owned(),
+                badge.text("name").unwrap().to_owned(),
+                badge.text("iconSrc").unwrap().rsplit('/').next().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("deadbolt_creator_badge", "The Owner", "owner-1.png"),
+        ("vitra_creator_badge", "KØRA Creator", "vitraCreator.png"),
+        ("requested_aa", "Mine", "aa-1.gif"),
+    ]
+    .map(|(id, name, icon)| (id.to_owned(), name.to_owned(), icon.to_owned()));
+    assert_eq!(shown, expected);
+}

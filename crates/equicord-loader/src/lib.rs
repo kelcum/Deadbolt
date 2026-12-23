@@ -343,7 +343,7 @@ fn on_attach() {
                 std::env::current_exe().map_or_else(|_| "the host".into(), |p| p.display().to_string())
             ));
             log(&format!(
-                "Equicord {} on {} {}",
+                "Deadbolt {} on {} {}",
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS,
                 std::env::consts::ARCH
@@ -730,7 +730,7 @@ fn default_home() -> PathBuf {
     #[cfg(windows)]
     {
         let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-        base.join("Equicord")
+        base.join("DeadboltPhoenix")
     }
     #[cfg(unix)]
     {

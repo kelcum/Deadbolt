@@ -33,7 +33,7 @@ const LOCATION_CHOICES: [Choice; 6] = [
 static SETTINGS: [Setting; 1] = [Setting {
     key: SETTINGS_LOCATION_KEY,
     label: "Settings Location",
-    description: "Where to put the Equicord settings section in Discord's settings menu.",
+    description: "Where to put the Deadbolt settings section in Discord's settings menu.",
     default: Literal::Text("top"),
     choices: Choices::Options(&LOCATION_CHOICES),
     restart_needed: false,

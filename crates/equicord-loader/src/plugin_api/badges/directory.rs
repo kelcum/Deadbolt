@@ -205,7 +205,7 @@ fn directory_badge(id: u32, badge: &ProfileBadge) -> Option<Value> {
         "badge_id": id,
         "name": name,
         "description": badge.text("detail").or(badge.text("description")).unwrap_or(name),
-        "info_label": badge.text("infoLabel").unwrap_or("Equicord"),
+        "info_label": badge.text("infoLabel").unwrap_or("Deadbolt"),
         "rarity": badge.value["rarity"].as_u64().unwrap_or(1),
         "simple_icon_url": icon,
         "complex_icon_static_url": large,

@@ -148,7 +148,7 @@ pub static TOGGLES: [Toggle; 7] = [
     ANALYTICS,
     Toggle {
         key: "autoUpdate",
-        label: "Automatically update Equicord",
+        label: "Automatically update Deadbolt",
         default: true,
     },
     Toggle {

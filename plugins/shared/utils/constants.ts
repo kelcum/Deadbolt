@@ -1397,3 +1397,26 @@ export const PermissionsBits = Object.freeze({
     CREATE_GUILD_EXPRESSIONS: 1n << 43n,
     SEND_VOICE_MESSAGES: 1n << 46n,
 });
+
+export const DeadboltDevs = Object.freeze({
+    K3: {
+        name: "k3",
+        id: "195516525631897600",
+    },
+    Zot: {
+        name: "Zot",
+        id: "1531412914005606513",
+    },
+    dxcoy: {
+        name: "dxcoy",
+        id: "720465317226086413",
+    },
+    maws: {
+        name: "maws",
+        id: "1193711027456589864",
+    },
+    reqon: {
+        name: "reqon",
+        id: "497562304498368513",
+    },
+} satisfies Record<string, Dev>);

@@ -44,7 +44,7 @@ fn main() {
         use std::os::unix::fs::MetadataExt;
         if target.join("Contents/Resources/equicord-source").exists() {
             fail(format_args!(
-                "{} is an Equicord copy. Pass the original Discord Phoenix app",
+                "{} is a Deadbolt copy. Pass the original Discord Phoenix app",
                 target.display()
             ));
         }
@@ -54,7 +54,7 @@ fn main() {
         let copy = apps.join(
             brand
                 .as_ref()
-                .map_or("Equicord Phoenix.app".into(), |brand| format!("{}.app", brand.name)),
+                .map_or("Deadbolt Phoenix.app".into(), |brand| format!("{}.app", brand.name)),
         );
         let icns = brand.as_ref().map(|brand| brand.icns().unwrap_or_else(|err| fail(err)));
         let exe_rel = bundle::executable(&target).unwrap_or_else(|err| fail(err));
@@ -241,18 +241,18 @@ fn main() {
                 let brand = if brand.is_some() {
                     brand
                 } else if matches!(
-                    ask("apply Equicord branding? [y/N]").to_ascii_lowercase().as_str(),
+                    ask("apply Deadbolt branding? [y/N]").to_ascii_lowercase().as_str(),
                     "y" | "yes"
                 ) {
-                    let name = ask("name [Equicord]:");
-                    let image = ask("image file [Equicord icon]:");
+                    let name = ask("name [Deadbolt]:");
+                    let image = ask("image file [Deadbolt icon]:");
                     Some(brand::Brand::new(&name, image.trim_matches('"').as_ref()).map_err(SetupError::Brand)?)
                 } else {
                     None
                 };
                 install(&app, &loader.with_file_name("equicord.dll"), brand.as_ref()).map(Some)
             }),
-            "installed. Launch Equicord normally.",
+            "installed. Launch Discord normally.",
         ),
         _ if brand.is_some() => fail("--name, --icon and --image only work with --install"),
         Some("--uninstall") => report(app_dir().and_then(|app| uninstall(&app)), "uninstalled."),
@@ -367,31 +367,26 @@ impl std::fmt::Display for Uninstalled {
 fn app_dir() -> Result<std::path::PathBuf, SetupError> {
     let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(SetupError::NoLocalAppData)?);
     let standalone = local.join("DiscordPhoenix").join("app");
-    if standalone.is_dir() {
-        return Ok(standalone);
-    }
-    let launcher = ["Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment"]
-        .iter()
-        .find_map(|name| {
-            std::fs::read_dir(local.join(name))
-                .ok()?
-                .flatten()
-                .filter_map(|entry| {
-                    let name = entry.file_name().into_string().ok()?;
-                    let version = name
-                        .strip_prefix("phoenix-")?
-                        .split('.')
-                        .map(str::parse::<u32>)
-                        .collect::<Result<Vec<_>, _>>()
-                        .ok()?;
-                    let dir = entry.path();
-                    packaging::runtime_executable(&dir)
-                        .is_ok_and(|exe| exe.is_file())
-                        .then_some((version, dir))
-                })
-                .max_by(|a, b| a.0.cmp(&b.0))
-                .map(|(_, dir)| dir)
-        });
+    let launcher = ["Discord"].iter().find_map(|name| {
+        std::fs::read_dir(local.join(name))
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let version = name
+                    .strip_prefix("phoenix-")?
+                    .split('.')
+                    .map(str::parse::<u32>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
+                let dir = entry.path();
+                packaging::runtime_executable(&dir)
+                    .is_ok_and(|exe| exe.is_file())
+                    .then_some((version, dir))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, dir)| dir)
+    });
     Ok(launcher.unwrap_or(standalone))
 }
 

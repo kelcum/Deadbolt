@@ -1,14 +1,10 @@
-# [<img src="https://equicord.org/assets/favicon.png" width="40" align="left" alt="Equicord">](https://github.com/Equicord/Equicord-2) Equicord
+# Deadbolt for Discord Phoenix
 
-[![Equicord](https://img.shields.io/badge/Equicord-grey?style=flat)](https://github.com/Equicord/Equicord-2)
-[![Tests](https://github.com/Equicord/Equicord-2/actions/workflows/test.yml/badge.svg?branch=dev)](https://github.com/Equicord/Equicord-2/actions/workflows/test.yml)
-[![Discord](https://img.shields.io/discord/1173279886065029291.svg?color=768AD4&label=Discord&logo=discord&logoColor=white)](https://equicord.org/discord)
+Deadbolt for Phoenix, Discord's native desktop client. It is a fork of [Equicord for Phoenix](https://github.com/Equicord/Equicord-2) with Deadbolt's badges and look. Deadbolt for the classic Discord app is on the [main branch](https://github.com/kelcum/Deadbolt).
 
-Equicord for Discord Phoenix, Discord's native desktop client.
+**[Website](https://xan.gripe/deadbolt/) · [Discord](https://discord.gg/x4n)**
 
-You can join our [Discord server](https://equicord.org/discord) for commits, changes, chatting, or even support.
-
-> :exclamation: **This is not production ready.** There are no releases yet, and a Discord update can break a feature until it is fixed.
+> :exclamation: **This is not production ready.** A Discord update can break a feature until it is fixed.
 
 ## Platforms
 
@@ -18,17 +14,17 @@ You can join our [Discord server](https://equicord.org/discord) for commits, cha
 | Linux | Plugins, gateway events and the settings pages work. Message hooks, REST, toasts, the typing hook and devtools are not ported yet. |
 | macOS | The loader attaches. Plugins and the settings pages are not ported yet. |
 
-## Installing Equicord Devbuild
+## Building Deadbolt
 
 ### Dependencies
 
 [Git](https://git-scm.com/download), [Rust](https://rustup.rs), [just](https://just.systems), [Node.JS](https://nodejs.org) 22.18 or newer and [pnpm](https://pnpm.io) are required.
 
-Clone Equicord:
+Clone Deadbolt:
 
 ```shell
-git clone https://github.com/Equicord/Equicord-2
-cd Equicord-2
+git clone -b phoenix https://github.com/kelcum/Deadbolt Deadbolt-Phoenix
+cd Deadbolt-Phoenix
 ```
 
 Install dependencies:
@@ -37,7 +33,7 @@ Install dependencies:
 just setup
 ```
 
-Build Equicord:
+Build Deadbolt:
 
 ```shell
 just build
@@ -51,7 +47,7 @@ Windows
 just inject
 ```
 
-Close Discord Phoenix first. `just uninject` removes it, and `just launch` starts Phoenix with Equicord loaded once.
+Close Discord Phoenix first. `just uninject` removes it, and `just launch` starts Phoenix with Deadbolt loaded once.
 
 Linux
 
@@ -67,7 +63,7 @@ MacOS
 just launch "/path/to/Discord Phoenix.app"
 ```
 
-It copies Phoenix to `~/Applications/Equicord Phoenix.app`, signs the copy and starts it with Equicord loaded.
+It copies Phoenix to `~/Applications/Deadbolt Phoenix.app`, signs the copy and starts it with Deadbolt loaded.
 
 To use your own name and icon, add `--name` and `--icon` (or `--image`). PNG, JPEG, WebP, GIF and ICO files work.
 
@@ -103,4 +99,4 @@ Additionally, make sure not to post screenshots with Equicord in a server where 
 
 ## License
 
-Equicord is free software under the GNU General Public License, version 3 or any later version. The full text is in [LICENSE](LICENSE).
+Deadbolt is free software under the GNU General Public License, version 3 or any later version. The full text is in [LICENSE](LICENSE).
