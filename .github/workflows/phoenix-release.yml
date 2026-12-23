@@ -1,0 +1,93 @@
+name: Phoenix Release
+on:
+    push:
+        branches:
+            - phoenix
+            - claude/**
+    workflow_dispatch:
+permissions:
+    contents: read
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    Build:
+        name: Build (${{ matrix.os }})
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 30
+        strategy:
+            matrix:
+                include:
+                    - os: windows-latest
+                      lib: equicord.dll
+                      injector: target/release/equicord-inject.exe
+                    - os: ubuntu-latest
+                      lib: libequicord.so
+                    - os: macos-latest
+                      lib: libequicord.dylib
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Setup pnpm
+              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+              with:
+                  version: 12
+
+            - name: Setup Node
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: 24
+                  cache: pnpm
+                  cache-dependency-path: plugins/pnpm-lock.yaml
+
+            - name: Install plugin toolchain
+              run: pnpm --dir plugins install --frozen-lockfile
+
+            - name: Bundle plugins
+              run: pnpm --dir plugins run bundle
+
+            - name: Build
+              run: cargo build --release --locked -p equicord-loader -p equicord-inject
+
+            - name: Upload library
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: ${{ matrix.lib }}
+                  path: |
+                      target/release/${{ matrix.lib }}
+                      ${{ matrix.injector }}
+                  if-no-files-found: error
+
+    Publish:
+        name: Publish Phoenix build
+        if: github.ref_name == 'phoenix'
+        needs: Build
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            contents: write
+
+        steps:
+            - name: Download libraries
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  path: libs
+                  merge-multiple: true
+
+            - name: Publish Phoenix build
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+              run: |
+                  if gh release view phoenix-latest > /dev/null 2>&1; then
+                      gh api -X PATCH "repos/$GH_REPO/git/refs/tags/phoenix-latest" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+                      gh release upload phoenix-latest libs/* --clobber
+                      gh release edit phoenix-latest --notes "Built from $GITHUB_SHA"
+                  else
+                      gh release create phoenix-latest libs/* --target "$GITHUB_SHA" --title "Deadbolt for Discord Phoenix" --notes "Built from $GITHUB_SHA" --prerelease
+                  fi

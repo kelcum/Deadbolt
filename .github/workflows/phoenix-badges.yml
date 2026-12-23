@@ -1,0 +1,50 @@
+name: Phoenix Badges
+on:
+    push:
+        branches: [main]
+        paths:
+            - src/plugins/_api/badges/requested/**
+            - scripts/renderPhoenixBadges.py
+            - .github/workflows/phoenix-badges.yml
+    schedule:
+        - cron: "41 */6 * * *"
+    workflow_dispatch:
+
+permissions:
+    contents: write
+
+concurrency:
+    group: phoenix-badges
+    cancel-in-progress: true
+
+jobs:
+    render:
+        name: Draw badges for Phoenix
+        if: github.repository == 'kelcum/Deadbolt'
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            - name: Draw badges
+              run: |
+                  python3 -m venv "$RUNNER_TEMP/venv"
+                  "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
+                  "$RUNNER_TEMP/venv/bin/python" scripts/renderPhoenixBadges.py src/plugins/_api/badges/requested "$RUNNER_TEMP/out"
+
+            - name: Publish
+              run: |
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git checkout --orphan phoenix-badges
+                  git rm -rfq .
+                  cp "$RUNNER_TEMP"/out/* .
+                  git add ./*.png ./*.gif badges.json
+                  if git fetch --depth 1 origin phoenix-badges && git diff --cached --quiet FETCH_HEAD; then
+                      echo "Nothing changed." >> "$GITHUB_STEP_SUMMARY"
+                      exit 0
+                  fi
+                  git commit -qm "Draw badges for Phoenix"
+                  git push --force origin phoenix-badges
