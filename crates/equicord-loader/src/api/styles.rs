@@ -549,6 +549,7 @@ fn synced_urls() -> BTreeSet<String> {
         .iter()
         .chain(&string_list(ENABLED_THEME_LINKS_KEY))
         .map(|link| link_url(link).to_owned())
+        .filter(|url| url.starts_with("https://"))
         .collect();
     let mut sheets: Vec<String> = urls.iter().filter_map(|url| cached_online_theme(url)).collect();
     sheets.extend(
@@ -593,7 +594,7 @@ pub fn sync_online_themes_async() {
                 fetched.clear();
             }
             for url in synced_urls() {
-                if !url.starts_with("https://") || !fetched.insert(url.clone()) {
+                if !fetched.insert(url.clone()) {
                     continue;
                 }
                 if let Some(bytes) = crate::api::rest::download_https(&url)
@@ -1642,6 +1643,9 @@ mod tests {
         assert!(css.find("--imported").unwrap() < css.find("--local").unwrap());
         assert!(synced_urls().contains(imported));
         assert!(!synced_urls().contains("https://example.com/off.css"));
+        settings_model::put(THEME_LINKS_KEY, json!([url, "http://example.com/plain.css", ""]));
+        assert!(synced_urls().iter().all(|url| url.starts_with("https://")));
+        settings_model::put(THEME_LINKS_KEY, json!([url]));
         assert_eq!(declared_mode("/* a */\n@light;\n.x {}"), Some("light"));
         assert_eq!(declared_mode("@lightbox {}"), None);
 
