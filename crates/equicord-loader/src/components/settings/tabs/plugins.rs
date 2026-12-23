@@ -712,7 +712,7 @@ pub(crate) fn new_plugin_card(g: &Gpui, name: &str, is_new: bool) -> Div {
     let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
         return g.div();
     };
-    let mut controls = g.style(row(g, 10.0, START), |style| style.flex_shrink(0.0));
+    let mut controls = g.style(row(g, 8.0, START), |style| style.flex_shrink(0.0));
     if is_new {
         let badge = g.style(g.flex(g.div()), |style| {
             style.px::<1>(style.layout.size, 35.0);
@@ -731,9 +731,14 @@ pub(crate) fn new_plugin_card(g: &Gpui, name: &str, is_new: bool) -> Div {
     #[cfg(any(windows, target_os = "macos"))]
     {
         let badge = card_meta_batch(&[plugin])[0].source_badge;
-        controls = g.child(controls, g.image(badge, 20.0));
+        let source_icon = g.style(g.image(badge, 20.0), |style| {
+            style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING - 6.0);
+        });
+        controls = g.child(controls, source_icon);
     }
-    let icon = g.hover_icon("icons/Settings.svg", 20.0, ICON, TEXT);
+    let icon = g.style(g.hover_icon("icons/Settings.svg", 20.0, ICON, TEXT), |style| {
+        style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING);
+    });
     let settings = g.attach_left_click_owned(
         icon,
         &format!("settings:{}", plugin.name),
