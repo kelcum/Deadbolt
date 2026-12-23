@@ -84,6 +84,7 @@ pub(crate) fn remember_rendered(channel_id: u64, message_id: u64) {
 }
 
 static REDRAW_QUEUED: AtomicBool = AtomicBool::new(false);
+static ROW_VIEWS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 
 pub(crate) fn request_redraw() {
     if !REDRAW_QUEUED.swap(true, Ordering::AcqRel)
@@ -96,6 +97,10 @@ pub(crate) fn request_redraw() {
 fn redraw_accessories(app: *mut c_void) {
     REDRAW_QUEUED.store(false, Ordering::Release);
     Gpui::notify_current_view(app);
+    let views = std::mem::take(&mut *ROW_VIEWS.lock().unwrap_or_else(|error| error.into_inner()));
+    for view in views {
+        Gpui::notify_view(app, view);
+    }
     #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
     if gpui::workspace_id() == 0 {
         // Channel navigation can supply the Workspace before settings has
@@ -1423,6 +1428,10 @@ fn eq_message_row_pre(row_self: *const u8) -> bool {
     let (row_msg_id, row_ch_id) = extract_row_ids(row_self);
     remember_rendered(row_ch_id, row_msg_id);
     RENDERING_ROW.set((row_ch_id, row_msg_id));
+    ROW_VIEWS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(Gpui::rendered_view_id(Gpui::main_window() as *mut c_void));
     if row_msg_id == 0 {
         return false;
     }
