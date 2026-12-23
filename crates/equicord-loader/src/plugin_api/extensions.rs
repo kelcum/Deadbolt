@@ -136,6 +136,7 @@ pub const VALID_SLOTS: &[&str] = &[
     "profile_section",
     "expression_picker",
     "gif_picker",
+    "window_menu",
 ];
 
 #[derive(Clone, Debug)]
@@ -167,6 +168,7 @@ fn slot_bit(slot: &str) -> u32 {
         "profile_section" => 1 << 10,
         "expression_picker" => 1 << 11,
         "gif_picker" => 1 << 12,
+        "window_menu" => 1 << 13,
         _ => 0,
     }
 }
@@ -327,7 +329,9 @@ pub fn update(owner: &str, slot: &str, target: &str, id: &str, patch: Value) -> 
     if slot == "message_accessory" {
         redraw_accessories(false);
     }
-    if redraw {
+    if slot == "window_menu" {
+        super::notifications::card::redraw();
+    } else if redraw {
         crate::components::gpui::redraw_workspace();
     }
     true

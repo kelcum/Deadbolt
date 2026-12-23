@@ -223,8 +223,12 @@ extern "C" fn title_post(out: *mut Div, closure: usize) {
         unsafe { out.write(Gpui.push_any(out.read(), card)) };
     }
     gpui::render_with_app(gpui::render_app(), || {
-        // SAFETY: the Div at out is moved through the menu and written back.
-        unsafe { out.write(crate::plugin_api::badges::row::window_menu(out.read())) };
+        // SAFETY: the Div at out is moved through the menus and written back.
+        unsafe {
+            out.write(crate::plugin_api::button_menu::window_menu(
+                crate::plugin_api::badges::row::window_menu(out.read()),
+            ))
+        };
     });
 }
 

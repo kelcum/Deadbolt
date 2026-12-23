@@ -1,6 +1,8 @@
 # Locator pins for windows build 061fbae0-21f07000-21f03a89.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 # First written at unix time 1797932591.
+account_panel_server_profile.handler = 0x12b5661b
+account_panel_server_profile.toggle_tag = 24
 advanced_permissions.advanced_header = 0x6d66f21
 advanced_permissions.advanced_page = 0x25a0150
 advanced_permissions.append_child = 0x6c83d3c

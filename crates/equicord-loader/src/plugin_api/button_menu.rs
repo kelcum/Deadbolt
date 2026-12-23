@@ -4,11 +4,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::components::gpui::{Div, Gpui, MenuMark, Places};
+use crate::components::gpui::{self, Div, Gpui, MenuMark, Places};
 use crate::plugin_api::extensions::{self, ExtensionEntry};
+use crate::plugin_api::notifications::card;
 
 const WIDTH: f32 = 220.0;
 const GAP: f32 = 8.0;
+const ROW_HEIGHT: f32 = 32.0;
+const PADDING: f32 = 6.0;
 const MOST_ROWS: usize = 64;
 const ROW_PREFIX: &str = "button_menu\x1f";
 
@@ -50,6 +53,7 @@ pub enum Placement {
     Above(f32),
     Below(f32),
     Right(f32),
+    Window { at: [f32; 2], size: [f32; 2] },
 }
 
 pub fn attach(g: &Gpui, cell: Div, entry: &ExtensionEntry, placement: Placement) -> Div {
@@ -83,6 +87,7 @@ pub fn attach(g: &Gpui, cell: Div, entry: &ExtensionEntry, placement: Placement)
         };
         panel = g.child(panel, row);
     }
+    let height = rows.len() as f32 * ROW_HEIGHT + 2.0 * PADDING;
     record_drawn(entry, rows);
     let layer = g.style(panel, |style| {
         style.put(style.layout.position, 1u8);
@@ -99,9 +104,34 @@ pub fn attach(g: &Gpui, cell: Div, entry: &ExtensionEntry, placement: Placement)
                 style.px::<1>(style.layout.inset, 0.0);
                 style.px::<1>(style.layout.inset + 24, width + GAP);
             }
+            Placement::Window { at, size } => {
+                let [left, top] = window_position(at, size, height);
+                style.px::<1>(style.layout.inset, top);
+                style.px::<1>(style.layout.inset + 8, size[0] - card::CAPTIONS - left - WIDTH);
+            }
         }
     });
     g.deferred_overlay(cell, layer, Some(dismiss))
+}
+
+fn window_position([left, top]: [f32; 2], [width, height]: [f32; 2], menu: f32) -> [f32; 2] {
+    let top = if top + menu + GAP > height { top - menu } else { top };
+    [left.min(width - WIDTH - GAP).max(GAP), top.max(GAP)]
+}
+
+pub fn window_menu(parent: Div) -> Div {
+    let Some(entry) = extensions::visible_for_slot("window_menu")
+        .into_iter()
+        .rfind(|entry| entry.meta["menu"].is_array())
+    else {
+        return parent;
+    };
+    let (Some(x), Some(y), Some(size)) = (entry.meta["x"].as_f64(), entry.meta["y"].as_f64(), card::window_size())
+    else {
+        return parent;
+    };
+    let at = [x, y].map(|along| along as f32 / gpui::zoom());
+    attach(&Gpui, parent, &entry, Placement::Window { at, size })
 }
 
 fn on_item(row: &'static str) {
@@ -183,7 +213,7 @@ mod tests {
 
     use std::sync::Mutex;
 
-    use super::{MOST_ROWS, on_item, record_drawn, row_id};
+    use super::{MOST_ROWS, on_item, record_drawn, row_id, window_position};
     use crate::plugin_api::extensions;
 
     static DRAWN_TESTS: Mutex<()> = Mutex::new(());
@@ -223,6 +253,14 @@ mod tests {
         assert!((0..MOST_ROWS).all(|row| row_id(row).is_some()));
         assert_eq!(row_id(MOST_ROWS), None);
         assert_eq!(row_id(2), Some("button_menu\x1f2"));
+    }
+
+    #[test]
+    fn a_window_menu_opens_upward_and_stays_inside_near_an_edge() {
+        let size = [1000.0, 800.0];
+        assert_eq!(window_position([100.0, 100.0], size, 76.0), [100.0, 100.0]);
+        assert_eq!(window_position([100.0, 780.0], size, 76.0), [100.0, 704.0]);
+        assert_eq!(window_position([990.0, 100.0], size, 76.0), [772.0, 100.0]);
     }
 
     #[test]

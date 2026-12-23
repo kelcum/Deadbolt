@@ -281,6 +281,7 @@ fn on_attach() {
         status.push(patches::message_alerts::install(host));
         status.push(patches::open_channel::install(host));
         status.push(patches::authorize_page::install(host));
+        status.push(patches::account_panel_server_profile::install(host));
         status.push(crate::plugin_api::streamer_mode::install(host));
         status.push(crate::plugin_api::relative_time::install(host));
         status.push(crate::plugin_api::composer::install(host));
@@ -393,7 +394,6 @@ fn on_attach() {
                     }
                 });
             }
-            #[cfg(any(windows, target_os = "macos"))]
             if let Some(host) = &host {
                 timings.run(StartupStep::UsersPrepare, || api::users::prepare(host));
             }
@@ -451,7 +451,6 @@ enum StartupStep {
     WindowsPatches,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     GpuiPrepare,
-    #[cfg(any(windows, target_os = "macos"))]
     UsersPrepare,
     BridgeStart,
     ReleaseTables,
@@ -474,7 +473,6 @@ impl StartupStep {
             Self::WindowsPatches => "windows_patches",
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             Self::GpuiPrepare => "gpui::prepare",
-            #[cfg(any(windows, target_os = "macos"))]
             Self::UsersPrepare => "users::prepare",
             Self::BridgeStart => "bridge::start",
             Self::ReleaseTables => "release_tables",

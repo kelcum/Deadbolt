@@ -801,6 +801,8 @@ declare namespace Equicord {
         setSilentTyping?(enabled: boolean, checkChannel?: boolean): void;
         /** Opens a channel in Phoenix's window, at a message when one is given. Leave guildId out for DMs. */
         openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
+        /** Opens your profile popout above `trigger`, your server profile when a guild is given. */
+        openAccountPanelProfile?(guildId: string | null, trigger: { x: number; y: number; width: number; height: number; }): boolean;
         /** Whether the anonymise button is on for each upload the composer shows, in the order the message sends them. */
         anonymisedUploads?(): boolean[];
         /** Whether your camera is on, null before Phoenix has a voice client. */
@@ -1462,6 +1464,12 @@ declare const equicord: {
             }): boolean;
             remove(navId: string, id: string): boolean;
             list(navId?: string): Equicord.UiExtensionEntry[];
+            /** Opens a menu of your own at the pointer. A function is asked again after a click that keeps the menu open. */
+            open(
+                event: Pick<Equicord.SurfacePointerEvent, "clientX" | "clientY">,
+                navId: string,
+                items: Equicord.UiMenuItem[] | (() => Equicord.UiMenuItem[]),
+            ): boolean;
             addPatch(navId: string | readonly string[], patch: Equicord.NavContextMenuPatchCallback): void;
             removePatch(navId: string, patch: Equicord.NavContextMenuPatchCallback): boolean;
             removePatch(navId: readonly string[], patch: Equicord.NavContextMenuPatchCallback): boolean[];

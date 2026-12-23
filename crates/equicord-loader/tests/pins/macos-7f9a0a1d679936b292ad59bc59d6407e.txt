@@ -1,6 +1,8 @@
 # Locator pins for macos build 7f9a0a1d679936b292ad59bc59d6407e.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 # First written at unix time 1797932609.
+account_panel_server_profile.handler = 0x72ae2d0
+account_panel_server_profile.toggle_tag = 24
 advanced_permissions.advanced_header = 0x566eb40
 advanced_permissions.advanced_page = 0x1b1dff8
 advanced_permissions.append_child = 0x55c53ec

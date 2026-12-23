@@ -3867,6 +3867,25 @@ impl Gpui {
         built.ok()
     }
 
+    pub fn current_user(app: *mut c_void) -> Option<u64> {
+        let id = WORKSPACE.load(Ordering::Relaxed);
+        if app.is_null() || id == 0 {
+            return None;
+        }
+        let (avatars, &scope) = (AVATARS.get()?, SCOPE.get()?);
+        // SAFETY: the account lookup build_native_avatar makes, a session entry holds its client at 0x20.
+        unsafe {
+            let mut key = [0u64; 2];
+            eq_call_pair(&[app as u64, id], scope, &mut key);
+            let session: extern "C" fn(u64, u64, usize) -> usize = transmute(avatars.session);
+            let entry = session(key[0], key[1], app as usize);
+            if entry == 0 {
+                return None;
+            }
+            crate::api::users::current(((entry + 0x20) as *const usize).read())
+        }
+    }
+
     fn build_native_avatar(&self, user: u64, name: &str, size: u8) -> Result<Div, AvatarOutcome> {
         #[repr(C)]
         struct Options {
