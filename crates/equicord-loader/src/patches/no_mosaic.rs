@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind};
 
@@ -14,16 +14,29 @@ use crate::utils::image::{Image, Slots};
 use crate::utils::ops::{self, Flags, Insn, Mem, Op, Operand, Reg, Target};
 
 static NO_MOSAIC_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static NO_MOSAIC_ALLOC: AtomicUsize = AtomicUsize::new(0);
+static ENABLED: AtomicBool = AtomicBool::new(false);
 static NO_MOSAIC_DEALLOC: AtomicUsize = AtomicUsize::new(0);
 
 const ALIGN: usize = 8;
+const SETTING: &str = "plugins.NoMosaic.enabled";
 
 #[derive(Debug, Clone, Copy)]
 pub struct NoMosaicTargets {
     pub layout_mosaic: usize,
     pub host_alloc: usize,
     pub host_dealloc: usize,
+}
+
+impl NoMosaicTargets {
+    fn verify_allocator(&self, allocator: usize) -> Result<(), &'static str> {
+        if allocator == 0 {
+            return Err("Phoenix allocator unavailable");
+        }
+        if self.host_alloc != allocator || self.host_dealloc == allocator {
+            return Err("mosaic and gateway allocator checks disagree");
+        }
+        Ok(())
+    }
 }
 
 #[repr(C)]
@@ -194,9 +207,9 @@ fn single_rows(
     max_width: f32,
     layout: impl Fn(*mut RawVec<MosaicRow>, *const f32, usize, f32),
 ) -> bool {
-    let alloc_addr = NO_MOSAIC_ALLOC.load(Ordering::Relaxed);
+    let alloc_addr = super::gateway::allocator();
     let dealloc_addr = NO_MOSAIC_DEALLOC.load(Ordering::Relaxed);
-    if !settings_model::get_or("plugins.NoMosaic.enabled", false)
+    if !ENABLED.load(Ordering::Acquire)
         || ratios.is_null()
         || out.is_null()
         || len <= 1
@@ -339,15 +352,33 @@ pub fn install(image: &Image) -> String {
     let detour = no_mosaic_detour as *const () as usize;
     match locate_no_mosaic(image) {
         Ok(targets) => {
-            NO_MOSAIC_ALLOC.store(targets.host_alloc, Ordering::Relaxed);
+            if let Err(reason) = targets.verify_allocator(super::gateway::allocator()) {
+                return format!("NoMosaic: {reason}");
+            }
             NO_MOSAIC_DEALLOC.store(targets.host_dealloc, Ordering::Relaxed);
             // SAFETY: `layout_mosaic` was matched by its anchors and the detour keeps its signature.
             match unsafe { Hook::install(targets.layout_mosaic, detour, &NO_MOSAIC_TRAMP) } {
                 Ok(h) => {
                     std::mem::forget(h);
+                    settings_model::on_change(|key| {
+                        if key == SETTING {
+                            let enabled = settings_model::get_or(SETTING, false);
+                            crate::log(if enabled {
+                                "NoMosaic: enabled"
+                            } else {
+                                "NoMosaic: disabled"
+                            });
+                            ENABLED.store(enabled, Ordering::Release);
+                        }
+                    });
+                    let enabled = settings_model::get_or(SETTING, false);
+                    ENABLED.store(enabled, Ordering::Release);
                     format!(
-                        "NoMosaic: hooked layout_mosaic at {:#x}",
-                        targets.layout_mosaic - image.base
+                        "NoMosaic: hooked layout_mosaic at {:#x}, alloc {:#x}, dealloc {:#x}, enabled {enabled}, build {:.8}",
+                        targets.layout_mosaic - image.base,
+                        targets.host_alloc - image.base,
+                        targets.host_dealloc - image.base,
+                        env!("EQUICORD_GIT_HASH")
                     )
                 }
                 Err(e) => format!("NoMosaic: hook failed: {e}"),
@@ -360,6 +391,26 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_an_unverified_mosaic_allocator() {
+        let targets = NoMosaicTargets {
+            layout_mosaic: 1,
+            host_alloc: 2,
+            host_dealloc: 3,
+        };
+        assert!(targets.verify_allocator(0).is_err());
+        assert!(targets.verify_allocator(4).is_err());
+        assert!(targets.verify_allocator(2).is_ok());
+        assert!(
+            NoMosaicTargets {
+                host_dealloc: 2,
+                ..targets
+            }
+            .verify_allocator(2)
+            .is_err()
+        );
+    }
 
     #[test]
     fn mosaic_rows_and_columns_match_phoenix() {
@@ -379,11 +430,11 @@ mod tests {
                 continue;
             };
             let at = |address: usize| Address(address - image.base);
-            let found = locate_no_mosaic(&image).ok();
+            let found = locate_no_mosaic(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let mut pins = Pins::open(&image, "no_mosaic");
-            pins.pin("layout_mosaic", found.map(|t| at(t.layout_mosaic)));
-            pins.pin("host_alloc", found.map(|t| at(t.host_alloc)));
-            pins.pin("host_dealloc", found.map(|t| at(t.host_dealloc)));
+            pins.pin("layout_mosaic", Some(at(found.layout_mosaic)));
+            pins.pin("host_alloc", Some(at(found.host_alloc)));
+            pins.pin("host_dealloc", Some(at(found.host_dealloc)));
         }
     }
 }
