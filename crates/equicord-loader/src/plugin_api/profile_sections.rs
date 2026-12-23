@@ -783,6 +783,7 @@ pub fn install_roles(image: &Image, section: usize) -> Result<(), String> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 #[repr(u8)]
 enum Placement {
     Card,
@@ -1175,6 +1176,7 @@ extern "C-unwind" fn activity_card(
     result
 }
 
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 fn collection_placement(activities: &Json) -> Placement {
     let mut cards = activities.as_array().into_iter().flatten().filter(|a| a["type"] != 4);
     if cards.next().is_some_and(|a| a["type"] != 2 && a["name"] != "Spotify")
