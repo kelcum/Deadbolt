@@ -35,7 +35,7 @@ const TASK_LIMIT: Duration = Duration::from_secs(2);
 // How long past a time limit the jobs still queued keep being run. Each one is
 // interrupted at its next check, so this only has to outlast a long queue.
 const FLUSH_LIMIT: Duration = TASK_LIMIT;
-const MEMORY_LIMIT: usize = 256 << 20;
+const MEMORY_LIMIT: usize = 512 << 20;
 const UPLOAD_CHUNK: u64 = 4 << 20;
 const STACK_LIMIT: usize = 1 << 20;
 // A plugin that keeps hitting the time limit is stopped.

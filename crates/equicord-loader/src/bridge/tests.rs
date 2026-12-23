@@ -11854,6 +11854,7 @@ fn deadbolt_command_plugins_reply_only_to_you() {
                 "channels": [{ "id": "1", "type": 0, "name": "general" }] }],
             "users": [{ "id": "7", "username": "karnak", "global_name": "Karnak" }],
             "relationships": [{ "id": "7", "type": 1, "user": { "id": "7", "username": "karnak", "global_name": "Karnak" } }],
+            "private_channels": [{ "id": "8", "type": 1, "recipient_ids": ["7"], "last_message_id": "175928847299117063" }],
         })
         .to_string(),
     );
@@ -11868,20 +11869,29 @@ fn deadbolt_command_plugins_reply_only_to_you() {
         "LinkInspector",
         "LocalAliases",
         "MessageTemplates",
-        "MockText",
         "OnlineFriendCount",
         "PasswordGen",
         "PersonalChecklist",
         "PickOne",
         "QuickNotes",
         "RandomColor",
-        "ReverseText",
         "ServerCounter",
         "ServerDetails",
         "Slugify",
         "TextRedactor",
         "UnixTime",
         "WordStats",
+        "AttachmentOrganizer",
+        "FriendChangesLog",
+        "ListeningStats",
+        "ListeningStreaks",
+        "MessageReminders",
+        "PersonalPins",
+        "PlaytimeTracker",
+        "ReconnectNudges",
+        "SessionRestore",
+        "TasteCompare",
+        "WorkspaceProfiles",
     ] {
         rig.builtin(name);
     }
@@ -11891,8 +11901,6 @@ fn deadbolt_command_plugins_reply_only_to_you() {
         ("/8ball will it work", "will it work"),
         ("/pick tacos, tacos", "I pick: **tacos**"),
         ("/randomcolor", "rgb("),
-        ("/reverse abc", "cba"),
-        ("/mock hello", "HeLlO"),
         ("/slug Héllo Wörld", "hello-world"),
         ("/case snake Hello World", "hello_world"),
         ("/timestamp 2026-12-25T09:00:00Z", "1798189200"),
@@ -11913,6 +11921,25 @@ fn deadbolt_command_plugins_reply_only_to_you() {
         ("/dbfriends", "Friends: 1"),
         ("/dbfriendsearch karn", "Karnak (@karnak)"),
         ("/dbserverdetails", "Cached roles: 2"),
+        ("/dbattachments list", "No attachment bookmarks"),
+        ("/friendchanges", "No changes recorded"),
+        ("/listeningstats", "No listening history"),
+        ("/streak", "Current: 0 days"),
+        ("/dbreminder add text:tea minutes:5", "Reminder saved"),
+        ("/dbreminder list", "| tea"),
+        (
+            "/dbpins add link:https://discord.com/channels/@me/175928847299117063/175928847299117064",
+            "pin saved",
+        ),
+        (
+            "/dbpins list",
+            "General: https://discord.com/channels/@me/175928847299117063",
+        ),
+        ("/playtime", "No playtime recorded"),
+        ("/reconnect", "**Karnak** - last message"),
+        ("/dbsession restore", "No saved session"),
+        ("/tastecode", "No listening history"),
+        ("/dbworkspace list", "No workspaces"),
     ] {
         TOASTS.lock().unwrap().clear();
         let send = json!({ "channelId": "1", "content": content, "nonce": "2" }).to_string();
@@ -11992,4 +12019,47 @@ fn deadbolt_auto_spoiler_and_link_guard() {
         text.contains("The text says discord.com but the link goes to dlscord.com"),
         "{text}"
     );
+}
+
+#[test]
+fn deadbolt_wrong_channel_guard_and_quiet_pings() {
+    let mut rig = Rig::new();
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "5", "username": "me" },
+            "sessions": [{ "session_id": "all", "status": "online", "activities": [{ "type": 2, "name": "Spotify" }] }],
+        })
+        .to_string(),
+    );
+    rig.builtin("WrongChannelGuard");
+    let passes = |rig: &mut Rig, channel: &str| {
+        let message = json!({ "channelId": channel, "content": "hello", "nonce": "2" }).to_string();
+        !matches!(rig.before("equicord:send", &message), Some(Verdict::Drop))
+    };
+    rig.after(
+        "equicord:channel-select",
+        r#"{"channelId":"175928847299117061","guildId":null}"#,
+    );
+    rig.after(
+        "equicord:draft-change",
+        r#"{"channelId":"175928847299117061","draft":"hel"}"#,
+    );
+    assert!(passes(&mut rig, "175928847299117061"));
+    rig.after(
+        "equicord:channel-select",
+        r#"{"channelId":"175928847299117062","guildId":null}"#,
+    );
+    assert!(!passes(&mut rig, "175928847299117062"));
+    assert!(passes(&mut rig, "175928847299117062"));
+    rig.disable("WrongChannelGuard");
+
+    rig.builtin("QuietPings");
+    rig.load(
+        "PingProbe",
+        r#"equicord.definePlugin({ name: "PingProbe", description: "", authors: [], start() {
+            equicord.storage.set("activities", equicord.stores.status().activities.length);
+        } });"#,
+    );
+    assert_eq!(rig.storage("PingProbe")["activities"], 1);
 }
