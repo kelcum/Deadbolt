@@ -1,3 +1,4 @@
+import { dispatchGatewayEvent } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { openModal } from "@utils/modal";
 
@@ -38,4 +39,15 @@ export async function openInviteModal(code: string): Promise<boolean> {
 
 export function insertTextIntoChatInputBox(text: string) {
     equicord.composer.insertText(text);
+}
+
+export function holdMessage(channelId: string, message: Equicord.OutgoingMessage, options: Equicord.SendMessageOptions) {
+    if (!options.uploads.length && !options.stickerIds.length && !options.messageReference) {
+        const { content, nonce } = message;
+        setTimeout(() => {
+            equicord.composer.setDraft(content);
+            dispatchGatewayEvent("MESSAGE_DELETE", { id: nonce, channel_id: channelId });
+        }, 0);
+    }
+    return { cancel: true };
 }

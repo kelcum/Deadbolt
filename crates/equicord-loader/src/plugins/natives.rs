@@ -544,7 +544,15 @@ fn set_external_music_state(args: &Value) -> Result<Value, String> {
     Ok(Value::Bool(true))
 }
 
+fn random_bytes(args: &Value) -> Result<Value, String> {
+    let len = args[0].as_u64().filter(|len| (1..=1024).contains(len)).ok_or("length must be 1 to 1024")?;
+    let mut bytes = vec![0; len as usize];
+    getrandom::fill(&mut bytes).map_err(|err| err.to_string())?;
+    Ok(serde_json::json!(bytes))
+}
+
 pub fn register_os() {
+    register("randomBytes", random_bytes);
     register("speak", speak);
     register("openExternal", open_external);
     register("spawnMpv", spawn_mpv);
