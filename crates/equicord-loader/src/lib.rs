@@ -280,6 +280,7 @@ fn on_attach() {
         status.extend(patches::native_audio::install(host));
         status.push(patches::message_alerts::install(host));
         status.push(patches::open_channel::install(host));
+        status.push(patches::authorize_page::install(host));
         status.push(crate::plugin_api::streamer_mode::install(host));
         status.push(crate::plugin_api::relative_time::install(host));
         status.push(crate::plugin_api::composer::install(host));

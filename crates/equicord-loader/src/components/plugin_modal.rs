@@ -6,8 +6,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -117,7 +117,6 @@ enum ModalMode {
     Custom { id: u64, owner: String },
     ScrollableAlert,
     ScrollableConfirm { id: u64, owner: String },
-    NativeConfirm(Arc<dyn Fn() + Send + Sync>),
 }
 
 #[derive(Clone)]
@@ -241,14 +240,6 @@ fn dispatch_modal_action(action: &str, value: Option<&str>) {
         }
         ModalMode::ScrollableAlert => {
             if action == CLOSE_ACTION {
-                let _ = close_view_modal();
-            }
-        }
-        ModalMode::NativeConfirm(confirm) => {
-            if action == CONFIRM_ACTION {
-                let _ = close_view_modal();
-                confirm();
-            } else if action == CLOSE_ACTION {
                 let _ = close_view_modal();
             }
         }
@@ -597,26 +588,6 @@ pub fn open_scrollable_alert(title: String, message: String) -> bool {
 }
 
 pub fn open_scrollable_confirm(id: u64, owner: String, title: String, message: String, confirm_text: String) -> bool {
-    open_confirm(ModalMode::ScrollableConfirm { id, owner }, title, message, confirm_text)
-}
-
-pub fn open_native_confirm(
-    title: String,
-    message: String,
-    confirm_text: String,
-    confirm: impl FnOnce() + Send + 'static,
-) -> bool {
-    let pending = Mutex::new(Some(confirm));
-    let mode = ModalMode::NativeConfirm(Arc::new(move || {
-        let action = pending.lock().unwrap_or_else(|err| err.into_inner()).take();
-        if let Some(action) = action {
-            action();
-        }
-    }));
-    open_confirm(mode, title, message, confirm_text)
-}
-
-fn open_confirm(mode: ModalMode, title: String, message: String, confirm_text: String) -> bool {
     let lines: Vec<Value> = message
         .split('\n')
         .map(|line| {
@@ -655,7 +626,7 @@ fn open_confirm(mode: ModalMode, title: String, message: String, confirm_text: S
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .replace(ActivePluginModal {
-            mode,
+            mode: ModalMode::ScrollableConfirm { id, owner },
             title,
             size: MODAL_SIZE_LG,
             body,
