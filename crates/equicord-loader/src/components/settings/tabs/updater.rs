@@ -19,12 +19,10 @@ use crate::log;
 use crate::patches::relaunch;
 use crate::plugin_api::notifications;
 
-const REPO: &str = "Equicord/Equicord-2";
+const REPO: &str = "kelcum/Deadbolt";
+const TAG: &str = "phoenix-latest";
 const HASH: &str = env!("EQUICORD_GIT_HASH");
-const BUILD_URL: &str = concat!(
-    "https://github.com/Equicord/Equicord-2/commit/",
-    env!("EQUICORD_GIT_HASH")
-);
+const BUILD_URL: &str = concat!("https://github.com/kelcum/Deadbolt/commit/", env!("EQUICORD_GIT_HASH"));
 const SOURCE: &str = env!("EQUICORD_SOURCE_DIR");
 #[cfg(windows)]
 const ASSET: &str = "equicord.dll";
@@ -101,7 +99,7 @@ fn set(state: State) {
     };
     *STATE.lock().unwrap_or_else(|err| err.into_inner()) = state;
     if notify && settings_model::get("autoUpdateNotification") {
-        notifications::show("Equicord has been updated!");
+        notifications::show("Deadbolt has been updated!");
     }
 }
 
@@ -241,7 +239,7 @@ fn finish(state: State) {
         update();
     } else {
         AUTO.store(false, Ordering::Relaxed);
-        notifications::show("A new version of Equicord is available!");
+        notifications::show("A new version of Deadbolt is available!");
     }
 }
 
@@ -296,10 +294,10 @@ fn check() {
     }
     let request = serde_json::json!({
         "method": "GET",
-        "path": format!("https://api.github.com/repos/{REPO}/releases/latest"),
+        "path": format!("https://api.github.com/repos/{REPO}/releases/tags/{TAG}"),
         "headers": {
             "Accept": "application/vnd.github+json",
-            "User-Agent": "Equicord/2.0",
+            "User-Agent": "Deadbolt/2.0",
         },
     });
     rest::public_get(request, |result| {
@@ -332,7 +330,7 @@ fn check() {
             "path": format!("https://api.github.com/repos/{REPO}/compare/{HASH}...{tag}"),
             "headers": {
                 "Accept": "application/vnd.github+json",
-                "User-Agent": "Equicord/2.0",
+                "User-Agent": "Deadbolt/2.0",
             },
         });
         rest::public_get(request, move |result| {
@@ -546,7 +544,7 @@ pub fn render(g: &Gpui) -> Div {
         g.stack(16.0),
         g.heading(
             SharedString::new("Update Preferences"),
-            SharedString::new("Control how Equicord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available."),
+            SharedString::new("Control how Deadbolt keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available."),
         ),
     );
     let page = g.child(
@@ -555,9 +553,9 @@ pub fn render(g: &Gpui) -> Div {
             "autoUpdate",
             "Automatically update",
             if cfg!(feature = "dev") {
-                "When enabled, Equicord checks for new commits when Discord starts. Dev builds are never rebuilt automatically."
+                "When enabled, Deadbolt checks for new commits when Discord starts. Dev builds are never rebuilt automatically."
             } else {
-                "When enabled, Equicord will automatically download and install updates in the background without asking for confirmation. You'll need to restart Discord to apply the changes."
+                "When enabled, Deadbolt will automatically download and install updates in the background without asking for confirmation. You'll need to restart Discord to apply the changes."
             },
             settings_model::get("autoUpdate"),
             settings_model::set,
@@ -568,7 +566,7 @@ pub fn render(g: &Gpui) -> Div {
         g.switch_with(
             "autoUpdateNotification",
             "Get notified when an automatic update completes",
-            "Receive a notification when Equicord finishes downloading an update in the background, so you know when to restart Discord.",
+            "Receive a notification when Deadbolt finishes downloading an update in the background, so you know when to restart Discord.",
             settings_model::get("autoUpdateNotification"),
             !settings_model::get("autoUpdate"),
             settings_model::set,
@@ -591,9 +589,9 @@ pub fn render(g: &Gpui) -> Div {
         g.heading(
             SharedString::new("Repository"),
             SharedString::new(if cfg!(feature = "dev") {
-                "This is the source checkout Equicord rebuilds from."
+                "This is the source checkout Deadbolt rebuilds from."
             } else {
-                "This is the GitHub repository where Equicord fetches updates from."
+                "This is the GitHub repository where Deadbolt fetches updates from."
             }),
         ),
     );
@@ -606,7 +604,7 @@ pub fn render(g: &Gpui) -> Div {
     let state = STATE.lock().unwrap_or_else(|err| err.into_inner()).clone();
     let status = match &state {
         State::Idle | State::Checking => "Checking for updates...",
-        State::UpToDate => "You're running the latest version of Equicord.",
+        State::UpToDate => "You're running the latest version of Deadbolt.",
         State::Newer(_) => {
             "Your local copy has more recent commits than the remote repository. This usually happens when you've made local changes. Please stash or reset them before updating."
         }

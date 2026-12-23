@@ -225,7 +225,7 @@ fn combined_table(orig_start: usize, orig_end: usize) -> Option<Arc<Vec<BuiltInC
         };
         existing_names.insert(cmd.name.clone());
         let desc_text = if cmd.description.trim().is_empty() {
-            format!("[Equicord: {}]", cmd.owner)
+            format!("[Deadbolt: {}]", cmd.owner)
         } else {
             format!("{} ({})", cmd.description.trim(), cmd.owner)
         };

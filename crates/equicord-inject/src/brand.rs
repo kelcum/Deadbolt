@@ -27,7 +27,7 @@ impl Brand {
         }
         Ok(Self {
             name: if name.is_empty() {
-                "Equicord".into()
+                "Deadbolt".into()
             } else {
                 name.to_owned().into()
             },

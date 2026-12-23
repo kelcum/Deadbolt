@@ -101,7 +101,7 @@ pub(crate) fn pick_json_path(default_name: Option<&str>) -> Option<PathBuf> {
         }
     }
     let initial: Option<Vec<u16>> = std::env::var_os("APPDATA")
-        .map(|dir| PathBuf::from(dir).join("Equicord").join("settings"))
+        .map(|dir| PathBuf::from(dir).join("Deadbolt").join("settings"))
         .filter(|dir| default_name.is_none() && dir.is_dir())
         .map(|dir| dir.as_os_str().encode_wide().chain([0]).collect());
     // SAFETY: all-zero is a valid OPENFILENAMEW (null pointers, no flags).
@@ -345,16 +345,16 @@ fn pick(save: Option<&str>) -> Option<PathBuf> {
         // SAFETY: SYSTEMTIME is eight u16 fields.
         unsafe { GetLocalTime(&mut time) };
         let name = format!(
-            "equicord-{kind}-backup-{:04}-{:02}-{:02}.json",
+            "deadbolt-{kind}-backup-{:04}-{:02}-{:02}.json",
             time[0], time[1], time[3]
         );
         for (slot, unit) in file.iter_mut().zip(name.encode_utf16()) {
             *slot = unit;
         }
     }
-    // Desktop Equicord keeps its settings.json here.
+    // Desktop Deadbolt keeps its settings.json here.
     let initial: Option<Vec<u16>> = std::env::var_os("APPDATA")
-        .map(|dir| PathBuf::from(dir).join("Equicord").join("settings"))
+        .map(|dir| PathBuf::from(dir).join("Deadbolt").join("settings"))
         .filter(|dir| save.is_none() && dir.is_dir())
         .map(|dir| dir.as_os_str().encode_wide().chain([0]).collect());
     // SAFETY: all-zero is a valid OPENFILENAMEW (null pointers, no flags).
@@ -401,11 +401,11 @@ fn pick(save: Option<&str>) -> Option<PathBuf> {
             .unwrap_or_default();
         dialog
             .args(["--save", "--confirm-overwrite"])
-            .arg(format!("--filename=equicord-{kind}-backup-{date}.json"));
+            .arg(format!("--filename=deadbolt-{kind}-backup-{date}.json"));
     } else if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|dir| dir.join("Equicord").join("settings"))
+        .map(|dir| dir.join("Deadbolt").join("settings"))
         .filter(|dir| dir.is_dir())
     {
         dialog.arg(format!("--filename={}/", dir.display()));
@@ -431,10 +431,10 @@ fn pick(save: Option<&str>) -> Option<PathBuf> {
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
             .unwrap_or_default();
         format!(
-            "POSIX path of (choose file name with prompt \"Export Equicord Backup\" default name \"equicord-{kind}-backup-{date}.json\")"
+            "POSIX path of (choose file name with prompt \"Export Deadbolt Backup\" default name \"deadbolt-{kind}-backup-{date}.json\")"
         )
     } else if let Some(dir) = std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join("Library/Application Support/Equicord/settings"))
+        .map(|home| PathBuf::from(home).join("Library/Application Support/Deadbolt/settings"))
         .filter(|dir| dir.is_dir())
     {
         format!(
@@ -469,7 +469,7 @@ fn report(status: String) -> String {
 
 fn finish_import(imported: Result<(usize, usize), String>, notify: bool) {
     let toast = match imported {
-        Ok((0, 0)) => report("Failed to import settings: That backup has no Equicord settings.".to_owned()),
+        Ok((0, 0)) => report("Failed to import settings: That backup has no Deadbolt settings.".to_owned()),
         Ok((count, extra)) => {
             RESTART.store(true, Ordering::Relaxed);
             let msg = match (count, extra) {
@@ -680,7 +680,7 @@ pub fn render(g: &Gpui) -> Div {
         g.stack(16.0),
         heading(
             "Backup & Restore",
-            "Import and export your Equicord settings as a JSON file or via the clipboard. This allows you to easily transfer your settings to another device, or recover them after reinstalling Equicord or Discord.",
+            "Import and export your Deadbolt settings as a JSON file or via the clipboard. This allows you to easily transfer your settings to another device, or recover them after reinstalling Deadbolt or Discord.",
         ),
     );
     let warning = g.rich_text(
@@ -697,7 +697,7 @@ pub fn render(g: &Gpui) -> Div {
         page,
         heading(
             "What's included in a backup",
-            "• Plugin Settings & Enabled Plugins\n• Equicord Client Preferences, QuickCSS & Plugin Data (All Settings)",
+            "• Plugin Settings & Enabled Plugins\n• Deadbolt Client Preferences, QuickCSS & Plugin Data (All Settings)",
         ),
     );
     if RESTART.load(Ordering::Relaxed) {

@@ -1289,7 +1289,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         "modalOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
             let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            let title = payload["title"].as_str().unwrap_or("Equicord").to_owned();
+            let title = payload["title"].as_str().unwrap_or("Deadbolt").to_owned();
             let body = payload["body"]
                 .as_str()
                 .or_else(|| payload["message"].as_str())

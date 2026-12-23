@@ -108,11 +108,11 @@ impl ShellIdentity {
             command,
             label: std::fs::read_to_string(exe.with_file_name(BRANDING_NAME))
                 .as_deref()
-                .unwrap_or("Equicord")
+                .unwrap_or("Deadbolt")
                 .encode_utf16()
                 .chain([0])
                 .collect(),
-            app_id: "Equicord.Phoenix".encode_utf16().chain([0]).collect(),
+            app_id: "Deadbolt.Phoenix".encode_utf16().chain([0]).collect(),
         })
     }
 

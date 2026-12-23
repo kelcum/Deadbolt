@@ -32,7 +32,7 @@ const MUTED: [f32; 4] = [2.0 / 3.0, 0.00943, 149.0 / 255.0, 1.0];
 
 pub static PLUGIN: Plugin = define_plugin! {
     name: "EquicordToolbox",
-    description: "Open Equicord quick actions from the title bar.",
+    description: "Open Deadbolt quick actions from the title bar.",
     authors: &[Dev { name: "Vendicated", id: 0 }, Dev { name: "AutumnVN", id: 0 }],
     tags: &["Utility"],
     enabled_by_default: true,
@@ -80,8 +80,8 @@ fn button() -> Option<HeaderBarButton> {
     Some(HeaderBarButton {
         icon: ICON,
         icon_size: Some(14.0),
-        label: "Equicord Toolbox",
-        tooltip: (!open).then_some("Equicord Toolbox"),
+        label: "Deadbolt Toolbox",
+        tooltip: (!open).then_some("Deadbolt Toolbox"),
         on_click: toggle,
         on_right_click: None,
         popout: open.then_some(menu),
@@ -271,7 +271,7 @@ fn notification_log(g: &Gpui, _: &str) -> Div {
         return g.div();
     };
     if entries.is_empty() {
-        return g.text("No Equicord notifications this session.", 14.0, 0.0, MUTED);
+        return g.text("No Deadbolt notifications this session.", 14.0, 0.0, MUTED);
     }
     let mut body = g.stack(12.0);
     body = g.button(body, "Clear Notification Log", 2, || {

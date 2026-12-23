@@ -329,7 +329,7 @@ pub fn show_rich(data: &Value) -> Option<u64> {
 
 pub fn show_clicking(data: &Value, click: card::Click) -> Option<u64> {
     let (title, body) = match data.as_str() {
-        Some(text) => ("Equicord", text),
+        Some(text) => ("Deadbolt", text),
         None => (
             data["title"].as_str().unwrap_or_default(),
             data["body"].as_str().unwrap_or_default(),

@@ -99,7 +99,7 @@ pub fn send_bot_message(channel_id: &str, message: &Value) -> Value {
     }
     let mut author = json!({
         "id": "1",
-        "username": "Equicord",
+        "username": "Deadbolt",
         "discriminator": "0000",
         "global_name": null,
         "avatar": null,

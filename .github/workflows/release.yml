@@ -2,12 +2,13 @@ name: Release
 on:
     push:
         branches:
-            - main
+            - phoenix
+            - claude/**
     workflow_dispatch:
 permissions:
     contents: read
 concurrency:
-    group: ${{ github.workflow }}
+    group: ${{ github.workflow }}-${{ github.ref }}
     cancel-in-progress: true
 
 jobs:
@@ -20,6 +21,7 @@ jobs:
                 include:
                     - os: windows-latest
                       lib: equicord.dll
+                      injector: target/release/equicord-inject.exe
                     - os: ubuntu-latest
                       lib: libequicord.so
                     - os: macos-latest
@@ -50,17 +52,20 @@ jobs:
               run: pnpm --dir plugins run bundle
 
             - name: Build
-              run: cargo build --release --locked -p equicord-loader
+              run: cargo build --release --locked -p equicord-loader -p equicord-inject
 
             - name: Upload library
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: ${{ matrix.lib }}
-                  path: target/release/${{ matrix.lib }}
+                  path: |
+                      target/release/${{ matrix.lib }}
+                      ${{ matrix.injector }}
                   if-no-files-found: error
 
     Publish:
-        name: Publish devbuild
+        name: Publish Phoenix build
+        if: github.ref_name == 'phoenix'
         needs: Build
         runs-on: ubuntu-latest
         timeout-minutes: 10
@@ -74,15 +79,15 @@ jobs:
                   path: libs
                   merge-multiple: true
 
-            - name: Publish devbuild
+            - name: Publish Phoenix build
               env:
                   GH_TOKEN: ${{ github.token }}
                   GH_REPO: ${{ github.repository }}
               run: |
-                  if gh release view devbuild > /dev/null 2>&1; then
-                      gh api -X PATCH "repos/$GH_REPO/git/refs/tags/devbuild" -f sha="$GITHUB_SHA" -F force=true > /dev/null
-                      gh release upload devbuild libs/* --clobber
-                      gh release edit devbuild --notes "Built from $GITHUB_SHA"
+                  if gh release view phoenix-latest > /dev/null 2>&1; then
+                      gh api -X PATCH "repos/$GH_REPO/git/refs/tags/phoenix-latest" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+                      gh release upload phoenix-latest libs/* --clobber
+                      gh release edit phoenix-latest --notes "Built from $GITHUB_SHA"
                   else
-                      gh release create devbuild libs/* --target "$GITHUB_SHA" --title "Devbuild" --notes "Built from $GITHUB_SHA" --prerelease
+                      gh release create phoenix-latest libs/* --target "$GITHUB_SHA" --title "Deadbolt for Discord Phoenix" --notes "Built from $GITHUB_SHA" --prerelease
                   fi
