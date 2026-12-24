@@ -13141,3 +13141,104 @@ fn deadbolt_shared_media_threads_recs_and_previews() {
     assert!(toasts.iter().any(|toast| toast.contains("Silent King")), "{toasts:?}");
     assert!(toasts.iter().any(|toast| toast.contains("Attilan")), "{toasts:?}");
 }
+
+#[test]
+fn deadbolt_local_names_aliases_chimes_and_performance() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    plugins::natives::register("showToast", |_| Ok(Value::Null));
+    crate::api::state::ingest(
+        "READY",
+        r#"{"user":{"id":"5","username":"me"},"users":[{"id":"175928847299117063","username":"medusa"}]}"#,
+    );
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[],"channels":[{"id":"51","type":0,"name":"throne-room"}]}"#,
+    );
+    crate::api::rest::set_test_mock(Some(|req: &Value| {
+        let text = match req["path"].as_str().unwrap() {
+            "/channels/51" => r#"{"id":"51","type":0,"name":"throne-room","guild_id":"50"}"#,
+            "/guilds/50" => r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[]}"#,
+            _ => "{}",
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.as_bytes().to_vec(),
+            text: text.to_owned(),
+        })
+    }));
+    for name in [
+        "LocalCustomization",
+        "LocalRenames",
+        "NotificationSoundsPlus",
+        "PerformanceDashboard",
+    ] {
+        rig.builtin(name);
+    }
+    rig.pump();
+    let opened = || {
+        let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
+        opened.last().unwrap().to_string()
+    };
+
+    for command in ["/localrename name:the moon", "/localrenameserver name:Home"] {
+        let send = json!({ "channelId": "51", "content": command, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &send), Some(Verdict::Drop)));
+        for _ in 0..4 {
+            rig.engine.fire_all_timers();
+            rig.pump();
+        }
+    }
+    let update = r#"{"id":"51","type":0,"name":"throne-room","guild_id":"50"}"#;
+    assert!(
+        matches!(rig.before("CHANNEL_UPDATE", update), Some(Verdict::Replace(json)) if json.contains(r#""name":"the moon""#))
+    );
+    let ready =
+        r#"{"guilds":[{"id":"50","properties":{"name":"Attilan"},"channels":[{"id":"51","name":"throne-room"}]}]}"#;
+    let Some(Verdict::Replace(ready)) = rig.before("READY", ready) else {
+        panic!("READY was not renamed");
+    };
+    assert!(
+        ready.contains(r#""name":"Home""#) && ready.contains(r#""name":"the moon""#),
+        "{ready}"
+    );
+
+    let user = "175928847299117063";
+    let context =
+        json!({ "navId": "user-context", "navIds": ["user-context"], "userId": user, "children": [] }).to_string();
+    rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &context);
+    rig.click(
+        "context_menu",
+        "NotificationSoundsPlus",
+        "db-chime-user-Glass",
+        json!({ "target": "user-context", "userId": user }),
+    );
+    let rules = settings_model::value("plugins.NotificationSoundsPlus.rules");
+    assert_eq!(
+        rules,
+        Some(json!([{ "owner": "5", "scope": "user", "id": user, "tone": "Glass" }]))
+    );
+    rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &context);
+    rig.click(
+        "context_menu",
+        "LocalCustomization",
+        "db-alias-user",
+        json!({ "target": "user-context", "userId": user }),
+    );
+    for _ in 0..4 {
+        rig.pump();
+    }
+    assert!(opened().contains("Alias for medusa"), "{}", opened());
+
+    rig.after("equicord:render-header-bar", "{}");
+    rig.pump();
+    let button = crate::plugin_api::extensions::visible_for_slot("header_bar")
+        .into_iter()
+        .find(|entry| entry.owner == "PerformanceDashboard")
+        .unwrap();
+    rig.click("header_bar", "PerformanceDashboard", &button.id, json!({}));
+    rig.engine.fire_all_timers();
+    rig.pump();
+    assert!(opened().contains("Plugin delay"), "{}", opened());
+}
