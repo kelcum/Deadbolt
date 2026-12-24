@@ -45,7 +45,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 
 | Plugin | Missing |
 | --- | --- |
-| bannersEverywhere | animated banners stay still |
+| bannersEverywhere | member row playback and multi-account refresh need live verification |
 | betterActivities | userPopout all activities in profile popout (carousel or list), allActivitiesStyle and hideTooltip not read, no activity tooltips on member list icons |
 | betterBlockedUsers | skip blocked profile prompt, merging of consecutive blocked or ignored message groups, Show Profile opens a text alert instead of the real profile; search lives in plugin settings, not the blocked list |
 | betterCommands | autoFillArguments not read, /refresh only fetches the command index over REST and does not refresh the client command cache (unclear), plugin filter variant is fake |

@@ -38,15 +38,19 @@ async function loadUsrbg() {
     }
 }
 
-function refresh() {
+function refresh(initial = false) {
     if (!data) return;
+    let changed = false;
     for (const [userId, { banner, fetchedAt }] of Object.entries(profileBanners?.() ?? {})) {
         if (data[userId]?.fetchedAt >= fetchedAt) continue;
         const url = `https://cdn.discordapp.com/banners/${userId}/${banner}.${banner.startsWith("a_") ? "gif" : "png"}?size=480`;
         data[userId] = { url, fetchedAt };
+        changed = true;
     }
-    setMemberBanners?.(Object.fromEntries(Object.entries(data).map(([userId, { url }]) => [userId, url])));
-    void DataStore.set(DATASTORE_KEY, data);
+    if (initial || changed) {
+        setMemberBanners?.(Object.fromEntries(Object.entries(data).map(([userId, { url }]) => [userId, url])));
+    }
+    if (changed) void DataStore.set(DATASTORE_KEY, data);
     void loadUsrbg();
 }
 
@@ -59,22 +63,28 @@ definePlugin({
 
     async start() {
         data = await DataStore.get(DATASTORE_KEY) ?? {};
-        refresh();
+        refresh(true);
     },
 
     stop() {
         clearTimeout(timer);
+        timer = undefined;
+        data = undefined;
         setMemberBanners?.(null);
     },
 
     gateway: {
-        READY: refresh,
+        READY() {
+            refresh();
+        },
     },
 
     renderProfileSection: {
         render() {
-            clearTimeout(timer);
-            timer = setTimeout(refresh, CACHE_DELAY);
+            timer ??= setTimeout(() => {
+                timer = undefined;
+                refresh();
+            }, CACHE_DELAY);
             return null;
         },
     },
