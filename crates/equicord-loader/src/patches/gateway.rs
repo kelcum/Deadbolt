@@ -250,6 +250,17 @@ pub(super) unsafe fn alloc_phoenix_string(text: &str) -> Option<[usize; 3]> {
     Some([text.len(), ptr as usize, text.len()])
 }
 
+// Frees memory from Phoenix's allocator by dropping it as the buffer of a `String`.
+// SAFETY: `at` must be a live allocation of `size` bytes, aligned to 16 at most.
+pub(crate) unsafe fn free(at: usize, size: usize) {
+    let drop_addr = PHOENIX_DROP_STRING.load(Ordering::Acquire);
+    if drop_addr == 0 {
+        return;
+    }
+    let drop_string: PhoenixDropString = std::mem::transmute(drop_addr);
+    drop_string(&mut [size, at, 0]);
+}
+
 // Injects any queued `equicord.gateway.send()` frames onto `frame_handler`'s `events` vec
 // as `SessionAction::Send(String)` so `transport::run` transmits them immediately.
 // SAFETY: `events` must be the live `&mut Vec<SessionAction>` passed to `frame_handler`.

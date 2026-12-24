@@ -107,6 +107,29 @@ impl SharedString {
         }
     }
 
+    /// Drops the owner whose words are `words` and frees the text with the last one.
+    ///
+    /// # Safety
+    /// `words` are the words of a live `SharedString`, or of an empty `Option` of one, that nothing uses later.
+    pub unsafe fn release(words: [usize; 3]) {
+        use core::sync::atomic::{AtomicUsize, Ordering, fence};
+        if words[0] as u8 != ARC_TAG {
+            return;
+        }
+        let [strong, weak] = [0, 1].map(|at| (words[1] as *mut usize).wrapping_add(at));
+        // SAFETY: a live `Arc<str>` starts with its strong and weak counts, and all strong owners share one weak count.
+        unsafe {
+            if AtomicUsize::from_ptr(strong).fetch_sub(1, Ordering::Release) != 1 {
+                return;
+            }
+            fence(Ordering::Acquire);
+            if AtomicUsize::from_ptr(weak).fetch_sub(1, Ordering::Release) == 1 {
+                fence(Ordering::Acquire);
+                crate::patches::gateway::free(words[1], (ARC_DATA + words[2]).next_multiple_of(8));
+            }
+        }
+    }
+
     /// The bytes of the `SharedString` at `at`, refused for an unknown tag, a null pointer or text longer than
     /// `max_len`. No slice is built before the length passes.
     ///
