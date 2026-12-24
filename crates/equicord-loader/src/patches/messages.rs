@@ -745,10 +745,11 @@ fn create_fn(image: &Image, (start, end): (usize, usize)) -> Result<usize, Strin
     Ok(target)
 }
 
-// On its first poll the op moves the channel id within the future: the first store through the future
+// On its first poll the op moves the channel id within the future: one of the first stores through the future
 // copies a value just loaded through it. The future is the first argument after the hidden return pointer.
 fn channel_offset(image: &Image, (start, end): (usize, usize)) -> Result<usize, String> {
-    flow::walk_with_output(image, start, end.min(start + CHANNEL_WINDOW), |insn, state| {
+    let mut moved = Vec::new();
+    flow::walk_with_output::<()>(image, start, end.min(start + CHANNEL_WINDOW), |insn, state| {
         let Op::Store {
             src: Operand::Reg(src),
             pair: None,
@@ -772,11 +773,20 @@ fn channel_offset(image: &Image, (start, end): (usize, usize)) -> Result<usize, 
             }
         );
         if copied && offset >= 0 && state.value(base) == flow::Value::Argument(0) {
-            return ControlFlow::Break(offset as usize);
+            moved.push(offset as usize);
         }
         ControlFlow::Continue(())
-    })
-    .ok_or_else(|| "messages: channel id offset missing".to_owned())
+    });
+    moved.sort_unstable();
+    moved.dedup();
+    if let [channel] = moved[..] {
+        return Ok(channel);
+    }
+    moved.retain(|&at| field_offsets(image, (start, end), at).is_ok());
+    let [channel] = moved[..] else {
+        return Err(format!("messages: channel id offset not unique ({moved:x?})"));
+    };
+    Ok(channel)
 }
 
 fn field_offsets(image: &Image, (start, end): (usize, usize), channel: usize) -> Result<(usize, usize, usize), String> {
