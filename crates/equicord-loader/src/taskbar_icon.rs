@@ -1,12 +1,9 @@
-//! Sets the window icon and the grouped Windows taskbar icon for Phoenix.
+//! Sets the window icon for Phoenix.
 
 use std::ffi::c_void;
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::patches::repatch::load_config::{BRANDING_ICON, BRANDING_NAME, BRANDING_RECORD};
+use crate::patches::repatch::load_config::{BRANDING_ICON, BRANDING_RECORD};
 
 type Handle = *mut c_void;
 type Event = extern "system" fn(Handle, u32, Handle, i32, i32, u32, u32);
@@ -16,136 +13,6 @@ const SET_ICON: u32 = 0x0080;
 // The original browser icon from Equicord, converted to a multi-size Windows icon.
 const ICON: &[u8] = include_bytes!("assets/equicord.ico");
 static HANDLES: OnceLock<[usize; 2]> = OnceLock::new();
-static SHELL: OnceLock<ShellIdentity> = OnceLock::new();
-static SHELL_FAILURE: AtomicBool = AtomicBool::new(false);
-
-struct ShellIdentity {
-    icon: Vec<u16>,
-    command: Vec<u16>,
-    label: Vec<u16>,
-    app_id: Vec<u16>,
-}
-
-#[repr(C)]
-struct Guid(u32, u16, u16, [u8; 8]);
-
-#[repr(C)]
-struct PropertyKey {
-    format: Guid,
-    id: u32,
-}
-
-#[repr(C)]
-struct PropertyValue {
-    kind: u16,
-    reserved: [u16; 3],
-    value: [usize; 2],
-}
-
-#[repr(C)]
-struct PropertyStore {
-    vtable: *const StoreMethods,
-}
-
-#[repr(C)]
-struct StoreMethods {
-    query_interface: usize,
-    add_ref: usize,
-    release: unsafe extern "system" fn(*mut PropertyStore) -> u32,
-    get_count: usize,
-    get_at: usize,
-    get_value: usize,
-    set_value: unsafe extern "system" fn(*mut PropertyStore, &PropertyKey, &PropertyValue) -> i32,
-}
-
-const PROPERTY_STORE: Guid = Guid(
-    0x886d8eeb,
-    0x8cf2,
-    0x4446,
-    [0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99],
-);
-const APP_USER_MODEL: Guid = Guid(
-    0x9f4c2855,
-    0x9f79,
-    0x4b39,
-    [0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3],
-);
-
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn SHGetPropertyStoreForWindow(window: Handle, iid: &Guid, store: *mut *mut PropertyStore) -> i32;
-}
-
-#[link(name = "ole32")]
-unsafe extern "system" {
-    fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
-    fn CoUninitialize();
-}
-
-impl ShellIdentity {
-    fn prepare(exe: &Path) -> std::io::Result<Self> {
-        let custom = exe.with_file_name(BRANDING_ICON);
-        let icon = if custom.is_file() {
-            custom
-        } else {
-            crate::home().join("equicord-taskbar.ico")
-        };
-        if icon.file_name() != Some(BRANDING_ICON.as_ref()) && std::fs::read(&icon).as_deref().ok() != Some(ICON) {
-            if let Some(directory) = icon.parent() {
-                std::fs::create_dir_all(directory)?;
-            }
-            let staged = icon.with_extension(format!("{}.tmp", std::process::id()));
-            std::fs::write(&staged, ICON)?;
-            std::fs::rename(staged, &icon)?;
-        }
-        let mut icon_location: Vec<_> = icon.as_os_str().encode_wide().collect();
-        icon_location.extend([b',' as u16, b'0' as u16, 0]);
-        let mut command = vec![b'"' as u16];
-        command.extend(exe.as_os_str().encode_wide());
-        command.extend([b'"' as u16, 0]);
-        Ok(Self {
-            icon: icon_location,
-            command,
-            label: std::fs::read_to_string(exe.with_file_name(BRANDING_NAME))
-                .as_deref()
-                .unwrap_or("Deadbolt")
-                .encode_utf16()
-                .chain([0])
-                .collect(),
-            app_id: "Deadbolt.Phoenix".encode_utf16().chain([0]).collect(),
-        })
-    }
-
-    fn apply(&self, window: Handle) -> Result<(), i32> {
-        let mut store = std::ptr::null_mut();
-        // SAFETY: the window came from Windows enumeration and the IID is that of IPropertyStore.
-        let opened = unsafe { SHGetPropertyStoreForWindow(window, &PROPERTY_STORE, &mut store) };
-        if opened < 0 || store.is_null() {
-            return Err(opened);
-        }
-        // SAFETY: the successful call returned a live COM interface, which this function releases.
-        let methods = unsafe { &*(*store).vtable };
-        let result = [(2, &self.command), (3, &self.icon), (4, &self.label), (5, &self.app_id)]
-            .into_iter()
-            .try_for_each(|(id, text)| {
-                let key = PropertyKey {
-                    format: APP_USER_MODEL,
-                    id,
-                };
-                let value = PropertyValue {
-                    kind: 31,
-                    reserved: [0; 3],
-                    value: [text.as_ptr() as usize, 0],
-                };
-                // SAFETY: VT_LPWSTR borrows a nul-terminated string for this SetValue call.
-                let status = unsafe { (methods.set_value)(store, &key, &value) };
-                if status < 0 { Err(status) } else { Ok(()) }
-            });
-        // SAFETY: SHGetPropertyStoreForWindow gave this function one reference.
-        unsafe { (methods.release)(store) };
-        result
-    }
-}
 
 #[repr(C)]
 struct Message {
@@ -219,14 +86,6 @@ extern "system" fn apply(window: Handle, _: isize) -> i32 {
             PostMessageW(window, SET_ICON, size, icon as isize);
         }
     }
-    if let Some(shell) = SHELL.get()
-        && let Err(status) = shell.apply(window)
-        && !SHELL_FAILURE.swap(true, Ordering::Relaxed)
-    {
-        crate::log(&format!(
-            "taskbar icon: could not set the grouped tile properties ({status:#x})"
-        ));
-    }
     1
 }
 
@@ -289,29 +148,12 @@ pub(crate) fn start() {
             }
             return;
         }
-        // SAFETY: this dedicated event thread owns the apartment and the message pump below.
-        let apartment = unsafe { CoInitializeEx(std::ptr::null_mut(), 2) };
-        if apartment >= 0 {
-            match ShellIdentity::prepare(&exe) {
-                Ok(shell) => {
-                    SHELL.set(shell).ok();
-                }
-                Err(error) => crate::log(&format!("taskbar icon: could not prepare the shell icon: {error}")),
-            }
-        } else {
-            crate::log(&format!(
-                "taskbar icon: could not initialize the shell apartment ({apartment:#x})"
-            ));
-        }
         // SAFETY: EnumWindows invokes apply with application HWNDs. GetMessageW writes a Win32 MSG.
         unsafe {
             EnumWindows(apply, 0);
             let mut message = std::mem::MaybeUninit::uninit();
             while GetMessageW(message.as_mut_ptr(), std::ptr::null_mut(), 0, 0) > 0 {}
             UnhookWinEvent(hook);
-            if apartment >= 0 {
-                CoUninitialize();
-            }
         }
     });
 }
