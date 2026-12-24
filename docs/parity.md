@@ -49,7 +49,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterActivities | Playback time updates when the tooltip renders. Icons without art have text tooltips. hideTooltip covers role popouts. Extra cards lack native actions. Outside Windows x64 the first activity stays above the carousel. |
 | betterBackreading | Saved modes use their unread or latest fallback. Opening positions need cached message IDs. Saved scroll history, preload distance, message buffer and count, and earlier Jump to Present are missing. |
 | betterBlockedUsers | skip blocked profile prompt, merging of consecutive blocked or ignored message groups, Show Profile opens a text alert instead of the real profile; search lives in plugin settings, not the blocked list |
-| betterCommands | autoFillArguments not read, /refresh only fetches the command index over REST and does not refresh the client command cache (unclear), plugin filter variant is fake |
+| betterCommands | autoFillArguments is unused. /refresh fetches the channel, guild and selected application or user indexes. Phoenix cache refresh is unverified. |
 | betterForwards | dontFollowForwards and selfForward not read, attachment and embed picker in the forward modal, forward footer with source guild, client side NSFW block not bypassed (only rewrites the request, unclear it is reached) |
 | betterGifAltText | only rewrites live gateway messages, not history or the image modal; for gifv embeds it sets the embed title instead of alt text (unclear whether Phoenix exposes alt text at all) |
 | betterImageEditor | rememberCrop not applied (no crop zoom or position restore in the editor), originals not captured before cropping, shelf lives in plugin settings instead of the image editor |

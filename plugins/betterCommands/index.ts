@@ -42,8 +42,11 @@ definePlugin({
                     });
                     const requests = [RestAPI.get({ url: `/channels/${channelId}/application-command-index` })];
                     if (guildId) requests.push(RestAPI.get({ url: `/guilds/${guildId}/application-command-index` }));
-                    if (user && !UserStore.getUser(user)?.bot) requests.push(RestAPI.get({ url: "/users/@me/application-command-index" }));
-                    await Promise.allSettled(requests);
+                    if (user) {
+                        const target = UserStore.getUser(user)?.bot ? `/applications/${user}` : "/users/@me";
+                        requests.push(RestAPI.get({ url: `${target}/application-command-index` }));
+                    }
+                    await Promise.all(requests);
                     sendBotMessage(ctx.channel.id, {
                         content: "Commands refreshed successfully!",
                     });
