@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{
         OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -8,19 +8,20 @@ use std::{
     time::Instant,
 };
 
-use iced_x86::{Mnemonic, OpKind, Register};
+use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 
 use super::super::{
     locate, surface_animation,
     surface_resolver::x64_function,
     surface_transition::{Animated, Curve, Timing},
 };
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Slots};
 
 type SetWidth = unsafe extern "C-unwind" fn(*mut u8, *mut u8, f32) -> *mut u8;
 static ORIGINAL: OnceLock<SetWidth> = OnceLock::new();
 static WORKSPACE_WIDTHS: AtomicBool = AtomicBool::new(false);
 static MEMBER_WIDTH: AtomicUsize = AtomicUsize::new(0);
+const WORKSPACE_HOST: &[u8] = b"discord-desktop/src/workspace/host.rs";
 const PEEK_WIDTH: f32 = 12.0;
 // Leave a usable target inside the platform's window resize edge.
 const MEMBER_PEEK_WIDTH: f32 = 24.0;
@@ -381,7 +382,7 @@ pub(in crate::components::gpui) fn uses_native_width(id: &str) -> bool {
     }
 }
 
-pub(super) fn install(image: &Image) -> Result<(), String> {
+fn workspace_widths(image: &Image) -> Result<Vec<(usize, usize)>, String> {
     let size = locate::Layout::resolve(image)?.size;
     let [splitter] = super::string_refs(image, b"channel-sidebar-resize")[..] else {
         return Err("sidebar splitter marker unavailable".into());
@@ -389,14 +390,10 @@ pub(super) fn install(image: &Image) -> Result<(), String> {
     let (start, end) = image
         .function_bounds(splitter)
         .ok_or("workspace renderer unavailable")?;
-    let [body] = super::string_refs(image, b"app-body")
+    let bodies: Vec<usize> = super::string_refs(image, b"app-body")
         .into_iter()
         .filter(|site| (splitter..end).contains(site))
-        .collect::<Vec<_>>()[..]
-    else {
-        return Err("workspace body marker unavailable".into());
-    };
-    let code = x64_function(image, start).ok_or("workspace renderer unreadable")?;
+        .collect();
     let matches_width = |target| {
         let Some((entry, end)) = image.function_bounds(target) else {
             return false;
@@ -423,21 +420,81 @@ pub(super) fn install(image: &Image) -> Result<(), String> {
                 && store.op1_register() == shift.op0_register()
         })
     };
-    let calls: Vec<_> = code
-        .iter()
-        .filter_map(|ins| {
-            let site = ins.ip() as usize;
-            if !(splitter..body).contains(&site) || ins.op0_kind() != OpKind::NearBranch64 {
-                return None;
+    let width_calls = |code: &[Instruction], from: usize, to: usize| -> Vec<(usize, usize)> {
+        code.iter()
+            .filter_map(|ins| {
+                let site = ins.ip() as usize;
+                if !(from..to).contains(&site) || ins.op0_kind() != OpKind::NearBranch64 {
+                    return None;
+                }
+                let target = locate::call_target(image, ins)?;
+                matches_width(target).then_some((site, target))
+            })
+            .collect()
+    };
+    let calls = match bodies[..] {
+        [body] => {
+            let code = x64_function(image, start).ok_or("workspace renderer unreadable")?;
+            width_calls(&code, splitter, body)
+        }
+        [] => {
+            let sections: BTreeSet<usize> = image
+                .locations_at_column(WORKSPACE_HOST, 11)
+                .into_iter()
+                .flat_map(|location| {
+                    (location + 24..)
+                        .step_by(8)
+                        .map_while(|slot| image.slot(slot, Slots::InCode))
+                })
+                .collect();
+            let mut found: Vec<_> = sections
+                .into_iter()
+                .filter_map(|section| {
+                    let code = x64_function(image, section)?;
+                    let calls = width_calls(&code, section, usize::MAX);
+                    sums_rail_and_channels(image, &code, &calls).then_some(calls)
+                })
+                .collect();
+            if found.len() != 1 {
+                return Err(format!("workspace columns not unique ({} matches)", found.len()));
             }
-            let target = locate::call_target(image, ins)?;
-            matches_width(target).then_some((site, target))
-        })
-        .collect();
+            found.remove(0)
+        }
+        _ => return Err("workspace body marker not unique".into()),
+    };
     let &(_, target) = calls.first().ok_or("workspace width calls unavailable")?;
     if calls.len() != 3 || calls.iter().any(|&(_, other)| other != target) {
         return Err("workspace width calls did not agree".into());
     }
+    Ok(calls)
+}
+
+fn sums_rail_and_channels(image: &Image, code: &[Instruction], calls: &[(usize, usize)]) -> bool {
+    let &[(rail, _), (channels, _), (combined, _)] = calls else {
+        return false;
+    };
+    let targets = |from: usize, to: usize| -> BTreeSet<usize> {
+        code.iter()
+            .filter(|ins| (from..to).contains(&(ins.ip() as usize)))
+            .filter_map(|ins| locate::call_target(image, ins))
+            .collect()
+    };
+    let between = targets(rail, channels);
+    let combining = targets(channels, combined);
+    let rail_width = targets(0, rail)
+        .into_iter()
+        .filter(|target| combining.contains(target) && !between.contains(target))
+        .count();
+    let sums = code
+        .iter()
+        .filter(|ins| (channels..combined).contains(&(ins.ip() as usize)) && ins.mnemonic() == Mnemonic::Addss)
+        .count();
+    rail_width == 1 && sums == 2
+}
+
+pub(super) fn install(image: &Image) -> Result<(), String> {
+    let calls = workspace_widths(image)?;
+    let target = calls[0].1;
     let replacements = [
         rail_width as *const (),
         channel_width as *const (),
@@ -675,4 +732,21 @@ unsafe extern "C-unwind" fn combined_width(out: *mut u8, style: *mut u8, width: 
     }
     // SAFETY: the original builder receives the same style and a pixel width.
     unsafe { ORIGINAL.get().unwrap()(out, style, desired) }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::utils::image::testing::load;
+
+    #[test]
+    fn locates_the_rail_channel_and_combined_width_calls() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let calls = super::workspace_widths(&image).unwrap();
+        assert_eq!(calls.len(), 3);
+        for (site, target) in calls {
+            println!("workspace width: {:#x} calls {:#x}", site - image.base, target - image.base);
+        }
+    }
 }
