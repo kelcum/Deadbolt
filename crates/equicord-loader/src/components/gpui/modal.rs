@@ -2329,6 +2329,86 @@ fn text_input_size(image: &Image, input_child: usize) -> Result<usize, String> {
         .ok_or_else(|| "TextInput size missing".to_owned())
 }
 
+fn pushes_child(image: &Image, at: usize, basics: &super::locate::Basics) -> bool {
+    let tail = |at: usize| {
+        flow::walk(image, at, at + 0x20, |insn, state| match insn.op {
+            Op::Jump(ops::Target::Direct(target)) => ControlFlow::Break(Some((target, state.argument(0)))),
+            Op::Call(_) | Op::Return | Op::Branch(_) => ControlFlow::Break(None),
+            _ => ControlFlow::Continue(()),
+        })
+        .flatten()
+    };
+    let adjusted = match tail(at) {
+        Some((target, Value::Argument(0))) => tail(target),
+        found => found,
+    };
+    matches!(adjusted, Some((target, Value::Offset { from: Holder::Argument(0), offset }))
+        if target == basics.push && offset == basics.children as i64)
+}
+
+fn written_size(image: &Image, new: usize) -> usize {
+    let mut written = 0;
+    flow::walk_with_output::<()>(image, new, new + 0x100, |insn, state| {
+        if let Op::Store { mem, size, .. } = insn.op
+            && let Value::Offset {
+                from: Holder::Output,
+                offset,
+            } = state.address(mem, 0)
+        {
+            written = written.max(offset as usize + usize::from(size));
+        }
+        ControlFlow::Continue(())
+    });
+    written
+}
+
+fn stored_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String> {
+    let basics = super::locate::basics(image)?;
+    let children: std::collections::BTreeSet<usize> = hosted_type(image, "text_area::TextArea")?
+        .into_iter()
+        .flat_map(|name| image.lea_refs(name))
+        .filter_map(|site| image.function_start(site))
+        .flat_map(|into_any| callers(image, into_any))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    let area_child = children
+        .iter()
+        .copied()
+        .find(|&child| {
+            let Some((start, end)) = image.function_bounds(child) else {
+                return false;
+            };
+            let copies_div = ops::code(image, start, end)
+                .iter()
+                .any(|insn| matches!(insn.op, Op::Immediate { value, .. } if value == size_of::<Div>() as u64));
+            copies_div
+                && direct_calls(image, start, end - start, false)
+                    .is_ok_and(|calls| calls.get(1).is_some_and(|&push| pushes_child(image, push, &basics)))
+        })
+        .ok_or("TextArea Div child missing")?;
+    let size = text_input_size(image, area_child)?;
+    if size > size_of::<InputBuffer>() {
+        return Err("TextArea layout changed".to_owned());
+    }
+    let clone = direct_calls(image, inputs.input_new, 0x40, true)?;
+    let mut news = std::collections::BTreeSet::new();
+    for user in children.iter().flat_map(|&child| callers(image, child)) {
+        let Some((start, _)) = image.function_bounds(user) else {
+            continue;
+        };
+        news.extend(direct_calls(image, start, user - start, false)?.into_iter().filter(|&new| {
+            new != inputs.input_new
+                && direct_calls(image, new, 0x40, true).is_ok_and(|calls| calls == clone)
+                && written_size(image, new) == size
+        }));
+    }
+    let news: Vec<usize> = news.into_iter().collect();
+    let [area_new] = news[..] else {
+        return Err(format!("TextArea::new not unique ({} matches)", news.len()));
+    };
+    Ok([area_new, area_child])
+}
+
 // The sticker upload form builds its description TextArea right before it names it.
 fn prepare_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String> {
     let site = anchor(image, b"sticker-description")?;
@@ -2337,7 +2417,7 @@ fn prepare_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], Strin
         .last()
         .ok_or("TextArea::new missing")?;
     if direct_calls(image, area_new, 0x40, true)? != direct_calls(image, inputs.input_new, 0x40, true)? {
-        return Err("TextArea::new does not clone a FieldState like TextInput::new".to_owned());
+        return stored_text_area(image, inputs);
     }
     let into_any: Vec<usize> = hosted_type(image, "text_area::TextArea")?
         .into_iter()
