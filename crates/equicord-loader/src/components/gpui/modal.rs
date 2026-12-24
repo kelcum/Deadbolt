@@ -136,6 +136,7 @@ struct Avatars {
     image: usize,
     image_flag: usize,
     new: usize,
+    shared_name: bool,
     source: usize,
     into_any: usize,
     size: usize,
@@ -1672,22 +1673,10 @@ fn host_key_thunk(image: &Image, reader: usize, site: usize) -> Result<usize, St
     Ok(start)
 }
 
-fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
-    // Avatar::new(&str) is called right before this lea, then the image calls.
-    let site = anchor(image, b"a11y-preview-status")?;
-    let (start, end) = image.function_bounds(site).ok_or("avatar preview function missing")?;
-    let (before, after): (Vec<_>, Vec<_>) = ops::code(image, start, end)
-        .iter()
-        .filter(|insn| matches!(insn.op, Op::Call(_)))
-        .filter_map(|insn| Some((insn.at, *direct_calls(image, insn.at, insn.len, false).ok()?.first()?)))
-        .filter(|&(_, target)| !(start..end).contains(&target))
-        .partition(|&(at, _)| at < site);
-    let (Some(&(_, new)), [_, setters @ ..]) = (before.last(), after.as_slice()) else {
-        return Err("avatar preview calls missing".to_owned());
-    };
+fn avatar_size(image: &Image, new: usize) -> Option<usize> {
     // Avatar::new sets the ring (none) and the size index (3, 32px) with one 16-bit store of 0x3ff; the size is
     // its high byte.
-    let size = flow::walk_with_output(image, new, new + 0x100, |insn, state| match insn.op {
+    flow::walk_with_output(image, new, new + 0x100, |insn, state| match insn.op {
         Op::Store { src, mem, size: 2, .. } if state.operand(src) == Value::Constant(0x3ff) => {
             match state.address(mem, 1) {
                 Value::Offset {
@@ -1699,7 +1688,95 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         }
         _ => ControlFlow::Continue(()),
     })
-    .ok_or("Avatar size field missing")?;
+}
+
+fn takes_shared_name(image: &Image, new: usize) -> bool {
+    let mut words = [false; 3];
+    flow::walk_with_output::<()>(image, new, new + 0x100, |insn, state| {
+        if let Op::Load { mem, size, .. } = insn.op
+            && let Value::Loaded {
+                from: Holder::Argument(0),
+                offset: at @ (0 | 8 | 16),
+                ..
+            } = state.load(mem, 0, size)
+        {
+            let first = at as usize / 8;
+            words[first..(first + usize::from(size) / 8).min(3)].fill(true);
+        }
+        ControlFlow::Continue(())
+    });
+    words == [true; 3]
+}
+
+fn call_tile_avatar(image: &Image) -> Result<(usize, Vec<(usize, usize)>), String> {
+    let site = anchor(image, b"call-tile-avatar@")?;
+    let (start, end) = image.function_bounds(site).ok_or("call tile outside a function")?;
+    let mut calls = Vec::new();
+    flow::walk_with_output::<()>(image, start, end, |insn, state| {
+        if let Op::Call(ops::Target::Direct(target)) = insn.op {
+            calls.push((insn.at, target, state.argument(0), state.argument(2)));
+        }
+        ControlFlow::Continue(())
+    });
+    let mut chains: Vec<[usize; 4]> = calls
+        .windows(4)
+        .filter(|chain| {
+            let returned = |at: usize| Value::Returned(Some(chain[at].1));
+            !matches!(chain[0].2, Value::Returned(_))
+                && chain[1].2 == returned(0)
+                && chain[2].2 == returned(1)
+                && chain[3].3 == returned(2)
+        })
+        .map(|chain| [chain[0].1, chain[1].1, chain[2].1, chain[3].1])
+        .collect();
+    chains.sort_unstable();
+    chains.dedup();
+    let [chain] = chains[..] else {
+        return Err(format!("call tile avatar chain not unique ({} matches)", chains.len()));
+    };
+    let mut news: Vec<usize> = calls
+        .iter()
+        .map(|call| call.1)
+        .filter(|&new| avatar_size(image, new).is_some() && takes_shared_name(image, new))
+        .collect();
+    news.sort_unstable();
+    news.dedup();
+    let [new] = news[..] else {
+        return Err(format!("Avatar::new not unique ({} matches)", news.len()));
+    };
+    let setters = chain.map(|target| (0, target));
+    Ok((
+        new,
+        setters
+            .into_iter()
+            .chain(calls.iter().map(|call| (call.0, call.1)))
+            .collect(),
+    ))
+}
+
+fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
+    let (new, after, shared_name) = match anchor(image, b"a11y-preview-status") {
+        // Avatar::new(&str) is called right before this lea, then the image calls.
+        Ok(site) => {
+            let (start, end) = image.function_bounds(site).ok_or("avatar preview function missing")?;
+            let (before, mut after): (Vec<_>, Vec<_>) = ops::code(image, start, end)
+                .iter()
+                .filter(|insn| matches!(insn.op, Op::Call(_)))
+                .filter_map(|insn| Some((insn.at, *direct_calls(image, insn.at, insn.len, false).ok()?.first()?)))
+                .filter(|&(_, target)| !(start..end).contains(&target))
+                .partition(|&(at, _)| at < site);
+            let (Some(&(_, new)), false) = (before.last(), after.is_empty()) else {
+                return Err("avatar preview calls missing".to_owned());
+            };
+            after.remove(0);
+            (new, after, false)
+        }
+        Err(_) => {
+            let (new, after) = call_tile_avatar(image)?;
+            (new, after, true)
+        }
+    };
+    let size = avatar_size(image, new).ok_or("Avatar size field missing")?;
     let name = b"mana_gpui::components::avatar::Avatar";
     let mut converts: Vec<usize> = after
         .iter()
@@ -1733,7 +1810,7 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
             },
         )
     };
-    let (from_string, flag, source, avatar_len) = setters
+    let (from_string, flag, source, avatar_len) = after
         .windows(4)
         .find_map(|calls| Some((calls[0].1, calls[2].1, calls[3].1, copied_len(calls[3].1)?)))
         .ok_or("Avatar size missing from its source setter")?;
@@ -1794,6 +1871,7 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         image: from_string,
         image_flag: flag,
         new,
+        shared_name,
         source,
         into_any,
         size,
@@ -3925,16 +4003,21 @@ impl Gpui {
             let flag: extern "C" fn(usize, u8) -> usize = transmute(avatars.image_flag);
             let source = flag(image(url.as_mut_ptr()), 1);
             let (mut avatar, mut built) = (AvatarBuffer([0; 0x200]), AvatarBuffer([0; 0x200]));
+            let shared = std::mem::ManuallyDrop::new(SharedString::owned(if avatars.shared_name { name } else { "" }));
+            let (text, len) = match avatars.shared_name {
+                true => ((&raw const shared).cast(), 0),
+                false => (name.as_ptr(), name.len()),
+            };
             #[cfg(not(target_arch = "aarch64"))]
             {
                 let new: extern "C" fn(*mut u8, *const u8, usize) = transmute(avatars.new);
-                new(avatar.0.as_mut_ptr(), name.as_ptr(), name.len());
+                new(avatar.0.as_mut_ptr(), text, len);
             }
             #[cfg(target_arch = "aarch64")]
             arm64::call_sret(
                 avatars.new,
                 avatar.0.as_mut_ptr(),
-                [name.as_ptr() as usize, name.len(), 0, 0, 0, 0, 0, 0],
+                [text as usize, len, 0, 0, 0, 0, 0, 0],
             );
             avatar.0[avatars.size] = size;
             let mut element = [0u64; 4];
