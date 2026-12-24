@@ -11892,6 +11892,7 @@ fn deadbolt_command_plugins_reply_only_to_you() {
         "SessionRestore",
         "TasteCompare",
         "GroupDMCleanup",
+        "FocusTimer",
         "JumpToDate",
         "WorkspaceProfiles",
     ] {
@@ -11942,6 +11943,8 @@ fn deadbolt_command_plugins_reply_only_to_you() {
         ("/dbsession restore", "No saved session"),
         ("/tastecode", "No listening history"),
         ("/jumptodate someday", "I couldn't read that date"),
+        ("/dbfocus status", "No active focus timer"),
+        ("/dbfocus start minutes:10", "started for 10 minutes"),
         ("/groupcleanup", "No group chats have been silent"),
         ("/dbworkspace list", "No workspaces"),
     ] {
@@ -12373,4 +12376,75 @@ fn deadbolt_token_guard_and_draft_history() {
         rig.storage("DraftProbe")["versions"]["1"][0]["text"],
         "a long draft I would hate to lose"
     );
+}
+
+#[test]
+fn deadbolt_notes_templates_and_call_history() {
+    let mut rig = Rig::new();
+    crate::api::state::ingest(
+        "READY",
+        r#"{"user":{"id":"5","username":"me"},"users":[{"id":"7","username":"karnak"}]}"#,
+    );
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[],"channels":[{"id":"51","type":0,"name":"general"}],"voice_states":[{"user_id":"5","channel_id":"53"}]}"#,
+    );
+    let probe = r#"equicord.definePlugin({ name: "SeedProbe", description: "", authors: [], async start() {
+        await equicord.dataStore.set("ModNotes_notes", { "50:7": "Warned twice" });
+        await equicord.dataStore.set("zot:MessageTemplates:5", [{ name: "greeting", text: "Welcome to Attilan" }]);
+    } });"#;
+    rig.load("SeedProbe", probe);
+    rig.pump();
+    for name in [
+        "ModNotes",
+        "TemplatePicker",
+        "SpeakerHistory",
+        "ConnectionMonitor",
+        "WhileYouWereAway",
+    ] {
+        rig.builtin(name);
+    }
+    rig.pump();
+    let opened = || {
+        let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
+        format!("{:?}", opened.last().unwrap())
+    };
+
+    let context = json!({
+        "navId": "user-context", "navIds": ["user-context"], "userId": "7", "guildId": "50", "children": []
+    });
+    let Some(Verdict::Replace(out)) = rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &context.to_string())
+    else {
+        panic!("user menu was not patched");
+    };
+    assert!(out.contains("Edit Mod Note"), "{out}");
+    rig.click(
+        "context_menu",
+        "ModNotes",
+        "vc-modnotes-edit",
+        json!({ "target": "user-context", "userId": "7", "guildId": "50" }),
+    );
+    rig.pump();
+    assert!(opened().contains("Warned twice"), "{}", opened());
+
+    rig.click("chat_button", "TemplatePicker", "template-picker", json!({}));
+    rig.pump();
+    assert!(opened().contains("Welcome to Attilan"), "{}", opened());
+
+    rig.after("equicord:speaking", r#"{"userId":"7","speakingFlags":1}"#);
+    rig.after("RESUMED", "{}");
+    for (owner, expected) in [
+        ("SpeakerHistory", "Speaking now"),
+        ("ConnectionMonitor", "Connection resumed"),
+    ] {
+        rig.after("equicord:render-header-bar", "{}");
+        rig.pump();
+        let entry = crate::plugin_api::extensions::visible_for_slot("header_bar")
+            .into_iter()
+            .find(|entry| entry.owner == owner)
+            .unwrap_or_else(|| panic!("missing {owner} button"));
+        rig.click("header_bar", owner, &entry.id, json!({}));
+        rig.pump();
+        assert!(opened().contains(expected), "{expected}: {}", opened());
+    }
 }
