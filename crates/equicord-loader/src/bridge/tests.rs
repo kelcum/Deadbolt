@@ -12071,6 +12071,41 @@ fn deadbolt_wrong_channel_guard_and_quiet_pings() {
     assert_eq!(rig.storage("PingProbe")["activities"], 1);
 }
 
+#[test]
+fn deadbolt_quiet_hours_and_privacy_curtain() {
+    let mut rig = Rig::new();
+    crate::api::state::ingest("READY", &json!({ "user": { "id": "5", "username": "me" } }).to_string());
+    settings_model::put("plugins.QuietHours.start", json!("00:00"));
+    settings_model::put("plugins.QuietHours.end", json!("00:00"));
+    settings_model::put("plugins.QuietHours.allowedUsers", json!("7"));
+    rig.builtin("QuietHours");
+    let flags = |rig: &mut Rig, author: &str| {
+        let message = json!({ "id": "9", "channel_id": "8", "author": { "id": author }, "content": "hi" }).to_string();
+        match rig.before("MESSAGE_CREATE", &message) {
+            Some(Verdict::Replace(data)) => serde_json::from_str::<Value>(&data).unwrap()["flags"].as_u64(),
+            _ => None,
+        }
+    };
+    assert_eq!(flags(&mut rig, "6"), Some(4096));
+    assert_eq!(flags(&mut rig, "7"), None);
+    assert_eq!(flags(&mut rig, "5"), None);
+
+    rig.builtin("PrivacyMode");
+    let key = |key: &str, held: bool| {
+        json!({ "key": key, "keyChar": null, "ctrl": held, "alt": false, "shift": held, "meta": false, "repeat": false }).to_string()
+    };
+    let press = |rig: &mut Rig, data: String| {
+        let dropped = matches!(rig.before("equicord:keydown", &data), Some(Verdict::Drop));
+        rig.after("equicord:keydown", &data);
+        dropped
+    };
+    assert!(!press(&mut rig, key("a", false)));
+    assert!(press(&mut rig, key("f12", true)));
+    assert!(press(&mut rig, key("a", false)));
+    assert!(press(&mut rig, key("f12", true)));
+    assert!(!press(&mut rig, key("a", false)));
+}
+
 fn recent_snowflake() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -13313,8 +13348,7 @@ fn deadbolt_live_state_follows_messages_reactions_and_folders() {
     assert_eq!(query("presence", friend)["status"], "online");
 
     crate::plugin_api::extensions::record_active_channel(group.parse().unwrap());
-    let key =
-        json!({ "key": "1", "ctrl": false, "alt": true, "shift": false, "meta": false, "repeat": false });
+    let key = json!({ "key": "1", "ctrl": false, "alt": true, "shift": false, "meta": false, "repeat": false });
     let mut held = key.clone();
     held["repeat"] = json!(true);
     let reaction = json!({ "user_id": "5", "channel_id": group, "message_id": newest, "emoji": { "id": null, "name": "\u{1f44d}" } });
