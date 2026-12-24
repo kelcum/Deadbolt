@@ -1,11 +1,12 @@
 import * as DataStore from "@api/DataStore";
 import { isPluginEnabled, plugins, startPlugin, stopPlugin } from "@api/PluginManager";
+import { UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
-const KEY = "PluginProfiles_profiles";
+const OLD_KEY = "PluginProfiles_profiles";
 const PREVIOUS = "Before last switch";
 const MAX_PROFILES = 16;
 const PROTECTED = ["PluginProfiles", "DeadboltDoctor", "CrashHandler"];
@@ -17,7 +18,8 @@ interface Profile {
 }
 
 const selectable = () => Object.values(plugins).filter(({ name, required }) => !required && !PROTECTED.includes(name)).map(({ name }) => name);
-const load = async () => (await DataStore.get<Profile[]>(KEY)) ?? [];
+const key = () => `zot:PluginProfiles:${UserStore.getCurrentUser()?.id}`;
+const load = async () => (await DataStore.get<Profile[]>(key())) ?? (await DataStore.get<Profile[]>(OLD_KEY)) ?? [];
 const capture = (name: string): Profile => {
     const known = selectable();
     return { name, enabled: known.filter(isPluginEnabled), known };
@@ -31,7 +33,7 @@ function changesOf({ enabled, known }: Profile) {
 async function store(profile: Profile) {
     const others = (await load()).filter(({ name }) => name !== profile.name);
     if (profile.name !== PREVIOUS && others.length >= MAX_PROFILES) return false;
-    await DataStore.set(KEY, [profile, ...others]);
+    await DataStore.set(key(), [profile, ...others]);
     return true;
 }
 
@@ -117,7 +119,7 @@ async function openProfiles() {
                 if (await store(capture(title))) name = "";
                 else showToast?.("Remove a profile first, 16 is the most you can keep.", "critical");
             } else {
-                await DataStore.set(KEY, profiles.filter((_, i) => i !== Number(index)));
+                await DataStore.set(key(), profiles.filter((_, i) => i !== Number(index)));
             }
             profiles = await load();
             modal.update({ body: body() });

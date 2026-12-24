@@ -28,6 +28,7 @@ const settings = definePluginSettings({
         description: "How many automatic backups to keep.",
         markers: [3, 7, 14, 30],
         default: 7,
+        disabled: (): boolean => !settings.store.autoBackup,
     },
 });
 

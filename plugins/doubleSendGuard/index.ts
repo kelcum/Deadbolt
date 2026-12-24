@@ -47,7 +47,7 @@ definePlugin({
         if (armed.size >= MAX_CHANNELS) armed.clear();
         armed.set(key, now + ARM_WINDOW_MS);
         showAlert("Send it again?", "You just sent this exact message in this channel. Press send again if that's what you meant.");
-        return holdMessage(channelId, message, options);
+        return holdMessage(channelId, message, options, { title: "Send it again?", why: "You just sent this exact text in this channel." });
     },
 
     gateway: {

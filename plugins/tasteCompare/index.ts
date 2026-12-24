@@ -1,6 +1,6 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { PresenceStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -10,6 +10,8 @@ const LISTENING_STATS_KEY = "Deadbolt_ListeningStats";
 const PREFIX = "DBTASTE1:";
 const POLL_MS = 5000;
 const LISTENING = 2;
+
+migratePluginSettings("TasteCompare", "Taste compare");
 
 const settings = definePluginSettings({
     codeArtists: {

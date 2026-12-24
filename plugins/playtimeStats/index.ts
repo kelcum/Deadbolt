@@ -1,6 +1,6 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { PresenceStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -9,6 +9,8 @@ const STORE_KEY = "Deadbolt_Playtime";
 const POLL_MS = 10000;
 const PLAYING = 0;
 const DAY = 24 * 60 * 60 * 1000;
+
+migratePluginSettings("PlaytimeTracker", "Playtime tracker");
 
 const settings = definePluginSettings({
     minSessionMinutes: {

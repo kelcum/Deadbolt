@@ -141,7 +141,7 @@ const priorityMenu: Equicord.NavContextMenuPatchCallback = (children, { channelI
     if (!channel || channel.type === CATEGORY) return;
     children.push({
         id: "db-inbox-priority",
-        label: isPriority(channelId) ? "Remove Inbox Priority" : "Prioritize in Inbox",
+        label: isPriority(channelId) ? "Remove inbox priority" : "Prioritize in inbox",
         onClick: () => togglePriority(channelId),
     });
 };

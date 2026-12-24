@@ -5,6 +5,8 @@ import { MessageStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
+import { hiddenBy, shareHidden } from "../shared/hiddenMessages";
+
 const ID = "UserFilter";
 
 let filter: { channelId: string; userId: string; } | null = null;
@@ -16,6 +18,7 @@ function hide(message: Record<string, any>) {
     if (!filter || message.channel_id !== filter.channelId || !author || author === filter.userId || hidden.has(message.id)) return;
     hidden.add(message.id);
     updateMessage(message.channel_id, message.id, { __equicordHidden: true });
+    shareHidden(ID, hidden);
 }
 
 function syncButton(channelId: string | null) {
@@ -31,14 +34,16 @@ function syncButton(channelId: string | null) {
     });
 }
 
-function setFilter(next: typeof filter) {
+async function setFilter(next: typeof filter) {
+    const keep = await hiddenBy("HideMessages");
     const channelId = filter?.channelId;
     filter = null;
     removeMessageAccessory(ID);
     if (channelId) {
-        for (const id of hidden) updateMessage(channelId, id, { __equicordHidden: false });
+        for (const id of hidden) if (!keep.has(id)) updateMessage(channelId, id, { __equicordHidden: false });
     }
     hidden.clear();
+    shareHidden(ID, hidden);
     filter = next;
     syncButton(SelectedChannelStore.getChannelId());
     if (!next) return;
@@ -71,6 +76,10 @@ definePlugin({
     gateway: {
         MESSAGE_CREATE: hide,
         "equicord:channel-select": ({ channelId }: { channelId: string; }) => syncButton(channelId),
+    },
+
+    start() {
+        shareHidden(ID, hidden);
     },
 
     stop() {

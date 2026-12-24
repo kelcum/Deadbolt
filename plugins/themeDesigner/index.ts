@@ -19,7 +19,7 @@ const HEX = /^#[0-9a-f]{6}$/i;
 let modal: Equicord.CustomModalHandle | undefined;
 
 const settings = definePluginSettings({
-    palette: { type: OptionType.CUSTOM, description: "Theme palette", default: PRESETS.Graphite },
+    palette: { type: OptionType.CUSTOM, description: "Theme palette", default: PRESETS.Graphite, hidden: true },
     apply: { type: OptionType.BOOLEAN, default: false, description: "Use the saved visual palette", onChange: refresh },
 });
 

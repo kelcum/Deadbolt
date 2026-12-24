@@ -188,7 +188,7 @@ function onKeyDown(e: KeyboardEvent) {
 
 definePlugin({
     name: "QuickFind",
-    description: "Find text in the open chat instantly: Ctrl+Shift+F searches every message Discord has loaded there, works in DMs and jumps straight to each match.",
+    description: "Find text in the open chat instantly, offline: Ctrl+Shift+F searches every message Discord has loaded there, works in DMs and jumps straight to each match.",
     tags: ["Chat", "Utility"],
     authors: [DeadboltDevs.K3],
     enabledByDefault: true,

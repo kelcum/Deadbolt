@@ -1,7 +1,7 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
 import { RestAPI } from "@api/RestAPI";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { ChannelStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
@@ -23,6 +23,8 @@ const MAX_PAGES = 3;
 const LISTED = 15;
 
 const MUSIC_LINK = /https?:\/\/(?:open\.spotify\.com\/(?:intl-[a-z]+\/)?(?:track|album|playlist|artist|episode)\/[\w-]+|music\.apple\.com\/[^\s<>]+|(?:music\.|www\.|m\.)?youtube\.com\/(?:watch|playlist)\?[^\s<>]+|youtu\.be\/[^\s<>]+|[\w-]+\.bandcamp\.com\/[^\s<>]+|soundcloud\.com\/[^\s<>]+|tidal\.com\/[^\s<>]+|(?:www\.)?deezer\.com\/[^\s<>]+|song\.link\/[^\s<>]+)/gi;
+
+migratePluginSettings("SongRecsInbox", "Song recs inbox");
 
 const settings = definePluginSettings({
     includeGroupDMs: {

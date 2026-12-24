@@ -1,7 +1,7 @@
 import { ApplicationCommandInputType, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
 import { RestAPI } from "@api/RestAPI";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { ChannelStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
@@ -12,6 +12,8 @@ import { timestampFromSnowflake } from "../shared/snowflake";
 const KEEP_KEY = "Deadbolt_GroupCleanup_Keep";
 const GROUP_DM = 3;
 const DAY = 24 * 60 * 60 * 1000;
+
+migratePluginSettings("GroupDMCleanup", "Group DM cleanup");
 
 const settings = definePluginSettings({
     staleMonths: {

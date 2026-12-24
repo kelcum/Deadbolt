@@ -1,5 +1,5 @@
 import { RestAPI } from "@api/RestAPI";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { ChannelStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
@@ -7,6 +7,8 @@ import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const SHOWN = 100;
+
+migratePluginSettings("MultiSelect", "Multi-select");
 
 const settings = definePluginSettings({
     confirmClose: {

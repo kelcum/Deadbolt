@@ -29,7 +29,7 @@ definePlugin({
             `Send @${match[1]}?`,
             `This message will ping @${match[1]}, so everyone ${match[1] === "here" ? "currently online in" : "in"} this channel will be notified. Press send again within 15 seconds if that's what you meant.`,
         );
-        return holdMessage(channelId, message, options);
+        return holdMessage(channelId, message, options, { title: `Send @${match[1]}?`, why: `This message will ping @${match[1]}.` });
     },
 
     stop() {

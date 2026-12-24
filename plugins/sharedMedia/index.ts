@@ -15,6 +15,7 @@ const THUMB = 160;
 const VIEW_WIDTH = 720;
 const VIEW_HEIGHT = 480;
 const NOT_SEARCHABLE = [4, 14, 15, 16];
+let arrows: ((step: number) => boolean) | undefined;
 const URL_RE = /https?:\/\/[^\s<>()"']+[^\s<>()"'.,:;!?]/g;
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp)$/i;
 const VIDEO_EXT = /\.(mp4|webm|mov|m4v)$/i;
@@ -124,17 +125,22 @@ function openViewer(items: Item[], index: number, jump: (item: Item) => void, ba
             { label: "Jump", action: "jump", variant: "primary" },
         ],
         onAction(action) {
+            if (action !== "original" && !action.startsWith("step")) arrows = undefined;
             if (action === "original") openExternal?.(items[index].url);
             else if (action === "back") back();
             else if (action === "jump") {
                 viewer.close();
                 jump(items[index]);
             } else {
-                index = (index + Number(action.split(":")[1]) + items.length) % items.length;
-                viewer.update({ body: body() });
+                step(Number(action.split(":")[1]));
             }
         },
     });
+    const step = (by: number) => {
+        index = (index + by + items.length) % items.length;
+        return viewer.update({ body: body() });
+    };
+    arrows = step;
 }
 
 function openSharedMedia(channel: Record<string, any>) {
@@ -294,12 +300,23 @@ const channelMenu: Equicord.NavContextMenuPatchCallback = (children, { channelId
 
 definePlugin({
     name: "SharedMedia",
-    description: "Browse every image, video, file and link shared in a channel or DM, and flip through the images.",
+    description: "Browse every image, video, file and link shared in a channel or DM, and flip through them with the arrow keys.",
     tags: ["Media", "Chat", "Utility"],
     authors: [DeadboltDevs.K3],
     settings,
 
     contextMenus: { "channel-context": channelMenu, "thread-context": channelMenu, "gdm-context": channelMenu },
+
+    gateway: {
+        "equicord:keydown"({ key }: Equicord.KeyEvent) {
+            const by = key === "left" ? -1 : key === "right" ? 1 : 0;
+            if (by && arrows && !arrows(by)) arrows = undefined;
+        },
+    },
+
+    stop() {
+        arrows = undefined;
+    },
 
     headerBarButton: {
         icon: "icons/Image.svg",

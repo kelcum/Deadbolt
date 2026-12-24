@@ -4,6 +4,7 @@ import { definePluginSettings } from "@api/Settings";
 import { ChannelStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
+import { hiddenBy, shareHidden } from "../shared/hiddenMessages";
 import { getContextMessage } from "../viewRaw/messageContext";
 
 const hiddenMessages = new Map<string, { channelId: string; original: Record<string, unknown>; }>();
@@ -16,6 +17,7 @@ async function hideMessage(event: { channelId?: string; messageId?: string; }): 
     const original = (await getContextMessage(event)) ?? { id: messageId, channel_id: channelId };
     if (!active || hiddenMessages.has(messageId)) return;
     hiddenMessages.set(messageId, { channelId, original });
+    shareHidden("HideMessages", hiddenMessages.keys());
     updateMessage(channelId, messageId, {
         __equicordHidden: true,
         content: "",
@@ -82,12 +84,15 @@ const settings = definePluginSettings({
     },
 });
 
-function clearHiddenMessages() {
-    for (const [messageId, { channelId, original }] of hiddenMessages) {
-        updateMessage(channelId, messageId, { ...original, __equicordHidden: false });
-    }
+async function clearHiddenMessages() {
+    const restore = [...hiddenMessages];
     hiddenMessages.clear();
     hiddenChannels.clear();
+    shareHidden("HideMessages", []);
+    const filtered = await hiddenBy("UserFilter");
+    for (const [messageId, { channelId, original }] of restore) {
+        updateMessage(channelId, messageId, { ...original, __equicordHidden: filtered.has(messageId) });
+    }
 }
 
 definePlugin({
@@ -116,6 +121,7 @@ definePlugin({
 
     start() {
         active = true;
+        shareHidden("HideMessages", []);
     },
 
     stop() {
