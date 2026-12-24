@@ -185,6 +185,12 @@ impl ReadStates {
         }
     }
 
+    pub(super) fn message_bounds(&self, channel: u64) -> Option<(u64, u64)> {
+        let state = self.0.get(&channel)?;
+        (state.eligible == Some(true) && !state.archived && !state.thread_only && state.latest != 0)
+            .then_some((state.acked, state.latest))
+    }
+
     pub(super) fn unread(&self, batch: &str) -> String {
         let unread = if batch.is_empty() {
             self.0
@@ -217,6 +223,20 @@ impl ReadStates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_positions_follow_acknowledgements_and_skip_forum_parents() {
+        let mut states = ReadStates::default();
+        states.ready(&json!({"read_state": [{"id":"11","last_message_id":"8"}]}));
+        assert_eq!(states.message_bounds(11), None);
+        states.channel(&json!({"id":"11","type":0,"last_message_id":"15"}), None);
+        assert_eq!(states.message_bounds(11), Some((8, 15)));
+        states.ack(&json!({"channel_id":"11","message_id":"14"}));
+        states.message(&json!({"channel_id":"11","id":"16"}), false);
+        assert_eq!(states.message_bounds(11), Some((14, 16)));
+        states.channel(&json!({"id":"12","type":15,"last_message_id":"18"}), None);
+        assert_eq!(states.message_bounds(12), None);
+    }
 
     #[test]
     fn cached_channels_keep_their_guild_after_a_partial_ready() {
