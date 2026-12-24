@@ -7265,12 +7265,63 @@ fn command_attachments_larger_than_one_chunk_are_read_whole() {
 }
 
 #[test]
-fn better_commands_refresh_cancels_the_send() {
+fn better_commands_refresh_requests_the_selected_index_without_sending() {
     let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "100" },
+            "users": [{ "id": "200", "bot": true }, { "id": "300" }],
+            "guilds": [{ "id": "10", "channels": [{ "id": "20", "guild_id": "10", "type": 0 }] }]
+        })
+        .to_string(),
+    );
     rig.builtin("BetterCommands");
     rig.pump();
-    let refresh = json!({ "channelId": "c1", "content": "/refresh", "nonce": "1" }).to_string();
+    for (content, extra) in [
+        ("/refresh", None),
+        ("/refresh <@200>", Some("/applications/200/application-command-index")),
+        ("/refresh 300", Some("/users/@me/application-command-index")),
+    ] {
+        let refresh = json!({ "channelId": "20", "content": content, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &refresh), Some(Verdict::Drop)));
+        rig.pump();
+        let calls = std::mem::take(&mut *rest.lock().unwrap());
+        assert!(calls.iter().all(|call| call["method"] == "GET"));
+        let mut paths: Vec<_> = calls.iter().map(|call| call["path"].as_str().unwrap()).collect();
+        paths.sort_unstable();
+        let mut expected = vec![
+            "/channels/20/application-command-index",
+            "/guilds/10/application-command-index",
+        ];
+        expected.extend(extra);
+        expected.sort_unstable();
+        assert_eq!(paths, expected, "{content}");
+    }
+
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    crate::api::rest::set_test_mock(Some(|_: &Value| Err("index unavailable".to_owned())));
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    let refresh = json!({ "channelId": "c1", "content": "/refresh", "nonce": "2" }).to_string();
     assert!(matches!(rig.before("equicord:send", &refresh), Some(Verdict::Drop)));
+    rig.pump();
+    crate::api::state::reset();
+    let toasts = std::mem::take(&mut *TOASTS.lock().unwrap());
+    assert!(toasts.iter().any(|toast| toast.contains("Failed to refresh commands")));
+    assert!(
+        !toasts
+            .iter()
+            .any(|toast| toast.contains("Commands refreshed successfully"))
+    );
 }
 
 #[test]
