@@ -1,6 +1,6 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { RelationshipStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
@@ -9,6 +9,8 @@ import definePlugin, { OptionType } from "@utils/types";
 const LOG_KEY = "Deadbolt_FriendChanges_Log";
 const SNAPSHOT_KEY = "Deadbolt_FriendChanges_Snapshot";
 const DAY = 24 * 60 * 60 * 1000;
+
+migratePluginSettings("FriendChangesLog", "Friend changes log");
 
 const settings = definePluginSettings({
     notify: {

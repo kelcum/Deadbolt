@@ -1,6 +1,8 @@
+import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { DeadboltDevs } from "@utils/constants";
 import { holdMessage } from "@utils/discord";
+import { confirmAction } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -97,8 +99,9 @@ function guard(channelId: string, content: string) {
     }, CONFIRM_WINDOW_MS);
     armed.set(key, { expires: Date.now() + CONFIRM_WINDOW_MS, timer });
 
-    showToast?.(`Not sent. Your message seems to contain ${found.join(" and ")}. Press send again within 15 seconds to send it anyway.`, "critical");
-    return true;
+    const why = `Your message seems to contain ${found.join(" and ")}.`;
+    showToast?.(`Not sent. ${why} Press send again within 15 seconds to send it anyway.`, "critical");
+    return why;
 }
 
 definePlugin({
@@ -110,11 +113,24 @@ definePlugin({
     settings,
 
     onBeforeMessageSend(channelId, messageObj, options) {
-        if (guard(channelId, messageObj.content)) return holdMessage(channelId, messageObj, options);
+        const why = guard(channelId, messageObj.content);
+        if (why) return holdMessage(channelId, messageObj, options, { title: "Send it anyway?", why });
     },
 
-    onBeforeMessageEdit(channelId, _messageId, messageObj) {
-        if (settings.store.checkEdits && guard(channelId, messageObj.content)) return { cancel: true };
+    onBeforeMessageEdit(channelId, messageId, messageObj) {
+        const why = settings.store.checkEdits && guard(channelId, messageObj.content);
+        if (!why) return;
+        const { content } = messageObj;
+        confirmAction({
+            title: "Save this edit?",
+            body: why,
+            confirmText: "Save anyway",
+            onConfirm() {
+                RestAPI.patch({ url: `/channels/${channelId}/messages/${messageId}`, body: { content } })
+                    .catch(() => showToast?.("Could not save the edit.", "critical"));
+            },
+        });
+        return { cancel: true };
     },
 
     stop() {

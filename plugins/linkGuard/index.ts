@@ -1,4 +1,4 @@
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { DeadboltDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -219,6 +219,8 @@ function reportsFor(
 
     return reports;
 }
+
+migratePluginSettings("LinkGuard", "Link guard");
 
 const settings = definePluginSettings({
     showMaskedDestinations: {

@@ -74,7 +74,7 @@ const guildMenu: Equicord.NavContextMenuPatchCallback = (children, { guildId }) 
 
 definePlugin({
     name: "RoleExplorer",
-    description: "Browse a server's roles and the members with them that Discord has loaded.",
+    description: "Browse roles and members already loaded in the current server cache.",
     authors: [DeadboltDevs.Zot],
     tags: ["Roles", "Servers"],
     contextMenus: { "guild-context": guildMenu, "guild-header-popout": guildMenu },
@@ -90,11 +90,11 @@ definePlugin({
 
     commands: [{
         name: "dbroles",
-        description: "Find roles or loaded members of a role.",
+        description: "Find roles or cached members of a role.",
         inputType: ApplicationCommandInputType.BUILT_IN,
         options: [
             { name: "query", description: "Role name or ID.", type: ApplicationCommandOptionType.STRING },
-            { name: "members", description: "List loaded members of an exact role.", type: ApplicationCommandOptionType.BOOLEAN },
+            { name: "members", description: "List cached members of an exact role.", type: ApplicationCommandOptionType.BOOLEAN },
             { name: "page", description: "Page number.", type: ApplicationCommandOptionType.INTEGER },
         ],
         execute(args, ctx) {

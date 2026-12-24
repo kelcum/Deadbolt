@@ -15,6 +15,7 @@ const KEY_PATTERNS = [
 ];
 
 const drafts = new Map<string, string>();
+const cleared = new Map<string, string>();
 
 function luhn(digits: string) {
     let sum = 0;
@@ -64,6 +65,8 @@ definePlugin({
         "equicord:draft-change"({ channelId, draft }: { channelId: string; draft: string; }) {
             const before = drafts.get(channelId) ?? "";
             drafts.set(channelId, draft);
+            if (!draft) cleared.set(channelId, before);
+            else if (draft === cleared.get(channelId)) return;
             const inserted = insertedText(before, draft);
             if (inserted.length < MIN_PASTE) return;
             const what = findSecret(inserted) ?? (findSecret(before) ? null : findSecret(draft));
@@ -76,5 +79,6 @@ definePlugin({
 
     stop() {
         drafts.clear();
+        cleared.clear();
     },
 });

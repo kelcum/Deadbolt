@@ -177,7 +177,7 @@ definePlugin({
             const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
             if (previewable(message).length) children.push({
                 id: "db-full-text-preview",
-                label: "Preview Full Text File",
+                label: "Preview full text file",
                 children: previewable(message).map(attachment => ({ id: `db-text-${attachment.id}`, label: nameOf(attachment), onClick: () => openPreview(attachment) })),
             });
         },

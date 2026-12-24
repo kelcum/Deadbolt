@@ -1,11 +1,13 @@
 import { ApplicationCommandInputType, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { DeadboltDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "Deadbolt_AutoSpoiler_Channels";
 const PREFIX = "SPOILER_";
+
+migratePluginSettings("AutoSpoiler", "Auto spoiler");
 
 const settings = definePluginSettings({
     everywhere: {

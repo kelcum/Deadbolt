@@ -1,6 +1,6 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { GuildStore, PresenceStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
@@ -11,6 +11,8 @@ import { isGuildMuted, setGuildMuted } from "../shared/guildMute";
 const PRESETS_KEY = "Deadbolt_GameMute_Presets";
 const MUTED_KEY = "Deadbolt_GameMute_MutedByUs";
 const PLAYING = 0;
+
+migratePluginSettings("GameMuteServers", "Game mute presets");
 
 const settings = definePluginSettings({
     unmuteWhenDone: {

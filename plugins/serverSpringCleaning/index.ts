@@ -1,6 +1,6 @@
 import { ApplicationCommandInputType, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
@@ -12,6 +12,8 @@ const STORE_KEY = "Deadbolt_SpringCleaning";
 const DAY = 24 * 60 * 60 * 1000;
 const FLUSH_MS = 30_000;
 const LISTED = 15;
+
+migratePluginSettings("ServerSpringCleaning", "Server spring cleaning");
 
 const settings = definePluginSettings({
     staleDays: {
@@ -80,21 +82,23 @@ function candidates(): Server[] {
         .sort((a, b) => a.since - b.since);
 }
 
-async function staleServers() {
-    const cutoff = Date.now() - settings.store.staleDays * DAY;
+async function unmuted(cutoff: number, limit = Infinity) {
     const stale: Server[] = [];
     for (const server of candidates()) {
-        if (server.since > cutoff) break;
+        if (server.since > cutoff || stale.length === limit) break;
         if (!settings.store.hideMuted) stale.push(server);
         else if (muted.has(server.id)) continue;
         else {
-            if (await isGuildMuted(server.id).catch(() => true)) muted.add(server.id);
-            else stale.push(server);
+            const isMuted = await isGuildMuted(server.id).catch(() => undefined);
+            if (isMuted) muted.add(server.id);
+            else if (isMuted === false) stale.push(server);
             await new Promise(resolve => setTimeout(resolve, 500));
         }
     }
     return stale;
 }
+
+const staleServers = () => unmuted(Date.now() - settings.store.staleDays * DAY);
 
 const describe = ({ name, since, visited }: Server) => `**${name.slice(0, 40)}**: ${visited ? `last active ${ago(since)} ago` : `no visits since tracking began ${ago(since)} ago`}`;
 
@@ -120,7 +124,7 @@ definePlugin({
                     : [
                         `No servers have been quiet for ${staleDays}+ days yet. I've only been watching for ${ago(data.trackedSince)}, so this fills in over time.`,
                         "**Quietest right now**",
-                        ...candidates().slice(0, 5).map(describe),
+                        ...(await unmuted(Infinity, 5)).map(describe),
                     ];
                 sendBotMessage(ctx.channel.id, {
                     content: [...lines, "", "Use /springcleanmute to mute the quiet ones, or /springcleankeep inside a server to protect it. Leaving a server is always your call."].join("\n"),

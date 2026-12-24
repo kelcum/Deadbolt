@@ -64,7 +64,7 @@ const messageMenu: Equicord.NavContextMenuPatchCallback = (children, { channelId
     const link = "https://discord.com/channels/" + (channel.guild_id || "@me") + "/" + channel.id + "/" + messageId;
     children.push({
         id: "deadbolt-remind-message",
-        label: "Remind Me",
+        label: "Remind me",
         children: ([[15, "15 minutes"], [60, "1 hour"], [1440, "24 hours"]] as const).map(([minutes, label]) => ({
             id: "deadbolt-reminder-" + minutes,
             label,

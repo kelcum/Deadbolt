@@ -61,7 +61,7 @@ async function openEditor(target?: { kind: Kind; id: string; }) {
                             { type: "button", id: `alias-remove-${alias.kind}-${alias.id}`, label: "Remove", variant: "danger_secondary", action: `remove:${alias.name}` },
                         ],
                     }))
-                    : [{ type: "text", text: "No aliases yet. Right click a person, channel or server and pick Edit Local Alias.", color: "muted" }],
+                    : [{ type: "text", text: "No aliases yet. Right click a person, channel or server and pick Edit local alias.", color: "muted" }],
             },
         ],
     });
@@ -104,12 +104,12 @@ async function openEditor(target?: { kind: Kind; id: string; }) {
 
 const menu = (kind: Kind, key: "userId" | "channelId" | "guildId"): Equicord.NavContextMenuPatchCallback => (children, context) => {
     const id = context[key];
-    if (id) children.push({ id: `db-alias-${kind}`, label: "Edit Local Alias", onClick: () => { openEditor({ kind, id }); } });
+    if (id) children.push({ id: `db-alias-${kind}`, label: "Edit local alias", onClick: () => { openEditor({ kind, id }); } });
 };
 
 definePlugin({
     name: "LocalCustomization",
-    description: "Manage your private aliases in one place and show people's aliases beside their names in chat.",
+    description: "Manage existing private aliases visually and show user aliases beside message names.",
     authors: [DeadboltDevs.Zot],
     tags: ["Customisation", "Organisation"],
 
@@ -127,7 +127,7 @@ definePlugin({
     },
 
     toolboxActions: { "Local Aliases": () => { openEditor(); } },
-    settingsAboutComponent: () => ({ type: "button", id: "open-aliases", label: "Manage Local Aliases", action: "open" }),
+    settingsAboutComponent: () => ({ type: "button", id: "open-aliases", label: "Manage local aliases", action: "open" }),
     onAboutAction() { openEditor(); },
 
     gateway: { READY: reload, "equicord:channel-select": reload },
