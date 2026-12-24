@@ -12404,9 +12404,7 @@ fn deadbolt_notes_templates_and_call_history() {
     ] {
         rig.builtin(name);
     }
-    for _ in 0..4 {
-        rig.pump();
-    }
+    rig.pump();
     let opened = || {
         let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
         format!("{:?}", opened.last().unwrap())
@@ -12692,8 +12690,8 @@ fn deadbolt_games_music_and_recent_channels() {
         .to_string(),
     );
     rig.load(
-        "SeedProbe",
-        r#"equicord.definePlugin({ name: "SeedProbe", description: "", authors: [], async start() {
+        "GameSeedProbe",
+        r#"equicord.definePlugin({ name: "GameSeedProbe", description: "", authors: [], async start() {
             await equicord.dataStore.set("Deadbolt_GameMute_Presets", { halo: ["50"] });
         } });"#,
     );
