@@ -365,6 +365,9 @@ impl std::fmt::Display for Uninstalled {
 
 #[cfg(windows)]
 fn app_dir() -> Result<std::path::PathBuf, SetupError> {
+    if let Some(app) = std::env::var_os("DEADBOLT_APP_DIR") {
+        return Ok(app.into());
+    }
     let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(SetupError::NoLocalAppData)?);
     let standalone = local.join("DiscordPhoenix").join("app");
     let launcher = ["Discord"].iter().find_map(|name| {
