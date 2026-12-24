@@ -3,6 +3,7 @@ import { definePluginSettings } from "@api/Settings";
 import { GuildStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 import { foldersOf } from "../shared/guildFolders";
@@ -23,7 +24,7 @@ const settings = definePluginSettings({
         render: renderFolders,
         onAction(action: string) {
             const [kind, id] = action.split(":");
-            if (kind === "read") markRead();
+            if (kind === "read") readNow();
             else select(kind === "all" ? foldersOf().map(f => f.id) : kind === "none" ? [] : toggled(id));
         },
     },
@@ -84,6 +85,19 @@ function run(task: () => Promise<void>) {
 }
 
 const markRead = () => run(ackUnread);
+
+function readNow() {
+    if (!silentGuilds().length) return void showToast?.("Pick a folder first.");
+    run(async () => {
+        try {
+            await ackUnread();
+            showToast?.("Marked your muted folders as read.", "success");
+        } catch (error) {
+            showToast?.("Discord refused to mark them as read.", "critical");
+            throw error;
+        }
+    });
+}
 
 function sync() {
     run(applyMutes);
