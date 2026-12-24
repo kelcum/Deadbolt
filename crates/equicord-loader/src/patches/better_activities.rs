@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use super::force_owner_crown;
 use super::locate::{follow_tail_branches, functions_referencing};
 use crate::api::{SharedString, settings_model, state};
-use crate::components::gpui::{self, Gpui};
+use crate::components::gpui::{self, Div, Gpui};
+use crate::plugin_api::member_list_decorators::rows;
 use crate::utils::flow;
 use crate::utils::image::{Callees, Image};
 use crate::utils::ops::{self, Op, Operand};
@@ -23,6 +24,7 @@ const XBOX: &str = "https://discord.com/assets/9a15d086141be29d9fcd.png";
 
 static NATIVE: OnceLock<Vec<Targets>> = OnceLock::new();
 static APPLICATIONS: Mutex<Option<HashMap<u64, Option<String>>>> = Mutex::new(None);
+static SELECTED: Mutex<[Option<(u64, String)>; 2]> = Mutex::new([None, None]);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Targets {
@@ -427,44 +429,57 @@ fn picture(activity: &Value, gifs: bool, lookup: impl Fn(u64) -> Option<String>)
     ))
 }
 
-fn icons(activities: &[Value], gifs: bool, special_first: bool, lookup: impl Fn(u64) -> Option<String>) -> Vec<Icon> {
+fn activity_lines(activity: &Value) -> impl Iterator<Item = &str> {
+    ["name", "details", "state"]
+        .into_iter()
+        .filter_map(|key| activity[key].as_str().filter(|line| !line.is_empty()))
+}
+
+fn icons(
+    activities: &[Value],
+    gifs: bool,
+    special_first: bool,
+    lookup: impl Fn(u64) -> Option<String>,
+) -> Vec<(Icon, &Value)> {
     let mut icons = Vec::new();
     for activity in activities {
         if let Some(url) = picture(activity, gifs, &lookup).filter(|url| url.len() <= URL_LIMIT) {
             let icon = Icon::Picture(url);
-            if !icons.contains(&icon) {
-                icons.push(icon);
+            if !icons.iter().any(|(shown, _)| *shown == icon) {
+                icons.push((icon, activity));
             }
         }
     }
     if let Some(index) = activities.iter().position(|a| a["name"].as_str() == Some("Twitch")) {
         let at = if special_first { 0 } else { index.min(icons.len()) };
-        icons.insert(at, Icon::Native(TWITCH.0, TWITCH.1));
+        icons.insert(at, (Icon::Native(TWITCH.0, TWITCH.1), &activities[index]));
     }
     if icons.is_empty() && activities.iter().any(|a| a["type"].as_u64() != Some(4)) {
-        icons.push(Icon::Native(DEFAULT.0, DEFAULT.1));
+        icons.push((Icon::Native(DEFAULT.0, DEFAULT.1), &Value::Null));
     }
     icons
 }
 
-unsafe fn draw(native: &Targets, status: *mut Child, icons: &[Icon], hide_text: bool, size: f32) {
+unsafe fn draw(native: &Targets, status: *mut Child, icons: &[(Icon, &Value)], hide_text: bool, size: f32) {
     // SAFETY: the caller checked that `status` holds a child, which the new line takes over.
     unsafe {
         let element: extern "C-unwind" fn() -> usize = transmute(native.element);
         let scale = native.scale();
 
         let mut list = native.styled(native.line(3.0), |style| style.flex_shrink(0.0));
-        for icon in icons {
-            list = match icon {
-                Icon::Picture(url) => native.push_picture(list, SharedString::owned(url), size * scale),
+        for (icon, activity) in icons {
+            let item = match icon {
+                Icon::Picture(url) => native.push_picture(native.line(0.0), SharedString::owned(url), size * scale),
                 Icon::Native(name, color) => {
                     let Some(id) = Gpui::icon_id(name) else {
                         continue;
                     };
                     let size = if *name == DEFAULT.0 { 16.0 } else { size } * scale;
-                    native.push_icon(list, id, *color, size)
+                    native.push_icon(native.line(0.0), id, *color, size)
                 }
             };
+            let text = activity_lines(activity).collect::<Vec<_>>().join("\n");
+            list = native.push_element(list, rows::with_tooltip(item, &text));
         }
 
         let text = native.styled(native.push(element(), &*status), |style| {
@@ -486,7 +501,11 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
         return;
     };
     let on = |name: &str, default| settings_model::get_or(&format!("plugins.BetterActivities.{name}"), default);
-    if !on("enabled", false) || !on("memberList", true) || !gpui::is_ready() {
+    if !on("enabled", false)
+        || !on("memberList", true)
+        || !gpui::is_ready()
+        || (on("hideTooltip", true) && self::native().is_some_and(|first| first.user_id != native.user_id))
+    {
         return;
     }
     // SAFETY: the status option and the user id offsets were read out of the row builders.
@@ -517,6 +536,123 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
         .clamp(1.0, 64.0) as f32;
     // SAFETY: `status` is a live child in the caller's props, which the row builder takes over.
     unsafe { draw(native, status, &icons, hide_text, size) };
+}
+
+fn activity_id(activity: &Value) -> &str {
+    ["id", "application_id", "name"]
+        .iter()
+        .find_map(|key| activity[key].as_str().filter(|s| !s.is_empty()))
+        .unwrap_or_default()
+}
+
+fn select_activity(arg: &str) {
+    let mut parts = arg.splitn(3, ':');
+    let (Some(user), Some(side), Some(id)) = (parts.next().and_then(|s| s.parse().ok()), parts.next(), parts.next())
+    else {
+        return;
+    };
+    SELECTED.lock().unwrap_or_else(|err| err.into_inner())[usize::from(side == "true")] = Some((user, id.to_owned()));
+    gpui::redraw_workspace();
+}
+
+fn pages(activities: &mut Vec<Value>, selected: Option<&str>, native: bool) -> Option<[usize; 3]> {
+    activities.retain(|a| a["type"] != 4 && a["name"].as_str().is_some_and(|name| !name.is_empty()));
+    if activities.len() < 2 {
+        return None;
+    }
+    if !native {
+        activities.remove(0);
+    }
+    let current = selected
+        .and_then(|id| activities.iter().position(|a| activity_id(a) == id))
+        .unwrap_or(0);
+    let count = activities.len();
+    Some([(current + count - 1) % count, current, (current + 1) % count])
+}
+
+pub(crate) fn profile(
+    g: &Gpui,
+    user: u64,
+    side: bool,
+    original: Option<[u64; 4]>,
+    light: impl FnOnce() -> bool,
+) -> Option<Div> {
+    if !settings_model::get_or("plugins.BetterActivities.enabled", false)
+        || !settings_model::get_or("plugins.BetterActivities.userPopout", true)
+    {
+        return None;
+    }
+    let mut activities = state::activities(user);
+    let list =
+        settings_model::value("plugins.BetterActivities.allActivitiesStyle").is_some_and(|style| style == "list");
+    let [previous, current, next] = {
+        let selected = SELECTED.lock().unwrap_or_else(|err| err.into_inner());
+        let id = selected[usize::from(side)]
+            .as_ref()
+            .filter(|(owner, _)| *owner == user)
+            .map(|(_, id)| id.as_str());
+        pages(&mut activities, id, original.is_some())?
+    };
+    let light = light();
+    let mut column = g.stack(6.0);
+    if let Some(native) = original {
+        if list || current == 0 {
+            column = g.push_any(column, native);
+        } else {
+            let hidden = g.style(g.div(), |style| style.put(style.layout.display, 3u8));
+            column = g.child(column, g.push_any(hidden, native));
+        }
+    }
+    let gifs = settings_model::get_or("plugins.BetterActivities.renderGifs", true);
+    for (index, activity) in activities.iter().enumerate().skip(usize::from(original.is_some())) {
+        if !list && index != current {
+            continue;
+        }
+        let mut card = g.style(g.flex(g.div()), |style| {
+            style.width(1.0);
+            style.put(style.layout.align_items, 4u8);
+            style.px::<2>(style.layout.gap, 10.0);
+            style.px::<4>(style.layout.padding, 10.0);
+            style.px::<4>(style.layout.corner_radii, 8.0);
+            style.background([0.0, 0.0, 0.0, if light { 0.06 } else { 0.2 }]);
+        });
+        if let Some(url) = picture(activity, gifs, application_icon).filter(|url| url.len() <= URL_LIMIT) {
+            let image = if gifs && url.ends_with(".gif") {
+                g.animated_cover_image(&url, 42.0, 6.0, user.wrapping_add(index as u64))
+            } else {
+                g.rounded_image_with_radius(&url, 42.0, 6.0)
+            };
+            card = g.child(card, image);
+        }
+        let mut lines = g.style(g.stack(2.0), |style| style.px::<1>(style.layout.min_size, 0.0));
+        for (i, line) in activity_lines(activity).enumerate() {
+            lines = g.child(
+                lines,
+                g.card_text(line, if i == 0 { 14.0 } else { 12.0 }, i == 0, light),
+            );
+        }
+        column = g.child(column, g.child(card, lines));
+    }
+    if !list && activities.len() > 1 {
+        let mut controls = g.style(g.flex(g.div()), |style| {
+            style.put(style.layout.align_items, 4u8);
+            style.put(style.layout.justify_content, 4u8);
+            style.px::<2>(style.layout.gap, 8.0);
+        });
+        for (target, key, label) in [(previous, "activity-prev", "‹"), (next, "activity-next", "›")] {
+            let arg = format!("{user}:{side}:{}", activity_id(&activities[target]));
+            controls = g.button_for_icon_owned(controls, key, &arg, label, 1, 0, None, select_activity);
+            if key == "activity-prev" {
+                let count = format!("{} / {}", current + 1, activities.len());
+                controls = g.child(
+                    controls,
+                    g.text(&count, 12.0, 500.0, [0.0, 0.0, if light { 0.1 } else { 1.0 }, 0.85]),
+                );
+            }
+        }
+        column = g.child(column, controls);
+    }
+    Some(column)
 }
 
 pub fn native() -> Option<&'static Targets> {
@@ -575,6 +711,49 @@ mod tests {
         icons(activities.as_array().unwrap(), gifs, special_first, |id| {
             (id == 7).then(|| "hash".to_owned())
         })
+        .into_iter()
+        .map(|(icon, _)| icon)
+        .collect()
+    }
+
+    #[test]
+    fn activity_pages_wrap_and_follow_the_selection_when_the_order_changes() {
+        let mut activities = vec![
+            json!({ "name": "Game" }),
+            json!({ "name": "Spotify", "id": "spotify:1" }),
+            json!({ "name": "Stream" }),
+        ];
+        assert_eq!(pages(&mut activities, None, true), Some([2, 0, 1]));
+        assert_eq!(pages(&mut activities, Some("spotify:1"), true), Some([0, 1, 2]));
+        activities.swap(1, 2);
+        assert_eq!(pages(&mut activities, Some("spotify:1"), true), Some([1, 2, 0]));
+        assert_eq!(pages(&mut activities, Some("gone"), true), Some([2, 0, 1]));
+    }
+
+    #[test]
+    fn extra_cards_skip_custom_status_and_the_game_already_on_the_profile() {
+        let mut activities = vec![
+            json!({ "type": 4, "name": "Custom Status" }),
+            json!({ "name": "Game" }),
+            json!({ "name": "Spotify" }),
+        ];
+        assert_eq!(pages(&mut activities, None, false), Some([0, 0, 0]));
+        assert_eq!(activities, [json!({ "name": "Spotify" })]);
+        assert_eq!(pages(&mut activities, None, true), None);
+    }
+
+    #[test]
+    fn shared_art_keeps_the_first_activity_tooltip() {
+        let activities = [
+            json!({ "application_id": "5", "name": "Game", "details": "Playing", "state": "Lobby" }),
+            json!({ "application_id": "5", "name": "Other" }),
+        ];
+        let shown = icons(&activities, true, true, |_| Some("art".into()));
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            activity_lines(shown[0].1).collect::<Vec<_>>(),
+            ["Game", "Playing", "Lobby"]
+        );
     }
 
     #[test]
