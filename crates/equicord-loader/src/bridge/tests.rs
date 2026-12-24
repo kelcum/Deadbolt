@@ -12478,6 +12478,58 @@ fn deadbolt_menus_and_alerts() {
 }
 
 #[test]
+fn chat_shortcuts_tell_the_message_box_from_other_text_fields() {
+    static OPENED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    static DRAFTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("openChannel", |args| {
+        OPENED.lock().unwrap().push(args[0].clone());
+        Ok(Value::Bool(true))
+    });
+    plugins::natives::register("getDraft", |_| Ok(json!("")));
+    plugins::natives::register("setDraft", |args| {
+        DRAFTS.lock().unwrap().push(args[0].clone());
+        Ok(Value::Null)
+    });
+    crate::api::state::ingest("READY", r#"{"user":{"id":"5","username":"me"},"users":[]}"#);
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[],"channels":[{"id":"175928847299117151","type":0,"name":"general"},{"id":"175928847299117153","type":0,"name":"other"}]}"#,
+    );
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"175928847299117099","channel_id":"175928847299117153","guild_id":"50","type":0,"content":"sent before","author":{"id":"5","username":"me"}}"#,
+    );
+    crate::plugin_api::extensions::record_active_channel(175928847299117153);
+    rig.builtin("SentHistory");
+    rig.builtin("BackForward");
+    rig.pump();
+    for channel in ["175928847299117151", "175928847299117153"] {
+        rig.after(
+            "equicord:channel-select",
+            &json!({ "channelId": channel, "guildId": "50" }).to_string(),
+        );
+    }
+    let mut dropped = |key: &str, text: Value, chat: Value| {
+        let data = json!({
+            "key": key, "keyChar": null, "ctrl": false, "alt": true, "shift": false, "meta": false, "repeat": false,
+            "textInputFocused": text, "chatInputFocused": chat
+        });
+        matches!(rig.before("equicord:keydown", &data.to_string()), Some(Verdict::Drop))
+    };
+    for key in ["up", "left"] {
+        assert!(!dropped(key, json!(true), json!(false)), "{key} in another text field");
+    }
+    assert!(!dropped("up", json!(false), json!(false)));
+    assert!(DRAFTS.lock().unwrap().is_empty() && OPENED.lock().unwrap().is_empty());
+    assert!(dropped("up", json!(true), json!(true)));
+    assert!(dropped("up", json!(true), Value::Null));
+    assert!(dropped("left", json!(true), json!(true)));
+    assert_eq!(DRAFTS.lock().unwrap()[0], "sent before");
+    assert_eq!(*OPENED.lock().unwrap(), [json!("175928847299117151")]);
+}
+
+#[test]
 fn deadbolt_profiles_history_and_navigation() {
     static OPENED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();
