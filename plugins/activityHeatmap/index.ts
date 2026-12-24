@@ -1,6 +1,6 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { DeadboltDevs } from "@utils/constants";
 import { formatDay } from "@utils/text";
 import definePlugin, { OptionType } from "@utils/types";
@@ -10,6 +10,8 @@ const SINCE_KEY = "Deadbolt_Heatmap_Since";
 const SLOTS = 7 * 24;
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const LEVELS = ["·", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+
+migratePluginSettings("ActivityHeatmap", "Activity heatmap");
 
 const settings = definePluginSettings({
     ignoreBots: {
@@ -75,7 +77,7 @@ definePlugin({
         inputType: ApplicationCommandInputType.BUILT_IN,
         options: [{
             name: "scope",
-            description: "This server, or all servers combined.",
+            description: "Which servers to include.",
             type: ApplicationCommandOptionType.STRING,
             choices: [
                 { name: "server", value: "server" },

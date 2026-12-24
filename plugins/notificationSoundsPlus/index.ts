@@ -19,7 +19,7 @@ let last = 0;
 
 const settings = definePluginSettings({
     rules: { type: OptionType.CUSTOM, description: "Chime rules", default: [] as Rule[], hidden: true },
-    volume: { type: OptionType.SLIDER, description: "Additional chime volume.", markers: [0, 10, 20, 40, 100], default: 20 },
+    volume: { type: OptionType.SLIDER, description: "Additional chime volume.", markers: [0, 10, 20, 40], default: 10 },
     onlyUnfocused: { type: OptionType.BOOLEAN, description: "Play chimes only when Discord is not focused.", default: true },
     list: {
         type: OptionType.COMPONENT,
@@ -55,7 +55,7 @@ function chime(notes: number[]) {
             const t = i / SAMPLE_RATE - note * NOTE_GAP;
             return t < 0 || t > NOTE_SECONDS ? sum : sum + Math.sin(2 * Math.PI * hz * t) * Math.min(1, t / 0.02) * (1 - t / NOTE_SECONDS) ** 2;
         }, 0);
-        view.setInt16(44 + i * 2, Math.round(sample * 0.4 * 32767), true);
+        view.setInt16(44 + i * 2, Math.round(sample * 0.2 * 32767), true);
     }
     let binary = "";
     for (let i = 0; i < bytes.length; i += 4096) binary += String.fromCharCode(...bytes.subarray(i, i + 4096));
@@ -108,9 +108,8 @@ const menu = (scope: Scope, key: "userId" | "channelId" | "guildId"): Equicord.N
     const current = ownRules().find(rule => rule.scope === scope && rule.id === id)?.tone;
     children.push({
         id: `db-chime-${scope}`,
-        label: "Notification Chime",
+        label: "Notification chime",
         children: [
-            { id: `db-chime-${scope}-none`, label: "None", radio: true, checked: !current, onClick: () => setRule(scope, id) },
             ...Object.keys(TONES).map(tone => ({
                 id: `db-chime-${scope}-${tone}`,
                 label: tone,
@@ -121,6 +120,7 @@ const menu = (scope: Scope, key: "userId" | "channelId" | "guildId"): Equicord.N
                     play(tone);
                 },
             })),
+            { id: `db-chime-${scope}-none`, label: "Remove custom chime", onClick: () => setRule(scope, id) },
         ],
     });
 };

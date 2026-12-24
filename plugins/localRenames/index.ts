@@ -2,6 +2,7 @@ import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, 
 import * as DataStore from "@api/DataStore";
 import { dispatchGatewayEvent } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
+import { migratePluginSettings } from "@api/Settings";
 import { DeadboltDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import definePlugin from "@utils/types";
@@ -66,6 +67,8 @@ async function setName(kind: Kind, id: string, name: string | undefined) {
     await save();
     await refresh(kind, id).catch(error => log.warn(`[LocalRenames] Could not refresh ${id}.`, error));
 }
+
+migratePluginSettings("LocalRenames", "Local renames");
 
 definePlugin({
     name: "LocalRenames",
