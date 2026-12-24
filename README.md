@@ -43,7 +43,7 @@ Build Equicord:
 just build
 ```
 
-### Optional Rushc build (Windows x64)
+### Optional Rushc build
 
 Run `cargo install --locked --path .` in a Rushc checkout with native workspace support. Make sure `clang`, `lld-link` and `llvm-dlltool` are on your PATH. Then run these commands from the Equicord checkout.
 
