@@ -476,7 +476,7 @@ fn locate(image: &Image) -> Result<Routes, String> {
                     let [count, .., copy] = ops else { return false };
                     count.code() == Code::Mov_r32_imm32
                         && count.op0_register() == Register::ECX
-                        && count.immediate32() == 12
+                        && [11, 12].contains(&count.immediate32())
                         && [Register::RDI, Register::RSI]
                             .iter()
                             .all(|&register| ops[1..3].iter().any(|ins| ins.op0_register() == register))
