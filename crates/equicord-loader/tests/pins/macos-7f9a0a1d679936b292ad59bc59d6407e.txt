@@ -443,6 +443,7 @@ notifications.toast_path.count = 2
 notrack.gate = 0xdc4217c
 notrack.tracker = 0xdc3a538
 open_channel.open_channel_link = 0x6faef7c
+open_channel.select_channel = 0xbce21ec
 open_channel.show_channel = 0x6fb2ea0
 open_channel.update_entity = 0xa9e7b14
 overlay.cursor_offset = 0x42e0

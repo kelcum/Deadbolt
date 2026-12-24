@@ -479,6 +479,7 @@ notifications.toast_path.count = 2
 notrack.gate = 0xff0d3b6
 notrack.tracker = 0xff02a47
 open_channel.open_channel_link = 0x89f0090
+open_channel.select_channel = 0xc8ee940
 open_channel.show_channel = 0x89f4820
 open_channel.update_entity = 0xb927da0
 plain_folder_icon.branch = 0x26b9bbd

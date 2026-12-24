@@ -1410,6 +1410,10 @@ pub fn message_author(channel_id: &str, message_id: &str) -> Option<String> {
     .flatten()
 }
 
+pub fn channel_message_bounds(channel: u64) -> Option<(u64, u64)> {
+    with_state(|s| s.read_states.message_bounds(channel)).flatten()
+}
+
 /// Fast guild-id lookup for a cached channel snowflake.
 pub fn channel_guild_id(channel_id: u64) -> Option<u64> {
     if channel_id == 0 {
