@@ -377,7 +377,6 @@ fn on_attach() {
             timings.run(StartupStep::MacosAppkit, || log(&patches::macos_appkit::install()));
             #[cfg(windows)]
             timings.run(StartupStep::WindowsPatches, || {
-                log(&patches::krisp::install());
                 patches::ctrl_q::install();
                 taskbar_icon::start();
             });
