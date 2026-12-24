@@ -3,6 +3,8 @@ import { MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
+const nativeCounts = equicord.native.nativePollCounts?.() === true;
+
 function handlePollVoteDelta(data: { channel_id?: string; message_id?: string; answer_id?: number; user_id?: string; }, delta: 1 | -1): void {
     if (typeof data?.channel_id !== "string" || typeof data?.message_id !== "string" || typeof data?.answer_id !== "number") return;
     const msg = MessageStore.getMessage(data.channel_id, data.message_id);
@@ -30,7 +32,7 @@ definePlugin({
     authors: [EquicordDevs.lethied],
     tags: ["Chat", "Utility"],
 
-    renderMessageAccessory({ message }) {
+    renderMessageAccessory: nativeCounts ? undefined : ({ message }) => {
         const poll = message.poll ?? message.message_snapshots?.[0]?.message?.poll;
         if (!Array.isArray(poll?.answers)) return null;
         const counts = new Map<number, number>();
@@ -58,7 +60,7 @@ definePlugin({
         return rows.length ? { type: "stack", gap: 2, children: rows } : null;
     },
 
-    gateway: {
+    gateway: nativeCounts ? undefined : {
         MESSAGE_POLL_VOTE_ADD(data: any) {
             handlePollVoteDelta(data, 1);
         },
