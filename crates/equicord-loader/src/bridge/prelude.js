@@ -2294,10 +2294,10 @@
             }
             const messageDecorations = Object.freeze({
                 ...decorationSlot,
-                addMessageDecoration(id, render) {
+                addMessageDecoration(id, render, onAction) {
                     if (typeof render !== "function") throw new TypeError("expected a message decoration renderer");
                     const key = String(id);
-                    decorationSlot.add(key, { messageDecorationFactory: true });
+                    decorationSlot.add(key, { messageDecorationFactory: true, onAction });
                     decorationFactories.set(key, render);
                     stopRenderingDecorations ??= listen("after")("equicord:render-message-decorations", renderDecorations);
                 },

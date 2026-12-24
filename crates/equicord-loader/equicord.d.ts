@@ -1189,7 +1189,7 @@ declare namespace Equicord {
     type MessageDecorationFactory = (props: MessageDecorationProps) => UiNode | readonly UiNode[] | string | number | boolean | null | undefined;
 
     interface MessageDecorationRegistry extends UiSlotRegistry {
-        addMessageDecoration(id: string, render: MessageDecorationFactory): void;
+        addMessageDecoration(id: string, render: MessageDecorationFactory, onAction?: UiSlotMeta["onAction"]): void;
         removeMessageDecoration(id: string): boolean;
         /** Asks again for the messages of a user, or for all of them, when what a decoration reads has changed. */
         refresh(userId?: string): void;
