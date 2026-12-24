@@ -6,7 +6,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::api::settings_model;
+use crate::api::{settings_model, state};
 use crate::components::artwork;
 use crate::components::gpui::{
     Ask, Choice, Div, Gpui, MODAL_SIZE_MD, SharedString, open_custom_view_modal, redraw_view,
@@ -100,6 +100,10 @@ pub(crate) fn donate() {
 
 pub(crate) fn invite() {
     open(OsStr::new("https://discord.gg/x4n"));
+}
+
+fn design_badge() {
+    open(OsStr::new("https://xan.gripe/deadbolt/badge/"));
 }
 
 fn contributors() {
@@ -434,19 +438,79 @@ const POSITION_CHOICES: [Choice; 2] = [
     },
 ];
 
+fn badge_card(g: &Gpui, mine: &[badges::ProfileBadge]) -> Div {
+    let card = g.recognition_card(
+        artwork::BADGE_PATTERN,
+        artwork::BADGE_CREST,
+        148.0,
+        [0.64, 0.16, 0.06, 1.0],
+    );
+    let card = g.child(card, g.card_text("Custom Badges", 14.0, false, false));
+    let card = g.child(card, g.card_text("Want a badge of your own?", 16.0, true, false));
+    let mut card = g.child(
+        card,
+        g.card_text(
+            "Design a profile badge and send it in. If it gets made, everyone on Deadbolt sees it next to your name.",
+            14.0,
+            false,
+            false,
+        ),
+    );
+    let icons: Vec<_> = mine
+        .iter()
+        .filter(|badge| badge.text("infoLabel") == Some("Deadbolt"))
+        .filter_map(|badge| notifications::loaded_image(badge.text("iconSrc")?))
+        .collect();
+    if !icons.is_empty() {
+        card = g.child(card, g.text("Your badges", 12.0, 600.0, MUTED));
+        let row = g.style(g.gap(g.flex(g.div()), 8.0), |style| {
+            style.put(style.layout.flex_wrap, 1u8);
+        });
+        let row = icons
+            .iter()
+            .fold(row, |row, &(icon, _)| g.child(row, g.raster_image(icon, 28.0, 0.0)));
+        card = g.child(card, row);
+    }
+    g.child(
+        card,
+        g.action_row(
+            false,
+            None,
+            &[
+                (
+                    "\u{2003}\u{2002}Design a badge",
+                    artwork::PAINTBRUSH,
+                    91.0,
+                    design_badge,
+                ),
+                (
+                    "Join the server\u{2002}\u{2003}",
+                    "icons/LinkExternalSmall.svg",
+                    92.0,
+                    invite,
+                ),
+            ],
+        ),
+    )
+}
+
 pub fn render(g: &Gpui) -> Div {
     let text = |title, description| g.heading(SharedString::new(title), SharedString::new(description));
     let flags = recognition::flags();
     let equicord_donor = flags & recognition::EQUICORD_DONOR != 0;
     let vencord_donor = flags & recognition::VENCORD_DONOR != 0;
     let donor = equicord_donor || vencord_donor;
-    let (mascot, color) = if vencord_donor {
-        (artwork::VENCORD_EMOJI, [0.945, 0.74, 0.72, 1.0])
-    } else {
-        (artwork::DONOR_EMOJI, [0.63, 0.07, 0.14, 1.0])
-    };
-    let support = g.recognition_card(artwork::DONATIONS, mascot, 148.0, color);
+    let me: serde_json::Value = serde_json::from_str(&state::query_json("me", "", "")).unwrap_or_default();
+    let mine = me["id"]
+        .as_str()
+        .map_or_else(Vec::new, |id| badges::for_profile(id, ""));
     let support = if donor {
+        let (mascot, color) = if vencord_donor {
+            (artwork::VENCORD_EMOJI, [0.945, 0.74, 0.72, 1.0])
+        } else {
+            (artwork::DONOR_EMOJI, [0.63, 0.07, 0.14, 1.0])
+        };
+        let support = g.recognition_card(artwork::DONATIONS, mascot, 148.0, color);
         let description = match (equicord_donor, vencord_donor) {
             (true, true) => {
                 "All Vencord users can see your Vencord donor badge, and Equicord users can see your Equicord donor badge. To change your Vencord donor badge, contact @vending.machine. For your Equicord donor badge, make a ticket in Equicord's server."
@@ -463,30 +527,21 @@ pub fn render(g: &Gpui) -> Div {
             support,
             g.card_text("Thank you for donating!", 16.0, true, vencord_donor),
         );
-        g.child(support, g.card_text(description, 14.0, false, vencord_donor))
-    } else {
-        let support = g.child(support, g.card_text("Support the Project", 16.0, true, false));
+        let support = g.child(support, g.card_text(description, 14.0, false, vencord_donor));
         g.child(
             support,
-            g.card_text(
-                "Deadbolt is built on Equicord. Please consider supporting its development by donating!",
-                14.0,
+            g.action_row(
                 false,
-                false,
+                None,
+                &[
+                    ("\u{2003}\u{2002}Donate", "icons/HeartOutline.svg", 47.0, donate),
+                    ("Invite\u{2002}\u{2003}", "icons/LinkExternalSmall.svg", 37.0, invite),
+                ],
             ),
         )
+    } else {
+        badge_card(g, &mine)
     };
-    let support = g.child(
-        support,
-        g.action_row(
-            false,
-            None,
-            &[
-                ("\u{2003}\u{2002}Donate", "icons/HeartOutline.svg", 47.0, donate),
-                ("Invite\u{2002}\u{2003}", "icons/LinkExternalSmall.svg", 37.0, invite),
-            ],
-        ),
-    );
 
     let actions = g.stack(10.0);
     let actions = g.child(
@@ -593,11 +648,7 @@ pub fn render(g: &Gpui) -> Div {
     }
 
     let content = g.child(g.stack(16.0), support);
-    let contributor = recognition::user().is_some_and(|user| {
-        badges::for_profile(&user.to_string(), "")
-            .iter()
-            .any(|badge| badge.source == badges::Source::Contributor)
-    });
+    let contributor = mine.iter().any(|badge| badge.source == badges::Source::Contributor);
     let content = if contributor {
         let card = g.recognition_card(
             artwork::CONTRIBUTIONS,

@@ -12735,3 +12735,154 @@ fn deadbolt_games_music_and_recent_channels() {
     rig.pump();
     assert_eq!(CHANNELS.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn deadbolt_badges_quick_find_quotes_folders_and_backups() {
+    let mut rig = Rig::new();
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static INSERTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    INSERTED.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    plugins::natives::register("insertText", |args| {
+        INSERTED
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Bool(true))
+    });
+    let rest = rig.record_rest();
+    crate::api::state::ingest(
+        "READY",
+        r#"{"user":{"id":"5","username":"me"},"users":[{"id":"7","username":"karnak"}]}"#,
+    );
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[{"id":"50","name":"@everyone","position":0}],"channels":[{"id":"175928847299117051","type":0,"name":"general"}]}"#,
+    );
+    let message = json!({
+        "id": "175928847299117063", "channel_id": "175928847299117051", "guild_id": "50", "type": 0,
+        "content": "Black Bolt never speaks", "timestamp": "2026-01-05T12:00:00Z",
+        "author": { "id": "7", "username": "karnak", "global_name": null }, "embeds": [], "attachments": []
+    })
+    .to_string();
+    crate::api::state::ingest("MESSAGE_CREATE", &message);
+    rig.load(
+        "BadgeSeedProbe",
+        r#"equicord.definePlugin({ name: "BadgeSeedProbe", description: "", authors: [], async start() {
+            await equicord.dataStore.set("deadbolt-badges", { custom: [
+                { id: "a1", users: ["5", "9"], name: "Karnak", shared: ["9"] },
+                { id: "b2", users: ["7"], name: "Medusa" },
+                { id: "c3", users: ["7", "5"], name: "Lockjaw", shared: ["5"] },
+            ] });
+        } });"#,
+    );
+    rig.pump();
+    for name in [
+        "BadgeShare",
+        "DeadboltDoctor",
+        "QuickFind",
+        "ReplyWithQuote",
+        "SilentFolder",
+        "WhatsNew",
+    ] {
+        rig.builtin(name);
+    }
+    rig.pump();
+    rig.pump();
+    let opened = || {
+        let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
+        format!("{:?}", opened.last().unwrap())
+    };
+    crate::plugin_api::extensions::record_active_channel(175928847299117051);
+
+    let menu = |rig: &mut Rig, nav: &str, extra: Value| {
+        let mut context = json!({ "navId": nav, "navIds": [nav], "channelId": "175928847299117051", "guildId": "50", "userId": "7", "children": [] });
+        context
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let Some(Verdict::Replace(out)) =
+            rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &context.to_string())
+        else {
+            panic!("{nav} was not patched");
+        };
+        out
+    };
+    let user_menu = menu(&mut rig, "user-context", json!({}));
+    assert!(user_menu.contains("vc-badge-share-give-a1"), "{user_menu}");
+    assert!(user_menu.contains("vc-badge-share-b2"), "{user_menu}");
+    assert!(!user_menu.contains("c3"), "{user_menu}");
+    rig.click(
+        "context_menu",
+        "BadgeShare",
+        "vc-badge-share-b2",
+        json!({ "target": "user-context", "channelId": "175928847299117051", "guildId": "50", "userId": "7" }),
+    );
+    rig.pump();
+    assert!(opened().contains("badge-note"), "{}", opened());
+
+    let selected = json!({ "messageId": "175928847299117063", "selectedText": "never speaks" });
+    let quote_menu = menu(&mut rig, "message", selected);
+    assert!(quote_menu.contains("vc-reply-with-quote"), "{quote_menu}");
+    rig.click(
+        "context_menu",
+        "ReplyWithQuote",
+        "vc-reply-with-quote",
+        json!({ "target": "message", "channelId": "175928847299117051", "guildId": "50", "messageId": "175928847299117063", "selectedText": "never speaks" }),
+    );
+    rig.pump();
+    assert_eq!(*INSERTED.lock().unwrap(), ["> never speaks\n"]);
+
+    for (command, reply) in [
+        ("/mybadges", "Lockjaw** · from <@7>"),
+        ("/mybadges", "Karnak** · shared with <@9>"),
+        ("/sharebadge badge:thor user:7", "You don't have a badge called"),
+    ] {
+        let send = json!({ "channelId": "175928847299117051", "content": command, "nonce": "2" }).to_string();
+        assert!(
+            matches!(rig.before("equicord:send", &send), Some(Verdict::Drop)),
+            "{command}"
+        );
+        for _ in 0..4 {
+            rig.engine.fire_all_timers();
+            rig.pump();
+        }
+        let toasts = TOASTS.lock().unwrap();
+        assert!(
+            toasts.iter().any(|toast| toast.contains(reply)),
+            "{command}: {toasts:?}"
+        );
+    }
+    for (command, title) in [
+        ("/whatsnew", "Deadbolt on Phoenix"),
+        ("/deadbolt", "The newest one is from"),
+    ] {
+        rig.before(
+            "equicord:send",
+            &json!({ "channelId": "175928847299117051", "content": command, "nonce": "3" }).to_string(),
+        );
+        for _ in 0..8 {
+            rig.engine.fire_all_timers();
+            rig.pump();
+        }
+        assert!(opened().contains(title), "{command}: {}", opened());
+    }
+    let key = json!({ "key": "f", "keyChar": null, "ctrl": true, "alt": false, "shift": true, "meta": false });
+    rig.before("equicord:keydown", &key.to_string());
+    rig.pump();
+    crate::plugin_api::extensions::clear_active_channel();
+    assert!(
+        opened().contains("Searching 1 loaded messages"),
+        "{:?} {}",
+        TOASTS.lock().unwrap(),
+        opened()
+    );
+    assert!(!rest.lock().unwrap().iter().any(|call| call["method"] == "POST"));
+}

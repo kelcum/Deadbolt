@@ -3,10 +3,11 @@ import * as DataStore from "@api/DataStore";
 import { DeadboltDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
+import { BADGE_CACHE_KEY, type CustomBadge } from "../shared/customBadges";
+
 const API = "https://api.xan.gripe/v1/badges";
 const RENDERED = "https://raw.githubusercontent.com/kelcum/Deadbolt/phoenix-badges";
 const ICONS = "https://raw.githubusercontent.com/kelcum/Deadbolt/main/src/plugins/_api/badges";
-const CACHE_KEY = "deadbolt-badges";
 const REFRESH_MS = 1000 * 60 * 30;
 
 type RoleKey = "owner" | "contributor" | "plugin_creator";
@@ -21,11 +22,7 @@ interface TeamBadge {
     role?: RoleKey;
 }
 
-interface CustomBadge {
-    id: string;
-    users: string[];
-    name: string;
-}
+type PublishedBadge = CustomBadge & { request?: { pair?: string; }; };
 
 interface Rendered {
     badges: Record<string, string>;
@@ -121,10 +118,10 @@ async function getJson<T>(url: string): Promise<T> {
 }
 
 async function getCustomBadges() {
-    const { badges } = await getJson<{ badges?: CustomBadge[]; }>(`${API}/published`).catch(() => ({ badges: undefined }));
-    const list = badges ?? await getJson<CustomBadge[]>(`${ICONS}/requested/badges.json`);
+    const { badges } = await getJson<{ badges?: PublishedBadge[]; }>(`${API}/published`).catch(() => ({ badges: undefined }));
+    const list = badges ?? await getJson<PublishedBadge[]>(`${ICONS}/requested/badges.json`);
     if (!Array.isArray(list)) throw new Error("the badge list is not a list");
-    return list.map(({ id, users, name }) => ({ id, users: users.map(String), name }));
+    return list.map(({ id, users, name, shared, request }) => ({ id, users: users.map(String), name, shared: shared?.map(String), pair: request?.pair }));
 }
 
 async function refresh() {
@@ -143,7 +140,7 @@ async function refresh() {
         load("hidden badges", getJson<Partial<Remote>>(`${API}/prefs`).then(({ prefs }) => prefs), remote.prefs),
     ]);
     remote = { custom, rendered, roles, prefs };
-    await DataStore.set(CACHE_KEY, remote);
+    await DataStore.set(BADGE_CACHE_KEY, remote);
 }
 
 function teamBadge({ id, name, detail, icon, rarity, role }: TeamBadge): ProfileBadge {
@@ -199,7 +196,7 @@ definePlugin({
         },
     ],
     async start() {
-        const cached = await DataStore.get<Remote>(CACHE_KEY);
+        const cached = await DataStore.get<Remote>(BADGE_CACHE_KEY);
         if (cached) remote = cached;
         timer = setInterval(refresh, REFRESH_MS);
         await refresh();

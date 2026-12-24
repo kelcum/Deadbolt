@@ -9,6 +9,8 @@ use crate::utils::image::Image;
 
 pub const DONATIONS: &str = "equicord/settings/donations.svg";
 pub const CONTRIBUTIONS: &str = "equicord/settings/contributions.svg";
+pub const BADGE_PATTERN: &str = "equicord/settings/badge-pattern.svg";
+pub const BADGE_CREST: &str = "equicord/settings/badge-crest.png";
 pub const DONOR_EMOJI: &str = "equicord/settings/donor.png";
 pub const VENCORD_EMOJI: &str = "equicord/settings/vencord-donor.png";
 pub const CONTRIBUTOR_EMOJI: &str = "equicord/settings/contributor.png";
@@ -45,6 +47,8 @@ static ASSETS: &[(&str, &[u8])] = &[
     ("equicord/ghost.svg", include_bytes!("../assets/ghost.svg")),
     (DONATIONS, include_bytes!("../assets/donation-pattern.svg")),
     (CONTRIBUTIONS, include_bytes!("../assets/contribution-pattern.svg")),
+    (BADGE_PATTERN, include_bytes!("../assets/badge-pattern.svg")),
+    (BADGE_CREST, include_bytes!("../assets/badge-crest.png")),
     (DONOR_EMOJI, include_bytes!("../assets/donor-emoji.png")),
     (VENCORD_EMOJI, include_bytes!("../assets/vencord-donor-emoji.png")),
     (CONTRIBUTOR_EMOJI, include_bytes!("../assets/contributor-emoji.png")),
