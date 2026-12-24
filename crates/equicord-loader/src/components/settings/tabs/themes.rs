@@ -327,21 +327,14 @@ pub fn render(g: &Gpui) -> Div {
         true,
         None,
         &[
-            ("\u{2003}\u{2002}Themes Folder", artwork::FOLDER, 90.0, || {
+            ("\u{2003}\u{2002}Themes Folder", artwork::FOLDER, || {
                 open_themes_folder("")
             }),
-            ("\u{2003}\u{2002}Edit QuickCSS", "icons/Pencil.svg", 80.0, || {
+            ("\u{2003}\u{2002}Edit QuickCSS", "icons/Pencil.svg", || {
                 open_quick_css_editor("")
             }),
-            ("\u{2003}\u{2002}Reload Themes", artwork::RESTART, 92.0, || {
-                reload_themes("")
-            }),
-            (
-                "\u{2003}\u{2002}Add Theme URL",
-                "icons/Link.svg",
-                91.0,
-                open_add_theme_url,
-            ),
+            ("\u{2003}\u{2002}Reload Themes", artwork::RESTART, || reload_themes("")),
+            ("\u{2003}\u{2002}Add Theme URL", "icons/Link.svg", open_add_theme_url),
         ],
     );
     let actions = g.child(g.card(0.0, 3.0, CARD_SURFACE, true), action_buttons);

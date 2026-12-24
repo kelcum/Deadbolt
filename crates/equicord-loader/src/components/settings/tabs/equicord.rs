@@ -477,18 +477,8 @@ fn badge_card(g: &Gpui, mine: &[badges::ProfileBadge]) -> Div {
             false,
             None,
             &[
-                (
-                    "\u{2003}\u{2002}Design a badge",
-                    artwork::PAINTBRUSH,
-                    91.0,
-                    design_badge,
-                ),
-                (
-                    "Join the server\u{2002}\u{2003}",
-                    "icons/LinkExternalSmall.svg",
-                    92.0,
-                    invite,
-                ),
+                ("\u{2003}\u{2002}Design a badge", artwork::PAINTBRUSH, design_badge),
+                ("Join the server\u{2002}\u{2003}", "icons/LinkExternalSmall.svg", invite),
             ],
         ),
     )
@@ -534,8 +524,8 @@ pub fn render(g: &Gpui) -> Div {
                 false,
                 None,
                 &[
-                    ("\u{2003}\u{2002}Donate", "icons/HeartOutline.svg", 47.0, donate),
-                    ("Invite\u{2002}\u{2003}", "icons/LinkExternalSmall.svg", 37.0, invite),
+                    ("\u{2003}\u{2002}Donate", "icons/HeartOutline.svg", donate),
+                    ("Invite\u{2002}\u{2003}", "icons/LinkExternalSmall.svg", invite),
                 ],
             ),
         )
@@ -558,28 +548,16 @@ pub fn render(g: &Gpui) -> Div {
             (
                 "\u{2003}\u{2002}Notification Log",
                 "icons/Paper.svg",
-                96.0,
                 open_notification_log,
             ),
-            (
-                "\u{2003}\u{2002}Edit QuickCSS",
-                artwork::PAINTBRUSH,
-                88.0,
-                open_quick_css,
-            ),
-            (
-                "\u{2003}\u{2002}Relaunch Discord",
-                artwork::RESTART,
-                101.0,
-                relaunch::request,
-            ),
+            ("\u{2003}\u{2002}Edit QuickCSS", artwork::PAINTBRUSH, open_quick_css),
+            ("\u{2003}\u{2002}Relaunch Discord", artwork::RESTART, relaunch::request),
             (
                 "\u{2003}\u{2002}Open Settings Folder",
                 artwork::FOLDER,
-                120.0,
                 open_settings_folder,
             ),
-            ("\u{2003}\u{2002}View Source Code", artwork::GITHUB, 107.0, open_source),
+            ("\u{2003}\u{2002}View Source Code", artwork::GITHUB, open_source),
         ],
     );
     let actions = g.child(actions, g.child(action_card, action_grid));
@@ -675,7 +653,6 @@ pub fn render(g: &Gpui) -> Div {
                 &[(
                     "\u{2003}\u{2002}See what you've contributed to",
                     artwork::GITHUB,
-                    176.0,
                     contributors,
                 )],
             ),
