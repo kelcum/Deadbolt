@@ -12886,3 +12886,82 @@ fn deadbolt_badges_quick_find_quotes_folders_and_backups() {
     );
     assert!(!rest.lock().unwrap().iter().any(|call| call["method"] == "POST"));
 }
+
+#[test]
+fn deadbolt_inbox_inventory_profiles_and_quiet_pings() {
+    let mut rig = Rig::new();
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "5", "username": "me" },
+            "sessions": [{ "session_id": "all", "status": "online", "activities": [{ "type": 2, "name": "Spotify" }] }],
+        })
+        .to_string(),
+    );
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[],"channels":[{"id":"51","type":0,"name":"throne-room"}]}"#,
+    );
+    for name in [
+        "NewJoinerHighlight",
+        "PluginInventory",
+        "PluginProfiles",
+        "QuietPings",
+        "UnreadInbox",
+    ] {
+        rig.builtin(name);
+    }
+    rig.pump();
+    let opened = || {
+        let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
+        format!("{:?}", opened.last().unwrap())
+    };
+
+    let sound = json!({ "audio": "message1", "type": "discord", "volume": 100, "speed": 1 }).to_string();
+    let Some(Verdict::Replace(sound)) = rig.before("equicord:audio", &sound) else {
+        panic!("sound was not changed");
+    };
+    assert!(sound.contains(r#""volume":25"#), "{sound}");
+
+    let context = json!({ "navId": "channel-context", "navIds": ["channel-context"], "channelId": "51", "guildId": "50", "children": [] });
+    let Some(Verdict::Replace(menu)) = rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &context.to_string())
+    else {
+        panic!("channel menu was not patched");
+    };
+    assert!(menu.contains("Prioritize in Inbox"), "{menu}");
+    rig.click(
+        "context_menu",
+        "UnreadInbox",
+        "db-inbox-priority",
+        json!({ "target": "channel-context", "channelId": "51", "guildId": "50" }),
+    );
+    rig.after("equicord:render-header-bar", "{}");
+    rig.pump();
+    let inbox = crate::plugin_api::extensions::visible_for_slot("header_bar")
+        .into_iter()
+        .find(|entry| entry.owner == "UnreadInbox")
+        .unwrap();
+    rig.click("header_bar", "UnreadInbox", &inbox.id, json!({}));
+    rig.pump();
+    assert!(opened().contains("inbox-filter"), "{}", opened());
+    let prefs = settings_model::value("plugins.UnreadInbox.priorities");
+    assert_eq!(prefs, Some(json!([{ "owner": "5", "channel": "51" }])));
+
+    let send = json!({ "channelId": "51", "content": "/dbpluginlist filter:inbox", "nonce": "2" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &send), Some(Verdict::Drop)));
+    for _ in 0..4 {
+        rig.engine.fire_all_timers();
+        rig.pump();
+    }
+    let toasts = TOASTS.lock().unwrap();
+    assert!(toasts.iter().any(|toast| toast.contains("UnreadInbox [")), "{toasts:?}");
+}
