@@ -2994,13 +2994,13 @@ impl Gpui {
         &self,
         equal_width: bool,
         backplate: Option<[f32; 4]>,
-        actions: &[(&'static str, &'static str, f32, fn())],
+        actions: &[(&'static str, &'static str, fn())],
     ) -> Div {
         self.action_row_sized(equal_width.then(|| actions.len().max(1)), backplate, actions)
     }
 
     #[allow(clippy::type_complexity)]
-    pub fn action_grid(&self, columns: usize, actions: &[(&'static str, &'static str, f32, fn())]) -> Div {
+    pub fn action_grid(&self, columns: usize, actions: &[(&'static str, &'static str, fn())]) -> Div {
         let columns = columns.max(1);
         let mut grid = self.stack(0.0);
         for chunk in actions.chunks(columns) {
@@ -3014,7 +3014,7 @@ impl Gpui {
         &self,
         columns: Option<usize>,
         backplate: Option<[f32; 4]>,
-        actions: &[(&'static str, &'static str, f32, fn())],
+        actions: &[(&'static str, &'static str, fn())],
     ) -> Div {
         let equal_width = columns.is_some();
         let mut row = self.style(self.flex(self.div()), |style| {
@@ -3027,8 +3027,8 @@ impl Gpui {
                 }
             }
         });
-        let (icon_width, icon_size) = if cfg!(windows) { (28.0, 18.0) } else { (20.0, 14.0) };
-        for &(label, icon, label_width, click) in actions {
+        let icon_size = if cfg!(windows) { 18.0 } else { 14.0 };
+        for &(label, icon, click) in actions {
             let mut cell = self.div();
             if let Some(cols) = columns {
                 cell = self.style(cell, |style| {
@@ -3059,15 +3059,12 @@ impl Gpui {
                 style.put(style.layout.align_items, 4u8);
                 style.put(style.layout.justify_content, 4u8);
             });
-            let group = self.style(self.div(), |style| {
-                style.px::<1>(style.layout.size, label_width + icon_width);
-                style.px::<1>(style.layout.size + 8, icon_size);
+            let group = self.style(self.flex(self.text(label, 14.0, 500.0, [0.0; 4])), |style| {
+                style.put(style.layout.align_items, 4u8);
             });
             let glyph = self.svg_layer(group, icon, |style| {
-                style.px::<4>(style.layout.inset, 0.0);
-                if label.ends_with('\u{2003}') {
-                    style.px::<1>(style.layout.inset + 24, label_width + icon_width - icon_size);
-                }
+                let side = if label.ends_with('\u{2003}') { 8 } else { 24 };
+                style.px::<1>(style.layout.inset + side, -4.0);
                 style.px::<2>(style.layout.size, icon_size);
                 if icon == "icons/HeartOutline.svg" {
                     style.put(style.layout.text_color + 4, [0.91f32, 0.75, 0.71, 1.0]);

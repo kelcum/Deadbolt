@@ -1230,11 +1230,10 @@ fn directory_detail(g: &Gpui, arg: &str) -> Option<Div> {
             let card = g.child(card, g.card_text(subtitle, 16.0, true, !equicord));
             let card = g.child(card, g.card_text(description, 14.0, false, !equicord));
             let buttons = [
-                ("\u{2003}\u{2002}Donate", "icons/HeartOutline.svg", 47.0, donate),
+                ("\u{2003}\u{2002}Donate", "icons/HeartOutline.svg", donate),
                 (
                     "Invite\u{2002}\u{2003}",
                     "icons/LinkExternalSmall.svg",
-                    37.0,
                     equicord::invite,
                 ),
             ];
