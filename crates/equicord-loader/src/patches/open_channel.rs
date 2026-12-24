@@ -23,6 +23,7 @@ const LINK: &[u8] = b"discord_desktop_workspace::nav::channel_links::<impl disco
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static UPDATE: AtomicUsize = AtomicUsize::new(0);
 static OPEN: AtomicUsize = AtomicUsize::new(0);
+static FRIENDS_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static HANDLE: Mutex<[u64; 4]> = Mutex::new([0; 4]);
 
 #[repr(C)]
@@ -125,6 +126,41 @@ fn locate(image: &Image) -> Result<Found, String> {
     })
 }
 
+fn locate_friends(image: &Image, show: usize) -> Result<usize, String> {
+    let shared = image.callees(show, Callees::CALLS);
+    let mut found = Vec::new();
+    for deselect in functions_referencing(image, b"guild_onboarding_selected") {
+        for caller in caller_functions(image, deselect) {
+            let Some((start, end)) = image.function_bounds(caller) else {
+                continue;
+            };
+            let mut friends = false;
+            if flow::walk(image, start, end, |ins, state| {
+                let Op::Call(CallTarget::Direct(target)) = ins.op else {
+                    return ControlFlow::Continue(());
+                };
+                if target == deselect {
+                    return ControlFlow::Break(
+                        matches!(state.argument(0), flow::Value::Returned(Some(client)) if shared.contains(&client)),
+                    );
+                }
+                friends |= state.argument(0) == flow::Value::Argument(0)
+                    && state.pointee(state.argument(1)) == flow::Value::Constant(0)
+                    && state.argument(2) == flow::Value::Argument(1);
+                ControlFlow::Continue(())
+            }) == Some(true)
+                && friends
+            {
+                found.push(caller);
+            }
+        }
+    }
+    let [friends] = found[..] else {
+        return Err(format!("show_friends not unique ({} matches)", found.len()));
+    };
+    x86_entry(image, friends, 2)
+}
+
 fn locate_update(image: &Image) -> Result<usize, String> {
     let mut uses: BTreeMap<usize, usize> = BTreeMap::new();
     for site in image
@@ -199,6 +235,32 @@ extern "C-unwind" fn show_detour(workspace: *mut c_void, channel: u64, tag: u64,
             json!({ "channelId": channel.to_string(), "guildId": guild.map(|guild| guild.to_string()) }),
         );
     }
+}
+
+type ShowFriends = extern "C-unwind" fn(*mut c_void, *mut c_void);
+
+extern "C-unwind" fn friends_detour(workspace: *mut c_void, cx: *mut c_void) {
+    // SAFETY: set before the entry is patched.
+    let original: ShowFriends = unsafe { std::mem::transmute(FRIENDS_TRAMPOLINE.load(Ordering::Acquire)) };
+    original(workspace, cx);
+    crate::bridge::dispatch_event("equicord:friends-open", json!({}));
+}
+
+fn install_friends(image: &Image, show: usize) -> String {
+    let target = match locate_friends(image, show) {
+        Ok(target) => target,
+        Err(err) => return format!("no friends page, {err}"),
+    };
+    // SAFETY: the target starts Workspace::show_friends, which takes the workspace and its context like the detour.
+    if let Err(err) = unsafe { Hook::install(target, friends_detour as *const () as usize, &FRIENDS_TRAMPOLINE) } {
+        return format!("no friends page, hook failed: {err}");
+    }
+    natives::register("openFriends", |_| {
+        Ok(Value::Bool(notifications::run_on_app(|app| {
+            update_workspace(app, |workspace, cx| friends_detour(workspace, cx))
+        })))
+    });
+    format!("friends page at {:#x}", target - image.base)
 }
 
 type Update = extern "C-unwind" fn(*mut c_void, *const [u64; 4], *const u8, usize, *mut c_void, *const Vtable);
@@ -294,7 +356,11 @@ pub fn install(image: &Image) -> String {
                 let target = parse(args)?;
                 Ok(Value::Bool(notifications::run_on_app(move |app| open(app, target))))
             });
-            format!("open_channel: hooked at {:#x}", found.show - image.base)
+            format!(
+                "open_channel: hooked at {:#x}, {}",
+                found.show - image.base,
+                install_friends(image, found.show)
+            )
         }
         Err(err) => format!("open_channel: hook failed: {err}"),
     }
@@ -317,6 +383,8 @@ mod tests {
             pins.address("show_channel", found.show);
             pins.address("open_channel_link", found.open);
             pins.address("update_entity", found.update);
+            let friends = super::locate_friends(&image, found.show).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            pins.address("show_friends", friends);
         }
     }
 
