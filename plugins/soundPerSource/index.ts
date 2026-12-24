@@ -186,7 +186,7 @@ definePlugin({
 
     gatewayBefore: {
         MESSAGE_CREATE({ author, channel_id, guild_id }: Record<string, any>) {
-            if (author.id !== UserStore.getCurrentUser()?.id) lastMessage = { userId: author.id, channelId: channel_id, guildId: guild_id, time: Date.now() };
+            if (author && author.id !== UserStore.getCurrentUser()?.id) lastMessage = { userId: author.id, channelId: channel_id, guildId: guild_id, time: Date.now() };
         },
     },
 

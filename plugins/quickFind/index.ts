@@ -64,9 +64,9 @@ function textOf({ content, embeds, attachments, author }: Message) {
     return parts.filter(Boolean).join("\n");
 }
 
-function snippet(text: string, query: string) {
+function snippet(text: string, query: string, caseSensitive: boolean) {
     const flat = text.replace(/\s+/g, " ");
-    const at = Math.max(0, flat.toLowerCase().indexOf(query.toLowerCase()));
+    const at = Math.max(0, caseSensitive ? flat.indexOf(query) : flat.toLowerCase().indexOf(query.toLowerCase()));
     const start = Math.max(0, at - 40);
     return `${start ? "…" : ""}${flat.slice(start, at + query.length + 80)}`;
 }
@@ -120,7 +120,7 @@ function open() {
                                     flexGrow: 1,
                                     children: [
                                         { type: "text" as const, text: `${message.author.global_name ?? message.author.username}, ${formatDateTime(timestampFromSnowflake(message.id))}`, weight: 600 },
-                                        { type: "text" as const, text: snippet(textOf(message), last.query.trim()), size: 14 },
+                                        { type: "text" as const, text: snippet(textOf(message), last.query.trim(), caseSensitive), size: 14 },
                                     ],
                                 },
                                 { type: "button" as const, id: `quickfind-jump-${message.id}`, label: "Jump", action: `jump:${message.id}` },

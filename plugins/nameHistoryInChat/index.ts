@@ -22,13 +22,13 @@ definePlugin({
     authors: [DeadboltDevs.K3],
 
     renderMessageDecoration({ message }) {
-        const names = new Set((changes[message.author?.id] ?? []).flatMap(c => c.field !== "avatar" && c.from ? [c.from] : []));
-        return names.size ? { type: "icon", icon: "icons/Clock.svg", size: 14, tooltip: `Earlier names: ${[...names].join(", ")}` } : null;
+        const names = new Set((changes[message.author?.id] ?? []).flatMap(c => c.field !== "avatar" && c.from ? [c.from] : []).reverse());
+        return names.size ? { type: "icon", icon: "icons/Clock.svg", size: 14, tooltip: `Earlier names:\n${[...names].join("\n")}` } : null;
     },
 
     async start() {
-        await load();
         timer = setInterval(load, 60_000);
+        await load();
     },
 
     stop() {

@@ -8,6 +8,8 @@ import { openModal } from "@utils/modal";
 import { getDebugInfo } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
+import { shareHidden } from "../shared/hiddenMessages";
+
 const EPHEMERAL = 64;
 const ADMINISTRATOR = 1n << 3n;
 const MANAGE_MESSAGES = 1n << 13n;
@@ -784,6 +786,8 @@ function syncRowVisuals(entry: CachedMessage): void {
     });
 }
 
+const removed = new Set<string>();
+
 function clearMessageHistory(entry: CachedMessage): void {
     const wasDeleted = entry.deleted;
     entry.history = [];
@@ -800,6 +804,8 @@ function clearMessageHistory(entry: CachedMessage): void {
             __equicordClearMessageLogger: true,
         });
         cache.delete(entry.id);
+        removed.add(entry.id);
+        shareHidden("MessageLogger", removed);
     } else {
         updateMessage(entry.channelId, entry.id, {
             __equicordClearMessageLogger: true,

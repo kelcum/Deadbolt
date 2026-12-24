@@ -6,7 +6,7 @@ import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const PAGE = 15;
-const LIMIT = 100;
+const LIMIT = 30;
 
 interface Member {
     id: string;
@@ -30,22 +30,24 @@ function membersOf(guildId: string, roleId: string): Member[] {
 function openRoleExplorer(guildId: string) {
     let role: Record<string, any> | undefined;
     let query = "";
+    let limit = LIMIT;
 
     const body = (): Equicord.UiNode => {
         const term = query.trim().toLowerCase();
         const items: Member[] = (role ? membersOf(guildId, role.id) : rolesOf(guildId) as Member[]).filter(({ id, name }) => name.toLowerCase().includes(term) || id === term);
-        const rows: Equicord.UiNode[] = items.slice(0, LIMIT).map(({ id, name }) => role
+        const rows: Equicord.UiNode[] = items.slice(0, limit).map(({ id, name }) => role
             ? { type: "row", gap: 12, align: "center", children: [{ type: "avatar", userId: id, name, size: 24 }, { type: "text", text: name, flexGrow: 1 }, { type: "text", text: id, size: 12, color: "muted" }] }
             : { type: "button", id: `role-${id}`, label: name, action: `role:${id}` });
         return {
             type: "stack",
             gap: 12,
             children: [
+                { type: "text", text: GuildStore.getGuild(guildId)?.name ?? "Server unavailable", size: 12, color: "muted" },
                 ...(role ? [{ type: "button" as const, id: "role-back", label: "Back", action: "back" }, { type: "text" as const, text: role.name, weight: 600 }] : []),
                 { type: "input", id: "role-search", value: query, placeholder: role ? "Search members" : "Search roles", action: "search" },
                 { type: "text", text: role ? `${items.length} matching members that Discord has loaded. This is not a full member list.` : `${items.length} matching roles`, size: 12, color: "muted" },
                 { type: "scroll", maxHeight: 360, gap: 8, children: rows.length ? rows : [{ type: "text", text: "No results.", color: "muted" }] },
-                ...(items.length > LIMIT ? [{ type: "text" as const, text: `${items.length - LIMIT} more, search to narrow it down.`, size: 12, color: "muted" }] : []),
+                ...(items.length > limit ? [{ type: "button" as const, id: "role-more", label: "Show more", variant: "secondary" as const, action: "more" }] : []),
             ],
         };
     };
@@ -54,13 +56,17 @@ function openRoleExplorer(guildId: string) {
         title: "Role explorer",
         size: "md",
         body: body(),
-        footer: [{ label: "Close", action: "close", variant: "primary" }],
+        footer: [{ label: "Refresh", action: "refresh", variant: "secondary" }, { label: "Close", action: "close", variant: "primary" }],
         onAction(action, value) {
             if (action === "close") {
                 modal.close();
                 return;
             }
-            query = action === "search" ? value ?? "" : "";
+            if (action === "more") limit += LIMIT;
+            else if (action !== "refresh") {
+                query = action === "search" ? value ?? "" : "";
+                limit = LIMIT;
+            }
             if (action === "back") role = undefined;
             if (action.startsWith("role:")) role = rolesOf(guildId).find(r => r.id === action.slice(5));
             modal.update({ body: body() });

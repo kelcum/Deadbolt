@@ -37,9 +37,7 @@ definePlugin({
 
         const now = Date.now();
         const key = `${channelId}:${content}`;
-        const expires = armed.get(key) ?? 0;
-        armed.delete(key);
-        if (expires > now) return;
+        if ((armed.get(key) ?? 0) > now) return;
 
         const last = lastSentByChannel.get(channelId);
         if (last?.content !== content || now - last.at >= Math.max(1, settings.store.windowSeconds) * 1000) return;
@@ -55,6 +53,7 @@ definePlugin({
         MESSAGE_CREATE({ channel_id, author, content }: { channel_id: string; author?: { id: string; }; content?: string; }) {
             const text = content?.trim();
             if (!text || author?.id !== UserStore.getCurrentUser()?.id) return;
+            armed.delete(`${channel_id}:${text}`);
             lastSentByChannel.delete(channel_id);
             lastSentByChannel.set(channel_id, { content: text, at: Date.now() });
             if (lastSentByChannel.size > MAX_CHANNELS) lastSentByChannel.delete(lastSentByChannel.keys().next().value!);

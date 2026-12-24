@@ -1,8 +1,12 @@
 import { dispatchGatewayEvent } from "@api/Gateway";
+import { isPluginEnabled } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
-import { ChannelStore, SelectedChannelStore } from "@api/Stores";
+import { Settings } from "@api/Settings";
+import { ChannelStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { confirmAction, openModal } from "@utils/modal";
 import { openChannel, showToast } from "@utils/native";
+
+import { secretWarning } from "../secrets";
 
 export async function openInviteModal(code: string): Promise<boolean> {
     if (!/^[a-zA-Z0-9_-]+$/.test(code)) throw new Error("Invalid invite code.");
@@ -47,6 +51,8 @@ export function holdMessage(channelId: string, message: Equicord.OutgoingMessage
     const { content, nonce, flags, tts, messageReference } = message;
     const { uploads, stickerIds } = options;
     const extras = !!(uploads.length || stickerIds.length || messageReference);
+    const userId = UserStore.getCurrentUser()?.id;
+    const secret = extras && isPluginEnabled("TokenGuard") ? secretWarning(content, Settings.plugins.TokenGuard) : "";
     const removeFailed = () => dispatchGatewayEvent("MESSAGE_DELETE", { id: nonce, channel_id: channelId });
 
     setTimeout(() => {
@@ -59,9 +65,12 @@ export function holdMessage(channelId: string, message: Equicord.OutgoingMessage
 
     if (extras && ask) confirmAction({
         title: ask.title,
-        body: `${ask.why} Send anyway keeps your reply, files and stickers.`,
+        body: `${ask.why}${secret && secret !== ask.why ? ` ${secret}` : ""} Send anyway keeps your reply, files and stickers.`,
         confirmText: "Send anyway",
         onConfirm() {
+            if (UserStore.getCurrentUser()?.id !== userId) return showToast?.("Account changed. Nothing was sent.", "critical");
+            const clear = SelectedChannelStore.getChannelId() === channelId && equicord.composer.getDraft(channelId) === content;
+            if (clear) equicord.composer.setDraft("");
             RestAPI.post({
                 url: `/channels/${channelId}/messages`,
                 body: {
@@ -72,10 +81,10 @@ export function holdMessage(channelId: string, message: Equicord.OutgoingMessage
                     sticker_ids: stickerIds,
                     ...(messageReference && { message_reference: messageReference, allowed_mentions: { parse: ["users", "roles", "everyone"], replied_user: false } }),
                 },
-            }).then(() => {
-                removeFailed();
-                if (SelectedChannelStore.getChannelId() === channelId && equicord.composer.getDraft(channelId) === content) equicord.composer.setDraft("");
-            }, () => showToast?.("Could not send the message.", "critical"));
+            }).then(removeFailed, () => {
+                showToast?.("Could not send the message.", "critical");
+                if (clear && SelectedChannelStore.getChannelId() === channelId && !equicord.composer.getDraft(channelId)) equicord.composer.setDraft(content);
+            });
         },
     });
     return { cancel: true };

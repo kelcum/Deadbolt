@@ -1,7 +1,7 @@
 import { ApplicationCommandInputType } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { exportSettings, importSettings } from "@api/SettingsSync/offline";
+import { downloadSettingsBackup, exportSettings, importSettings, uploadSettingsBackup } from "@api/SettingsSync/offline";
 import { copyToClipboard } from "@utils/clipboard";
 import { DeadboltDevs } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
@@ -76,6 +76,14 @@ async function openDoctor() {
             ...(info ? [row("Plugins", `${info.enabledCount} of ${info.totalPlugins} on, ${info.userplugins.length} of them your own`)] : []),
             row("Backups", backups.length ? `The newest one is from ${fromNow(backups[0].at)}.` : "No backups yet."),
             {
+                type: "row",
+                gap: 8,
+                children: [
+                    { type: "button", id: "doctor-export", label: "Export backup", action: "export", variant: "secondary" },
+                    { type: "button", id: "doctor-import", label: "Restore from backup", action: "import", variant: "secondary" },
+                ],
+            },
+            {
                 type: "scroll",
                 maxHeight: 220,
                 gap: 8,
@@ -102,7 +110,9 @@ async function openDoctor() {
             { label: "Close", action: "close", variant: "primary" },
         ],
         async onAction(action) {
-            if (action === "backup") {
+            if (action === "export") await downloadSettingsBackup();
+            else if (action === "import") await uploadSettingsBackup();
+            else if (action === "backup") {
                 showToast?.(await backUp() ? "Backup saved." : "Nothing changed since the last backup.", "success");
                 backups = await getBackups();
                 modal.update({ body: body() });

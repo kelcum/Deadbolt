@@ -1,4 +1,4 @@
-import { addChatBarButton } from "@api/ChatButtons";
+import { addChatBarButton, removeChatBarButton } from "@api/ChatButtons";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { DraftStore, DraftType, SelectedChannelStore } from "@api/Stores";
@@ -37,7 +37,6 @@ interface Version {
 }
 
 let versions: Record<string, Version[]> = {};
-let removeButton: (() => void) | undefined;
 const lastDraft = new Map<string, string>();
 const lastSent = new Map<string, string>();
 
@@ -49,11 +48,22 @@ function prune() {
         .filter(([, list]) => list.length));
 }
 
+function syncButton(channelId = SelectedChannelStore.getChannelId()) {
+    const count = channelId ? versions[channelId]?.length : 0;
+    if (!count) removeChatBarButton("draft-history");
+    else addChatBarButton("draft-history", { chat: "main", icon: "icons/PaperClock.svg", tooltip: count === 1 ? "1 earlier draft" : `${count} earlier drafts`, onClick: openHistory });
+}
+
+function save() {
+    prune();
+    DataStore.set(STORE_KEY, versions);
+    syncButton();
+}
+
 function remember(channelId: string, text: string) {
     if (text.trim().length < settings.store.minLength) return;
     versions[channelId] = [{ text, at: Date.now() }, ...(versions[channelId] ?? []).filter(v => v.text !== text)];
-    prune();
-    DataStore.set(STORE_KEY, versions);
+    save();
 }
 
 function onDraftChange({ channelId, draft }: { channelId: string; draft: string; }) {
@@ -108,7 +118,7 @@ function openHistory() {
             modal.close();
             if (action === "clear") {
                 delete versions[channelId];
-                DataStore.set(STORE_KEY, versions);
+                save();
             }
             const version = list.find(v => action === `restore:${v.at}`);
             if (!version) return;
@@ -127,22 +137,25 @@ definePlugin({
 
     gateway: {
         "equicord:draft-change": onDraftChange,
+        "equicord:channel-select": ({ channelId }: { channelId: string; }) => syncButton(channelId),
     },
 
     onBeforeMessageSend(channelId, { content }) {
         lastSent.set(channelId, (lastDraft.get(channelId) || content).trim());
-        if (versions[channelId]) versions[channelId] = versions[channelId].filter(({ text }) => text.trim() !== content.trim());
+        if (!versions[channelId]) return;
+        versions[channelId] = versions[channelId].filter(({ text }) => text.trim() !== content.trim());
+        save();
     },
 
     async start() {
-        removeButton = addChatBarButton("draft-history", { chat: "main", icon: "icons/PaperClock.svg", tooltip: "Earlier drafts", onClick: openHistory });
         for (const { channelId, draft } of DraftStore.getDrafts()) lastDraft.set(channelId, draft);
         versions = { ...await DataStore.get<typeof versions>(STORE_KEY), ...versions };
         prune();
+        syncButton();
     },
 
     stop() {
-        removeButton?.();
+        removeChatBarButton("draft-history");
         lastDraft.clear();
         lastSent.clear();
     },

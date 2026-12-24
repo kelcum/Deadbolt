@@ -1,6 +1,8 @@
 import { getProfileBadges } from "@api/Badges";
 import { definePluginSettings } from "@api/Settings";
+import { UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -12,11 +14,40 @@ const settings = definePluginSettings({
     },
     maxBadges: {
         type: OptionType.NUMBER,
-        description: "Most badges shown next to a name. The rest go into a +N at the end.",
+        description: "Most badges shown next to a name. The rest go into a +N chip that opens the full badge list.",
         default: 12,
         isValid: value => Number.isInteger(value) && value >= 1 || "Show at least one badge.",
     },
 });
+
+const badgesOf = (userId: string) => getProfileBadges(userId).filter(badge => badge.infoLabel === "Deadbolt" && badge.iconSrc);
+
+let modal: Equicord.CustomModalHandle | undefined;
+
+function openBadges(userId: string) {
+    const user = UserStore.getUser(userId);
+    modal?.close();
+    modal = openModal({
+        title: `${user?.global_name ?? user?.username ?? "Their"}${user ? "'s" : ""} badges`,
+        size: "sm",
+        body: {
+            type: "scroll",
+            maxHeight: 420,
+            gap: 8,
+            children: badgesOf(userId).map(badge => ({
+                type: "row",
+                gap: 8,
+                align: "center",
+                children: [
+                    { type: "image", src: badge.iconSrc!, size: 24 },
+                    { type: "text", text: badge.name ?? badge.description ?? "Badge", flexGrow: 1 },
+                ],
+            })),
+        },
+        footer: [{ label: "Close", action: "close", variant: "primary" }],
+        onAction: () => modal?.close(),
+    });
+}
 
 definePlugin({
     name: "DeadboltBadgesInChat",
@@ -27,10 +58,10 @@ definePlugin({
     settings,
 
     renderMessageDecoration({ message }) {
-        const badges = message.author ? getProfileBadges(message.author.id).filter(badge => badge.infoLabel === "Deadbolt" && badge.iconSrc) : [];
+        const badges = message.author ? badgesOf(message.author.id) : [];
         if (!badges.length) return null;
         const { badgeSize, maxBadges } = settings.store;
-        const shown = badges.length > maxBadges ? badges.slice(0, Math.max(1, maxBadges - 1)) : badges;
+        const shown = badges.length > maxBadges ? badges.slice(0, maxBadges - 1) : badges;
         const rest = badges.length - shown.length;
         return {
             type: "row",
@@ -38,8 +69,23 @@ definePlugin({
             align: "center",
             children: [
                 ...shown.map(badge => ({ type: "image" as const, src: badge.iconSrc!, size: badgeSize })),
-                ...(rest ? [{ type: "text" as const, text: `+${rest}`, size: 12, color: "muted" }] : []),
+                ...(rest ? [{ type: "button" as const, id: `badges-more-${message.id}`, label: `+${rest}`, size: "small" as const, variant: "secondary" as const, action: `badges:${message.author.id}` }] : []),
             ],
         };
+    },
+
+    start() {
+        const meta = {
+            messageDecorationFactory: true,
+            onClick: ({ action }: Equicord.UiClickEvent & { action?: string; }) => {
+                if (action?.startsWith("badges:")) openBadges(action.slice(7));
+            },
+        };
+        equicord.ui.messageDecorations.add("DeadboltBadgesInChat", meta);
+    },
+
+    stop() {
+        modal?.close();
+        modal = undefined;
     },
 });

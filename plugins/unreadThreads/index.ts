@@ -1,19 +1,34 @@
-import { ChannelStore, GuildStore } from "@api/Stores";
+import { definePluginSettings } from "@api/Settings";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { openChannel } from "@utils/native";
 import { fromNow } from "@utils/text";
-import definePlugin from "@utils/types";
+import definePlugin, { OptionType } from "@utils/types";
 
 import { timestampFromSnowflake } from "../shared/snowflake";
 
 const THREADS = [10, 11, 12];
 const MAX_LISTED = 60;
 
+const settings = definePluginSettings({
+    includeMuted: {
+        type: OptionType.BOOLEAN,
+        description: "Also list threads you muted.",
+        default: false,
+    },
+});
+
+const muted = new Map<string, boolean>();
+
+function readThreads(threads: Record<string, any>[] = []) {
+    for (const { id, member } of threads) if (member) muted.set(id, member.muted === true);
+}
+
 function unreadThreads() {
     return equicord.stores.unreadChannels().flatMap(({ channel_id, message_id }) => {
         const thread = ChannelStore.getChannel(channel_id);
-        return thread && THREADS.includes(thread.type) ? [{ thread, last: timestampFromSnowflake(message_id) }] : [];
+        return thread && THREADS.includes(thread.type) && (settings.store.includeMuted || !muted.get(channel_id)) ? [{ thread, last: timestampFromSnowflake(message_id) }] : [];
     }).sort((a, b) => b.last - a.last);
 }
 
@@ -70,9 +85,35 @@ definePlugin({
     description: "Lists every thread you joined that has unread messages, across all servers, behind a button in the top bar.",
     tags: ["Servers", "Utility"],
     authors: [DeadboltDevs.K3],
+    settings,
+
+    gateway: {
+        READY({ guilds }: { guilds?: Record<string, any>[]; }) {
+            for (const guild of guilds ?? []) readThreads(guild.threads);
+        },
+        GUILD_CREATE: ({ threads }: Record<string, any>) => readThreads(threads),
+        THREAD_CREATE: (thread: Record<string, any>) => readThreads([thread]),
+        THREAD_LIST_SYNC({ members }: { members?: Record<string, any>[]; }) {
+            for (const member of members ?? []) muted.set(member.id, member.muted === true);
+        },
+        THREAD_MEMBER_UPDATE(member: Record<string, any>) {
+            muted.set(member.id, member.muted === true);
+        },
+        THREAD_MEMBERS_UPDATE({ id, added_members }: { id: string; added_members?: Record<string, any>[]; }) {
+            const me = added_members?.find(member => member.user_id === UserStore.getCurrentUser()?.id);
+            if (me) muted.set(id, me.muted === true);
+        },
+    },
+
+    stop() {
+        muted.clear();
+    },
 
     headerBarButton: {
         icon: "icons/Chat.svg",
-        render: () => ({ icon: "icons/Chat.svg", label: "Unread Threads", tooltip: "Unread Threads", onClick: openThreads }),
+        render() {
+            const count = unreadThreads().length;
+            return { icon: "icons/Chat.svg", label: "Unread Threads", tooltip: count ? `Unread Threads (${count})` : "Unread Threads", active: count > 0, onClick: openThreads };
+        },
     },
 });

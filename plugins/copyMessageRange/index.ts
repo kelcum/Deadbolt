@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { DeadboltDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
@@ -26,15 +26,16 @@ const settings = definePluginSettings({
 
 let start: { channelId: string; id: string; } | null = null;
 
-function nameOf(userId: string) {
+function nameOf(userId: string, guildId: string | undefined) {
     const user = UserStore.getUser(userId);
-    return user?.global_name ?? user?.username;
+    const member = guildId ? GuildStore.getGuild(guildId)?.members?.find((m: any) => (m.user?.id ?? m.user_id) === userId) : undefined;
+    return member?.nick || user?.global_name || user?.username;
 }
 
-function plainContent(content: string) {
+function plainContent(content: string, guildId: string | undefined) {
     return content
         .replace(/<@!?(\d+)>/g, (m, id: string) => {
-            const name = nameOf(id);
+            const name = nameOf(id, guildId);
             return name ? `@${name}` : m;
         })
         .replace(/<#(\d+)>/g, (m, id: string) => {
@@ -44,11 +45,11 @@ function plainContent(content: string) {
         .replace(/<a?(:\w+:)\d+>/g, "$1");
 }
 
-function formatMessage(message: Record<string, any>) {
+function formatMessage(message: Record<string, any>, guildId: string | undefined) {
     const { timestamps, attachments } = settings.store;
-    const name = nameOf(message.author.id) ?? message.author.username;
+    const name = nameOf(message.author.id, guildId) ?? message.author.username;
     const prefix = timestamps ? `[${formatDateTime(Date.parse(message.timestamp))}] ` : "";
-    const lines = [`${prefix}${name}: ${plainContent(message.content ?? "")}`.trimEnd()];
+    const lines = [`${prefix}${name}: ${plainContent(message.content ?? "", guildId)}`.trimEnd()];
     if (attachments) for (const file of message.attachments ?? []) lines.push(`    ${file.filename}: ${file.url}`);
     return lines.join("\n");
 }
@@ -72,7 +73,8 @@ function copyRange(channelId: string, endId: string) {
     }
 
     const kept = picked.filter(m => m.content || m.attachments?.length);
-    copyToClipboard?.(kept.map(formatMessage).join("\n"));
+    const guildId = ChannelStore.getChannel(channelId)?.guild_id;
+    copyToClipboard?.(kept.map(message => formatMessage(message, guildId)).join("\n"));
     showToast?.(kept.length === 1 ? "Copied 1 message." : `Copied ${kept.length} messages.`, "success");
 }
 

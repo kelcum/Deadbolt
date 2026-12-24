@@ -7,7 +7,7 @@ import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const PAGE = 20;
-const MAX_LISTED = 100;
+const SHOWN = 40;
 
 function find(query: string, state: string) {
     return Object.keys(plugins)
@@ -22,6 +22,7 @@ const linesOf = (entries: ReturnType<typeof find>) => entries.map(({ name, enabl
 function openInventory() {
     let query = "";
     let state = "all";
+    let limit = SHOWN;
     const body = (): Equicord.UiNode => {
         const found = find(query, state);
         return {
@@ -36,8 +37,22 @@ function openInventory() {
                         { type: "select", id: "inventory-state", value: state, options: [{ label: "All", value: "all" }, { label: "Enabled", value: "enabled" }, { label: "Disabled", value: "disabled" }], action: "state" },
                     ],
                 },
-                { type: "text", text: `${found.length} plugins${found.length > MAX_LISTED ? `, showing the first ${MAX_LISTED}` : ""}`, size: 12, color: "muted" },
-                { type: "scroll", maxHeight: 380, gap: 4, children: linesOf(found.slice(0, MAX_LISTED)).map(text => ({ type: "text", text, size: 14 })) },
+                { type: "text", text: `${found.length} matching plugins, ${find("", "enabled").length} enabled`, size: 12, color: "muted" },
+                {
+                    type: "scroll",
+                    maxHeight: 360,
+                    gap: 8,
+                    children: found.length ? found.slice(0, limit).map(({ name, enabled }) => ({
+                        type: "row",
+                        gap: 8,
+                        justify: "between",
+                        children: [
+                            { type: "stack", gap: 2, children: [{ type: "text", text: name, size: 14, weight: 600 }, ...(plugins[name].requiresRestart ? [{ type: "text" as const, text: "Restart normally required", size: 12, color: "muted" }] : [])] },
+                            { type: "text", text: enabled ? "Enabled" : "Disabled", size: 12, color: enabled ? "positive" : "muted" },
+                        ],
+                    })) : [{ type: "text", text: "No matching plugins.", color: "muted" }],
+                },
+                ...(found.length > limit ? [{ type: "button" as const, id: "inventory-more", label: "Show more", variant: "secondary" as const, action: "more" }] : []),
             ],
         };
     };
@@ -46,7 +61,7 @@ function openInventory() {
         size: "md",
         body: body(),
         footer: [
-            { label: "Copy list", action: "copy", variant: "secondary" },
+            { label: "Copy results", action: "copy", variant: "secondary" },
             { label: "Close", action: "close", variant: "primary" },
         ],
         onAction(action, value) {
@@ -55,12 +70,17 @@ function openInventory() {
                 return;
             }
             if (action === "copy") {
-                copyToClipboard?.(linesOf(find(query, state)).join("\n"));
-                showToast?.("Copied.", "success");
+                const lines = linesOf(find(query, state));
+                if (copyToClipboard?.(lines.join("\n"))) showToast?.(`Copied ${lines.length} plugins.`, "success");
+                else showToast?.("Clipboard unavailable.", "critical");
                 return;
             }
-            if (action === "query") query = value ?? "";
-            else state = value ?? "all";
+            if (action === "more") limit += SHOWN;
+            else {
+                if (action === "query") query = value ?? "";
+                else state = value ?? "all";
+                limit = SHOWN;
+            }
             modal.update({ body: body() });
         },
     });
@@ -90,7 +110,7 @@ definePlugin({
             const lines = linesOf(find(findOption(args, "filter", ""), findOption(args, "state", "all")));
             if (findOption(args, "copy", false)) {
                 copyToClipboard?.(lines.join("\n"));
-                sendBotMessage(ctx.channel.id, { content: `Copied ${lines.length} plugin names.` });
+                sendBotMessage(ctx.channel.id, { content: `Copied ${lines.length} plugin names and enabled states. No settings were changed.` });
                 return;
             }
             const page = Math.max(1, findOption(args, "page", 1));

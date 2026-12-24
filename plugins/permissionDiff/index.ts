@@ -1,5 +1,5 @@
 import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
-import { DeadboltDevs, PermissionsBits } from "@utils/constants";
+import { DeadboltDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import definePlugin from "@utils/types";
 
@@ -11,7 +11,9 @@ interface Overwrite {
 }
 
 const THREADS = [10, 11, 12];
+const PERMISSIONS: [number, string][] = [[0, "CREATE_INSTANT_INVITE"], [1, "KICK_MEMBERS"], [2, "BAN_MEMBERS"], [3, "ADMINISTRATOR"], [4, "MANAGE_CHANNELS"], [5, "MANAGE_GUILD"], [6, "ADD_REACTIONS"], [7, "VIEW_AUDIT_LOG"], [8, "PRIORITY_SPEAKER"], [9, "STREAM"], [10, "VIEW_CHANNEL"], [11, "SEND_MESSAGES"], [12, "SEND_TTS_MESSAGES"], [13, "MANAGE_MESSAGES"], [14, "EMBED_LINKS"], [15, "ATTACH_FILES"], [16, "READ_MESSAGE_HISTORY"], [17, "MENTION_EVERYONE"], [18, "USE_EXTERNAL_EMOJIS"], [19, "VIEW_GUILD_ANALYTICS"], [20, "CONNECT"], [21, "SPEAK"], [22, "MUTE_MEMBERS"], [23, "DEAFEN_MEMBERS"], [24, "MOVE_MEMBERS"], [25, "USE_VAD"], [26, "CHANGE_NICKNAME"], [27, "MANAGE_NICKNAMES"], [28, "MANAGE_ROLES"], [29, "MANAGE_WEBHOOKS"], [30, "MANAGE_GUILD_EXPRESSIONS"], [31, "USE_APPLICATION_COMMANDS"], [32, "REQUEST_TO_SPEAK"], [33, "MANAGE_EVENTS"], [34, "MANAGE_THREADS"], [35, "CREATE_PUBLIC_THREADS"], [36, "CREATE_PRIVATE_THREADS"], [37, "USE_EXTERNAL_STICKERS"], [38, "SEND_MESSAGES_IN_THREADS"], [39, "USE_EMBEDDED_ACTIVITIES"], [40, "MODERATE_MEMBERS"], [41, "VIEW_CREATOR_MONETIZATION_ANALYTICS"], [42, "USE_SOUNDBOARD"], [43, "CREATE_GUILD_EXPRESSIONS"], [44, "CREATE_EVENTS"], [45, "USE_EXTERNAL_SOUNDS"], [46, "SEND_VOICE_MESSAGES"], [48, "SET_VOICE_CHANNEL_STATUS"], [49, "SEND_POLLS"], [50, "USE_EXTERNAL_APPS"], [51, "PIN_MESSAGES"], [52, "BYPASS_SLOWMODE"]];
 const LABELS = { allow: "Allowed", deny: "Denied", neutral: "Default" };
+const COLORS = { allow: "positive", deny: "danger", neutral: "muted" };
 
 function stateOf(overwrite: Overwrite | undefined, bit: bigint): keyof typeof LABELS {
     if (!overwrite) return "neutral";
@@ -34,10 +36,11 @@ function diff(channel: Record<string, any>, parent: Record<string, any>) {
     return [...targets.values()].flatMap(target => {
         const a = here.find(o => o.id === target.id);
         const b = there.find(o => o.id === target.id);
-        const changes = Object.entries(PermissionsBits).flatMap(([name, bit]) => {
+        const changes = PERMISSIONS.flatMap(([position, name]) => {
+            const bit = 1n << BigInt(position);
             const mine = stateOf(a, bit);
             const theirs = stateOf(b, bit);
-            return mine === theirs ? [] : [`${title(name)}: ${LABELS[mine]} here, ${LABELS[theirs]} in category`];
+            return mine === theirs ? [] : [{ name: title(name), mine, theirs }];
         });
         return changes.length ? [{ label: targetName(channel.guild_id, target), changes }] : [];
     });
@@ -58,7 +61,16 @@ function openDiff(channel: Record<string, any>, parent: Record<string, any>) {
                     gap: 4,
                     children: [
                         { type: "text", text: label, weight: 600 },
-                        ...changes.map(text => ({ type: "text" as const, text, size: 14 })),
+                        ...changes.map(({ name, mine, theirs }): Equicord.UiNode => ({
+                            type: "row",
+                            gap: 4,
+                            wrap: true,
+                            children: [
+                                { type: "text", text: name, size: 14, flexGrow: 1 },
+                                { type: "text", text: `${LABELS[mine]} here,`, size: 14, color: COLORS[mine] },
+                                { type: "text", text: `${LABELS[theirs]} in category`, size: 14, color: COLORS[theirs] },
+                            ],
+                        })),
                     ],
                 })),
             }

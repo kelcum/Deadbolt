@@ -2,6 +2,7 @@ import { playAudio } from "@api/AudioPlayer";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, MessageStore, PresenceStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const SAMPLE_RATE = 16000;
@@ -16,6 +17,7 @@ type Scope = "user" | "channel" | "server";
 interface Rule { owner: string; scope: Scope; id: string; tone: string; }
 
 let last = 0;
+let panel: Equicord.CustomModalHandle | undefined;
 
 const settings = definePluginSettings({
     rules: { type: OptionType.CUSTOM, description: "Chime rules", default: [] as Rule[], hidden: true },
@@ -25,13 +27,15 @@ const settings = definePluginSettings({
         type: OptionType.COMPONENT,
         description: "Chimes you picked.",
         render: renderRules,
-        onAction(action: string) {
-            const [kind, scope, id] = action.split(":");
-            if (kind === "preview") play(scope);
-            else setRule(scope as Scope, id);
-        },
+        onAction: act,
     },
 });
+
+function act(action: string) {
+    const [kind, scope, id] = action.split(":");
+    if (kind === "preview") play(scope);
+    else setRule(scope as Scope, id);
+}
 
 function chime(notes: number[]) {
     const count = Math.ceil(SAMPLE_RATE * (NOTE_GAP * (notes.length - 1) + NOTE_SECONDS));
@@ -131,6 +135,25 @@ definePlugin({
     authors: [DeadboltDevs.Zot],
     tags: ["Notifications"],
     settings,
+
+    toolboxActions: {
+        "Notification chimes"() {
+            panel?.close();
+            panel = openModal({
+                title: "Notification sounds plus",
+                body: renderRules(),
+                onAction(action) {
+                    act(action);
+                    panel?.update({ body: renderRules() });
+                },
+            });
+        },
+    },
+
+    stop() {
+        panel?.close();
+        panel = undefined;
+    },
 
     contextMenus: {
         "user-context": menu("user", "userId"),
