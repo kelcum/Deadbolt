@@ -50,6 +50,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterBackreading | Saved modes use their unread or latest fallback. Opening positions need cached message IDs. Saved scroll history, preload distance, message buffer and count, and earlier Jump to Present are missing. |
 | betterBlockedUsers | skip blocked profile prompt, merging of consecutive blocked or ignored message groups, Show Profile opens a text alert instead of the real profile; search lives in plugin settings, not the blocked list |
 | betterCommands | autoFillArguments is unused. /refresh fetches the channel, guild and selected application or user indexes. Phoenix cache refresh is unverified. |
+| betterFolders | closeOthers, closeAllFolders, closeServerFolder and forceOpen use native folder actions. Expansion tracking starts when the hooks load. Missing sidebar, sidebarAnim, closeAllHomeButton, keepIcons and showFolderIcon. |
 | betterForwards | dontFollowForwards and selfForward not read, attachment and embed picker in the forward modal, forward footer with source guild, client side NSFW block not bypassed (only rewrites the request, unclear it is reached) |
 | betterGifAltText | only rewrites live gateway messages, not history or the image modal; for gifv embeds it sets the embed title instead of alt text (unclear whether Phoenix exposes alt text at all) |
 | betterImageEditor | rememberCrop not applied (no crop zoom or position restore in the editor), originals not captured before cropping, shelf lives in plugin settings instead of the image editor |
@@ -223,7 +224,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | --- | --- |
 | betterAudioPlayer | no oscilloscope or spectrograph visualizer on audio players, only settings and CSS |
 | betterBanReasons | custom reasons not added to the ban modal options, isTextInputDefault not read; only applies a reason delete duration when the typed reason matches |
-| betterFolders | folder sidebar, sidebarAnim, closeAllFolders, closeAllHomeButton, closeServerFolder, forceOpen, keepIcons, showFolderIcon; only closeOthers works |
 | betterMutualServers | no roles or join dates in the mutual servers list, only CSS |
 | betterRoleDot | no implementation: copy role color on dot click, bothStyles, copyRoleColorInProfilePopout |
 | betterSearch | no implementation of the extra channel search options |
