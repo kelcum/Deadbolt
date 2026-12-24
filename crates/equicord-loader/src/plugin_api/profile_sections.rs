@@ -791,17 +791,33 @@ enum Placement {
     Collections,
     BeforeContent,
     All,
+    Activity,
 }
 
 fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Placement) -> Option<Div> {
     let collections = matches!(placement, Placement::Collections | Placement::BeforeContent);
-    let card = if collections {
+    let mut card = if collections {
         None
     } else {
         build_profile_sections_div(g, &visible_profile_sections())
     };
     if placement == Placement::Card {
         return card;
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let native_activity = ACTIVITY_CARD.load(Ordering::Acquire) != 0;
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let native_activity = false;
+    if !collections
+        && !native_activity
+        && let Some(activities) = crate::patches::better_activities::profile(g, user_id, side_bar, None, || {
+            light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id)
+        })
+    {
+        card = Some(match card {
+            Some(other) => g.child(activities, other),
+            None => activities,
+        });
     }
     let mut sections = std::panic::catch_unwind(|| resolve(user_id, side_bar)).unwrap_or_default();
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -1075,7 +1091,7 @@ extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: u
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool), String> {
+fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool, usize), String> {
     let (_, end) = image.function_bounds(body).ok_or("profile body has no bounds")?;
     let cards = functions_referencing(image, b"activity-spotify-track");
     let calls: Vec<_> = image
@@ -1086,16 +1102,26 @@ fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool), Str
     let [(site, target)] = calls[..] else {
         return Err(format!("expected one profile activity call, found {}", calls.len()));
     };
-    crate::utils::arguments::forwards(image, target, 19).map_err(|err| err.describe("profile activity"))?;
     use crate::components::theme_engine::ManaTheme;
-    let props = flow::walk_with_output(image, body, end, |insn, state| {
-        if let Op::Call(crate::utils::ops::Target::Direct(callee)) = insn.op
-            && callee == target
-        {
-            return ControlFlow::Break(state.argument(5));
+    let (props, arguments) = flow::walk_with_output(image, body, end, |insn, state| {
+        if insn.at == site {
+            let app = Value::Loaded {
+                from: crate::utils::flow::Holder::Argument(3),
+                offset: 0,
+                size: 8,
+            };
+            let count = match (state.argument(17) == app, state.argument(18) == app) {
+                (true, false) => 18,
+                (false, true) => 19,
+                _ => return ControlFlow::Break(None),
+            };
+            return ControlFlow::Break(Some((state.argument(5), count)));
         }
         ControlFlow::Continue(())
-    });
+    })
+    .flatten()
+    .ok_or("profile activity has no unique app argument")?;
+    crate::utils::arguments::forwards(image, target, arguments).map_err(|err| err.describe("profile activity"))?;
     let mut fields = BTreeSet::new();
     if let Some((_, end)) = image.function_bounds(target) {
         flow::walk_with_output::<()>(image, target, end, |insn, state| {
@@ -1111,61 +1137,39 @@ fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool), Str
             ControlFlow::Continue(())
         });
     }
-    let palette = props == Some(Value::Argument(1))
+    let palette = props == Value::Argument(1)
         && fields.contains(&std::mem::offset_of!(ManaTheme, palette_tag))
         && fields.contains(&std::mem::offset_of!(ManaTheme, palette_ptr));
-    Ok((site, target, palette))
+    Ok((site, target, palette, arguments))
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-#[allow(clippy::too_many_arguments)]
-extern "C-unwind" fn activity_card(
-    out: *mut [u64; 4],
-    a: usize,
-    b: usize,
-    c: u8,
-    d: u8,
-    e: usize,
-    f: u8,
-    h: usize,
-    i: usize,
-    j: usize,
-    k: u8,
-    l: usize,
-    m: usize,
-    n: usize,
-    o: usize,
-    p: usize,
-    q: usize,
-    r: usize,
-    s: usize,
-) -> *mut [u64; 4] {
-    // SAFETY: the relay saves the checked Win64 target before replacing the profile's 19-argument call.
-    let original: extern "C-unwind" fn(
-        *mut [u64; 4],
-        usize,
-        usize,
-        u8,
-        u8,
-        usize,
-        u8,
-        usize,
-        usize,
-        usize,
-        u8,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-    ) -> *mut [u64; 4] = unsafe { core::mem::transmute(ACTIVITY_CARD.load(Ordering::Acquire)) };
-    let result = original(out, a, b, c, d, e, f, h, i, j, k, l, m, n, o, p, q, r, s);
+macro_rules! activity_card {
+    ($name:ident, $($arg:ident: $ty:ty),+) => {
+        extern "C-unwind" fn $name(out: *mut [u64; 4], $($arg: $ty),+) -> *mut [u64; 4] {
+            // SAFETY: the app slot and the target's stack reads agree on this signature.
+            let original: extern "C-unwind" fn(*mut [u64; 4], $($ty),+) -> *mut [u64; 4] =
+                unsafe { core::mem::transmute(ACTIVITY_CARD.load(Ordering::Acquire)) };
+            let result = original(out, $($arg),+);
+            after_activity(out);
+            result
+        }
+    };
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+activity_card!(activity_card_18, a: usize, b: usize, c: u8, d: u8, e: usize, f: u8, h: usize,
+    i: usize, j: usize, k: u8, l: usize, m: usize, n: usize, o: usize, p: usize, q: usize, app: usize);
+#[cfg(all(windows, target_arch = "x86_64"))]
+activity_card!(activity_card_19, a: usize, b: usize, c: u8, d: u8, e: usize, f: u8, h: usize,
+    i: usize, j: usize, k: u8, l: usize, m: usize, n: usize, o: usize, p: usize, q: usize, r: usize, app: usize);
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn after_activity(out: *mut [u64; 4]) {
     let user = SCOPE_USER.load(Ordering::Relaxed);
     if user != 0 && !ACTIVITY_SHOWN.swap(true, Ordering::Relaxed) {
         let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
+        eq_profile_any_post(out, user, side_bar, Placement::Activity);
         if !BEFORE_ROLES.load(Ordering::Relaxed)
             && (!MEMBER_SINCE_SHOWN.load(Ordering::Relaxed) || had_activity(user, side_bar))
         {
@@ -1173,7 +1177,6 @@ extern "C-unwind" fn activity_card(
             eq_profile_any_post(out, user, side_bar, collection_placement(&presence["activities"]));
         }
     }
-    result
 }
 
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
@@ -1202,6 +1205,17 @@ extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bo
     }
     let g = Gpui;
     let app = SCOPE_APP.load(Ordering::Relaxed) as *mut core::ffi::c_void;
+    if placement == Placement::Activity {
+        let Some(card) = gpui::render_with_app(app, || {
+            crate::patches::better_activities::profile(&g, user_id, side_bar, Some(orig), || {
+                light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id)
+            })
+        }) else {
+            return false;
+        };
+        g.into_any(card, out.cast());
+        return true;
+    }
     let Some(section) = gpui::render_with_app(app, || profile_sections_div(&g, user_id, side_bar, placement)) else {
         return false;
     };
@@ -1550,18 +1564,17 @@ pub fn install(image: &Image) -> String {
                 crate::log(&format!("profile_sections: {err}"));
             }
             #[cfg(windows)]
-            if let Err(err) = activity_call(image, bodies.popout_any).and_then(|(site, target, palette)| {
+            if let Err(err) = activity_call(image, bodies.popout_any).and_then(|(site, target, palette, arguments)| {
+                let detour = if arguments == 18 {
+                    activity_card_18 as *const ()
+                } else {
+                    activity_card_19 as *const ()
+                };
                 PROFILE_PALETTE.store(palette, Ordering::Relaxed);
-                crate::utils::hook::replace_direct_call(
-                    image,
-                    site,
-                    target,
-                    activity_card as *const () as usize,
-                    || {
-                        ACTIVITY_CARD.store(target, Ordering::Release);
-                        Ok(())
-                    },
-                )
+                crate::utils::hook::replace_direct_call(image, site, target, detour as usize, || {
+                    ACTIVITY_CARD.store(target, Ordering::Release);
+                    Ok(())
+                })
             }) {
                 crate::log(&format!("profile_sections: {err}"));
             }
@@ -1609,7 +1622,11 @@ mod tests {
             return;
         };
         let bodies = locate_profile_bodies(&image).unwrap();
-        let (_, _, palette) = activity_call(&image, bodies.popout_any).unwrap();
+        let (site, target, palette, arguments) = activity_call(&image, bodies.popout_any).unwrap();
+        let mut pins = Pins::open(&image, "profile_activity");
+        pins.address("site", site);
+        pins.address("target", target);
+        pins.pin("arguments", crate::utils::pins::Count(arguments));
         assert!(palette);
         banner_call(&image, &bodies).unwrap();
         role_section_calls(&image, bodies.popout_any).unwrap();

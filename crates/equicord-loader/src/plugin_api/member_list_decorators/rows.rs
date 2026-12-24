@@ -108,6 +108,14 @@ fn shown(row: Row) -> Vec<Decoration> {
     catch_unwind(AssertUnwindSafe(|| for_row(row))).unwrap_or_default()
 }
 
+pub(crate) unsafe fn with_tooltip(item: usize, text: &str) -> usize {
+    let Some(&tooltip) = TOOLTIP.get().filter(|_| !text.is_empty()) else {
+        return item;
+    };
+    let tooltip: extern "C-unwind" fn(usize, *const SharedString, usize, usize, usize) -> usize = transmute(tooltip);
+    tooltip(item, &SharedString::owned(text), 0, 0, 0)
+}
+
 pub(crate) unsafe fn member_item(native: &better_activities::Targets, decoration: &Decoration, scale: f32) -> usize {
     let mut item = native.styled(native.line(2.0), |style| {
         style.flex_shrink(0.0);
@@ -141,11 +149,8 @@ pub(crate) unsafe fn member_item(native: &better_activities::Targets, decoration
     if let Some(text) = &decoration.text {
         item = native.push(item, &Child::text(SharedString::owned(text)));
     }
-    if let (Some(text), Some(&tooltip)) = (&decoration.tooltip, TOOLTIP.get()) {
-        // Some rows call a builder that passes these zeros on itself.
-        let tooltip: extern "C-unwind" fn(usize, *const SharedString, usize, usize, usize) -> usize =
-            transmute(tooltip);
-        item = tooltip(item, &SharedString::owned(text), 0, 0, 0);
+    if let Some(text) = &decoration.tooltip {
+        item = with_tooltip(item, text);
     }
     if let Some(click) = &decoration.click {
         clickable_roles::make_decoration_clickable(&mut item, click);
