@@ -480,6 +480,8 @@ pub fn update_custom(
     body: Option<Value>,
     footer: Option<Vec<Value>>,
 ) -> bool {
+    #[cfg(test)]
+    OPENED.lock().unwrap_or_else(|e| e.into_inner()).extend(body.clone());
     let mut guard = ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(active) = guard.as_mut() else {
         return false;

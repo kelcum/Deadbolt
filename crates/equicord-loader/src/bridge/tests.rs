@@ -12404,7 +12404,9 @@ fn deadbolt_notes_templates_and_call_history() {
     ] {
         rig.builtin(name);
     }
-    rig.pump();
+    for _ in 0..4 {
+        rig.pump();
+    }
     let opened = || {
         let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
         format!("{:?}", opened.last().unwrap())
@@ -12447,4 +12449,291 @@ fn deadbolt_notes_templates_and_call_history() {
         rig.pump();
         assert!(opened().contains(expected), "{expected}: {}", opened());
     }
+}
+
+#[test]
+fn deadbolt_moderation_search_and_server_tools() {
+    let mut rig = Rig::new();
+    plugins::natives::register("readClipboard", |_| Ok(json!("a|b")));
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    static INSERTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    INSERTED.lock().unwrap().clear();
+    plugins::natives::register("insertText", |args| {
+        INSERTED
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Bool(true))
+    });
+    let requests = std::sync::Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = requests.clone();
+    crate::api::rest::set_test_mock(Some(move |req: &Value| {
+        sink.lock().unwrap().push(req.clone());
+        let url = req["path"].as_str().unwrap_or_default();
+        let author = json!({ "id": "7", "username": "karnak" });
+        let body = if url.contains("/messages/pins") {
+            json!({ "items": [{ "pinned_at": "2026-01-01T00:00:00Z", "message": {
+                "id": "175928847299117063", "content": "the Attilan rules", "author": author, "attachments": [], "embeds": []
+            } }], "has_more": false })
+        } else if url.contains("/audit-logs") {
+            json!({ "users": [author], "webhooks": [], "integrations": [], "audit_log_entries": [
+                { "id": "175928847299117063", "user_id": "7", "target_id": "51", "action_type": 11, "reason": "tidying",
+                  "changes": [{ "key": "rate_limit_per_user", "old_value": 0, "new_value": 5 }] }
+            ] })
+        } else if url.contains("/messages") {
+            json!([{ "id": "175928847299117000", "channel_id": "51", "content": "the first message", "author": author }])
+        } else {
+            json!({ "muted": false })
+        };
+        let text = body.to_string();
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.clone().into_bytes(),
+            text,
+        })
+    }));
+    crate::api::state::ingest(
+        "READY",
+        r#"{"user":{"id":"5","username":"me"},"users":[{"id":"7","username":"karnak"}]}"#,
+    );
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[{"id":"50","name":"@everyone","position":0},{"id":"60","name":"Inhuman","position":1}],"members":[{"user":{"id":"7","username":"karnak"},"roles":["60"]}],"channels":[{"id":"51","type":0,"name":"general"}]}"#,
+    );
+    settings_model::put("plugins.NotificationBudget.maxPingsPerHour", json!(3));
+    settings_model::put("plugins.SoundPerSource.rules", json!({ "guild:50": "silent" }));
+    for name in [
+        "ActivityHeatmap",
+        "AuditLogSearch",
+        "ModQuickActions",
+        "NotificationBudget",
+        "NotificationHistory",
+        "PasteSecretCheck",
+        "PinsSearch",
+        "ReplyChainView",
+        "RoleExplorer",
+        "SmartPaste",
+        "SoundPerSource",
+    ] {
+        rig.builtin(name);
+    }
+    rig.pump();
+    let opened = || {
+        let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
+        format!("{:?}", opened.last().unwrap())
+    };
+    let click = |rig: &mut Rig, nav: &str, owner: &str, id: &str, item: &str| {
+        let context =
+            json!({ "navId": nav, "navIds": [nav], "channelId": "51", "guildId": "50", "userId": "7", "children": [] });
+        let Some(Verdict::Replace(out)) =
+            rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &context.to_string())
+        else {
+            panic!("{nav} was not patched");
+        };
+        assert!(out.contains(item), "{item}: {out}");
+        rig.click(
+            "context_menu",
+            owner,
+            if id == item { id } else { item },
+            json!({ "target": nav, "channelId": "51", "guildId": "50", "userId": "7" }),
+        );
+        rig.pump();
+        rig.pump();
+    };
+
+    click(
+        &mut rig,
+        "channel-context",
+        "PinsSearch",
+        "vc-pinssearch",
+        "vc-pinssearch",
+    );
+    assert!(opened().contains("the Attilan rules"), "{}", opened());
+    click(
+        &mut rig,
+        "guild-context",
+        "AuditLogSearch",
+        "vc-auditlogsearch",
+        "vc-auditlogsearch",
+    );
+    assert!(opened().contains("rate limit per user: 0 to 5"), "{}", opened());
+    click(
+        &mut rig,
+        "guild-context",
+        "RoleExplorer",
+        "db-role-explorer",
+        "db-role-explorer",
+    );
+    assert!(opened().contains("Inhuman"), "{}", opened());
+    click(
+        &mut rig,
+        "user-context",
+        "ModQuickActions",
+        "vc-modquick",
+        "vc-modquick-kick",
+    );
+    assert!(opened().contains("karnak is removed from this server"), "{}", opened());
+    assert!(!requests.lock().unwrap().iter().any(|req| req["method"] == "DELETE"));
+    click(
+        &mut rig,
+        "textarea-context",
+        "SmartPaste",
+        "vc-smartpaste",
+        "vc-smartpaste-plain",
+    );
+    assert_eq!(*INSERTED.lock().unwrap(), ["a\\|b"]);
+
+    for id in 0..5 {
+        let message = json!({
+            "id": (175928847299117063u64 + id).to_string(), "channel_id": "51", "guild_id": "50", "type": 0,
+            "content": "ping", "timestamp": "2026-01-05T12:00:00Z", "mention_everyone": true,
+            "author": { "id": "7", "username": "karnak", "global_name": null }, "mentions": [], "mention_roles": []
+        })
+        .to_string();
+        rig.before("MESSAGE_CREATE", &message);
+        crate::api::state::ingest("MESSAGE_CREATE", &message);
+        rig.after("MESSAGE_CREATE", &message);
+        rig.pump();
+        rig.pump();
+    }
+    let sound = json!({ "audio": "message1", "type": "discord", "volume": 100, "speed": 1 }).to_string();
+    let Some(Verdict::Replace(sound)) = rig.before("equicord:audio", &sound) else {
+        panic!("sound was not changed");
+    };
+    assert!(sound.contains(r#""volume":0"#), "{sound}");
+    let muted = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|req| req["path"].as_str().unwrap().contains("/guilds/50/settings") && req["body"]["muted"] == true)
+        .count();
+    assert_eq!(muted, 1);
+    for (command, reply) in [
+        ("/pingdigest", "Held-back pings"),
+        ("/heatmap", "Based on 5 messages"),
+        ("/dbroles inhuman", "Matching roles: 1"),
+        ("/dbroles query:inhuman members:true", "karnak"),
+    ] {
+        let send = json!({ "channelId": "51", "content": command, "nonce": "2" }).to_string();
+        assert!(
+            matches!(rig.before("equicord:send", &send), Some(Verdict::Drop)),
+            "{command}"
+        );
+        for _ in 0..4 {
+            rig.engine.fire_all_timers();
+            rig.pump();
+        }
+        let toasts = TOASTS.lock().unwrap();
+        assert!(
+            toasts.iter().any(|toast| toast.contains(reply)),
+            "{command}: {toasts:?}"
+        );
+    }
+    rig.after(
+        "equicord:notification",
+        r#"{"channelId":"51","messageId":"175928847299117063","focused":false}"#,
+    );
+    rig.after("equicord:render-header-bar", "{}");
+    rig.pump();
+    let bell = crate::plugin_api::extensions::visible_for_slot("header_bar")
+        .into_iter()
+        .find(|entry| entry.owner == "NotificationHistory")
+        .unwrap();
+    rig.click("header_bar", "NotificationHistory", &bell.id, json!({}));
+    rig.pump();
+    assert!(opened().contains("#general in Attilan"), "{}", opened());
+}
+
+#[test]
+fn deadbolt_games_music_and_recent_channels() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static CHANNELS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    let mut rig = Rig::new();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    plugins::natives::register("openChannel", |args| {
+        CHANNELS.lock().unwrap().push(args[0].clone());
+        Ok(Value::Bool(true))
+    });
+    let rest = rig.record_rest();
+    let song = json!({ "type": 2, "name": "Spotify", "details": "Black Bolt", "state": "Attilan", "sync_id": "s" });
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "5", "username": "me" },
+            "users": [{ "id": "7", "username": "karnak" }],
+            "sessions": [{ "session_id": "all", "status": "online", "activities": [song, { "type": 0, "name": "Halo" }] }],
+        })
+        .to_string(),
+    );
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        &json!({
+            "id": "50", "name": "Attilan", "owner_id": "5", "roles": [],
+            "channels": [{ "id": "51", "type": 0, "name": "a" }, { "id": "52", "type": 0, "name": "b" }, { "id": "53", "type": 2, "name": "v" }],
+            "voice_states": [{ "user_id": "5", "channel_id": "53" }, { "user_id": "7", "channel_id": "53" }],
+            "presences": [{ "user": { "id": "7" }, "status": "online", "activities": [song] }]
+        })
+        .to_string(),
+    );
+    rig.load(
+        "SeedProbe",
+        r#"equicord.definePlugin({ name: "SeedProbe", description: "", authors: [], async start() {
+            await equicord.dataStore.set("Deadbolt_GameMute_Presets", { halo: ["50"] });
+        } });"#,
+    );
+    rig.pump();
+    for name in ["GameMuteServers", "ListeningTogether", "RecentChannels"] {
+        rig.builtin(name);
+    }
+    for _ in 0..4 {
+        rig.pump();
+        rig.engine.fire_all_timers();
+    }
+    let mutes = |muted: bool| {
+        let calls = rest.lock().unwrap();
+        calls.iter().filter(|call| call["body"]["muted"] == muted).count()
+    };
+    assert_eq!(mutes(true), 1, "{:?}", rest.lock().unwrap());
+    rig.disable("GameMuteServers");
+    rig.pump();
+    assert_eq!(mutes(false), 1);
+    assert!(
+        TOASTS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|toast| toast == "karnak is listening to the same song as you!")
+    );
+
+    for id in ["51", "52"] {
+        rig.after(
+            "equicord:channel-select",
+            &json!({ "channelId": id, "guildId": "50" }).to_string(),
+        );
+    }
+    let key = |name: &str, ctrl: bool| {
+        json!({ "key": name, "keyChar": null, "ctrl": ctrl, "alt": false, "shift": false, "meta": false }).to_string()
+    };
+    rig.before("equicord:keydown", &key("tab", true));
+    rig.pump();
+    let released = json!({ "ctrl": false, "alt": false, "shift": false, "meta": false }).to_string();
+    rig.after("equicord:modifiers", &released);
+    rig.pump();
+    assert_eq!(CHANNELS.lock().unwrap().len(), 1);
 }
