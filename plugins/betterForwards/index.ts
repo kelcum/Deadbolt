@@ -1,21 +1,12 @@
+import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
-import { ChannelStore, MessageStore } from "@api/Stores";
-import { registerStyle } from "@api/Styles";
+import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openChannel } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const STYLE_CSS = `
-.vc-betterforwards-footer {
-    margin-top: 3px;
-    margin-left: -2px;
-}
-.vc-betterforwards-embed-name {
-    overflow: hidden;
-    text-wrap: nowrap;
-    text-overflow: ellipsis;
-}
-`;
+import { timestampFromSnowflake } from "../shared/snowflake";
 
 const settings = definePluginSettings({
     resendOnFail: {
@@ -61,7 +52,6 @@ interface CachedMessage {
 }
 
 const cachedMessages = new Map<string, CachedMessage>();
-const cleanups: (() => void)[] = [];
 
 function extractAttachments(list: unknown): CachedAttachment[] {
     if (!Array.isArray(list)) return [];
@@ -115,13 +105,37 @@ definePlugin({
     settings,
 
     start() {
-        cleanups.push(
-            registerStyle("better-forwards", STYLE_CSS),
-        );
+        addMessageAccessory("BetterForwards", ({ message, channel }) => {
+            const ref = message.message_reference;
+            if (ref?.type !== 1 || !ref.channel_id || !/^\d{1,20}$/.test(ref.message_id)) return null;
+
+            const source = ChannelStore.getChannel(ref.channel_id);
+            const guildId = ref.guild_id ?? source?.guild_id;
+            const targetGuild = channel?.guild_id ?? message.guild_id;
+            const guild = guildId && guildId !== targetGuild ? GuildStore.getGuild(guildId) : null;
+            const name = guildId
+                ? source?.name ? `#${source.name}` : "Unknown channel"
+                : source?.name || "Direct message";
+            const sent = new Date(timestampFromSnowflake(ref.message_id));
+            return {
+                type: "row",
+                gap: 6,
+                align: "center",
+                wrap: true,
+                action: `${guildId ?? ""}:${ref.channel_id}:${ref.message_id}`,
+                children: [
+                    { type: "text", text: guild?.name ? `${guild.name} / ${name}` : name, size: 12, color: "link" },
+                    { type: "text", text: sent.toLocaleString(), size: 12, color: "muted" },
+                ],
+            };
+        }, undefined, event => {
+            const [guild, channel, message] = (event.action ?? "").split(":");
+            if (channel && message) openChannel?.(channel, guild || null, message);
+        });
     },
 
     stop() {
-        while (cleanups.length) cleanups.pop()?.();
+        removeMessageAccessory("BetterForwards");
         cachedMessages.clear();
     },
 
