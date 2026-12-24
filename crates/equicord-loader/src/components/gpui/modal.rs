@@ -1709,8 +1709,25 @@ fn takes_shared_name(image: &Image, new: usize) -> bool {
 }
 
 fn call_tile_avatar(image: &Image) -> Result<(usize, Vec<(usize, usize)>), String> {
-    let site = anchor(image, b"call-tile-avatar@")?;
-    let (start, end) = image.function_bounds(site).ok_or("call tile outside a function")?;
+    let mut tiles: Vec<(usize, usize)> = image
+        .find(b"call-tile-avatar")
+        .into_iter()
+        .flat_map(|name| image.lea_refs(name))
+        .filter_map(|site| image.function_bounds(site))
+        .collect();
+    tiles.sort_unstable();
+    tiles.dedup();
+    let mut found: Vec<_> = tiles
+        .into_iter()
+        .filter_map(|bounds| tile_avatar(image, bounds).ok())
+        .collect();
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        count => Err(format!("call tile avatar not unique ({count} matches)")),
+    }
+}
+
+fn tile_avatar(image: &Image, (start, end): (usize, usize)) -> Result<(usize, Vec<(usize, usize)>), String> {
     let mut calls = Vec::new();
     flow::walk_with_output::<()>(image, start, end, |insn, state| {
         if let Op::Call(ops::Target::Direct(target)) = insn.op {
