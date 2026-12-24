@@ -286,7 +286,7 @@ fn parse(args: &Value) -> Result<Target, String> {
     })
 }
 
-fn backreading_target(image: &Image, select: usize) -> Result<usize, String> {
+fn selection_target(image: &Image, select: usize) -> Result<usize, String> {
     crate::utils::arguments::forwards(image, select, 6).map_err(|err| err.describe("select channel"))?;
     let mut modes = [false; 3];
     for caller in caller_functions(image, select) {
@@ -327,11 +327,14 @@ fn opening_message(mode: &str, acked: u64, latest: u64, minutes: u64, now: u64) 
 
 extern "C-unwind" fn select_detour(context: usize, channel: u64, a: usize, b: usize, tag: u64, message: u64) -> usize {
     type Select = extern "C-unwind" fn(usize, u64, usize, usize, u64, u64) -> usize;
-    // SAFETY: backreading_target checks the selection wrappers and all six arguments.
+    // SAFETY: selection_target checks the selection wrappers and all six arguments.
     let original: Select = unsafe { std::mem::transmute(SELECT.load(Ordering::Acquire)) };
-    if extensions::is_snowflake(channel)
-        && PREVIOUS.swap(channel, Ordering::Relaxed) != channel
-        && tag == 0
+    if !extensions::is_snowflake(channel) || PREVIOUS.swap(channel, Ordering::Relaxed) == channel {
+        return original(context, channel, a, b, tag, message);
+    }
+    // SAFETY: select and the folder handlers take the same client as their first argument.
+    unsafe { super::better_folders::select_channel(context as *mut c_void, channel) };
+    if tag == 0
         && settings_model::get_or("plugins.BetterBackreading.enabled", false)
         && let Some((acked, latest)) = state::channel_message_bounds(channel)
     {
@@ -363,11 +366,12 @@ pub fn install(image: &Image) -> String {
         Ok(found) => found,
         Err(err) => return format!("open_channel: {err}"),
     };
-    if let Err(err) = backreading_target(image, found.select).and_then(|target| {
+    super::better_folders::prepare_selection(image, found.show);
+    if let Err(err) = selection_target(image, found.select).and_then(|target| {
         // SAFETY: select_detour forwards the checked navigation arguments.
         unsafe { Hook::install(target, select_detour as *const () as usize, &SELECT) }.map(|_| ())
     }) {
-        crate::log(&format!("BetterBackreading: {err}"));
+        crate::log(&format!("open_channel: {err}"));
     }
     UPDATE.store(found.update, Ordering::Relaxed);
     OPEN.store(found.open, Ordering::Relaxed);
@@ -388,7 +392,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::{Target, backreading_target, opening_message};
+    use super::{Target, opening_message, selection_target};
 
     #[test]
     fn locates_the_navigation() {
@@ -397,11 +401,16 @@ mod tests {
                 continue;
             };
             let found = super::locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let folders = crate::patches::better_folders::locate_better_folders(&image).expect(variable);
+            assert!(
+                crate::patches::better_folders::check_client(&image, found.show, folders.collapse_all_guild_folders),
+                "{variable}"
+            );
             let mut pins = crate::utils::pins::Pins::open(&image, "open_channel");
             pins.address("show_channel", found.show);
             pins.address(
                 "select_channel",
-                backreading_target(&image, found.select).expect(variable),
+                selection_target(&image, found.select).expect(variable),
             );
             pins.address("open_channel_link", found.open);
             pins.address("update_entity", found.update);
