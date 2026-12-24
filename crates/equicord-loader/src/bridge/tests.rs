@@ -6708,6 +6708,33 @@ fn message_decoration_factories_get_author_props_and_stop_after_removal() {
 }
 
 #[test]
+fn message_decoration_buttons_reach_on_action_with_their_own_message() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestMessageDecorationAction",
+        r#"equicord.definePlugin({
+            start() {
+                equicord.ui.messageDecorations.addMessageDecoration("press", () => null, event => {
+                    equicord.storage.set("pressed", [event.action, event.channelId, event.messageId, event.userId]);
+                });
+            },
+        })"#,
+    );
+    crate::components::settings::tabs::plugins::dispatch_ext_action(
+        "message_decoration",
+        "TestMessageDecorationAction",
+        &json!(["press", 7, 8, 9]).to_string(),
+        "open",
+        None,
+    );
+    rig.pump();
+    assert_eq!(
+        rig.storage("TestMessageDecorationAction")["pressed"],
+        json!(["open", "7", "8", "9"])
+    );
+}
+
+#[test]
 fn message_popover_factories_click_the_latest_item_of_their_message_and_follow_the_ui_switch() {
     use crate::plugin_api::extensions::visible_for_slot;
     use crate::plugin_api::message_accessories::{POPOVER, invalidate_slot, resolve_nodes};

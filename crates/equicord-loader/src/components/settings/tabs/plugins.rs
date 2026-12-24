@@ -1134,7 +1134,7 @@ fn component_switch(token: &'static str, checked: bool) {
     }
 }
 
-fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: Option<&str>) {
+pub(crate) fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: Option<&str>) {
     if slot == "message_accessory"
         && let Ok((id, channel, message, target)) = serde_json::from_str::<(String, u64, u64, String)>(id)
     {
@@ -1149,7 +1149,14 @@ fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: O
         bridge::dispatch_event("equicord:extension-click", payload);
         return;
     }
-    let ctx = crate::plugin_api::extensions::live_context();
+    let mut ctx = crate::plugin_api::extensions::live_context();
+    let row = (slot == "message_decoration")
+        .then(|| serde_json::from_str::<(String, u64, u64, u64)>(id).ok())
+        .flatten();
+    let id = row.as_ref().map_or(id, |(id, channel, message, author)| {
+        (ctx.channel_id, ctx.message_id, ctx.user_id) = (*channel, *message, *author);
+        id
+    });
     let mut payload = serde_json::json!({
         "slot": slot,
         "owner": owner,
@@ -1170,6 +1177,9 @@ fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: O
     }
     if ctx.guild_id != 0 {
         payload["guildId"] = Value::String(ctx.guild_id.to_string());
+    }
+    if slot == "message_decoration" {
+        bridge::dispatch_event("equicord:extension-action", payload.clone());
     }
     bridge::dispatch_event("equicord:extension-click", payload);
 }

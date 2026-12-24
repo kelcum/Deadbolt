@@ -1303,12 +1303,12 @@ fn decorations_in(
 ) -> Div {
     for (index, entry) in decorations.iter().take(RowKind::Decoration.most()).enumerate() {
         if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-            let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
+            let id = json!([entry.id, row.1.channel, row.1.message, row.1.author]).to_string();
             let rendered = crate::components::settings::tabs::plugins::render_placed_extension_node(
                 g,
                 RowKind::Decoration.slot(),
-                owner,
-                id,
+                &entry.owner,
+                &id,
                 &entry.meta["node"],
                 next_control,
             );

@@ -1,9 +1,9 @@
 const decorations = equicord.ui.messageDecorations;
 
-export function addMessageDecoration(id: string, render: Equicord.MessageDecorationFactory): void;
+export function addMessageDecoration(id: string, render: Equicord.MessageDecorationFactory, onAction?: Equicord.UiSlotMeta["onAction"]): void;
 export function addMessageDecoration(id: string, meta?: Equicord.UiSlotMeta, target?: string): () => void;
-export function addMessageDecoration(id: string, render?: Equicord.MessageDecorationFactory | Equicord.UiSlotMeta, target?: string) {
-    return typeof render === "function" ? decorations.addMessageDecoration(id, render) : decorations.add(id, render, target);
+export function addMessageDecoration(id: string, render?: Equicord.MessageDecorationFactory | Equicord.UiSlotMeta, extra?: string | Equicord.UiSlotMeta["onAction"]) {
+    return typeof render === "function" ? decorations.addMessageDecoration(id, render, extra as Equicord.UiSlotMeta["onAction"]) : decorations.add(id, render, extra as string);
 }
 export const updateMessageDecoration = decorations.update.bind(decorations);
 export const removeMessageDecoration = decorations.removeMessageDecoration.bind(decorations);
