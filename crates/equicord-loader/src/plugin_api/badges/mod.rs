@@ -87,6 +87,14 @@ pub struct ProfileBadge {
 }
 
 impl ProfileBadge {
+    fn is_round(&self) -> bool {
+        match &self.source {
+            Source::EquicordDonor | Source::VencordDonor => true,
+            Source::Contributor => self.text("id") != Some("vencord_contributor_badge"),
+            Source::Plugin { .. } => self.text("style") == Some("round"),
+        }
+    }
+
     pub fn text(&self, field: &str) -> Option<&str> {
         self.value[field].as_str().filter(|text| !text.is_empty())
     }

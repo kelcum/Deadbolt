@@ -9,7 +9,6 @@ use super::locate::functions_referencing;
 #[cfg(any(test, target_arch = "x86_64"))]
 use super::locate::x86_entry;
 use crate::api::settings_model;
-use crate::components::settings::tabs::cloud;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -232,24 +231,12 @@ fn is_media_url(url: &str) -> bool {
     .any(|ext| path.ends_with(ext))
 }
 
-// The cloud's authorization waits for its redirect here.
-pub fn catches_urls() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    let tramp = &OPEN_URL_TRAMP;
-    #[cfg(target_arch = "aarch64")]
-    let tramp = &MAC_OPEN_URL_TRAMP;
-    tramp.load(Ordering::Acquire) != 0
-}
-
 fn should_block_url(url_ptr: *const u8, url_len: usize) -> bool {
     let url = if !url_ptr.is_null() && url_len > 0 && url_len <= 16_384 {
         std::str::from_utf8(unsafe { std::slice::from_raw_parts(url_ptr, url_len) }).unwrap_or("")
     } else {
         ""
     };
-    if cloud::take_redirect(url) {
-        return true;
-    }
     if !settings_model::get_or("plugins.MiddleClickTweaks.enabled", false) {
         return false;
     }

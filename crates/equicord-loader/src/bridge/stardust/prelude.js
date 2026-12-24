@@ -55,7 +55,7 @@ if (!equicord.styles.listThemes) equicord.styles.listThemes = () => [];
 declareMethods("SurfaceClasses", "addSurfacePropsProvider getSurfaceData isAvailable notifySurfaceClassesChanged");
 declareMethods("ui", "counts list setHidden");
 declareMethods("ui.chatBox", "add list openMenu remove update");
-declareMethods("ui.contextMenus", "add addGlobalPatch addPatch list remove removeGlobalPatch removePatch update");
+declareMethods("ui.contextMenus", "add addGlobalPatch addPatch list open remove removeGlobalPatch removePatch update");
 declareMethods("ui.expressionPicker", "add list openMenu remove update");
 declareMethods("ui.gifPicker", "add list openMenu remove update");
 declareMethods("ui.headerBar", "addChannelToolbarButton addHeaderBarButton list openMenu remove update");

@@ -108,7 +108,7 @@ fn shown(row: Row) -> Vec<Decoration> {
     catch_unwind(AssertUnwindSafe(|| for_row(row))).unwrap_or_default()
 }
 
-unsafe fn member_item(native: &better_activities::Targets, decoration: &Decoration, scale: f32) -> usize {
+pub(crate) unsafe fn member_item(native: &better_activities::Targets, decoration: &Decoration, scale: f32) -> usize {
     let mut item = native.styled(native.line(2.0), |style| {
         style.flex_shrink(0.0);
         style.px::<1>(style.layout.font_size, FONT_SIZE);

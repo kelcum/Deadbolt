@@ -2667,6 +2667,35 @@ fn new_guild_settings_ignores_existing_guilds_and_handles_new_join() {
 }
 
 #[test]
+fn toast_notifications_read_both_guild_settings_formats() {
+    use crate::plugin_api::notifications::{CARDS, card};
+    use std::sync::atomic::Ordering;
+
+    let mut rig = Rig::new();
+    rig.builtin("ToastNotifications");
+    CARDS.store(true, Ordering::Relaxed);
+    for (guild, settings) in [
+        ("a", json!([{"guild_id":"a","message_notifications":0}])),
+        ("b", json!({"entries":[{"guild_id":"b","message_notifications":0}]})),
+    ] {
+        rig.after(
+            "READY",
+            &json!({"user":{"id":"848339671629299742"},"user_guild_settings":settings}).to_string(),
+        );
+        rig.after(
+            "MESSAGE_CREATE",
+            &json!({"guild_id":guild,"channel_id":guild,"author":{"id":"1","username":"nobody"},"content":guild})
+                .to_string(),
+        );
+    }
+    CARDS.store(false, Ordering::Relaxed);
+    assert_eq!(
+        card::drain().into_iter().map(|card| card.body).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+}
+
+#[test]
 fn ping_notifications_bypass_status_and_toast_notifications_route_toasts() {
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();
@@ -5895,6 +5924,46 @@ fn datastore_notifications_badges_and_cloud_apis_work_end_to_end() {
 }
 
 #[test]
+fn voice_double_click_stops_the_first_join_and_never_drops_voice_updates() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "848339671629299742", "username": "thororen" },
+            "guilds": [{ "id": "10", "channels": [
+                { "id": "11", "type": 2 },
+                { "id": "12", "type": 13 },
+                { "id": "13", "type": 2 }
+            ], "voice_states": [{ "user_id": "848339671629299742", "channel_id": "13" }] }],
+            "private_channels": [{ "id": "14", "type": 1 }, { "id": "15", "type": 3 }]
+        })
+        .to_string(),
+    );
+    rig.builtin("VoiceChatDoubleClick");
+    let join = "equicord:voice-join";
+    for id in ["13", "14", "15", "16"] {
+        assert!(matches!(
+            rig.before(join, &json!({ "channel_id": id }).to_string()),
+            Some(Verdict::Pass)
+        ));
+    }
+    let voice = r#"{"channel_id":"11"}"#;
+    let stage = r#"{"channel_id":"12"}"#;
+    assert!(matches!(rig.before(join, voice), Some(Verdict::Drop)));
+    assert!(matches!(rig.before(join, stage), Some(Verdict::Drop)));
+    assert!(matches!(rig.before(join, stage), Some(Verdict::Pass)));
+    assert!(matches!(rig.before(join, voice), Some(Verdict::Drop)));
+    assert!(matches!(rig.before(join, voice), Some(Verdict::Pass)));
+    let frame = r#"{"op":4,"name":"VOICE_STATE_UPDATE","d":{"guild_id":"10","channel_id":"11"}}"#;
+    assert!(matches!(
+        rig.before("equicord:out:VOICE_STATE_UPDATE", frame),
+        Some(Verdict::Pass)
+    ));
+    crate::api::state::reset();
+}
+
+#[test]
 fn outbound_gateway_intercept_rewrites_drops_and_observes_frames() {
     let mut rig = Rig::new();
 
@@ -7255,7 +7324,7 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
         .unwrap();
     assert_eq!(shield.meta["location"], "roles");
     assert_eq!(shield.meta["iconOnly"], true);
-    assert_eq!(shield.meta["icon"], "icons/Shield.svg");
+    assert_eq!(shield.meta["icon"], "equicord/permissions.svg");
 
     for (nav, expected) in [
         (
@@ -11099,6 +11168,155 @@ fn unmodified_keybinds_require_known_non_text_focus() {
 }
 
 #[test]
+fn timezones_shows_local_or_the_remote_time_and_offset_for_known_profiles() {
+    use crate::plugin_api::profile_sections::test_sections;
+
+    let mut rig = Rig::new();
+    plugins::natives::register("resolveTimeZone", plugins::natives::resolve_time_zone);
+    settings_model::set("plugins.Timezones.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name Timezones\n"))
+        .unwrap();
+    rig.load(
+        "Timezones",
+        &[
+            "((fetch) => {\n",
+            code,
+            r#"
+            })(async () => ({ ok: true, json: async () => ({
+                "848339671629299742": { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+                "2251799813685248": { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone === "Etc/GMT+3" ? "Etc/GMT+4" : "Etc/GMT+3" }
+            }) }));
+            "#,
+        ]
+        .concat(),
+    );
+    let user = 848339671629299742;
+    assert!(test_sections(user, false).is_empty());
+    rig.pump();
+    let rows = test_sections(user, false);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, "timezones-profile");
+    let node = &rows[0].2;
+    assert!(node.get("action").is_none());
+    assert_eq!(node["text"], "local");
+    assert!(node["tooltip"].as_str().unwrap().contains(" at "));
+    let remote = 1 << 51;
+    assert!(test_sections(remote, false).is_empty());
+    rig.pump();
+    let rows = test_sections(remote, false);
+    let label = rows[0].2["text"].as_str().unwrap();
+    let tooltip = rows[0].2["tooltip"].as_str().unwrap();
+    assert!(
+        tooltip.contains(", ") && tooltip.ends_with(label.split(" GMT").next().unwrap()),
+        "{tooltip}"
+    );
+    assert!(
+        label.contains(':') && (label.ends_with(" GMT-3") || label.ends_with(" GMT-4")),
+        "{label}"
+    );
+    let unknown = 1 << 50;
+    assert!(test_sections(unknown, false).is_empty());
+    rig.pump();
+    assert!(test_sections(unknown, false).is_empty());
+}
+
+#[test]
+fn reviewdb_shows_photos_and_keeps_the_viewers_review_outside_the_scroll() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.ReviewDB.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ReviewDB\n"))
+        .unwrap();
+    rig.load(
+        "ReviewDB",
+        &[
+            "((equicord, fetch) => {\n",
+            code,
+            r#"
+            })({
+                ...equicord,
+                stores: { ...equicord.stores, me: () => ({ id: "848339671629299742", username: "thororen" }) },
+                ui: {
+                    ...equicord.ui,
+                    modals: {
+                        ...equicord.ui.modals,
+                        open(options) {
+                            equicord.storage.set("body", options.body);
+                            Promise.resolve().then(async () => {
+                                await options.onAction("draft", "hello");
+                                await options.onAction("emojis");
+                                await options.onAction("emoji:🔥");
+                            });
+                            return { update: ({ body }) => equicord.storage.set("updated", body) };
+                        }
+                    }
+                }
+            }, async () => ({
+                ok: true,
+                json: async () => ({ reviewCount: 2, reviews: [
+                    { id: 2, score: -4, comment: "hello", sender: { username: "nobody", discordID: "1", profilePhoto: "https://example.com/photo.png" } },
+                    { id: 3, score: 1, comment: "mine", sender: { username: "thororen", discordID: "848339671629299742" } }
+                ] })
+            }));
+            "#,
+        ]
+        .concat(),
+    );
+    rig.after(
+        "equicord:extension-click",
+        r#"{"slot":"profile_collection","owner":"ReviewDB","action":"1"}"#,
+    );
+    rig.pump();
+    let result = rig.storage("ReviewDB");
+    let body = &result["body"]["children"];
+    let rows = body[0]["children"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["children"][0]["src"], "https://example.com/photo.png");
+    assert_eq!(rows[0]["children"][2]["text"], "-4");
+    assert_eq!(rows[0]["children"][3]["children"][0]["action"], "up:2");
+    assert_eq!(body[1]["children"][0]["children"][1]["children"][1]["text"], "mine");
+    assert_eq!(body[1]["children"][1]["children"][1]["action"], "emojis");
+    assert_eq!(body[1]["children"][1]["children"][2]["label"], "Update");
+    let editor = &result["updated"]["children"][1]["children"][1]["children"][0];
+    assert_eq!(editor["children"][0]["value"], "hello🔥");
+}
+
+#[test]
+fn profile_collections_hide_empty_songs_and_system_only_reviews() {
+    use crate::plugin_api::profile_sections::test_sections;
+
+    let mut rig = Rig::new();
+    for name in ["SongSpotlight", "ReviewDB"] {
+        settings_model::set(&format!("plugins.{name}.enabled"), true);
+        let (_, code) = BUILTIN
+            .iter()
+            .find(|(_, code)| code.starts_with(&format!("// @name {name}\n")))
+            .unwrap();
+        rig.load(
+            name,
+            &[
+                "((equicord, fetch) => {\n",
+                code,
+                r#"
+            })({
+                ...equicord,
+                stores: { ...equicord.stores, me: () => ({ id: "848339671629299742", username: "thororen" }) }
+            }, async () => ({ ok: true, json: async () => ({ reviewCount: 0, reviews: [{ type: 3 }] }) }));
+            "#,
+            ]
+            .concat(),
+        );
+    }
+    let user = 848339671629299742;
+    assert!(test_sections(user, false).is_empty());
+    rig.pump();
+    assert!(test_sections(user, false).is_empty());
+}
+
+#[test]
 fn profile_collections_preview_three_items_in_profile_order() {
     use crate::plugin_api::profile_sections::test_sections;
 
@@ -11151,6 +11369,10 @@ fn profile_collections_preview_three_items_in_profile_order() {
     );
     assert_eq!(rows[0].2["previews"][0]["userId"], "1");
     assert_eq!(rows[1].2["previews"][0]["text"], "TS");
+    assert_eq!(
+        rows[1].2["previews"][1]["src"],
+        "https://raw.githubusercontent.com/github/explore/main/topics/markdown/markdown.png"
+    );
     assert_eq!(rows[2].2["previews"][0]["src"], "https://example.com/art.jpg");
 }
 
@@ -13401,4 +13623,29 @@ fn deadbolt_polish_wording_leaves_links_and_emojis_alone() {
     for kept in ["https://example.com/dont-panic", "<:cant:4000>", "the shed and don't"] {
         assert!(sent.contains(kept), "{sent}");
     }
+}
+
+#[test]
+fn the_edit_box_button_is_only_for_your_own_messages() {
+    let mut rig = Rig::new();
+    crate::api::state::ingest("READY", r#"{"user":{"id":"848339671629299742","username":"thororen"}}"#);
+    rig.builtin("AddAttachments");
+    rig.pump();
+    for (id, author) in [("7101", "848339671629299742"), ("7102", "1")] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({ "id": id, "channel_id": "7100", "type": 0, "flags": 0, "author": { "id": author }, "attachments": [] })
+                .to_string(),
+        );
+        rig.after(
+            "equicord:message-edit",
+            &json!({ "channelId": "7100", "messageId": id }).to_string(),
+        );
+    }
+    rig.pump();
+    let entries = crate::plugin_api::extensions::visible_for_slot("chat_button");
+    let button = entries.iter().find(|entry| entry.owner == "AddAttachments").unwrap();
+    assert_eq!(button.meta["chat"], "edit");
+    assert_eq!(button.meta["messageIds"], json!(["7101"]));
+    plugins::unregister("AddAttachments");
 }

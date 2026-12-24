@@ -1,0 +1,603 @@
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::Value as Json;
+
+use super::locate::{functions_referencing, x86_entry};
+use crate::api::{SharedString, settings_model};
+use crate::utils::flow::{self, Holder, Value};
+use crate::utils::hook::{Hook, replace_direct_call};
+use crate::utils::image::{Callees, Image, Slots, Survivors, choose};
+use crate::utils::ops::{Op, Operand, Target};
+
+const ANIMATED: usize = 1;
+
+static ASSET: AtomicUsize = AtomicUsize::new(0);
+static DECORATION: AtomicUsize = AtomicUsize::new(0);
+static NAMEPLATE: AtomicUsize = AtomicUsize::new(0);
+static SHOP_ASSET: AtomicUsize = AtomicUsize::new(0);
+static STATUS_EMOJI: AtomicUsize = AtomicUsize::new(0);
+static NAME: AtomicUsize = AtomicUsize::new(0);
+static GRADIENT_OFFSET: AtomicUsize = AtomicUsize::new(0);
+static MEDIA: AtomicUsize = AtomicUsize::new(0);
+static PLAY_OFFSET: AtomicUsize = AtomicUsize::new(0);
+static UNFOCUSED_OFFSET: AtomicUsize = AtomicUsize::new(0);
+static HOVER_PLAYS: AtomicUsize = AtomicUsize::new(0);
+static HOVER_POLICY_OFFSET: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static IN_NAMEPLATE: Cell<bool> = const { Cell::new(false) };
+}
+
+#[repr(C)]
+struct Words<const N: usize>([usize; N]);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AssetOptions {
+    size: [u32; 2],
+    animated: u8,
+    gif: u8,
+}
+
+type Asset = extern "C-unwind" fn(usize, *const [&str; 2], usize, usize, *const AssetOptions, usize, usize) -> Words<3>;
+type Decoration = extern "C-unwind" fn(usize, usize, *const AssetOptions) -> Words<3>;
+type Nameplate = extern "C-unwind" fn(usize, usize) -> Words<9>;
+type ShopAsset = extern "C-unwind" fn(usize, usize, usize, usize, usize) -> Words<3>;
+type StatusEmoji = extern "C-unwind" fn(usize, usize, usize, usize) -> bool;
+type Media = extern "C-unwind" fn(*mut u8, *const u8, usize, usize) -> Words<7>;
+type HoverPlays = extern "C-unwind" fn(usize, *const u8, usize, usize, usize) -> bool;
+
+fn enabled(setting: &str) -> bool {
+    settings_model::with_read(|values| {
+        values.get("plugins.AlwaysAnimate.enabled").and_then(Json::as_bool) == Some(true)
+            && values.get(setting).and_then(Json::as_bool).unwrap_or(true)
+    })
+}
+
+fn asset_setting(path: &str) -> &'static str {
+    if path.starts_with("guilds/") && path.ends_with("/banners") && !path.contains("/users/") {
+        "plugins.AlwaysAnimate.serverBanners"
+    } else {
+        "plugins.AlwaysAnimate.icons"
+    }
+}
+
+fn media_settings(url: &str) -> &'static [&'static str] {
+    if !url.contains("animated=true") && !url.ends_with("/animated") {
+        &[]
+    } else if url.contains("/collectibles-shop/") {
+        &["plugins.AlwaysAnimate.nameplates", "plugins.AlwaysAnimate.icons"]
+    } else if url.contains("/banners/") {
+        &["plugins.AlwaysAnimate.serverBanners", "plugins.AlwaysAnimate.icons"]
+    } else if ["/icons/", "/avatars/", "/avatar-decoration-presets/"]
+        .iter()
+        .any(|kind| url.contains(kind))
+    {
+        &["plugins.AlwaysAnimate.icons"]
+    } else {
+        &[]
+    }
+}
+
+/// # Safety
+/// `url` is a live GPUI string.
+unsafe fn settings_at(url: *const u8) -> &'static [&'static str] {
+    // SAFETY: the caller's.
+    unsafe { SharedString::bytes_at(url, 4096) }
+        .ok()
+        .and_then(|url| std::str::from_utf8(url).ok())
+        .map_or(&[], media_settings)
+}
+
+extern "C-unwind" fn asset_detour(
+    cdn: usize,
+    paths: *const [&str; 2],
+    hash: usize,
+    len: usize,
+    options: *const AssetOptions,
+    quality: usize,
+    webp: usize,
+) -> Words<3> {
+    // SAFETY: set before the entry is patched.
+    let original: Asset = unsafe { std::mem::transmute(ASSET.load(Ordering::Acquire)) };
+    // SAFETY: Phoenix lends both for the call.
+    let ([_, path], mut options) = unsafe { (*paths, *options) };
+    if enabled(asset_setting(path)) {
+        options.animated = 1;
+    }
+    original(cdn, paths, hash, len, &options, quality, webp)
+}
+
+extern "C-unwind" fn decoration_detour(cdn: usize, decoration: usize, options: *const AssetOptions) -> Words<3> {
+    // SAFETY: set before the entry is patched.
+    let original: Decoration = unsafe { std::mem::transmute(DECORATION.load(Ordering::Acquire)) };
+    // SAFETY: Phoenix lends the options for the call.
+    let mut options = unsafe { *options };
+    if enabled("plugins.AlwaysAnimate.icons") {
+        options.animated = 1;
+    }
+    original(cdn, decoration, &options)
+}
+
+extern "C-unwind" fn nameplate_detour(cdn: usize, nameplate: usize) -> Words<9> {
+    // SAFETY: set before the entry is patched.
+    let original: Nameplate = unsafe { std::mem::transmute(NAMEPLATE.load(Ordering::Acquire)) };
+    IN_NAMEPLATE.set(enabled("plugins.AlwaysAnimate.nameplates"));
+    let urls = original(cdn, nameplate);
+    IN_NAMEPLATE.set(false);
+    urls
+}
+
+extern "C-unwind" fn shop_asset_detour(cdn: usize, sku: usize, kind: usize, suffix: usize, len: usize) -> Words<3> {
+    // SAFETY: set before the entry is patched.
+    let original: ShopAsset = unsafe { std::mem::transmute(SHOP_ASSET.load(Ordering::Acquire)) };
+    let still = kind as u8 == 0 && IN_NAMEPLATE.get();
+    original(cdn, sku, if still { ANIMATED } else { kind }, suffix, len)
+}
+
+extern "C-unwind" fn status_emoji_detour(app: usize, hovered: usize, focused: usize, cx: usize) -> bool {
+    // SAFETY: set before the entry is patched.
+    let original: StatusEmoji = unsafe { std::mem::transmute(STATUS_EMOJI.load(Ordering::Acquire)) };
+    enabled("plugins.AlwaysAnimate.statusEmojis") || original(app, hovered, focused, cx)
+}
+
+extern "C-unwind" fn media_detour(media: *mut u8, url: *const u8, window: usize, cx: usize) -> Words<7> {
+    // SAFETY: set before the entry is patched.
+    let original: Media = unsafe { std::mem::transmute(MEDIA.load(Ordering::Acquire)) };
+    // SAFETY: Phoenix lends both for the call, and the locator reads the flags' places out of it.
+    unsafe {
+        if settings_at(url).iter().any(|setting| enabled(setting)) {
+            media.add(PLAY_OFFSET.load(Ordering::Relaxed)).write(1);
+            let unfocused = media.add(UNFOCUSED_OFFSET.load(Ordering::Relaxed));
+            unfocused.write(unfocused.read().max(1));
+        }
+    }
+    original(media, url, window, cx)
+}
+
+extern "C-unwind" fn hover_plays(state: usize, policy: *const u8, hovered: usize, window: usize, cx: usize) -> bool {
+    // SAFETY: set before the call is patched.
+    let original: HoverPlays = unsafe { std::mem::transmute(HOVER_PLAYS.load(Ordering::Acquire)) };
+    // SAFETY: the image that plays on hover starts with its animated address and holds the policy.
+    let settings = unsafe { settings_at(policy.sub(HOVER_POLICY_OFFSET.load(Ordering::Relaxed))) };
+    settings.first().is_some_and(|setting| enabled(setting)) || original(state, policy, hovered, window, cx)
+}
+
+/// # Safety
+/// `name` is the display name Phoenix is about to render, and it owns it.
+unsafe fn animate_gradient(name: *mut u8) {
+    if enabled("plugins.AlwaysAnimate.roleGradients") {
+        // SAFETY: the locator reads the flag's place out of the render.
+        unsafe { name.add(GRADIENT_OFFSET.load(Ordering::Relaxed)).write(1) };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn name_entry(out: usize, name: *mut u8, window: usize, cx: usize) -> usize {
+    // SAFETY: the arguments are the render's own.
+    unsafe { animate_gradient(name) };
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, *mut u8, usize, usize) -> usize =
+        unsafe { std::mem::transmute(NAME.load(Ordering::Acquire)) };
+    original(out, name, window, cx)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn name_entry() {
+    core::arch::naked_asm!("mov x3, x8", "b {}", sym name_detour);
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C-unwind" fn name_detour(
+    name: *mut u8,
+    window: usize,
+    cx: usize,
+    out: *mut u8,
+) -> crate::utils::arm64::Pair {
+    // SAFETY: the arguments are the render's own, and the trampoline is set before the entry is patched.
+    unsafe {
+        animate_gradient(name);
+        crate::utils::arm64::call_sret(
+            NAME.load(Ordering::Acquire),
+            out,
+            [name as usize, window, cx, 0, 0, 0, 0, 0],
+        )
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Found {
+    asset: usize,
+    decoration: usize,
+    nameplate: usize,
+    shop_asset: usize,
+    status_emoji: usize,
+    name: usize,
+    gradient: usize,
+    media: MediaElement,
+    hover: Hover,
+}
+
+#[derive(Debug, PartialEq)]
+struct MediaElement {
+    element: usize,
+    play: usize,
+    unfocused: usize,
+}
+
+#[derive(Debug, PartialEq)]
+struct Hover {
+    site: usize,
+    plays: usize,
+    policy: usize,
+}
+
+fn field(argument: u8, offset: i64, size: u8) -> Value {
+    Value::Loaded {
+        from: Holder::Argument(argument),
+        offset,
+        size,
+    }
+}
+
+fn callers(image: &Image, target: usize) -> BTreeSet<(usize, usize)> {
+    image
+        .callers(target)
+        .into_iter()
+        .filter_map(|site| image.function_bounds(site))
+        .collect()
+}
+
+fn find_call<T>(
+    image: &Image,
+    (start, end): (usize, usize),
+    found: impl Fn(Option<usize>, [Value; 5]) -> Option<T>,
+) -> Result<T, String> {
+    let hidden = usize::from(!image.arm64);
+    flow::walk(image, start, end, |insn, state| {
+        let target = match insn.op {
+            Op::Call(Target::Direct(target)) => Some(target),
+            Op::Jump(Target::Direct(target)) if !(start..end).contains(&target) => Some(target),
+            Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InImage),
+            Op::Call(_) => None,
+            _ => return ControlFlow::Continue(()),
+        };
+        match found(target, std::array::from_fn(|n| state.argument(hidden + n))) {
+            Some(value) => ControlFlow::Break(value),
+            None => ControlFlow::Continue(()),
+        }
+    })
+    .ok_or_else(|| format!("{start:#x} makes no such call"))
+}
+
+fn asset(image: &Image) -> Result<usize, String> {
+    let templates = functions_referencing(image, b"\xc0\x01/\xc0\x01/\xc0\x01.\xc0\x06?size=\xc0\x00");
+    let options = if image.arm64 { 4 } else { 5 };
+    choose(
+        functions_referencing(image, b"\x07guilds/\xc0\x08/banners\x00")
+            .into_iter()
+            .flat_map(|banner| image.callees(banner, Callees::DIRECT_AND_SLOT_CALLS))
+            .filter(|target| templates.contains(target))
+            .collect::<BTreeSet<_>>(),
+        Survivors::One,
+        |target| {
+            let (start, end) = image.function_bounds(target).ok_or("no bounds")?;
+            flow::walk(image, start, end, |insn, state| {
+                let mem = match insn.op {
+                    Op::Load { mem, size: 1, .. } => mem,
+                    Op::Compare {
+                        lhs: Operand::Mem(mem), ..
+                    } => mem,
+                    _ => return ControlFlow::Continue(()),
+                };
+                if mem.offset == 8
+                    && mem
+                        .base
+                        .is_some_and(|base| state.value(base) == Value::Argument(options))
+                {
+                    ControlFlow::Break(target)
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .ok_or_else(|| format!("{target:#x} does not read the animated option"))
+        },
+    )
+    .named("asset address")
+}
+
+// A decoration is either a shop item, whose id and kind go to the shop assets, or a hash.
+fn decoration(image: &Image) -> Result<(usize, usize), String> {
+    let first = u8::from(!image.arm64);
+    choose(
+        functions_referencing(image, b"\xc0\x1b/avatar-decoration-presets/")
+            .into_iter()
+            .flat_map(|hash| callers(image, hash))
+            .collect::<BTreeSet<_>>(),
+        Survivors::One,
+        |bounds| {
+            find_call(image, bounds, |target, [cdn, sku, kind, ..]| {
+                let shop = cdn == Value::Argument(first)
+                    && sku == field(first + 1, 8, 8)
+                    && matches!(kind, Value::Loaded { from: Holder::Argument(options), offset: 8, .. } if options == first + 2);
+                target.filter(|_| shop)
+            })
+            .map(|shop_asset| (bounds.0, shop_asset))
+        },
+    )
+    .named("avatar decoration")
+}
+
+fn nameplate(image: &Image, shop_asset: usize) -> Result<usize, String> {
+    let first = u8::from(!image.arm64);
+    choose(callers(image, shop_asset), Survivors::One, |bounds| {
+        find_call(image, bounds, |target, arguments| {
+            (target == Some(shop_asset)
+                && arguments[..3] == [Value::Argument(first), field(first + 1, 8, 8), Value::Constant(2)])
+            .then_some(bounds.0)
+        })
+    })
+    .named("nameplate")
+}
+
+fn status_emoji(image: &Image) -> Result<usize, String> {
+    choose(
+        image
+            .functions_at_column(b"discord-desktop-shared/src/media.rs", 24)
+            .into_iter()
+            .flat_map(|(policy, _)| callers(image, policy).into_iter().map(move |bounds| (policy, bounds)))
+            .filter(|(_, (start, end))| end - start < 0x60),
+        Survivors::One,
+        |(policy, bounds)| {
+            find_call(image, bounds, |target, arguments| {
+                (target == Some(policy)
+                    && arguments[..3] == [Value::Argument(0), Value::Constant(1), Value::Argument(3)])
+                .then_some(bounds.0)
+            })
+        },
+    )
+    .named("status emoji")
+}
+
+// The render takes the role gradient out of the name, leaving -1, and reads its animate flag in between.
+fn gradient(image: &Image, (start, end): (usize, usize)) -> Result<(usize, usize), String> {
+    let name = Value::Argument(u8::from(!image.arm64));
+    let (mut taken, mut animate) = (None, None);
+    flow::walk(image, start, end, |insn, state| {
+        match insn.op {
+            Op::Load { mem, size: 8, .. } if mem.base.is_some_and(|base| state.value(base) == name) => {
+                (taken, animate) = (Some(mem), None);
+            }
+            Op::Load { mem, size: 1, .. } if taken.is_some_and(|taken| taken.base == mem.base) => {
+                animate = Some(mem.offset as usize);
+            }
+            Op::Store { src, mem, size: 8, .. } if taken == Some(mem) => {
+                let gone = match src {
+                    Operand::Imm(value) => value == -1,
+                    Operand::Reg(reg) => state.value(reg) == Value::Constant(u64::MAX),
+                    Operand::Mem(_) => false,
+                };
+                if let Some(animate) = animate.filter(|_| gone) {
+                    return ControlFlow::Break((start, animate));
+                }
+            }
+            Op::Call(_) => taken = None,
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    })
+    .ok_or_else(|| format!("{start:#x} takes no role gradient"))
+}
+
+fn media(image: &Image) -> Result<MediaElement, String> {
+    let element = Holder::Argument(u8::from(!image.arm64));
+    choose(
+        image
+            .functions_at_column(b"mana-image/src/media.rs", 70)
+            .into_iter()
+            .flat_map(|(frame, _)| callers(image, frame).into_iter().map(move |bounds| (frame, bounds))),
+        Survivors::One,
+        |(frame, (start, end))| {
+            let mut flags = Vec::new();
+            flow::walk(image, start, end, |insn, state| {
+                match insn.op {
+                    Op::Load { mem, size: 1, .. } => {
+                        if let Value::Loaded { from, offset, .. } = state.load(mem, 0, 1)
+                            && from == element
+                        {
+                            flags.push(offset as usize);
+                        }
+                    }
+                    Op::Call(Target::Direct(target)) if target == frame => return ControlFlow::Break(()),
+                    Op::Call(Target::Slot(slot)) if image.slot(slot, Slots::InImage) == Some(frame) => {
+                        return ControlFlow::Break(());
+                    }
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            })
+            .ok_or("no frame call")?;
+            let (Some(&play), Some(&unfocused)) = (flags.first(), flags.last()) else {
+                return Err("reads no flags".to_owned());
+            };
+            Ok(MediaElement {
+                element: start,
+                play,
+                unfocused,
+            })
+        },
+    )
+    .named("media element")
+}
+
+fn hover(image: &Image) -> Result<Hover, String> {
+    let element = Holder::Argument(u8::from(!image.arm64));
+    let delays = functions_referencing(image, b"hover-delay");
+    choose(
+        image
+            .functions_at_column(b"leyline/src/gpui_backend.rs", 17)
+            .into_iter()
+            .filter(|(plays, _)| delays.contains(plays))
+            .flat_map(|(plays, _)| callers(image, plays).into_iter().map(move |bounds| (plays, bounds))),
+        Survivors::One,
+        |(plays, (start, end))| {
+            flow::walk(image, start, end, |insn, state| {
+                let target = match insn.op {
+                    Op::Call(Target::Direct(target)) => Some(target),
+                    Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InImage),
+                    _ => None,
+                };
+                if target == Some(plays)
+                    && let Value::Stack(_) = state.argument(0)
+                    && let Value::Offset { from, offset } = state.argument(1)
+                    && from == element
+                {
+                    ControlFlow::Break(Hover {
+                        site: insn.at,
+                        plays,
+                        policy: offset as usize,
+                    })
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .ok_or_else(|| format!("{start:#x} keeps its hover policy elsewhere"))
+        },
+    )
+    .named("image that plays on hover")
+}
+
+fn locate(image: &Image) -> Result<Found, String> {
+    let (decoration, shop_asset) = decoration(image)?;
+    let (name, gradient) = choose(
+        image.functions_in_file(b"features_ui/display_name.rs"),
+        Survivors::One,
+        |bounds| gradient(image, bounds),
+    )
+    .named("display name")?;
+    let media = media(image)?;
+    Ok(Found {
+        asset: x86_entry(image, asset(image)?, 8)?,
+        decoration: x86_entry(image, decoration, 4)?,
+        nameplate: x86_entry(image, nameplate(image, shop_asset)?, 3)?,
+        shop_asset: x86_entry(image, shop_asset, 6)?,
+        status_emoji: x86_entry(image, status_emoji(image)?, 4)?,
+        name: x86_entry(image, name, 4)?,
+        gradient,
+        media: MediaElement {
+            element: x86_entry(image, media.element, 5)?,
+            ..media
+        },
+        hover: hover(image)?,
+    })
+}
+
+pub fn install(image: &Image) -> String {
+    let found = match locate(image) {
+        Ok(found) => found,
+        Err(err) => return format!("always_animate: {err}"),
+    };
+    GRADIENT_OFFSET.store(found.gradient, Ordering::Relaxed);
+    PLAY_OFFSET.store(found.media.play, Ordering::Relaxed);
+    UNFOCUSED_OFFSET.store(found.media.unfocused, Ordering::Relaxed);
+    HOVER_POLICY_OFFSET.store(found.hover.policy, Ordering::Relaxed);
+    // SAFETY: each target starts its located function and each detour forwards every argument it takes.
+    let hooked = unsafe {
+        Hook::install_all(&[
+            (found.asset, asset_detour as *const () as usize, &ASSET),
+            (found.decoration, decoration_detour as *const () as usize, &DECORATION),
+            (found.nameplate, nameplate_detour as *const () as usize, &NAMEPLATE),
+            (found.shop_asset, shop_asset_detour as *const () as usize, &SHOP_ASSET),
+            (
+                found.status_emoji,
+                status_emoji_detour as *const () as usize,
+                &STATUS_EMOJI,
+            ),
+            (found.name, name_entry as *const () as usize, &NAME),
+            (found.media.element, media_detour as *const () as usize, &MEDIA),
+        ])
+    };
+    if let Err((_, err)) = hooked {
+        return format!("always_animate: {err}");
+    }
+    HOVER_PLAYS.store(found.hover.plays, Ordering::Release);
+    match replace_direct_call(
+        image,
+        found.hover.site,
+        found.hover.plays,
+        hover_plays as *const () as usize,
+        || Ok(()),
+    ) {
+        Ok(()) => format!("always_animate: hooked images at {:#x}", found.asset - image.base),
+        Err(err) => format!("always_animate: images that play on hover: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locates_the_animated_images() {
+        use crate::utils::pins::{Offset, Pins};
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let found = locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let mut pins = Pins::open(&image, "always_animate");
+            pins.address("asset", found.asset);
+            pins.address("decoration", found.decoration);
+            pins.address("nameplate", found.nameplate);
+            pins.address("shop_asset", found.shop_asset);
+            pins.address("status_emoji", found.status_emoji);
+            pins.address("name", found.name);
+            pins.pin("gradient_offset", Offset(found.gradient));
+            pins.address("media", found.media.element);
+            pins.pin("play_offset", Offset(found.media.play));
+            pins.pin("unfocused_offset", Offset(found.media.unfocused));
+            pins.address("hover_site", found.hover.site);
+            pins.address("hover_plays", found.hover.plays);
+            pins.pin("hover_policy_offset", Offset(found.hover.policy));
+        }
+    }
+
+    #[test]
+    fn only_a_servers_own_banner_follows_the_banner_setting() {
+        let banners = "plugins.AlwaysAnimate.serverBanners";
+        assert_eq!(asset_setting("guilds/1/banners"), banners);
+        for path in [
+            "guilds/1/users/1/banners",
+            "users/1/banners",
+            "guilds/1/icons",
+            "users/1/avatars",
+        ] {
+            assert_ne!(asset_setting(path), banners, "{path}");
+        }
+    }
+
+    #[test]
+    fn only_moving_icons_banners_and_shop_items_are_kept_playing() {
+        let cdn = "https://cdn.discordapp.com";
+        for (path, setting) in [
+            ("icons/1/a.webp?size=80&animated=true", "icons"),
+            ("guilds/1/users/1/avatars/a.webp?animated=true", "icons"),
+            ("banners/1/a.webp?animated=true", "serverBanners"),
+            ("media/v1/collectibles-shop/1/animated", "nameplates"),
+        ] {
+            let first = media_settings(&format!("{cdn}/{path}"))[0];
+            assert_eq!(first, format!("plugins.AlwaysAnimate.{setting}"), "{path}");
+        }
+        for path in [
+            "icons/1/a.webp?size=80",
+            "emojis/1.webp?animated=true",
+            "media/v1/collectibles-shop/1/static",
+        ] {
+            assert!(media_settings(&format!("{cdn}/{path}")).is_empty(), "{path}");
+        }
+    }
+}

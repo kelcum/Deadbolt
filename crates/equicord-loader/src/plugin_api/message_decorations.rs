@@ -84,6 +84,7 @@ pub(crate) fn remember_rendered(channel_id: u64, message_id: u64) {
 }
 
 static REDRAW_QUEUED: AtomicBool = AtomicBool::new(false);
+static ROW_VIEWS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 
 pub(crate) fn request_redraw() {
     if !REDRAW_QUEUED.swap(true, Ordering::AcqRel)
@@ -96,6 +97,10 @@ pub(crate) fn request_redraw() {
 fn redraw_accessories(app: *mut c_void) {
     REDRAW_QUEUED.store(false, Ordering::Release);
     Gpui::notify_current_view(app);
+    let views = std::mem::take(&mut *ROW_VIEWS.lock().unwrap_or_else(|error| error.into_inner()));
+    for view in views {
+        Gpui::notify_view(app, view);
+    }
     #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
     if gpui::workspace_id() == 0 {
         // Channel navigation can supply the Workspace before settings has
@@ -709,7 +714,7 @@ fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize
 extern "C-unwind" fn eq_message_row_theme_detour(theme_rc_ptr: *const *mut u8, flag1: u8, flag2: u8) -> *mut u8 {
     let tramp = ROW_THEME_TRAMP.load(Ordering::Acquire);
     let orig: extern "C-unwind" fn(*const *mut u8, u8, u8) -> *mut u8 = unsafe { core::mem::transmute(tramp) };
-    if !crate::components::theme_engine::is_deleted_text_override() || theme_rc_ptr.is_null() {
+    if !DELETED_TEXT_OVERRIDE.get() || theme_rc_ptr.is_null() {
         return orig(theme_rc_ptr, flag1, flag2);
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1316,6 +1321,7 @@ fn decorations_in(
 }
 
 thread_local! {
+    static DELETED_TEXT_OVERRIDE: Cell<bool> = const { Cell::new(false) };
     static RENDERING_ROW: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
@@ -1422,6 +1428,10 @@ fn eq_message_row_pre(row_self: *const u8) -> bool {
     let (row_msg_id, row_ch_id) = extract_row_ids(row_self);
     remember_rendered(row_ch_id, row_msg_id);
     RENDERING_ROW.set((row_ch_id, row_msg_id));
+    ROW_VIEWS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(Gpui::rendered_view_id(Gpui::main_window() as *mut c_void));
     if row_msg_id == 0 {
         return false;
     }
@@ -1430,7 +1440,7 @@ fn eq_message_row_pre(row_self: *const u8) -> bool {
         && !ov.highlight_hidden
         && ov.delete_style != "overlay"
     {
-        crate::components::theme_engine::set_deleted_text_override(true);
+        DELETED_TEXT_OVERRIDE.set(true);
         return true;
     }
     false
@@ -2061,7 +2071,7 @@ impl Drop for RowRenderGuard {
     fn drop(&mut self) {
         RENDERING_ROW.set((0, 0));
         if self.0 {
-            crate::components::theme_engine::set_deleted_text_override(false);
+            DELETED_TEXT_OVERRIDE.set(false);
         }
     }
 }

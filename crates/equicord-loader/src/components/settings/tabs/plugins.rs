@@ -712,7 +712,7 @@ pub(crate) fn new_plugin_card(g: &Gpui, name: &str, is_new: bool) -> Div {
     let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
         return g.div();
     };
-    let mut controls = g.style(row(g, 10.0, START), |style| style.flex_shrink(0.0));
+    let mut controls = g.style(row(g, 8.0, START), |style| style.flex_shrink(0.0));
     if is_new {
         let badge = g.style(g.flex(g.div()), |style| {
             style.px::<1>(style.layout.size, 35.0);
@@ -731,9 +731,14 @@ pub(crate) fn new_plugin_card(g: &Gpui, name: &str, is_new: bool) -> Div {
     #[cfg(any(windows, target_os = "macos"))]
     {
         let badge = card_meta_batch(&[plugin])[0].source_badge;
-        controls = g.child(controls, g.image(badge, 20.0));
+        let source_icon = g.style(g.image(badge, 20.0), |style| {
+            style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING - 6.0);
+        });
+        controls = g.child(controls, source_icon);
     }
-    let icon = g.hover_icon("icons/Settings.svg", 20.0, ICON, TEXT);
+    let icon = g.style(g.hover_icon("icons/Settings.svg", 20.0, ICON, TEXT), |style| {
+        style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING);
+    });
     let settings = g.attach_left_click_owned(
         icon,
         &format!("settings:{}", plugin.name),
@@ -1374,16 +1379,21 @@ fn render_extension_node_at(
                 return g.div();
             };
             let label = node["label"].as_str().unwrap_or_default();
+            let light = node["light"] == true;
+            let [background, hover] = crate::plugin_api::profile_sections::COLLECTION_COLORS.get();
             let mut collection = g.style(row(g, 4.0, SPACE_BETWEEN), |style| {
                 style.width(1.0);
                 style.px::<4>(style.layout.padding, 8.0);
                 style.px::<4>(style.layout.corner_radii, 8.0);
-                style.background([0.0, 0.0, 1.0, 0.14]);
+                if let Some(color) = background.or_else(|| g.theme_color("user-profile-overlay-background")) {
+                    style.background(color);
+                }
             });
-            collection = g.hover_background(collection, [0.0, 0.0, 1.0, 0.22]);
-            let title = g.style(g.text(label, 12.0, 500.0, TEXT), |style| {
-                style.put(style.layout.text_color, 0u32)
-            });
+            if let Some(color) = hover.or_else(|| g.theme_color("user-profile-overlay-background-hover")) {
+                collection = g.hover_background(collection, color);
+            }
+            let foreground = if light { [0.0, 0.0, 0.05, 1.0] } else { TEXT };
+            let title = g.text(label, 12.0, 500.0, foreground);
             collection = g.child(collection, title);
             let mut tiles = g.style(row(g, 4.0, FLEX_END), |style| {
                 style.flex_shrink(0.0);
@@ -2077,6 +2087,7 @@ fn setting_row(
     let input = || {
         g.style(g.div(), |style| {
             style.flex_grow(1.0);
+            style.px::<1>(style.layout.min_size, 0.0);
         })
     };
     let value = value.as_str().unwrap_or(&text);

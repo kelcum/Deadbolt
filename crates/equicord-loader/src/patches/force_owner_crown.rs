@@ -171,6 +171,7 @@ extern "C-unwind" fn detour<const SLOT: usize>(a: usize, b: usize, c: usize, d: 
     let props = if PROPS_FIRST.load(Ordering::Relaxed) { a } else { b } as *mut u8;
     // SAFETY: `props` is the row builder's props argument.
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        super::banners_everywhere::decorate(props, SLOT);
         super::better_activities::decorate(props, SLOT);
         enter(props, SLOT);
     }));
@@ -192,6 +193,7 @@ extern "C-unwind" fn detour<const SLOT: usize>(a: usize, b: usize, c: usize, d: 
 extern "C" fn eq_force_owner_crown_pre(props: *mut u8, slot: usize) -> *mut u8 {
     // SAFETY: `props` is the row builder's x0.
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        super::banners_everywhere::decorate(props, slot);
         super::better_activities::decorate(props, slot);
         enter(props, slot);
     }));

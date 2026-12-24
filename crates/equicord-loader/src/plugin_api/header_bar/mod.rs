@@ -338,7 +338,7 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
         let disabled = entry.meta["disabled"].as_bool().unwrap_or(false);
         let picker = collapsible_menu::matches(&entry, collapsible_menu::TOOLBAR);
         let cell = if let (Some(icon_path), false) = (icon, show_label) {
-            let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+            let (color, hover, bg) = Gpui::bar_icon_colors(&entry.meta, !channel_toolbar);
             let (box_size, icon_size, radius) = if channel_toolbar {
                 (32.0, 20.0, 6.0)
             } else {
@@ -368,6 +368,8 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
                     Err("its tooltip is empty")
                 } else if icon.is_none() {
                     Err("its icon is not in Phoenix's icon set")
+                } else if channel_toolbar && entry.meta["color"].as_str().is_some_and(|name| name != "default") {
+                    Err("it has a custom icon color")
                 } else if channel_toolbar {
                     let selected = entry.meta["selected"]
                         .as_bool()

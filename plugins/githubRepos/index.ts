@@ -6,7 +6,7 @@ import definePlugin, { OptionType } from "@utils/types";
 import { getLanguageColor } from "./colors";
 import { fetchOrgRepos, fetchReposByUserId, fetchReposByUsername, fetchUserInfo, fetchUserOrgs } from "./githubApi";
 import { GitHubConnection, RepoGroup, RepoSortMode } from "./types";
-import { buildRepoGroups, getLanguageIconUrl, PERSONAL_GROUP_KEY, sortGroups } from "./utils";
+import { buildRepoGroups, getLanguageIconUrl, languageSlug, PERSONAL_GROUP_KEY, sortGroups } from "./utils";
 
 interface LoadedProfile {
     username: string;
@@ -207,16 +207,20 @@ definePlugin({
             const key = `${connection.id ?? ""}:${connection.name.toLowerCase()}`;
             const loaded = await loadProfileRepos(connection, key);
             const personal = loaded.groups.find(group => group.key === PERSONAL_GROUP_KEY);
-            if (!active || !personal) return null;
+            if (!active || !personal?.repos.length) return null;
             return {
                 type: "profile_collection",
                 label: "GitHub Repositories",
                 action: key,
                 count: Math.max(loaded.totalRepos, personal.repos.length),
-                previews: personal.repos.slice(0, 3).map(({ language }) => ({
-                    text: language === "Markdown" ? "M↓" : language?.match(/[A-Z]/g)?.join("").slice(0, 2) || language?.slice(0, 2) || "<>",
-                    background: getLanguageColor(language),
-                })),
+                previews: personal.repos.slice(0, 3).map(({ language }) => {
+                    const topic = languageSlug(language);
+                    return {
+                        src: `https://raw.githubusercontent.com/github/explore/main/topics/${topic}/${topic}.png`,
+                        text: language === "Markdown" ? "M↓" : language?.match(/[A-Z]/g)?.join("").slice(0, 2) || language?.slice(0, 2) || "<>",
+                        background: getLanguageColor(language),
+                    };
+                }),
             };
         },
     },

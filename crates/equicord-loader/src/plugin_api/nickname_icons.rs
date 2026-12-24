@@ -304,6 +304,7 @@ mod native {
     struct Sites {
         profile: usize,
         header_call: Option<(usize, usize)>,
+        #[cfg_attr(not(windows), allow(dead_code))]
         name_row: usize,
         user_offset: usize,
         card_last: bool,

@@ -372,6 +372,7 @@ static CLIPBOARD: OnceLock<(usize, usize, [usize; 2], [usize; 2])> = OnceLock::n
 static BUTTON_FIELDS: OnceLock<(usize, usize)> = OnceLock::new();
 static SWITCH_DISABLED: OnceLock<usize> = OnceLock::new();
 pub(crate) static ICONS: OnceLock<Vec<(String, u16)>> = OnceLock::new();
+const HOVER_TINT: [f32; 4] = [0.0, 0.0, 1.0, 0.10];
 static ICON_SET: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
 static CLICK_APP: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
@@ -1935,29 +1936,22 @@ impl Gpui {
         button: crate::plugin_api::header_bar::registry::HeaderBarButton,
         title_bar: bool,
     ) -> Div {
-        let box_size = if title_bar { 20.0 } else { 24.0 };
+        let box_size = 24.0;
         let icon_size = button.icon_size.unwrap_or(16.0).clamp(1.0, box_size);
-        let color = if button.selected {
-            [0.0, 0.0, 0.83, 1.0]
-        } else {
-            [0.646, 0.04, 0.604, 1.0]
-        };
-        let hover = [0.0, 0.0, 0.83, 1.0];
+        let (color, hover, _) = Self::bar_icon_colors(&serde_json::Value::Null, title_bar);
+        let color = if button.selected { hover } else { color };
         let mut cell = if button.disabled {
             self.hover_icon(button.icon, icon_size, color, color)
         } else {
-            self.slot_icon_button(
+            let cover = self.cover_button(
                 id,
                 button.tooltip.unwrap_or(button.label),
-                button.icon,
-                box_size,
-                icon_size,
-                0.0,
-                color,
-                hover,
-                None,
+                Self::cover_size(box_size),
                 crate::plugin_api::header_bar::registry::click,
-            )
+            );
+            let glyph = self.hover_icon(button.icon, icon_size, color, hover);
+            let hover_bg = self.theme_color("interactive-background-hover").unwrap_or(HOVER_TINT);
+            self.glyph_area(cover, glyph, box_size, 6.0, None, hover_bg)
         };
         if !button.disabled && button.on_right_click.is_some() {
             cell = self.attach_right_click(cell, id, |id, app| {
@@ -1970,7 +1964,7 @@ impl Gpui {
         if let Some(render) = button.popout {
             let mut layer = self.style(unzoomed(|| render(self)), |style| {
                 style.put(style.layout.position, 1u8);
-                style.px::<1>(style.layout.inset, 23.0);
+                style.px::<1>(style.layout.inset, box_size + 3.0);
                 style.px::<1>(style.layout.inset + 8, 0.0);
             });
             if let (Some(close), Some(&(down, ..))) = (button.on_dismiss, DISMISS.get()) {
@@ -2662,6 +2656,15 @@ impl Gpui {
         out
     }
 
+    pub(super) fn render_viewport() -> Option<[f32; 2]> {
+        let window = modal::RENDER_WINDOW.load(Ordering::Relaxed) as *mut c_void;
+        if window.is_null() {
+            return None;
+        }
+        // SAFETY: the modal render guard keeps this Window borrowed until the content returns.
+        unsafe { Self::layout_viewport(window) }
+    }
+
     /// # Safety
     /// A non-null window must be borrowed from the current native render callback.
     pub(super) unsafe fn layout_viewport(window: *mut c_void) -> Option<[f32; 2]> {
@@ -2683,6 +2686,11 @@ impl Gpui {
             let _ = window;
             None
         }
+    }
+
+    pub(crate) fn theme_color(&self, token: &str) -> Option<[f32; 4]> {
+        // SAFETY: render_with_app scopes IMAGE_APP to the current render callback.
+        unsafe { super::theme_engine::active_token(IMAGE_APP.get() as *const c_void, token) }
     }
 
     pub fn hover_icon(&self, asset: &'static str, size: f32, color: [f32; 4], hover: [f32; 4]) -> Div {
@@ -2722,6 +2730,32 @@ impl Gpui {
         let path = meta["icon"].as_str().filter(|path| self.has_icon(path))?;
         let known = ICON_SET.get().and_then(|set| set.get(path));
         known.map(String::as_str).or_else(|| interned_asset(path).ok())
+    }
+
+    pub(crate) fn bar_icon_colors(meta: &serde_json::Value, title_bar: bool) -> ([f32; 4], [f32; 4], Option<[f32; 4]>) {
+        let colors = Self::slot_icon_colors(meta);
+        if meta["active"] == true || meta["color"].as_str().is_some_and(|name| name != "default") {
+            return colors;
+        }
+        let app = IMAGE_APP.get() as *const c_void;
+        let token = if title_bar {
+            "text-muted"
+        } else {
+            "interactive-icon-default"
+        };
+        let (base, hover) = if title_bar {
+            ([0.646, 0.04, 0.604, 1.0], [0.0, 0.0, 0.83, 1.0])
+        } else {
+            (colors.0, colors.1)
+        };
+        // SAFETY: render_with_app scopes IMAGE_APP to the current render callback.
+        unsafe {
+            (
+                super::theme_engine::active_token(app, token).unwrap_or(base),
+                super::theme_engine::active_token(app, "interactive-icon-hover").unwrap_or(hover),
+                None,
+            )
+        }
     }
 
     /// Resolve Discord-native HSLA `(base, hover, optional_bg)` colors from plugin slot metadata
@@ -2853,7 +2887,7 @@ impl Gpui {
         click: fn(&'static str),
     ) -> Div {
         let button = self.cover_button(arg, tooltip, Self::cover_size(box_size), click);
-        self.glyph_area(button, glyph, box_size, radius, bg)
+        self.glyph_area(button, glyph, box_size, radius, bg, HOVER_TINT)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2869,7 +2903,7 @@ impl Gpui {
         click: fn(&str),
     ) -> Div {
         let button = self.cover_button_owned(id, arg, tooltip, Self::cover_size(box_size), click);
-        self.glyph_area(button, glyph, box_size, radius, bg)
+        self.glyph_area(button, glyph, box_size, radius, bg, HOVER_TINT)
     }
 
     fn cover_size(box_size: f32) -> u8 {
@@ -2882,7 +2916,15 @@ impl Gpui {
         }
     }
 
-    fn glyph_area(&self, button: Div, glyph: Div, box_size: f32, radius: f32, bg: Option<[f32; 4]>) -> Div {
+    fn glyph_area(
+        &self,
+        button: Div,
+        glyph: Div,
+        box_size: f32,
+        radius: f32,
+        bg: Option<[f32; 4]>,
+        hover_bg: [f32; 4],
+    ) -> Div {
         let area = self.style(self.flex(self.div()), |style| {
             style.px::<2>(style.layout.size, box_size);
             style.flex_shrink(0.0);
@@ -2895,7 +2937,7 @@ impl Gpui {
                 style.background(bg);
             }
         });
-        let area = self.hover_background(area, [0.0, 0.0, 1.0, 0.10]);
+        let area = self.hover_background(area, hover_bg);
         self.child(self.child(area, button), glyph)
     }
 
@@ -3334,6 +3376,18 @@ mod tests {
 
     fn press(arg: &str) {
         *PRESSED.lock().unwrap() = arg.to_owned();
+    }
+
+    #[test]
+    fn bar_icons_keep_explicit_and_active_colors() {
+        for meta in [
+            serde_json::json!({"color": "danger"}),
+            serde_json::json!({"active": true}),
+        ] {
+            for title_bar in [true, false] {
+                assert_eq!(Gpui::bar_icon_colors(&meta, title_bar), Gpui::slot_icon_colors(&meta));
+            }
+        }
     }
 
     #[test]

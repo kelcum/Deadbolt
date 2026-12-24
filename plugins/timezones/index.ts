@@ -1,9 +1,9 @@
 import * as DataStore from "@api/DataStore";
 import { showNotification } from "@api/Notifications";
-import { addProfileSection } from "@api/ProfileSections";
+import { addProfileSection, removeProfileSection } from "@api/ProfileSections";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, UserStore } from "@api/Stores";
-import { copyToClipboard, readClipboard } from "@utils/clipboard";
+import { readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { confirmAction } from "@utils/modal";
@@ -22,7 +22,7 @@ let pendingDatabase: Promise<boolean> | undefined;
 let customZoneInput = "";
 let started = false;
 
-let disposeProfileSection: (() => void) | null = null;
+const PROFILE_ID = "timezones-profile";
 
 function getSystemTimezone(): string {
     try {
@@ -44,17 +44,19 @@ function getTimezoneAbbreviation(tz: string, date: Date): string {
     }
 }
 
-function formatTimeForZone(tz: string, date = new Date()): string | null {
+function formatTimeForZone(tz: string, date = new Date(), banner = false): string | null {
     try {
+        const isLocal = tz === getSystemTimezone() && !settings.store.showLocalTimezone;
+        if (banner && isLocal) return "local";
         const fmt = new Intl.DateTimeFormat("en-US", {
             timeZone: tz,
             hour: "numeric",
             minute: "2-digit",
             hour12: !settings.store.twentyFourHourFormat,
+            timeZoneName: banner && settings.store.showTimezoneInfo ? "shortOffset" : undefined,
         });
         const formatted = fmt.format(date);
-        if (!settings.store.showTimezoneInfo) return formatted;
-        const isLocal = tz === getSystemTimezone() && !settings.store.showLocalTimezone;
+        if (banner || !settings.store.showTimezoneInfo) return formatted;
         if (isLocal) return `${formatted} (local)`;
         const abbr = getTimezoneAbbreviation(tz, date);
         return abbr && abbr !== tz ? `${formatted} ${abbr} (${tz})` : `${formatted} (${tz})`;
@@ -206,59 +208,6 @@ function effectiveZone(userId: string): string | null {
     return local || (userId === me ? getSystemTimezone() : null);
 }
 
-async function resolveEffectiveZone(userId: string): Promise<string | null> {
-    if (settings.store.useDatabase && (!localZones[userId] || settings.store.preferDatabaseOverLocal)) await loadDatabaseZones();
-    return effectiveZone(userId);
-}
-
-function syncProfileSlot(): void {
-    disposeProfileSection?.();
-    disposeProfileSection = null;
-    if (!started || !settings.store.showProfileTime) return;
-    disposeProfileSection = addProfileSection("timezones-profile", {
-        icon: "icons/Clock.svg",
-        label: "Local Time",
-        tooltip: "Show user's local time",
-        async onClick(event) {
-            const userId = event.userId;
-            if (!userId) {
-                showToast?.("Timezones: no user selected.", "warning");
-                return;
-            }
-            const user = UserStore.getUser(userId);
-            const displayName = user?.global_name || user?.username || userId;
-            const zone = await resolveEffectiveZone(userId);
-            if (!zone) {
-                const sysTz = getSystemTimezone();
-                confirmAction({
-                    title: `Local Time - ${displayName}`,
-                    body: `No timezone stored for ${displayName}.\nSet to ${sysTz}?`,
-                    confirmText: `Set ${sysTz}`,
-                    onConfirm() {
-                        localZones[userId] = sysTz;
-                        void persistLocalZones();
-                        showToast?.(`Timezones: set ${displayName} to ${sysTz}.`, "success");
-                    },
-                });
-                return;
-            }
-            const formatted = formatTimeForZone(zone) || zone;
-            const longDate = formatLongTimeForZone(zone);
-            const isLocal = zone === getSystemTimezone() && !settings.store.showLocalTimezone;
-            const detailLine = longDate ? `\nFull date: ${longDate}${isLocal ? " (Your local timezone)" : ""}` : "";
-            confirmAction({
-                title: `Local Time - ${displayName}`,
-                body: `Current time: ${formatted}${detailLine}\nTimezone: ${zone}\nFormat: ${settings.store.twentyFourHourFormat ? "24-hour" : "12-hour"}`,
-                confirmText: "Copy Local Time",
-                onConfirm() {
-                    copyToClipboard?.(`${displayName}: ${formatted}`);
-                    showToast?.(`Copied local time for ${displayName}.`, "success");
-                },
-            });
-        },
-    });
-}
-
 const settings = definePluginSettings({
     showOwnTimezone: {
         type: OptionType.BOOLEAN,
@@ -290,9 +239,6 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show time in profiles",
         default: true,
-        onChange() {
-            syncProfileSlot();
-        },
     },
     useDatabase: {
         type: OptionType.BOOLEAN,
@@ -447,13 +393,23 @@ definePlugin({
             }
         }
 
-        syncProfileSlot();
+        addProfileSection(PROFILE_ID, ({ userId }) => {
+            if (!started || !settings.store.showProfileTime) return null;
+            const zone = effectiveZone(userId);
+            if (!zone) return null;
+            const now = new Date();
+            const text = formatTimeForZone(zone, now, true);
+            if (!text) return null;
+            return {
+                type: "text", text, size: 11,
+                tooltip: formatLongTimeForZone(zone, now),
+            };
+        });
     },
 
     stop() {
         started = false;
-        disposeProfileSection?.();
-        disposeProfileSection = null;
+        removeProfileSection(PROFILE_ID);
         databaseZones = {};
         loadedDatabase = "";
         pendingDatabase = undefined;

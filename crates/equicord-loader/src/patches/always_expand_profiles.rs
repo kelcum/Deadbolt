@@ -30,6 +30,11 @@ const RETURNING_CALLS: Callees = Callees {
     ..Callees::DIRECT_AND_SLOT_CALLS
 };
 
+pub fn targets(image: &Image) -> Result<Targets, String> {
+    // Once hooked, the opener no longer starts the way locate expects.
+    TARGETS.get().map_or_else(|| locate(image), |targets| Ok(*targets))
+}
+
 pub fn locate(image: &Image) -> Result<Targets, String> {
     let openers: Vec<Vec<usize>> = image
         .functions_at_column(b"nav/profile_modal.rs", 41)

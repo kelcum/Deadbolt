@@ -498,7 +498,7 @@ definePlugin({
             addProfileSection("vc-profile-view-perms", {
                 location: "roles",
                 iconOnly: true,
-                icon: "icons/Shield.svg",
+                icon: "equicord/permissions.svg",
                 label: "View Permissions",
                 tooltip: "View Permissions",
                 onClick: event => void showPermissions(event, "profile"),
