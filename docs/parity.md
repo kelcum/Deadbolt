@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-362 plugins: 95 at parity, 169 partial, 95 stubs, 3 with no upstream.
+362 plugins: 95 at parity, 170 partial, 94 stubs, 3 with no upstream.
 
 ### At parity
 
@@ -45,6 +45,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 
 | Plugin | Missing |
 | --- | --- |
+| bannersEverywhere | animated banners stay still |
 | betterActivities | userPopout all activities in profile popout (carousel or list), allActivitiesStyle and hideTooltip not read, no activity tooltips on member list icons |
 | betterBlockedUsers | skip blocked profile prompt, merging of consecutive blocked or ignored message groups, Show Profile opens a text alert instead of the real profile; search lives in plugin settings, not the blocked list |
 | betterCommands | autoFillArguments not read, /refresh only fetches the command index over REST and does not refresh the client command cache (unclear), plugin filter variant is fake |
@@ -219,7 +220,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 
 | Plugin | Missing |
 | --- | --- |
-| bannersEverywhere | no banners rendered in the member list (only registers CSS), animate and preferNameplate not read, no usrbg banners |
 | betterAudioPlayer | no oscilloscope or spectrograph visualizer on audio players, only settings and CSS |
 | betterBackreading | no scroll or loading behaviour: image preload distance, message load buffer, message count, channel opening position, saved position history, jump to present sooner all unread; only the chatbar button and clear history control exist |
 | betterBanReasons | custom reasons not added to the ban modal options, isTextInputDefault not read; only applies a reason delete duration when the typed reason matches |

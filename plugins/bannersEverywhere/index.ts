@@ -1,28 +1,16 @@
+import * as DataStore from "@api/DataStore";
+import { isPluginEnabled } from "@api/PluginManager";
 import { definePluginSettings } from "@api/Settings";
-import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
+import { profileBanners, setMemberBanners, setUsrbgBanners } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const STYLE_ID = "banners-everywhere-style";
+const DATASTORE_KEY = "bannersEverywhere";
+const CACHE_DELAY = 5000;
 
-const MEMBER_LIST_CSS = `.vc-banners-everywhere-memberlist {
-    position: absolute;
-    left: 0;
-    border-radius: var(--radius-sm);
-    opacity: 0.8;
-    -webkit-mask-image: linear-gradient(to right, transparent 20%, #fff);
-    mask-image: linear-gradient(to right, transparent 20%, #fff);
-    object-fit: cover;
-    width: 100%;
-    height: 100%;
-    cursor: pointer;
-}
-
-.vc-banners-everywhere-memberlist ~ div {
-    z-index: 1;
-}`;
-
-let removeStyle: (() => void) | null = null;
+let data: Record<string, { url: string; fetchedAt: number; }> | undefined;
+let usrbgLoaded = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
 
 const settings = definePluginSettings({
     animate: {
@@ -37,6 +25,31 @@ const settings = definePluginSettings({
     },
 });
 
+async function loadUsrbg() {
+    if (usrbgLoaded || !isPluginEnabled("USRBG")) return;
+    usrbgLoaded = true;
+    try {
+        const res = await fetch("https://usrbg.is-hardly.online/users");
+        if (!res.ok) throw new Error(`USRBG answered ${res.status}`);
+        setUsrbgBanners?.(await res.text());
+    } catch (err) {
+        usrbgLoaded = false;
+        console.error("Could not load the USRBG banners", err);
+    }
+}
+
+function refresh() {
+    if (!data) return;
+    for (const [userId, { banner, fetchedAt }] of Object.entries(profileBanners?.() ?? {})) {
+        if (data[userId]?.fetchedAt >= fetchedAt) continue;
+        const url = `https://cdn.discordapp.com/banners/${userId}/${banner}.${banner.startsWith("a_") ? "gif" : "png"}?size=480`;
+        data[userId] = { url, fetchedAt };
+    }
+    setMemberBanners?.(Object.fromEntries(Object.entries(data).map(([userId, { url }]) => [userId, url])));
+    void DataStore.set(DATASTORE_KEY, data);
+    void loadUsrbg();
+}
+
 definePlugin({
     name: "BannersEverywhere",
     description: "Displays banners in the member list ",
@@ -44,12 +57,25 @@ definePlugin({
     authors: [Devs.ImLvna, Devs.AutumnVN],
     settings,
 
-    start() {
-        removeStyle = registerStyle(STYLE_ID, MEMBER_LIST_CSS);
+    async start() {
+        data = await DataStore.get(DATASTORE_KEY) ?? {};
+        refresh();
     },
 
     stop() {
-        removeStyle?.();
-        removeStyle = null;
+        clearTimeout(timer);
+        setMemberBanners?.(null);
+    },
+
+    gateway: {
+        READY: refresh,
+    },
+
+    renderProfileSection: {
+        render() {
+            clearTimeout(timer);
+            timer = setTimeout(refresh, CACHE_DELAY);
+            return null;
+        },
     },
 });

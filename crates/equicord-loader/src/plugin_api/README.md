@@ -152,6 +152,9 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - Relative time rounding
   - setRelativeTimeFloor: `<t:...:R>` timestamps round down on Linux and macOS, the inbox rounds down, and both update when the shown count changes
 
+- Member list banners
+  - setMemberBanners on Linux and macOS, and in the member list of a group DM
+
 - Composer
   - send a Spotify link and a custom tag as replies with mentions on and off. Check that the reply bar clears after each send
   - saved drafts on Linux and macOS, and before opening a channel on arm64

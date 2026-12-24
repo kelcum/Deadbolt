@@ -10,6 +10,7 @@ pub mod app_access;
 pub(crate) mod authorize_page;
 pub mod at_someone;
 pub mod auto_zipper;
+pub mod banners_everywhere;
 pub mod better_activities;
 pub mod better_folders;
 pub mod better_gif_picker;
