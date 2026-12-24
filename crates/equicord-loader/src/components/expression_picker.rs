@@ -3,6 +3,7 @@
 use std::{
     cell::Cell,
     ffi::c_void,
+    ops::ControlFlow,
     sync::{
         OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed},
@@ -17,6 +18,7 @@ use crate::{
     plugin_api::extensions::{self, ExtensionEntry},
     utils::{
         arguments,
+        flow::{self, Holder},
         hook::{Hook, replace_direct_call},
         image::Image,
     },
@@ -103,7 +105,8 @@ struct Routes {
     tabs: (usize, usize),
     panel: (usize, usize),
     nested: bool,
-    root: (usize, usize),
+    root: usize,
+    root_sites: Vec<usize>,
     stock_click: usize,
     compact_tabs: (usize, usize),
     compact_panel: (usize, usize),
@@ -491,14 +494,11 @@ fn locate(image: &Image) -> Result<Routes, String> {
     }
     let compact_click = locate_stock_click(image, collectors.into_iter().flat_map(calls_from).flat_map(calls_from))?;
     arguments::forwards(image, compact_panel.1, 3).map_err(|err| err.describe("compact panel"))?;
-    let root = one(
-        image.call_refs(root_fn).into_iter().map(|site| (site, root_fn)),
-        "expression picker root caller unavailable",
-    )?;
+    let root_sites = root_sites(image, root_fn).ok_or("expression picker root caller unavailable")?;
     for (target, count, name) in [
         (direct_target(tabs.1), 2, "tabs"),
         (panel.1, if nested { 3 } else { 2 }, "panel"),
-        (root.1, 5, "root"),
+        (root_fn, 5, "root"),
     ] {
         arguments::forwards(image, target, count).map_err(|err| err.describe(name))?;
     }
@@ -506,11 +506,40 @@ fn locate(image: &Image) -> Result<Routes, String> {
         tabs,
         panel,
         nested,
-        root,
+        root: root_fn,
+        root_sites,
         stock_click,
         compact_tabs,
         compact_panel,
         compact_click,
+    })
+}
+
+fn root_sites(image: &Image, root: usize) -> Option<Vec<usize>> {
+    let sites = image.call_refs(root);
+    if sites.len() == 1 {
+        return Some(sites);
+    }
+    let &[first, second] = &sites[..] else { return None };
+    [(first, second), (second, first)].into_iter().find_map(|(direct, wrapped)| {
+        let (wrapper, end) = image.function_bounds(wrapped)?;
+        let forwards = flow::walk_with_output(image, wrapper, end, |insn, state| {
+            if insn.at != wrapped {
+                return ControlFlow::Continue(());
+            }
+            let captured = (0..3).all(|index| {
+                state.argument(index + 1)
+                    == flow::Value::Loaded {
+                        from: Holder::Argument(2),
+                        offset: 8 * index as i64,
+                        size: 8,
+                    }
+            });
+            ControlFlow::Break(captured && state.argument(4) == flow::Value::Argument(1))
+        })?;
+        let animated = image.function_start(image.only_caller(wrapper)?)?;
+        let owner = image.function_start(image.only_caller(animated)?)?;
+        (forwards && image.function_start(direct) == Some(owner)).then(|| vec![direct, wrapped])
     })
 }
 
@@ -1197,17 +1226,12 @@ pub fn install(image: &Image) -> String {
                 }
             },
         )?;
-        replace_direct_call(
-            image,
-            routes.root.0,
-            routes.root.1,
-            render_root as *const () as usize,
-            || {
-                // SAFETY: locate verified the complete five-argument native root.
-                ROOT.set(unsafe { std::mem::transmute::<usize, Root>(routes.root.1) })
-                    .map_err(|_| "root already installed")
-            },
-        )?;
+        // SAFETY: locate verified the complete five-argument native root.
+        ROOT.set(unsafe { std::mem::transmute::<usize, Root>(routes.root) })
+            .map_err(|_| "root already installed")?;
+        for &site in &routes.root_sites {
+            replace_direct_call(image, site, routes.root, render_root as *const () as usize, || Ok(()))?;
+        }
         // SAFETY: the located Closure vtable validates the complete four-argument prototype.
         unsafe { Hook::install(routes.stock_click, on_stock_click as *const () as usize, &STOCK_CLICK) }?;
         replace_direct_call(
@@ -1281,5 +1305,5 @@ fn locates_composer_expression_picker() {
         locate_sticker_preview(&image).expect("native sticker preview"),
     );
     pins.address("panel", routes.panel.0);
-    pins.address("root", routes.root.0);
+    pins.address("root", routes.root_sites[0]);
 }
