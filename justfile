@@ -27,8 +27,7 @@ build: bundle
 build-dev: bundle
     cargo build
 
-[windows]
-[doc('Build the injector and loader with Rushc (experimental, Windows x64)')]
+[doc('Build the injector and loader with Rushc (experimental)')]
 build-native: bundle
     rushc native --manifest-path Cargo.toml --locked
 

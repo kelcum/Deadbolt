@@ -45,14 +45,16 @@ just build
 
 ### Optional Rushc build
 
-Run `cargo install --locked --path .` in a Rushc checkout with native workspace support. Make sure `clang`, `lld-link` and `llvm-dlltool` are on your PATH. Then run these commands from the Equicord checkout.
+If you have a Rushc archive, extract it, add its `bin` directory to the front of your PATH and run `just build-native`. Windows also needs `clang`, `lld-link` and `llvm-dlltool`.
+
+For a local build, run `cargo build --release --locked` in the Rushc checkout and add its `target/release` directory to the front of your PATH. Then run these commands from the Equicord checkout.
 
 ```shell
 rustup component add rust-src
 just build-native
 ```
 
-This experimental build bundles the plugins and writes `equicord.dll` and `equicord-inject.exe` to `target/rushc-native`. The launch and install recipes still use the release build from `just build`.
+This experimental build bundles the plugins and writes the loader and injector to `target/rushc-native`. Rushc uses Cargo and the Rust standard library sources. The launch and install recipes still use the release build from `just build`.
 
 ### Running
 
