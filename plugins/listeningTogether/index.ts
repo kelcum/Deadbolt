@@ -1,4 +1,4 @@
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { PresenceStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
@@ -6,6 +6,8 @@ import definePlugin, { OptionType } from "@utils/types";
 
 const LISTENING = 2;
 const FRIEND = 1;
+
+migratePluginSettings("ListeningTogether", "Listening together");
 
 const settings = definePluginSettings({
     friendsOnly: {

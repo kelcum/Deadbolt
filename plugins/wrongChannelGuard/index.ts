@@ -108,7 +108,7 @@ definePlugin({
         if (armed.size >= 100) armed.clear();
         armed.set(key, now + CONFIRM_WINDOW_MS);
         showAlert("Right chat?", `You just switched to ${chatLabel(channelId)}. ${why} If this is the right place, press send again within 15 seconds.`);
-        return holdMessage(channelId, message, options);
+        return holdMessage(channelId, message, options, { title: "Right chat?", why: `You just switched to ${chatLabel(channelId)}. ${why}` });
     },
 
     start: reset,

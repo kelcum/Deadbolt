@@ -1,7 +1,7 @@
 import { sendBotMessage } from "@api/Commands";
 import { saveBytes } from "@api/Files";
 import { RestAPI } from "@api/RestAPI";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migrateSettingsFromPlugin } from "@api/Settings";
 import { ChannelStore, GuildStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
@@ -102,6 +102,8 @@ interface OutputFile {
 }
 
 const RANGE_HELP = "Use today or a time like 30m, 12h, 3d, 2w, 1mo, 1y or 1d12h.";
+
+migrateSettingsFromPlugin("ChatExport", "BetterChatExports", "enabled", "formats", "maxMessages", "defaultRange", "menuRanges", "theme", "accentColor", "layout", "fontSize", "showAvatars", "showEmbeds", "showReactions", "use24Hour", "pageTitle", "footerText", "customCss");
 
 const settings = definePluginSettings({
     olderMessages: {

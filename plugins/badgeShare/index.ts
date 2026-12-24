@@ -47,14 +47,30 @@ const ownedGroups = (userId: string) => groupsOf(badges.filter(badge => owns(bad
 
 function linkAccount() {
     return new Promise<string>((resolve, reject) => {
-        confirmAction({
+        let linking = false;
+        const cancelled = () => {
+            if (!linking) reject(new Error("You didn't link your account."));
+        };
+        const modal = openModal({
             title: "Link your Discord account",
-            body: "Deadbolt's badge service needs to know who you are before you can share badges. It only gets your username, avatar and ID.",
-            confirmText: "Link",
-            onConfirm() {
-                createSession().then(resolve, reject);
+            size: "sm",
+            body: { type: "text", text: "Deadbolt's badge service needs to know who you are before you can share badges. It only gets your username, avatar and ID." },
+            footer: [
+                { label: "Cancel", action: "cancel", variant: "secondary" },
+                { label: "Link", action: "link", variant: "primary" },
+            ],
+            onAction(action) {
+                if (action === "link") {
+                    linking = true;
+                    createSession().then(resolve, reject);
+                } else {
+                    cancelled();
+                }
+                modal.close();
             },
+            onClose: cancelled,
         });
+        if (!modal.native) reject(new Error("Could not open the link window."));
     });
 }
 

@@ -1,6 +1,6 @@
 import { ApplicationCommandInputType, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { PresenceStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
@@ -12,6 +12,8 @@ const LISTENING = 2;
 const DAY = 24 * 60 * 60 * 1000;
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MILESTONES = [3, 7, 14, 30, 60, 100, 200, 365];
+
+migratePluginSettings("ListeningStreaks", "Listening streaks");
 
 const settings = definePluginSettings({
     minMinutesPerDay: {

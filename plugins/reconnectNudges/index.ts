@@ -1,6 +1,6 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore, RelationshipStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
@@ -12,6 +12,8 @@ const DAY = 24 * 60 * 60 * 1000;
 const CHECK_MS = 6 * 60 * 60 * 1000;
 const DM = 1;
 const DISCORD_EPOCH = 1420070400000n;
+
+migratePluginSettings("ReconnectNudges", "Reconnect nudges");
 
 const settings = definePluginSettings({
     monthsThreshold: {

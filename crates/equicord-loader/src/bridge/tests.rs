@@ -13194,7 +13194,7 @@ fn deadbolt_inbox_inventory_profiles_and_quiet_pings() {
     else {
         panic!("channel menu was not patched");
     };
-    assert!(menu.contains("Prioritize in Inbox"), "{menu}");
+    assert!(menu.contains("Prioritize in inbox"), "{menu}");
     rig.click(
         "context_menu",
         "UnreadInbox",

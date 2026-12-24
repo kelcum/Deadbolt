@@ -1,6 +1,6 @@
 import { ApplicationCommandInputType, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { GuildStore, UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
@@ -13,6 +13,8 @@ const STATE_KEY = "Deadbolt_PingBudget_State";
 const EXEMPT_KEY = "Deadbolt_PingBudget_Exempt";
 const HOUR = 3_600_000;
 const MAX_HELD = 250;
+
+migratePluginSettings("NotificationBudget", "Notification budget");
 
 const settings = definePluginSettings({
     maxPingsPerHour: {

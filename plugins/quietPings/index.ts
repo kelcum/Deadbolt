@@ -1,10 +1,12 @@
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { AudioType } from "@api/AudioPlayer";
 import { PresenceStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const LISTENING = 2;
+
+migratePluginSettings("QuietPings", "Quiet pings");
 
 const settings = definePluginSettings({
     mode: {

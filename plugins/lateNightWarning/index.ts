@@ -79,7 +79,8 @@ definePlugin({
             return;
         }
         armed.set(channelId, Date.now() + CONFIRM_WINDOW_MS);
-        showToast?.(`It's ${local.label} for ${UserStore.getUser(userId)?.username ?? "them"}. Press send again within 15 seconds to send it anyway.`);
-        return holdMessage(channelId, message, options);
+        const why = `It's ${local.label} for ${UserStore.getUser(userId)?.username ?? "them"}.`;
+        showToast?.(`${why} Press send again within 15 seconds to send it anyway.`);
+        return holdMessage(channelId, message, options, { title: "Send it now?", why });
     },
 });

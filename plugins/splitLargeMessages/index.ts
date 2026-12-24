@@ -3,7 +3,7 @@ import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, PermissionStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs, PermissionsBits } from "@utils/constants";
-import { insertTextIntoChatInputBox } from "@utils/discord";
+import { holdMessage, insertTextIntoChatInputBox } from "@utils/discord";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -211,7 +211,7 @@ definePlugin({
         },
     },
 
-    onBeforeMessageSend(channelId, message) {
+    onBeforeMessageSend(channelId, message, options) {
         if (!message.content || message.content.trim().startsWith("/")) return;
         const limit = getMessageLimit();
         if (message.content.length <= limit) return;
@@ -221,7 +221,7 @@ definePlugin({
         const bypass = PermissionStore.can(PermissionsBits.MANAGE_MESSAGES, channel) || PermissionStore.can(PermissionsBits.MANAGE_CHANNELS, channel);
         if (slowmode > 0 && !bypass && (!settings.store.splitInSlowmode || slowmode > settings.store.slowmodeMax)) {
             showToast?.("Cannot split this message because of the channel's slowmode.", "critical");
-            return { cancel: true };
+            return holdMessage(channelId, message, options);
         }
 
         const chunks = splitMessage(message.content, limit, getSplitMode());
