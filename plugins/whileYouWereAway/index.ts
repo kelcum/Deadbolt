@@ -13,7 +13,7 @@ interface Entry {
     dms: number;
     mentions: number;
     replies: number;
-    lastId: string;
+    lastId?: string;
 }
 
 const settings = definePluginSettings({
@@ -23,6 +23,11 @@ const settings = definePluginSettings({
         markers: [5, 10, 15, 30, 60, 120],
         default: 15,
     },
+    onLaunch: {
+        type: OptionType.BOOLEAN,
+        description: "Also show a summary of your unread mentions and DMs when Discord starts.",
+        default: true,
+    },
     includeReplies: {
         type: OptionType.BOOLEAN,
         description: "Count replies to your messages even when they don't ping you.",
@@ -31,6 +36,7 @@ const settings = definePluginSettings({
 });
 
 let awaySince: number | undefined;
+let launched = false;
 let timer: ReturnType<typeof setInterval> | undefined;
 let entries = new Map<string, Entry>();
 
@@ -50,7 +56,7 @@ function nameOf(channelId: string) {
     return user?.global_name ?? user?.username ?? "Direct message";
 }
 
-function openSummary(list: [string, Entry][], since: number) {
+function openSummary(list: [string, Entry][], since?: number) {
     const modal = openModal({
         title: "While you were away",
         size: "md",
@@ -59,9 +65,9 @@ function openSummary(list: [string, Entry][], since: number) {
             maxHeight: 420,
             gap: 12,
             children: [
-                { type: "text", text: `Mentions, DMs and replies since you left ${fromNow(since)}.`, size: 14, color: "muted" },
+                { type: "text", text: since ? `Mentions, DMs and replies since you left ${fromNow(since)}.` : "Your unread mentions and DMs from before Discord started.", size: 14, color: "muted" },
                 ...list.map(([channelId, entry]): Equicord.UiNode => {
-                    const text = MessageStore.getMessage(channelId, entry.lastId)?.content;
+                    const text = entry.lastId && MessageStore.getMessage(channelId, entry.lastId)?.content;
                     return {
                         type: "row",
                         gap: 12,
@@ -106,7 +112,11 @@ function check() {
     if (!entries.size || Date.now() - since < settings.store.awayMinutes * 60_000) return;
 
     const unread = new Set(equicord.stores.unreadChannels().map(({ channel_id }) => channel_id));
-    const list = [...entries].filter(([channelId]) => unread.has(channelId)).sort((a, b) => total(b[1]) - total(a[1]));
+    summarize([...entries].filter(([channelId]) => unread.has(channelId)), since);
+}
+
+function summarize(found: [string, Entry][], since?: number) {
+    const list = found.sort((a, b) => total(b[1]) - total(a[1]));
     if (!list.length) return;
     const sum = (key: "dms" | "mentions" | "replies") => list.reduce((count, [, entry]) => count + entry[key], 0);
     showNotification({
@@ -124,9 +134,20 @@ definePlugin({
     settings,
 
     gateway: {
+        READY({ read_state }: Record<string, any>) {
+            if (launched) return;
+            launched = true;
+            if (!settings.store.onLaunch) return;
+            const found: [string, Entry][] = [];
+            for (const { id, mention_count, read_state_type } of read_state?.entries ?? read_state ?? []) {
+                const channel = !read_state_type && mention_count > 0 && ChannelStore.getChannel(id);
+                if (channel) found.push([id, { dms: channel.guild_id ? 0 : mention_count, mentions: channel.guild_id ? mention_count : 0, replies: 0 }]);
+            }
+            summarize(found);
+        },
         MESSAGE_CREATE(message: Record<string, any>) {
             const me = UserStore.getCurrentUser()?.id;
-            if (awaySince === undefined || !me || message.author.id === me) return;
+            if (awaySince === undefined || !me || message.author?.id === me) return;
             const isDm = !message.guild_id;
             const mentioned = message.mentions?.some((user: { id: string; }) => user.id === me);
             const reply = settings.store.includeReplies && message.referenced_message?.author?.id === me;
@@ -139,6 +160,7 @@ definePlugin({
     },
 
     start() {
+        launched = Boolean(UserStore.getCurrentUser());
         timer = setInterval(check, CHECK_MS);
     },
 

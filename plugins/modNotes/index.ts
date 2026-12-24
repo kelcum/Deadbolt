@@ -11,6 +11,7 @@ const STORE_KEY = "ModNotes_notes";
 const MAX_LENGTH = 2000;
 
 let notes: Record<string, string> = {};
+let editor: Equicord.CustomModalHandle | undefined;
 
 const settings = definePluginSettings({
     showInChat: {
@@ -31,6 +32,7 @@ function isMod(guildId: string) {
 function openNote(guildId: string, userId: string) {
     const key = keyOf(guildId, userId);
     let text = notes[key] ?? "";
+    editor?.close();
     const modal = openModal({
         title: `Mod note for ${UserStore.getUser(userId)?.username ?? "this member"}`,
         size: "md",
@@ -62,6 +64,7 @@ function openNote(guildId: string, userId: string) {
             showToast?.(note ? "Mod note saved." : "Mod note deleted.", "success");
         },
     });
+    editor = modal;
 }
 
 definePlugin({
@@ -100,5 +103,10 @@ definePlugin({
     async start() {
         notes = (await DataStore.get<typeof notes>(STORE_KEY)) ?? {};
         refreshMessageDecorations();
+    },
+
+    stop() {
+        editor?.close();
+        editor = undefined;
     },
 });

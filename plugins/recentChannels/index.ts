@@ -46,16 +46,26 @@ function remember(channelId: string | null) {
 
 function describe(id: string) {
     const channel = ChannelStore.getChannel(id)!;
+    const cdn = "https://cdn.discordapp.com";
     if (channel.type === DM) {
-        const userId = channel.recipients?.[0]?.id ?? channel.recipient_ids?.[0];
+        const recipient = channel.recipients?.[0] ?? channel.recipient_ids?.[0];
+        const userId = typeof recipient === "string" ? recipient : recipient?.id;
         const user = UserStore.getUser(userId);
-        return { name: RelationshipStore.getRelationship(userId)?.nickname ?? user?.global_name ?? user?.username ?? "Direct Message", place: "Direct Message" };
+        return { name: RelationshipStore.getRelationship(userId)?.nickname ?? user?.global_name ?? user?.username ?? "Direct Message", place: "Direct Message", icon: user?.avatar && `${cdn}/avatars/${userId}/${user.avatar}.png?size=64`, acronym: user?.username.slice(0, 2) ?? "@" };
     }
-    if (channel.type === GROUP_DM) return { name: channel.name || "Group DM", place: "Group DM" };
+    if (channel.type === GROUP_DM) {
+        const name: string = channel.name || (channel.recipients ?? channel.recipient_ids ?? []).map((r: any) => typeof r === "string" ? UserStore.getUser(r)?.username : r.username).filter(Boolean).join(", ");
+        return { name, place: "Group DM", icon: channel.icon && `${cdn}/channel-icons/${id}/${channel.icon}.png?size=64`, acronym: name.slice(0, 2) };
+    }
     const guild = GuildStore.getGuild(channel.guild_id);
-    if (!THREADS.includes(channel.type)) return { name: `#${channel.name}`, place: guild?.name ?? "" };
-    return { name: channel.name, place: [guild?.name, `#${ChannelStore.getChannel(channel.parent_id)?.name}`].filter(Boolean).join(" › ") };
+    const icon = guild?.icon && `${cdn}/icons/${guild.id}/${guild.icon}.png?size=64`;
+    const acronym: string = guild?.name.replace(/'s /g, " ").replace(/\w+/g, (word: string) => word[0]).replace(/\s/g, "").slice(0, 4) ?? "#";
+    if (!THREADS.includes(channel.type)) return { name: `#${channel.name}`, place: guild?.name ?? "", icon, acronym };
+    const parent = ChannelStore.getChannel(channel.parent_id);
+    return { name: channel.name, place: [guild?.name, parent && `#${parent.name}`].filter(Boolean).join(" › "), icon, acronym };
 }
+
+const clip = (text: string) => text.length > 32 ? `${text.slice(0, 31)}…` : text;
 
 function show() {
     const view = viewport();
@@ -66,10 +76,13 @@ function show() {
     const top = (view.height - rows.length * ROW_HEIGHT) / 2;
     draw(rows.flatMap((id, i) => {
         const y = top + i * ROW_HEIGHT;
-        const { name, place } = describe(id);
+        const { name, place, icon, acronym } = describe(id);
         const color = start + i === index ? "#5865f2" : "#202225";
         const tiles = Array.from({ length: LIST_WIDTH / ROW_HEIGHT }, (_, tile) => ({ x: x + tile * ROW_HEIGHT, y, size: ROW_HEIGHT, color }));
-        return [...tiles, { x: x + 12, y: y + 6, size: 15, text: name.slice(0, 45) }, { x: x + 12, y: y + 26, size: 11, opacity: 0.7, text: place.slice(0, 60) }];
+        const picture: Equicord.OverlayItem = icon
+            ? { x: x + 8, y: y + 6, size: 32, sprite: { url: icon, columns: 1, rows: 1, column: 0, row: 0 } }
+            : { x: x + 12, y: y + 15, size: 13, text: acronym };
+        return [...tiles, picture, { x: x + 52, y: y + 6, size: 15, text: clip(name) }, { x: x + 52, y: y + 26, size: 11, opacity: 0.7, text: clip(place) }];
     }));
 }
 

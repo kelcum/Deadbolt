@@ -27,6 +27,11 @@ const settings = definePluginSettings({
 const cache = new Map<string, { at: number; events: Record<string, any>[]; }>();
 let close: (() => void) | undefined;
 
+function outdate({ guild_id }: { guild_id: string; }) {
+    const entry = cache.get(guild_id);
+    if (entry) entry.at = 0;
+}
+
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const stamp = (value: string, style: string) => `<t:${Math.floor(Date.parse(value) / 1000)}:${style}>`;
 
@@ -176,6 +181,13 @@ definePlugin({
     headerBarButton: {
         icon: "icons/Calendar.svg",
         render: () => ({ icon: "icons/Calendar.svg", label: "Events", tooltip: "Events", onClick: openCalendar }),
+    },
+
+    gateway: {
+        READY: () => cache.clear(),
+        GUILD_SCHEDULED_EVENT_CREATE: outdate,
+        GUILD_SCHEDULED_EVENT_UPDATE: outdate,
+        GUILD_SCHEDULED_EVENT_DELETE: outdate,
     },
 
     stop() {

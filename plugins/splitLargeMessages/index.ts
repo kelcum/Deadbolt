@@ -108,7 +108,7 @@ function getChannelSlowmode(channelId: string): number {
     return typeof ch?.rate_limit_per_user === "number" ? ch.rate_limit_per_user : 0;
 }
 
-function scheduleRemainingChunks(channelId: string, chunks: string[], delayMs: number): void {
+function scheduleRemainingChunks(channelId: string, first: string, chunks: string[], delayMs: number): void {
     let index = 0;
     const total = chunks.length + 1;
 
@@ -122,6 +122,16 @@ function scheduleRemainingChunks(channelId: string, chunks: string[], delayMs: n
 
     const sendNext = () => {
         if (!running || index >= chunks.length) return;
+        if (index === 0 && equicord.composer.getDraft(channelId) === first) {
+            const held = first + chunks.join("");
+            if (SelectedChannelStore.getChannelId() === channelId) {
+                equicord.composer.setDraft(held);
+            } else {
+                copyToClipboard?.(held);
+                showToast?.("Your message was held back. The whole text was copied to the clipboard.", "warning");
+            }
+            return;
+        }
         const content = chunks[index];
         RestAPI.post({ url: `/channels/${channelId}/messages`, body: { content } })
             .then(() => {
@@ -232,7 +242,7 @@ definePlugin({
             ? Math.max(configuredDelay, slowmode * 1000 + SLOWMODE_BUFFER_MS)
             : configuredDelay;
 
-        scheduleRemainingChunks(channelId, chunks.slice(1), delayMs);
+        scheduleRemainingChunks(channelId, chunks[0], chunks.slice(1), delayMs);
         message.content = chunks[0];
     },
 });

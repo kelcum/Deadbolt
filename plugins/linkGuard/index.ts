@@ -265,7 +265,9 @@ definePlugin({
         const content: string = message.content ?? "";
         if (!content.includes("http")) return null;
 
-        const nodes = reportsFor(content, settings.store.trustedDomains.split(",")).flatMap(report => {
+        const reports = reportsFor(content, settings.store.trustedDomains.split(","))
+            .sort((a, b) => Number(!a.warnings.length) - Number(!b.warnings.length));
+        const nodes = reports.flatMap(report => {
             if (report.warnings.length) {
                 return settings.store.showWarnings
                     ? card("#f0b232", [`Link guard: ${report.host}`, ...report.warnings.map(warning => `⚠ ${warning}`)])

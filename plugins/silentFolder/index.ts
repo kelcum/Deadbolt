@@ -15,6 +15,7 @@ const READ_EVERY = 10 * 60_000;
 let queue = Promise.resolve();
 let readTimer: ReturnType<typeof setInterval> | undefined;
 let startTimer: ReturnType<typeof setTimeout> | undefined;
+let newTimer: ReturnType<typeof setTimeout> | undefined;
 
 const settings = definePluginSettings({
     folders: {
@@ -153,6 +154,12 @@ definePlugin({
     gateway: {
         USER_SETTINGS_PROTO_UPDATE: () => run(applyMutes),
         GUILD_CREATE: () => run(applyMutes),
+        MESSAGE_CREATE({ guild_id }: Record<string, any>) {
+            if (guild_id && !newTimer && silentGuilds().includes(guild_id)) newTimer = setTimeout(() => {
+                newTimer = undefined;
+                markRead();
+            }, 10_000);
+        },
     },
 
     start() {
@@ -163,5 +170,7 @@ definePlugin({
     stop() {
         clearTimeout(startTimer);
         clearInterval(readTimer);
+        clearTimeout(newTimer);
+        newTimer = undefined;
     },
 });

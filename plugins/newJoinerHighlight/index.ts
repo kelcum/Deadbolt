@@ -1,3 +1,4 @@
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import { DeadboltDevs } from "@utils/constants";
 import { fromNow } from "@utils/text";
@@ -10,6 +11,7 @@ const settings = definePluginSettings({
         markers: [1, 3, 7, 14, 30],
         default: 7,
         stickToMarkers: false,
+        onChange: () => { refreshMessageDecorations(); },
     },
 });
 

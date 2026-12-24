@@ -27,6 +27,11 @@ const settings = definePluginSettings({
         description: "Also list group DMs where someone else spoke last.",
         default: false,
     },
+    includeMuted: {
+        type: OptionType.BOOLEAN,
+        description: "Also list DMs you have muted.",
+        default: false,
+    },
     remindAfterHours: {
         type: OptionType.SLIDER,
         description: "Send a reminder once a DM has waited this many hours for your reply. 0 turns reminders off.",
@@ -39,6 +44,14 @@ let pending: Record<string, Waiting> = {};
 let reminderTimer: ReturnType<typeof setInterval> | undefined;
 let modal: Equicord.CustomModalHandle | undefined;
 const reminded = new Set<string>();
+let muted = new Map<string, number>();
+
+function readMutes(entry: Record<string, any>) {
+    if (entry.guild_id) return;
+    const overrides: Record<string, any>[] = Object.values(entry.channel_overrides ?? {});
+    muted = new Map(overrides.filter(o => o.muted).map(o => [o.channel_id, Date.parse(o.mute_config?.end_time) || Infinity]));
+    modal?.update({ body: buildBody() });
+}
 
 function save() {
     DataStore.set(STORE_KEY, pending);
@@ -53,6 +66,7 @@ function forget(channelId: string) {
 }
 
 function record(channelId: string, { id, type, author }: Record<string, any>) {
+    if (!author) return;
     if (author.id === UserStore.getCurrentUser()?.id) {
         forget(channelId);
         return;
@@ -64,7 +78,7 @@ function record(channelId: string, { id, type, author }: Record<string, any>) {
 
 function counts(channelId: string, authorId: string) {
     const channel = ChannelStore.getChannel(channelId);
-    if (!channel || channel.is_message_request || channel.is_spam) return false;
+    if (!channel || channel.is_message_request || channel.is_spam || (!settings.store.includeMuted && (muted.get(channelId) ?? 0) > Date.now())) return false;
     if (channel.type === GROUP_DM) return settings.store.includeGroups;
     return channel.type === DM && RelationshipStore.getRelationship(authorId)?.type !== BLOCKED;
 }
@@ -84,8 +98,8 @@ function nameOf(channelId: string, authorId: string) {
 
 function buildBody(): Equicord.UiNode {
     const rows = visible();
-    if (!rows.length) return { type: "text", text: "You're all caught up. DMs show up here when someone messages you and you haven't replied." };
-    return {
+    const intro: Equicord.UiNode = { type: "text", text: "DMs where the other person spoke last and you haven't replied yet, oldest first. Replying removes them, and dismissed ones come back if they message again.", size: 12, color: "muted" };
+    const list: Equicord.UiNode = !rows.length ? { type: "text", text: "You're all caught up. DMs show up here when someone messages you and you haven't replied." } : {
         type: "scroll",
         maxHeight: 420,
         gap: 12,
@@ -112,6 +126,7 @@ function buildBody(): Equicord.UiNode {
             };
         }),
     };
+    return { type: "stack", gap: 12, children: [intro, list] };
 }
 
 function openPending() {
@@ -172,6 +187,11 @@ definePlugin({
     },
 
     gateway: {
+        READY({ user_guild_settings }: Record<string, any>) {
+            muted.clear();
+            for (const entry of user_guild_settings?.entries ?? user_guild_settings ?? []) readMutes(entry);
+        },
+        USER_GUILD_SETTINGS_UPDATE: readMutes,
         MESSAGE_CREATE(message: Record<string, any>) {
             if (!message.guild_id && [DM, GROUP_DM].includes(ChannelStore.getChannel(message.channel_id)?.type)) record(message.channel_id, message);
         },
@@ -198,6 +218,7 @@ definePlugin({
         clearInterval(reminderTimer);
         modal?.close();
         reminded.clear();
+        muted.clear();
         pending = {};
     },
 });

@@ -101,9 +101,7 @@ definePlugin({
 
         const now = Date.now();
         const key = `${channelId}:${content}`;
-        const expires = armed.get(key) ?? 0;
-        armed.delete(key);
-        if (expires > now) return;
+        if ((armed.get(key) ?? 0) > now) return;
 
         if (armed.size >= 100) armed.clear();
         armed.set(key, now + CONFIRM_WINDOW_MS);

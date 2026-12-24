@@ -28,8 +28,10 @@ function realName({ kind, id }: Pick<Alias, "kind" | "id">) {
 
 async function openEditor(target?: { kind: Kind; id: string; }) {
     await reload();
-    const existing = aliases.find(({ kind, id }) => kind === target?.kind && id === target.id);
-    let name = existing?.name ?? "";
+    const owner = UserStore.getCurrentUser()?.id;
+    let kind: string = target?.kind ?? "user";
+    let id = target?.id ?? "";
+    let name = aliases.find(alias => alias.kind === kind && alias.id === id)?.name ?? "";
     let status = "";
 
     const body = (): Equicord.UiNode => ({
@@ -37,15 +39,24 @@ async function openEditor(target?: { kind: Kind; id: string; }) {
         gap: 12,
         children: [
             { type: "text", text: "Aliases are only visible to you. People's aliases show next to their name in chat, and every alias can be found with /dbalias.", size: 12, color: "muted" },
-            ...(target ? [{
-                type: "row" as const,
+            {
+                type: "row",
                 gap: 8,
-                align: "center" as const,
+                align: "center",
                 children: [
-                    { type: "input" as const, id: "alias-name", value: name, placeholder: `Alias for ${realName(target)}`, action: "name" },
-                    { type: "button" as const, id: "alias-save", label: "Save", action: "save" },
+                    { type: "select", id: "alias-kind", value: kind, options: ["user", "server", "channel"].map(value => ({ label: value, value })), action: "kind" },
+                    { type: "input", id: "alias-id", value: id, placeholder: "Discord ID", action: "id" },
                 ],
-            }] : []),
+            },
+            {
+                type: "row",
+                gap: 8,
+                align: "center",
+                children: [
+                    { type: "input", id: "alias-name", value: name, placeholder: id ? `Alias for ${realName({ kind, id })}` : "Local alias", action: "name" },
+                    { type: "button", id: "alias-save", label: "Save alias", action: "save" },
+                ],
+            },
             ...(status ? [{ type: "text" as const, text: status }] : []),
             {
                 type: "scroll",
@@ -58,6 +69,7 @@ async function openEditor(target?: { kind: Kind; id: string; }) {
                         align: "center",
                         children: [
                             { type: "text", text: `${alias.name}: ${realName(alias)} (${alias.kind})`, flexGrow: 1 },
+                            { type: "button", id: `alias-edit-${alias.kind}-${alias.id}`, label: "Edit", variant: "secondary", action: `edit:${alias.name}` },
                             { type: "button", id: `alias-remove-${alias.kind}-${alias.id}`, label: "Remove", variant: "danger_secondary", action: `remove:${alias.name}` },
                         ],
                     }))
@@ -70,7 +82,7 @@ async function openEditor(target?: { kind: Kind; id: string; }) {
         await reload();
     };
     const modal = openModal({
-        title: "Local Aliases",
+        title: "Local customization",
         size: "md",
         body: body(),
         footer: [{ label: "Close", action: "close", variant: "primary" }],
@@ -79,18 +91,25 @@ async function openEditor(target?: { kind: Kind; id: string; }) {
                 modal.close();
                 return;
             }
+            if (UserStore.getCurrentUser()?.id !== owner) return void modal.close();
             if (action === "name") {
                 name = value ?? "";
                 return;
             }
-            if (action === "save" && target) {
+            if (action === "id") {
+                id = (value ?? "").trim();
+                return;
+            }
+            if (action === "kind") kind = value ?? "user";
+            else if (action.startsWith("edit:")) ({ kind, id, name } = aliases.find(alias => `edit:${alias.name}` === action) ?? { kind, id, name });
+            else if (action === "save") {
                 const wanted = name.trim();
-                const rest = aliases.filter(({ kind, id }) => kind !== target.kind || id !== target.id);
-                if (!/^[a-zA-Z0-9 _-]{1,32}$/.test(wanted)) status = "Use 1 to 32 letters, numbers, spaces, underscores or dashes.";
+                const rest = aliases.filter(alias => alias.kind !== kind || alias.id !== id);
+                if (!/^[a-zA-Z0-9 _-]{1,32}$/.test(wanted) || !/^\d{17,20}$/.test(id)) status = "Use a Discord ID and an alias of 1 to 32 letters, numbers, spaces, underscores or dashes.";
                 else if (rest.some(alias => alias.name === wanted)) status = "Something else already has that alias.";
                 else if (rest.length >= MAX_ALIASES) status = "You can have up to 100 aliases.";
                 else {
-                    await change([...rest, { name: wanted, ...target }]);
+                    await change([...rest, { name: wanted, kind, id }]);
                     status = "Alias saved.";
                 }
             } else {
@@ -123,10 +142,10 @@ definePlugin({
 
     renderMessageDecoration({ message }) {
         const alias = aliases.find(({ kind, id }) => kind === "user" && id === message.author.id);
-        return alias ? { type: "badge", text: alias.name } : null;
+        return alias ? { type: "badge", text: `Alias: ${alias.name}` } : null;
     },
 
-    toolboxActions: { "Local Aliases": () => { openEditor(); } },
+    toolboxActions: { "Local customization": () => { openEditor(); }, "Refresh local aliases": () => { reload(); } },
     settingsAboutComponent: () => ({ type: "button", id: "open-aliases", label: "Manage local aliases", action: "open" }),
     onAboutAction() { openEditor(); },
 

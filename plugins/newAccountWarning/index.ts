@@ -1,3 +1,4 @@
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
@@ -13,11 +14,13 @@ const settings = definePluginSettings({
         markers: [1, 7, 14, 30, 60, 90],
         default: 30,
         stickToMarkers: false,
+        onChange: () => { refreshMessageDecorations(); },
     },
     onlyDMs: {
         type: OptionType.BOOLEAN,
         description: "Only mark people in DMs and group DMs.",
         default: false,
+        onChange: () => { refreshMessageDecorations(); },
     }
 });
 

@@ -15,6 +15,8 @@ const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const MAX_BYTES = 10 * 1024 * 1024;
 
 let close: (() => void) | undefined;
+let shortcut: ((key: string) => boolean) | undefined;
+let owner: string | undefined;
 
 function canPlay({ filename, content_type = "", size, url }: Record<string, any>) {
     const parsed = URL.parse(url);
@@ -126,7 +128,7 @@ async function open(attachment: Record<string, any>) {
 
     function cleanup() {
         if (close !== shut) return;
-        close = undefined;
+        close = shortcut = undefined;
         clearInterval(timer);
         persist();
         player.delete();
@@ -137,41 +139,51 @@ async function open(attachment: Record<string, any>) {
         view.close();
     }
 
+    function act(action: string, value?: string) {
+        if (action === "close") return shut();
+        if (action === "play") {
+            playing = !playing;
+            if (!playing) player.pause();
+            else if (loop) player.loop();
+            else player.play();
+            persist();
+        } else if (action === "back") seek(time - 10);
+        else if (action === "forward") seek(time + 10);
+        else if (action === "left") seek(time - 5);
+        else if (action === "right") seek(time + 5);
+        else if (action === "seek") seek(Number(value));
+        else if (action === "restart") seek(0);
+        else {
+            if (action === "loop") {
+                loop = !loop;
+                if (playing) loop ? player.loop() : player.play();
+            } else if (action === "speed") player.speed = speed = Number(value);
+            else if (action === "volume") {
+                volume = Number(value) / 100;
+                player.volume = volume * 100;
+            } else if (action === "mute") {
+                muted = !muted;
+                muted ? player.mute() : player.unmute();
+            }
+            persist();
+        }
+        view.update({ body: body() });
+    }
+
     const view = openModal({
         title: label(attachment),
         size: "md",
         body: body(),
         footer: [{ label: "Close", action: "close", variant: "secondary" }],
         onClose: cleanup,
-        onAction(action, value) {
-            if (action === "close") return shut();
-            if (action === "play") {
-                playing = !playing;
-                if (!playing) player.pause();
-                else if (loop) player.loop();
-                else player.play();
-                persist();
-            } else if (action === "back") seek(time - 10);
-            else if (action === "forward") seek(time + 10);
-            else if (action === "seek") seek(Number(value));
-            else if (action === "restart") seek(0);
-            else {
-                if (action === "loop") {
-                    loop = !loop;
-                    if (playing) loop ? player.loop() : player.play();
-                } else if (action === "speed") player.speed = speed = Number(value);
-                else if (action === "volume") {
-                    volume = Number(value) / 100;
-                    player.volume = volume * 100;
-                } else if (action === "mute") {
-                    muted = !muted;
-                    muted ? player.mute() : player.unmute();
-                }
-                persist();
-            }
-            view.update({ body: body() });
-        },
+        onAction: act,
     });
+    owner = userId;
+    shortcut = key => {
+        if (key !== "space" && key !== "left" && key !== "right") return false;
+        act(key === "space" ? "play" : key);
+        return true;
+    };
     close = shut;
 
     player.duration?.then(length => {
@@ -198,6 +210,18 @@ definePlugin({
                 label: "Open enhanced player",
                 children: files.map(a => ({ id: `db-player-${a.id}`, label: label(a), onClick: () => open(a) })),
             }]);
+        },
+    },
+
+    gateway: {
+        READY({ user }: { user: { id: string; }; }) {
+            if (user.id !== owner) close?.();
+        },
+    },
+
+    gatewayBefore: {
+        "equicord:keydown"({ key, textInputFocused, ctrl, alt, meta }: Equicord.KeyEvent) {
+            if (!textInputFocused && !ctrl && !alt && !meta && shortcut?.(key)) return false;
         },
     },
 
