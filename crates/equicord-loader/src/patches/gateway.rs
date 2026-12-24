@@ -236,7 +236,7 @@ pub fn allocator() -> usize {
 
 // Allocates a Phoenix-owned `String` (`[cap, ptr, len]`) using Phoenix's global allocator.
 // SAFETY: `PHOENIX_ALLOC` must be initialized to Phoenix's `__rust_alloc(size, align)`.
-unsafe fn alloc_phoenix_string(text: &str) -> Option<[usize; 3]> {
+pub(super) unsafe fn alloc_phoenix_string(text: &str) -> Option<[usize; 3]> {
     let alloc_addr = PHOENIX_ALLOC.load(Ordering::Acquire);
     if alloc_addr == 0 || text.is_empty() {
         return None;

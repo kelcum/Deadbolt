@@ -8,6 +8,7 @@ pub mod always_trust;
 pub mod anonymise_file_names;
 pub mod app_access;
 pub(crate) mod authorize_page;
+pub mod at_someone;
 pub mod auto_zipper;
 pub mod better_activities;
 pub mod better_folders;
