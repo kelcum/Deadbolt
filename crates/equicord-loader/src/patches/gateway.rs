@@ -718,7 +718,7 @@ struct Wake {
     deadline: usize,
 }
 
-fn wake(image: &Image, frame: usize) -> Result<Wake, String> {
+fn session_loop(image: &Image, frame: usize) -> Result<usize, String> {
     // The session loop calls the frame handler through small wrappers, one per frame form.
     let callers = starts(image, image.callers(frame))
         .into_iter()
@@ -727,6 +727,11 @@ fn wake(image: &Image, frame: usize) -> Result<Wake, String> {
     let [session_loop] = starts(image, callers)[..] else {
         return Err("gateway: session loop not unique".to_owned());
     };
+    Ok(session_loop)
+}
+
+fn wake(image: &Image, frame: usize) -> Result<Wake, String> {
+    let session_loop = session_loop(image, frame)?;
     // The tick is the one other function that pushes onto the frame handler's event list, and only the loop calls it.
     let (start, end) = image.function_bounds(frame).ok_or("gateway: no frame handler bounds")?;
     let mut pushes: Vec<usize> = image
@@ -1065,6 +1070,33 @@ fn locate_alloc_in_encode_wire(image: &Image, (start, end): (usize, usize)) -> R
     Ok(alloc)
 }
 
+fn table_loggers(image: &Image, session_loop: usize) -> Vec<(usize, usize)> {
+    let slices = image.literal_slice_refs(b"<token>");
+    let mut functions: Vec<usize> = image
+        .callees(session_loop, Callees::DIRECT)
+        .into_iter()
+        .flat_map(|encoder| image.callees(encoder, Callees::DIRECT))
+        .collect();
+    functions.sort_unstable();
+    functions.dedup();
+    functions
+        .into_iter()
+        .filter_map(|function| image.function_bounds(function).filter(|&(start, _)| start == function))
+        .filter(|&(start, end)| {
+            let near = image.read(start, end - start).is_some_and(|bytes| {
+                bytes.windows(4).enumerate().any(|(at, word)| {
+                    let next = start + at + 4;
+                    let rel = i32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+                    slices.contains(&next.wrapping_add_signed(rel as isize))
+                })
+            });
+            near && flow::references(image, start, end)
+                .iter()
+                .any(|(_, to)| slices.contains(to))
+        })
+        .collect()
+}
+
 fn locate_outbound(image: &Image, fh_start: usize) -> Result<Outbound, String> {
     // 1. "<token>" -> log_outbound_frame -> unique caller encode_outbound_message.
     let mut loggers: Vec<(usize, usize)> = image
@@ -1073,6 +1105,9 @@ fn locate_outbound(image: &Image, fh_start: usize) -> Result<Outbound, String> {
         .flat_map(|at| image.lea_refs(at))
         .filter_map(|lea| image.function_bounds(lea))
         .collect();
+    if loggers.is_empty() {
+        loggers = table_loggers(image, session_loop(image, fh_start)?);
+    }
     loggers.sort_unstable();
     loggers.dedup();
     let [(log_start, log_end)] = loggers[..] else {
