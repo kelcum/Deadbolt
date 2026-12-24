@@ -2137,7 +2137,7 @@ fn is_leaf_menu_item_new(image: &Image, func: usize, check: i64) -> bool {
 }
 
 // grow_one passes the element size as argument 4 of its slow path.
-fn grow_size(image: &Image, grow_one: usize) -> Option<u64> {
+pub(crate) fn grow_size(image: &Image, grow_one: usize) -> Option<u64> {
     flow::walk(image, grow_one, grow_one + 0x40, |insn, state| {
         match state.argument(4) {
             Value::Constant(size) if size >= 0x100 => ControlFlow::Break(Some(size)),
