@@ -1086,7 +1086,9 @@ fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool), Str
     let [(site, target)] = calls[..] else {
         return Err(format!("expected one profile activity call, found {}", calls.len()));
     };
-    crate::utils::arguments::forwards(image, target, 19).map_err(|err| err.describe("profile activity"))?;
+    crate::utils::arguments::forwards(image, target, 19)
+        .or_else(|_| crate::utils::arguments::forwards(image, target, 20))
+        .map_err(|err| err.describe("profile activity"))?;
     use crate::components::theme_engine::ManaTheme;
     let props = flow::walk_with_output(image, body, end, |insn, state| {
         if let Op::Call(crate::utils::ops::Target::Direct(callee)) = insn.op
@@ -1139,8 +1141,9 @@ extern "C-unwind" fn activity_card(
     q: usize,
     r: usize,
     s: usize,
+    t: usize,
 ) -> *mut [u64; 4] {
-    // SAFETY: the relay saves the checked Win64 target before replacing the profile's 19-argument call.
+    // SAFETY: the relay saves the checked Win64 target before replacing the profile's call, which passes 19 or 20 arguments.
     let original: extern "C-unwind" fn(
         *mut [u64; 4],
         usize,
@@ -1161,8 +1164,9 @@ extern "C-unwind" fn activity_card(
         usize,
         usize,
         usize,
+        usize,
     ) -> *mut [u64; 4] = unsafe { core::mem::transmute(ACTIVITY_CARD.load(Ordering::Acquire)) };
-    let result = original(out, a, b, c, d, e, f, h, i, j, k, l, m, n, o, p, q, r, s);
+    let result = original(out, a, b, c, d, e, f, h, i, j, k, l, m, n, o, p, q, r, s, t);
     let user = SCOPE_USER.load(Ordering::Relaxed);
     if user != 0 && !ACTIVITY_SHOWN.swap(true, Ordering::Relaxed) {
         let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
