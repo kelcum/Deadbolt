@@ -1013,7 +1013,7 @@ pub fn ingest(event: &str, data_json: &str) {
         "THREAD_LIST_SYNC" => {
             let guild = data["guild_id"].as_str();
             for thread in data["threads"].as_array().into_iter().flatten() {
-                state.read_states.channel(thread, guild);
+                record_channel(state, thread, guild);
             }
             for member in data["members"].as_array().into_iter().flatten() {
                 state.read_states.joined_thread(&member["id"], true);
