@@ -10,6 +10,7 @@ export interface KeyboardEvent {
     readonly metaKey: boolean;
     readonly repeat: boolean;
     readonly textInputFocused: boolean | null;
+    readonly chatInputFocused: boolean | null;
     readonly defaultPrevented: boolean;
     preventDefault(): void;
 }
@@ -79,6 +80,7 @@ function dispatch(type: KeyboardEvent["type"], data: Equicord.KeyEvent, passive:
         metaKey: data.meta,
         repeat: !!data.repeat,
         textInputFocused: data.textInputFocused ?? null,
+        chatInputFocused: data.chatInputFocused ?? null,
         get defaultPrevented() {
             return prevented;
         },

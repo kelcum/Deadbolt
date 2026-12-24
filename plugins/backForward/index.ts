@@ -15,7 +15,7 @@ const settings = definePluginSettings({
     },
     altArrows: {
         type: OptionType.BOOLEAN,
-        description: "Use Alt+Left and Alt+Right. Skipped while you're typing in a box that has text in it.",
+        description: "Use Alt+Left and Alt+Right. Skipped while the message box has text in it or you're typing somewhere else.",
         default: true,
     },
 });
@@ -43,7 +43,7 @@ function onKeyDown(e: KeyboardEvent) {
     if (!settings.store.altArrows || !e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     const channelId = SelectedChannelStore.getChannelId();
-    if (e.textInputFocused && channelId && DraftStore.getDraft(channelId, DraftType.ChannelMessage)) return;
+    if (e.textInputFocused && (e.chatInputFocused === false || channelId && DraftStore.getDraft(channelId, DraftType.ChannelMessage))) return;
     e.preventDefault();
     go(e.key === "ArrowLeft" ? -1 : 1);
 }

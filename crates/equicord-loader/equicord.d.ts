@@ -772,7 +772,10 @@ declare namespace Equicord {
         key: string;
         /** The text the key types with the held modifiers, like "K" for shift+k. */
         keyChar: string | null;
+        /** Whether any text field has focus, the chat box included. Null when Phoenix's focus was not found. */
         textInputFocused?: boolean | null;
+        /** Whether the message box of a channel or thread has focus, not search or another field. Null when unknown. */
+        chatInputFocused?: boolean | null;
         /** Only on "equicord:keydown". True for an auto repeat. */
         repeat?: boolean;
     }
