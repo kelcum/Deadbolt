@@ -63,6 +63,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | --- | --- | --- |
 | React to a gateway event after Discord handled it | `gateway` in the manifest, or `addGatewayListener` from `@api/Gateway` | `plugins/messageNotifier` |
 | Know when Phoenix notifies about a message, and open its channel | the `equicord:notification` event, `openChannel` from `@utils/native` | `plugins/autoJumpToMessage` |
+| Know when the Friends page opens, and open it | the `equicord:friends-open` event, `openFriends` from `@utils/native` | `plugins/backForward` |
 | Change or drop a gateway event before Discord sees it | `gatewayBefore`, or `addGatewayInterceptor` | `plugins/silentTyping` |
 | Watch, change or send outgoing gateway frames | `gatewaySend` and `gatewaySendBefore`, or `addGatewaySendListener`, `addGatewaySendInterceptor` and `sendGatewayPayload` | `plugins/gameActivityToggle` |
 | Rewrite or stop a message before it is sent or edited | `onBeforeMessageSend` and `onBeforeMessageEdit`, or `addMessagePreSendListener` and `addMessagePreEditListener` from `@api/MessageEvents` | `plugins/writeUpperCase` |

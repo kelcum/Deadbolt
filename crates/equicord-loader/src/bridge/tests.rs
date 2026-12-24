@@ -12530,6 +12530,45 @@ fn chat_shortcuts_tell_the_message_box_from_other_text_fields() {
 }
 
 #[test]
+fn back_and_forward_return_to_the_friends_page() {
+    static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("openChannel", |args| {
+        OPENED
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Bool(true))
+    });
+    plugins::natives::register("openFriends", |_| {
+        OPENED.lock().unwrap().push("friends".to_owned());
+        Ok(Value::Bool(true))
+    });
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[],"channels":[{"id":"51","type":0,"name":"general"},{"id":"53","type":0,"name":"other"}]}"#,
+    );
+    rig.builtin("BackForward");
+    rig.pump();
+    let select = |id: &str| json!({ "channelId": id, "guildId": "50" }).to_string();
+    rig.after("equicord:channel-select", &select("51"));
+    rig.after("equicord:friends-open", "{}");
+    rig.after("equicord:friends-open", "{}");
+    rig.after("equicord:channel-select", &select("53"));
+    for (button, event, data) in [
+        (3, "equicord:friends-open", "{}".to_owned()),
+        (3, "equicord:channel-select", select("51")),
+        (4, "equicord:friends-open", "{}".to_owned()),
+        (4, "equicord:channel-select", select("53")),
+    ] {
+        let press = json!({ "button": button, "buttons": 0 }).to_string();
+        assert!(matches!(rig.before("equicord:mouseup", &press), Some(Verdict::Drop)));
+        rig.after(event, &data);
+    }
+    assert_eq!(*OPENED.lock().unwrap(), ["friends", "51", "friends", "53"]);
+}
+
+#[test]
 fn deadbolt_profiles_history_and_navigation() {
     static OPENED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();

@@ -2,10 +2,11 @@ import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard"
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, DraftStore, DraftType, SelectedChannelStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
-import { openChannel } from "@utils/native";
+import { openChannel, openFriends } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const MAX_VISITS = 100;
+const FRIENDS = "friends";
 
 const settings = definePluginSettings({
     mouseButtons: {
@@ -31,6 +32,11 @@ function visit(channelId: string | null) {
 
 function go(step: 1 | -1) {
     for (let next = position + step; next >= 0 && next < visits.length; next += step) {
+        if (visits[next] === FRIENDS) {
+            position = next;
+            openFriends?.();
+            return;
+        }
         const channel = ChannelStore.getChannel(visits[next]);
         if (!channel) continue;
         position = next;
@@ -50,7 +56,7 @@ function onKeyDown(e: KeyboardEvent) {
 
 definePlugin({
     name: "BackForward",
-    description: "Go back and forward through the channels you visited with your mouse side buttons or Alt+Left and Alt+Right.",
+    description: "Go back and forward through the channels you visited and the Friends page with your mouse side buttons or Alt+Left and Alt+Right.",
     tags: ["Utility"],
     authors: [DeadboltDevs.K3],
     settings,
@@ -58,6 +64,9 @@ definePlugin({
     gateway: {
         "equicord:channel-select"({ channelId }: { channelId: string; }) {
             visit(channelId);
+        },
+        "equicord:friends-open"() {
+            visit(FRIENDS);
         },
     },
 
