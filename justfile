@@ -27,6 +27,11 @@ build: bundle
 build-dev: bundle
     cargo build
 
+[windows]
+[doc('Build the injector and loader with Rushc (experimental, Windows x64)')]
+build-native: bundle
+    rushc native --manifest-path Cargo.toml --locked
+
 # Start Discord Phoenix once with the loader from the last release build (Linux: pass the Discord binary. macOS: pass nothing, or the .app)
 [unix]
 [positional-arguments]
