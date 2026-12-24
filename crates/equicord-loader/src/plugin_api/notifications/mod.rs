@@ -141,6 +141,7 @@ fn queue_task(tasks: &mut Vec<fn(*mut c_void)>, task: fn(*mut c_void)) -> Result
 
 pub fn run_on_app(task: impl FnOnce(*mut c_void) + Send + 'static) -> bool {
     if TRAMPOLINE.load(Ordering::Acquire) == 0 {
+        crate::log("notifications: App::push_effect is not hooked, main thread task dropped");
         return false;
     }
     APP_TASKS

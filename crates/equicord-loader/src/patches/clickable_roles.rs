@@ -226,13 +226,18 @@ unsafe fn fill(
     *field = [rc as usize, message as *const AnyVtable as usize];
 }
 
+fn shown_guild() -> u64 {
+    crate::api::state::channel_guild_id(crate::plugin_api::chat_buttons::MAIN_CHANNEL.load(Ordering::Relaxed))
+        .unwrap_or_else(|| crate::plugin_api::extensions::live_context().guild_id)
+}
+
 extern "C-unwind" fn pill_detour(a: usize, b: usize, role: *const u64, d: usize, e: usize, f: usize) -> usize {
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(usize, usize, *const u64, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(PILL_TRAMP.load(Ordering::Acquire)) };
     let mut node = original(a, b, role, d, e, f);
     if settings_model::get_or("plugins.ClickableRoles.enabled", false) && node != 0 && !role.is_null() {
-        let guild = crate::plugin_api::extensions::live_context().guild_id;
+        let guild = shown_guild();
         // SAFETY: the pill builder formats "role-{}" from the role it borrows, whose id comes first.
         let role = unsafe { role.read() };
         if crate::plugin_api::extensions::is_snowflake(guild) && crate::plugin_api::extensions::is_snowflake(role) {
@@ -271,7 +276,7 @@ extern "C-unwind" fn row_detour(out: *mut usize, scale: f32, captures: *const *c
         else {
             return ret;
         };
-        let guild = crate::plugin_api::extensions::live_context().guild_id;
+        let guild = shown_guild();
         if crate::plugin_api::extensions::is_snowflake(guild) && *out != 0 {
             make_clickable(&mut *out, &MESSAGE, || [guild as usize, role as usize]);
         }
@@ -365,7 +370,10 @@ fn show_members(guild: u64, role: u64, ids: &[u64]) {
     let members = visible
         .iter()
         .enumerate()
-        .filter_map(|(index, &id)| Some((id, user_name(id)?, member_button_id(index)?)))
+        .filter_map(|(index, &id)| {
+            let name = user_name(id).unwrap_or_else(|| "Loading...".to_owned());
+            Some((id, name, member_button_id(index)?))
+        })
         .collect();
     if let Some(shown) = SHOWN
         .lock()
@@ -382,10 +390,16 @@ fn show_members(guild: u64, role: u64, ids: &[u64]) {
 
 fn members_loaded(guild: u64, role: u64, ids: Vec<u64>) {
     show_members(guild, role, &ids);
-    if ids.iter().take(MAX_VISIBLE_MEMBERS).any(|id| user_name(*id).is_none()) {
+    let unnamed = |ids: &[u64]| ids.iter().take(MAX_VISIBLE_MEMBERS).any(|id| user_name(*id).is_none());
+    if unnamed(&ids) {
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1500));
-            show_members(guild, role, &ids);
+            for wait in [1500, 3000, 6000] {
+                std::thread::sleep(Duration::from_millis(wait));
+                show_members(guild, role, &ids);
+                if !unnamed(&ids) {
+                    break;
+                }
+            }
         });
     }
 }

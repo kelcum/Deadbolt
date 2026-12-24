@@ -1178,7 +1178,8 @@ pub fn open_view_modal(app: *mut c_void, name: &'static str, content: Content) -
 /// Opens a GPUI View Modal from any thread (via `notifications::run_on_app`), using `size`
 /// (`MODAL_SIZE_SM`..`MODAL_SIZE_XL`). Works even before Settings has been opened.
 pub fn open_custom_view_modal(name: impl Into<Cow<'static, str>>, size: u8, content: Content) -> bool {
-    if VIEWS.get().is_none() || entity_read().is_none() || WORKSPACE.load(Ordering::Relaxed) == 0 {
+    if let Err(refusal) = views_ready() {
+        crate::log(&format!("modals: view not opened: {}", refusal.describe()));
         return false;
     }
     CURRENT_MODAL_SIZE.store(size.min(MODAL_SIZE_XL), Ordering::Relaxed);
@@ -1215,20 +1216,20 @@ pub fn close_view_modal() -> bool {
 
 /// Fallback when Settings hasn't been visited yet: read `EntityMap::entity_ref_counts` (`Arc<RwLock<EntityRefCounts>>`)
 /// at `app + entities_offset + 0x40` and verify the exact invariants `WeakEntity::upgrade` checks for `WORKSPACE`.
-unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Option<[u8; 0x20]> {
+unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Result<[u8; 0x20], &'static str> {
     let ws = WORKSPACE.load(Ordering::Relaxed);
     if app.is_null() || ws == 0 {
-        return None;
+        return Err("no workspace yet");
     }
-    let entities_off = entity_read()?.lookup.entities;
+    let entities_off = entity_read().ok_or("entity lookup not located")?.lookup.entities;
     let cand = unsafe {
         (app as *const u8)
             .add(entities_off + 0x40)
             .cast::<usize>()
             .read_unaligned()
     };
-    if cand < 0x1000_0000 || (cand & 7) != 0 || cand == usize::MAX {
-        return None;
+    if !crate::utils::sys::is_plausible_ptr(cand) {
+        return Err("no entity table at the app");
     }
     let generation = ws as u32;
     let slot = (ws >> 32) as usize;
@@ -1237,7 +1238,7 @@ unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Option<[u8; 0x20]> {
     let strong = unsafe { ptr.read_unaligned() };
     let weak_cnt = unsafe { ptr.add(1).read_unaligned() };
     if strong == 0 || strong > 1_000_000 || weak_cnt == 0 || weak_cnt > 1_000_000 {
-        return None;
+        return Err("entity table counts out of range");
     }
     // parking_lot::RawRwLock bit layout (verified against Phoenix's WeakEntity::upgrade):
     // bit 1 (0x2) = WRITERS_PARKED_BIT, bit 3 (0x8) = WRITER_BIT, bit 4+ (0x10) = ONE_READER.
@@ -1273,9 +1274,9 @@ unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Option<[u8; 0x20]> {
         let mut acquired = false;
         for _ in 0..8 {
             if (state & WRITER_MASK) != 0 {
-                return None;
+                return Err("entity table locked");
             }
-            let next = state.checked_add(ONE_READER)?;
+            let next = state.checked_add(ONE_READER).ok_or("entity table lock full")?;
             match rwlock.compare_exchange_weak(state, next, Ordering::Acquire, Ordering::Relaxed) {
                 Ok(_) => {
                     acquired = true;
@@ -1285,7 +1286,7 @@ unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Option<[u8; 0x20]> {
             }
         }
         if !acquired {
-            return None;
+            return Err("entity table busy");
         }
         Some(RwReadGuard {
             lock: rwlock,
@@ -1295,25 +1296,25 @@ unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Option<[u8; 0x20]> {
         // Without `unlock_shared_slow`, never mutate the lock word (avoiding stuck
         // WRITER_PARKED_BIT deadlocks); verify no writer holds or is parked read-only.
         if (rwlock.load(Ordering::Acquire) & WRITER_MASK) != 0 {
-            return None;
+            return Err("entity table locked");
         }
         None
     };
     let vec_ptr = unsafe { ptr.add(4).read_unaligned() };
     let vec_len = unsafe { ptr.add(5).read_unaligned() };
-    if vec_ptr < 0x1000_0000 || (vec_ptr & 7) != 0 || vec_len <= slot || vec_len > 10_000_000 {
-        return None;
+    if !crate::utils::sys::is_plausible_ptr(vec_ptr) || vec_len <= slot || vec_len > 10_000_000 {
+        return Err("entity table entries out of range");
     }
     let entry = unsafe { (vec_ptr as *const u8).add(slot * 16) };
     let ent_strong = unsafe { entry.cast::<usize>().read_unaligned() };
     let ent_gen = unsafe { entry.add(8).cast::<u32>().read_unaligned() };
     if ent_gen != generation || ent_strong == 0 || ent_strong >= 100_000 {
-        return None;
+        return Err("workspace not in the entity table");
     }
     let mut out = [0u8; 0x20];
     out[0..8].copy_from_slice(&ws.to_le_bytes());
     out[8..16].copy_from_slice(&(cand as u64).to_le_bytes());
-    Some(out)
+    Ok(out)
 }
 
 unsafe extern "C-unwind" fn on_view(
@@ -1340,15 +1341,16 @@ unsafe extern "C-unwind" fn on_open_view(
     app: *mut c_void,
 ) {
     let views = VIEWS.get().unwrap();
-    let Some(open) = api_slot(app, views.open) else { return };
+    let Some(open) = api_slot(app, views.open) else {
+        return crate::log("modals: view not opened: workspace api not ready");
+    };
     let mut weak = *WEAK.lock().unwrap_or_else(|err| err.into_inner());
     if weak[..16].iter().all(|&b| b == 0) {
         // Use a transient synthesized handle without clobbering `WEAK`, so the real
         // Settings-captured handle (with valid `TypeId`) always wins once visited.
-        if let Some(synth) = unsafe { synthesize_weak_workspace(app) } {
-            weak = synth;
-        } else {
-            return;
+        match unsafe { synthesize_weak_workspace(app) } {
+            Ok(synth) => weak = synth,
+            Err(refusal) => return crate::log(&format!("modals: view not opened: {refusal}")),
         }
     }
     // AnyView: the strong entity handle, our render fn, then the type name.
@@ -1368,7 +1370,7 @@ unsafe extern "C-unwind" fn on_open_view(
             [&weak as *const [u8; 0x20] as usize, 0, 0, 0, 0, 0, 0, 0],
         );
         if view[0] == 0 {
-            return;
+            return crate::log("modals: view not opened: workspace released");
         }
         #[cfg(not(target_arch = "aarch64"))]
         {
