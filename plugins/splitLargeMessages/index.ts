@@ -162,6 +162,7 @@ definePlugin({
     authors: [EquicordDevs.Reycko, EquicordDevs.justjxke],
     tags: ["Chat", "Utility"],
     settings,
+    sendsLast: true,
 
     start() {
         running = true;

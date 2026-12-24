@@ -2632,6 +2632,22 @@ fn split_large_messages_splits_on_boundaries_and_respects_slowmode() {
 }
 
 #[test]
+fn split_large_messages_runs_after_the_guards() {
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    settings_model::put("plugins.SplitLargeMessages.splitMode", json!("newlines"));
+    rig.builtin("SplitLargeMessages");
+    rig.builtin("TokenGuard");
+    let token = ["MTc1OTI4ODQ3Mjk5MTE3MDYz", "GabcdE", "abcdefghijklmnopqrstuvwxyz1234"].join(".");
+    let content = format!("{}\n{token}", "a".repeat(1990));
+    let message = json!({ "channelId": "1", "content": content, "nonce": "2" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &message), Some(Verdict::Drop)));
+    rig.engine.fire_all_timers();
+    rig.pump();
+    assert!(!rest.lock().unwrap().iter().any(|call| call["method"] == "POST"));
+}
+
+#[test]
 fn new_guild_settings_ignores_existing_guilds_and_handles_new_join() {
     let mut rig = Rig::new();
     let rest = rig.record_rest();

@@ -3446,6 +3446,7 @@
                 for (const [event, handler] of Object.entries(listed)) listen(kind)(event, handler.bind(plugin));
             }
             if (plugin.onBeforeMessageSend) equicord.messages.onBeforeSend(plugin.onBeforeMessageSend.bind(plugin));
+            if (plugin.sendsLast) listen("before")("equicord:send-last", () => { });
             if (plugin.onBeforeMessageEdit) equicord.messages.onBeforeEdit(plugin.onBeforeMessageEdit.bind(plugin));
             if (plugin.onMessageClick) equicord.messages.onClick(plugin.onMessageClick.bind(plugin));
             if (plugin.renderMessageAccessory) {
