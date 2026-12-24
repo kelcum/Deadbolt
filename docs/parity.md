@@ -46,7 +46,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | Plugin | Missing |
 | --- | --- |
 | bannersEverywhere | member row playback and multi-account refresh need live verification |
-| betterActivities | text tooltips only, hideTooltip covers role popouts, extra cards lack native actions. Outside Windows x64 the first activity stays above the carousel. Needs live testing. |
+| betterActivities | Playback time updates when the tooltip renders. Icons without art have text tooltips. hideTooltip covers role popouts. Extra cards lack native actions. Outside Windows x64 the first activity stays above the carousel. |
 | betterBlockedUsers | skip blocked profile prompt, merging of consecutive blocked or ignored message groups, Show Profile opens a text alert instead of the real profile; search lives in plugin settings, not the blocked list |
 | betterCommands | autoFillArguments not read, /refresh only fetches the command index over REST and does not refresh the client command cache (unclear), plugin filter variant is fake |
 | betterForwards | dontFollowForwards and selfForward not read, attachment and embed picker in the forward modal, forward footer with source guild, client side NSFW block not bypassed (only rewrites the request, unclear it is reached) |

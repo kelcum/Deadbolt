@@ -49,6 +49,10 @@ pub struct Targets {
 pub struct Child([u32; 8]);
 
 impl Child {
+    fn element(item: usize) -> Self {
+        Self([0, 0, item as u32, (item >> 32) as u32, 0, 0, 0, 0])
+    }
+
     pub fn text(text: SharedString) -> Child {
         let mut child = Child([1, 0, 0, 0, 0, 0, 0, 0]);
         // SAFETY: a text child is its tag, then the string eight bytes in, which ends the 32 bytes.
@@ -98,11 +102,11 @@ impl Targets {
         )
     }
 
-    pub unsafe fn push_picture(&self, parent: usize, url: SharedString, size: f32) -> usize {
+    pub unsafe fn push_picture(&self, parent: usize, url: SharedString, size: f32, round: bool) -> usize {
         let image: extern "C-unwind" fn(*const SharedString, f32, u8) -> Picture = transmute(self.image);
         let radius: extern "C-unwind" fn(*mut Picture, u8) -> Picture = transmute(self.radius);
         let push: extern "C-unwind" fn(usize, *mut Picture) -> usize = transmute(self.push_image);
-        push(parent, &mut radius(&mut image(&url, size, 0), ROUND))
+        push(parent, &mut radius(&mut image(&url, size, u8::from(round)), ROUND))
     }
 
     pub unsafe fn scale(&self) -> f32 {
@@ -469,7 +473,9 @@ unsafe fn draw(native: &Targets, status: *mut Child, icons: &[(Icon, &Value)], h
         let mut list = native.styled(native.line(3.0), |style| style.flex_shrink(0.0));
         for (icon, activity) in icons {
             let item = match icon {
-                Icon::Picture(url) => native.push_picture(native.line(0.0), SharedString::owned(url), size * scale),
+                Icon::Picture(url) => {
+                    native.push_picture(native.line(0.0), SharedString::owned(url), size * scale, true)
+                }
                 Icon::Native(name, color) => {
                     let Some(id) = Gpui::icon_id(name) else {
                         continue;
@@ -478,7 +484,14 @@ unsafe fn draw(native: &Targets, status: *mut Child, icons: &[(Icon, &Value)], h
                     native.push_icon(native.line(0.0), id, *color, size)
                 }
             };
-            let text = activity_lines(activity).collect::<Vec<_>>().join("\n");
+            let mut text = activity_lines(activity).collect::<Vec<_>>().join("\n");
+
+            if let Icon::Picture(url) = icon {
+                if activity["name"] == "Spotify" {
+                    text.insert_str(0, "Listening to ");
+                }
+                tooltip::remember(&mut text, url, activity);
+            }
             list = native.push_element(list, rows::with_tooltip(item, &text));
         }
 
@@ -492,7 +505,7 @@ unsafe fn draw(native: &Targets, status: *mut Child, icons: &[(Icon, &Value)], h
         let gap = if hide_text { 0.0 } else { 5.0 };
         let line = native.styled(native.line(gap), |style| style.px::<1>(style.layout.min_size, 0.0));
         let line = native.push_element(native.push_element(line, text), list);
-        status.write(Child([0, 0, line as u32, (line >> 32) as u32, 0, 0, 0, 0]));
+        status.write(Child::element(line));
     }
 }
 
@@ -664,9 +677,185 @@ pub fn install(image: &Image) -> String {
         Ok(targets) => {
             let status = targets[0].status;
             let _ = NATIVE.set(targets);
+
+            if let Err(err) = tooltip::install(image) {
+                return format!("BetterActivities: icons on, text tooltips only ({err})");
+            }
             format!("BetterActivities: icons on, member status at {status:#x}")
         }
         Err(err) => format!("BetterActivities: {err}"),
+    }
+}
+
+mod tooltip {
+    use std::cell::RefCell;
+    use std::ops::ControlFlow;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+    use crate::api::ARC_TAG;
+    use crate::utils::{arguments, hook};
+
+    static BODY: AtomicUsize = AtomicUsize::new(0);
+
+    const MARKER: char = '\u{2063}';
+
+    #[derive(Clone)]
+    struct Art {
+        url: String,
+        times: Option<(u64, u64)>,
+    }
+
+    thread_local! {
+        static ART: RefCell<HashMap<String, Art>> = RefCell::new(HashMap::new());
+    }
+
+    pub(super) fn remember(text: &mut String, url: &str, activity: &Value) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(album) = activity["assets"]["large_text"].as_str()
+            && !album.is_empty()
+            && !text.lines().any(|line| line == album)
+        {
+            text.push('\n');
+            text.push_str(album);
+        }
+        if text.len() + MARKER.len_utf8() > 1024 {
+            return;
+        }
+        let times = &activity["timestamps"];
+        let times = times["start"]
+            .as_u64()
+            .zip(times["end"].as_u64())
+            .filter(|(a, b)| a < b);
+        ART.with_borrow_mut(|art| {
+            if art.get(text.as_str()).is_some_and(|a| a.url == url && a.times == times) {
+                return;
+            }
+            if art.len() >= 256 {
+                art.clear();
+            }
+            art.insert(
+                text.clone(),
+                Art {
+                    url: url.to_owned(),
+                    times,
+                },
+            );
+        });
+        text.push(MARKER);
+    }
+
+    fn details(text: &str, now: u64) -> Option<(String, String)> {
+        let text = text.strip_suffix(MARKER)?;
+        let art = ART.with_borrow(|a| a.get(text).cloned())?;
+        let mut info = text.to_owned();
+        if let Some((start, end)) = art.times {
+            let elapsed = (now.clamp(start, end) - start) / 1000;
+            let duration = (end - start) / 1000;
+            info.push_str(&format!(
+                "\n{}:{:02} / {}:{:02}",
+                elapsed / 60,
+                elapsed % 60,
+                duration / 60,
+                duration % 60
+            ));
+        }
+        Some((art.url, info))
+    }
+
+    extern "C-unwind" fn body(out: *mut Child, id: usize, len: usize, tip: *const u8, flag: u8) -> *mut Child {
+        type Body = extern "C-unwind" fn(*mut Child, usize, usize, *const u8, u8) -> *mut Child;
+        // SAFETY: locate checks the title argument and the hook publishes the trampoline first.
+        let original: Body = unsafe { transmute(BODY.load(Ordering::Acquire)) };
+        // SAFETY: the builder borrows this SharedString for the duration of the call.
+        let text = unsafe { SharedString::bytes_at(tip, 1024) }
+            .ok()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok());
+        let Some((url, info)) = text.and_then(|text| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            details(text, now)
+        }) else {
+            return original(out, id, len, tip, flag);
+        };
+        let Some(native) = native().filter(|_| settings_model::get_or("plugins.BetterActivities.enabled", false))
+        else {
+            return original(out, id, len, tip, flag);
+        };
+        // SAFETY: the builder writes one owned Leyline child into the caller's result slot.
+        unsafe {
+            let element: extern "C-unwind" fn() -> usize = transmute(native.element);
+            let (title, details) = info.split_once('\n').unwrap_or((&info, ""));
+            let card = native.push(element(), &Child::text(SharedString::owned(title)));
+            let line = native.push_picture(
+                native.line(6.0),
+                SharedString::owned(&url),
+                56.0 * native.scale(),
+                false,
+            );
+            let text = native.styled(element(), |style| {
+                style.px::<1>(style.layout.size, 128.0);
+                style.put(style.layout.overflow, [2u8; 2]);
+            });
+            let text = native.push(text, &Child::text(SharedString::owned(details)));
+            let line = native.push_element(line, text);
+            out.write(Child::element(native.push_element(card, line)));
+        }
+        out
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn only_activity_tooltips_show_the_album_and_clamped_playback_time() {
+        let mut text = "Spotify\nSong".to_owned();
+        let activity = json!({"assets":{"large_text":"Album"}, "timestamps":{"start":1000,"end":124000}});
+        remember(&mut text, "cover", &activity);
+        assert_eq!(details("Spotify\nSong\nAlbum", 1000), None);
+        for (now, time) in [(0, "0:00"), (64000, "1:03"), (130000, "2:03")] {
+            assert_eq!(
+                details(&text, now),
+                Some(("cover".to_owned(), format!("Spotify\nSong\nAlbum\n{time} / 2:03")))
+            );
+        }
+    }
+
+    pub(super) fn locate(image: &Image) -> Result<usize, String> {
+        let candidates = image.functions_at_column(b"leyline/src/tooltip.rs", 18);
+        let [(target, end)] = candidates[..] else {
+            return Err(format!("expected one tooltip text builder, found {}", candidates.len()));
+        };
+        arguments::forwards(image, target, 5).map_err(|err| err.describe("activity tooltip"))?;
+        flow::walk(image, target, end, |insn, state| {
+            if let Op::Compare {
+                lhs,
+                rhs: Operand::Imm(tag),
+            } = insn.op
+                && tag == i64::from(ARC_TAG)
+                && matches!(
+                    state.operand(lhs),
+                    flow::Value::Loaded {
+                        from: flow::Holder::Argument(3),
+                        offset: 0,
+                        ..
+                    }
+                )
+            {
+                return ControlFlow::Break(target);
+            }
+            ControlFlow::Continue(())
+        })
+        .ok_or_else(|| "tooltip text argument missing".to_owned())
+    }
+
+    pub(super) fn install(image: &Image) -> Result<(), String> {
+        let target = locate(image)?;
+        // SAFETY: locate checks the five arguments including the output slot.
+        unsafe { hook::Hook::install_all(&[(target, body as *const () as usize, &BODY)]) }.map_err(|(_, err)| err)
     }
 }
 
@@ -684,6 +873,7 @@ mod tests {
             let rows = locate(&image).expect(variable);
             let targets = rows[0];
             let mut pins = Pins::open(&image, "better_activities");
+            pins.address("tooltip", tooltip::locate(&image).expect(variable));
             if let Some(popout) = rows.iter().find(|row| row.status != targets.status) {
                 pins.pin("popout.status_offset", Offset(popout.status));
             }

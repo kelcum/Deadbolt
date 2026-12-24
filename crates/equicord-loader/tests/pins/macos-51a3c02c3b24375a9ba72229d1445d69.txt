@@ -107,6 +107,7 @@ better_activities.scale = 0xa73df64
 better_activities.scale_key = 0x19e975b8
 better_activities.status_offset = 0x220
 better_activities.style = 0x680dde8
+better_activities.tooltip = 0x9cfc184
 better_folders.collapse_all = 0xbb33248
 better_folders.set_expanded = 0xbb33394
 better_folders.toggle = 0xbb33210
