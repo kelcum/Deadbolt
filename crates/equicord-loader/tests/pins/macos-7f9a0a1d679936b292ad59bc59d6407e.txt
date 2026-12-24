@@ -118,6 +118,7 @@ better_mutual_servers.list = 0x7431c6c
 better_plus_reacts.emoji_table = 0x1a6e2588
 better_plus_reacts.names = 6276
 better_poll_details.render = 0x669bd88
+better_role_dot.profile_dot = 0x74ca674
 better_upload_button.on_attach_click = 0x3c90178
 block_krisp.krisp_global_init = none
 blur_nsfw.pick_obscure_reason = 0xd2a15cc
