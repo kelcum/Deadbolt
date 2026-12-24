@@ -29,7 +29,11 @@ build-dev: bundle
 
 [doc('Build the injector and loader with Rushc (experimental)')]
 build-native: bundle
-    rushc native --manifest-path Cargo.toml --locked
+    node scripts/rushc.mjs
+
+[doc('Build the optimized native targets with Rushc (experimental)')]
+build-native-release: bundle
+    node scripts/rushc.mjs --release
 
 # Start Discord Phoenix once with the loader from the last release build (Linux: pass the Discord binary. macOS: pass nothing, or the .app)
 [unix]
