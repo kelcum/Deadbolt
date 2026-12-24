@@ -12965,3 +12965,179 @@ fn deadbolt_inbox_inventory_profiles_and_quiet_pings() {
     let toasts = TOASTS.lock().unwrap();
     assert!(toasts.iter().any(|toast| toast.contains("UnreadInbox [")), "{toasts:?}");
 }
+
+#[test]
+fn deadbolt_shared_media_threads_recs_and_previews() {
+    use crate::plugin_api::member_list_decorators::{Row, for_row};
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    plugins::natives::register("readClipboard", |_| Ok(json!("const a = 1;\r\nconsole.log(a);\r\n")));
+    plugins::natives::register("getDrafts", |_| {
+        Ok(json!([{ "channelId": "77", "draft": "hello", "timestamp": 1 }]))
+    });
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "5", "username": "me" },
+            "users": [{ "id": "6", "username": "medusa" }],
+            "private_channels": [{ "id": "77", "type": 1, "recipient_ids": ["6"] }],
+        })
+        .to_string(),
+    );
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"6","roles":[],"channels":[{"id":"51","type":0,"name":"throne-room"}]}"#,
+    );
+    crate::api::state::ingest(
+        "THREAD_LIST_SYNC",
+        r#"{"guild_id":"50","threads":[{"id":"52","type":11,"name":"terrigen","parent_id":"51","last_message_id":"900"}],"members":[{"id":"52"}]}"#,
+    );
+    let requests = std::sync::Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = requests.clone();
+    crate::api::rest::set_test_mock(Some(move |req: &Value| {
+        sink.lock().unwrap().push(req.clone());
+        let text = if req["path"].as_str().unwrap().contains("/messages/search") {
+            json!({ "total_results": 1, "messages": [[{
+                "id": "175928847299117063", "content": "see https://example.com/a.", "author": { "id": "6", "username": "medusa" },
+                "attachments": [
+                    { "id": "1", "filename": "crown.png", "size": 9, "content_type": "image/png", "width": 640, "height": 320,
+                      "url": "https://cdn.discordapp.com/attachments/1/2/crown.png", "proxy_url": "https://media.discordapp.net/attachments/1/2/crown.png?ex=1" },
+                    { "id": "2", "filename": "plan.pdf", "size": 2048, "url": "https://cdn.discordapp.com/attachments/1/2/plan.pdf" },
+                ],
+                "embeds": [],
+            }]] })
+            .to_string()
+        } else {
+            "[]".to_owned()
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.clone().into_bytes(),
+            text,
+        })
+    }));
+    for name in [
+        "AutoCodeblock",
+        "DraftIndicator",
+        "ServerSpringCleaning",
+        "SharedMedia",
+        "SongRecsInbox",
+        "TextFilePreview",
+        "UnreadThreads",
+    ] {
+        rig.builtin(name);
+    }
+    rig.pump();
+    let opened = || {
+        let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
+        opened.last().unwrap().to_string()
+    };
+
+    let send = |content: &str| json!({ "channelId": "51", "content": content, "nonce": "1" }).to_string();
+    let Some(Verdict::Replace(sent)) = rig.before("equicord:send", &send("look\nconst a = 1;\nconsole.log(a);")) else {
+        panic!("pasted code was not wrapped");
+    };
+    assert!(
+        sent.contains(r"look\n```js\nconst a = 1;\nconsole.log(a);\n```"),
+        "{sent}"
+    );
+    if let Some(Verdict::Replace(sent)) = rig.before("equicord:send", &send("typed (one)\ntyped (two)")) {
+        assert!(!sent.contains("```"), "{sent}");
+    }
+
+    for_row(Row::Dm { channel: 77 });
+    let rows = json!({ "rows": [{ "type": "dm", "guildId": "", "userId": "", "channelId": "77", "isOwner": false }] });
+    rig.after("equicord:member-decorators", &rows.to_string());
+    let pencil = for_row(Row::Dm { channel: 77 });
+    assert!(
+        pencil
+            .iter()
+            .any(|shown| shown.tooltip.as_deref() == Some("Unsent draft"))
+    );
+
+    rig.after("equicord:render-header-bar", "{}");
+    rig.pump();
+    let button = crate::plugin_api::extensions::visible_for_slot("header_bar")
+        .into_iter()
+        .find(|entry| entry.owner == "UnreadThreads")
+        .unwrap();
+    rig.click("header_bar", "UnreadThreads", &button.id, json!({}));
+    assert!(
+        opened().contains("terrigen") && opened().contains("Attilan, #throne-room"),
+        "{}",
+        opened()
+    );
+
+    let context = json!({ "navId": "channel-context", "navIds": ["channel-context"], "channelId": "51", "guildId": "50", "children": [] });
+    rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &context.to_string());
+    rig.click(
+        "context_menu",
+        "SharedMedia",
+        "vc-shared-media",
+        json!({ "target": "channel-context", "channelId": "51", "guildId": "50" }),
+    );
+    for _ in 0..4 {
+        rig.pump();
+    }
+    let search = requests.lock().unwrap().iter().find_map(|req| {
+        let path = req["path"].as_str().unwrap();
+        path.contains("/messages/search").then(|| path.to_owned())
+    });
+    assert!(
+        search
+            .as_deref()
+            .is_some_and(|path| path.starts_with("/guilds/50/messages/search?has=image&has=video&channel_id=51&")),
+        "{search:?}"
+    );
+    assert!(
+        opened().contains("crown.png?ex=1&width=160&height=80&format=webp"),
+        "{}",
+        opened()
+    );
+    assert_valid_ui_node(&serde_json::from_str(&opened()).unwrap(), "SharedMedia");
+
+    let shown = rig.message_accessory(
+        "TextFilePreview",
+        51,
+        175928847299117063,
+        json!({ "guild_id": "50", "content": "", "author": { "id": "6", "username": "medusa" }, "attachments": [
+            { "id": "3", "filename": "build.log", "size": 9, "url": "https://cdn.discordapp.com/attachments/1/2/build.log" },
+            { "id": "4", "filename": "photo.png", "size": 9, "url": "https://cdn.discordapp.com/attachments/1/2/photo.png" },
+        ] }),
+    );
+    assert!(shown.to_string().contains("Full preview: build.log"), "{shown}");
+    assert!(!shown.to_string().contains("photo.png"), "{shown}");
+
+    rig.after(
+        "MESSAGE_CREATE",
+        &json!({
+            "id": "175928847299117063", "channel_id": "77", "content": "hear this https://open.spotify.com/track/abc",
+            "author": { "id": "6", "username": "medusa" }, "embeds": [{ "title": "Silent King" }],
+        })
+        .to_string(),
+    );
+    rig.pump();
+    for command in ["/recs", "/springclean"] {
+        assert!(matches!(
+            rig.before("equicord:send", &send(command)),
+            Some(Verdict::Drop)
+        ));
+        for _ in 0..4 {
+            rig.engine.fire_all_timers();
+            rig.pump();
+        }
+    }
+    let toasts = TOASTS.lock().unwrap();
+    assert!(toasts.iter().any(|toast| toast.contains("Silent King")), "{toasts:?}");
+    assert!(toasts.iter().any(|toast| toast.contains("Attilan")), "{toasts:?}");
+}
