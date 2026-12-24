@@ -57,7 +57,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterInvites | The inviter row opens their profile and shows the invite expiry below the message. Server previews and integration into the native invite card are missing. |
 | betterMutualServers | Adds the cached join date, two highest roles and remaining count to the native server name. Missing role colors, overflow tooltip and requests for uncached members. |
 | betterPlusReacts | Resolves custom emoji and Phoenix Unicode shortcodes on send. Autocomplete after multiple plus signs is unverified. |
-| betterPollDetails | native vote counts and percentages not shown; counts are appended to answer text only for live gateway messages and vote events, not for polls loaded from history |
+| betterPollDetails | Enables the native vote count renderer before voting. Falls back to accessory counts and percentages when the hook is unavailable. Native percentages and the extra results action still need checking. |
 | betterRoleContext | role settings and menus without a recognized Copy Role ID callback, member list role headers, native role settings, image modal and member list UI |
 | betterSessions | nothing changes in the real Devices panel (custom names, NEW badge, OS colored icon with platform badge, exact timestamp tooltip); these live in a plugin settings list instead; notification click does not open the sessions panel |
 | betterTimeMention | no @time autocomplete rows to pick the timestamp format, text is rewritten on send with a fixed format instead |

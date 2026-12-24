@@ -117,6 +117,7 @@ better_gif_picker.new = 0xd175d37
 better_mutual_servers.list = 0x11f1f118
 better_plus_reacts.emoji_table = 0x1b3c2d00
 better_plus_reacts.names = 6276
+better_poll_details.render = 0x11215709
 better_upload_button.on_attach_click = 0xea4b500
 block_krisp.krisp_global_init = none
 blur_nsfw.pick_obscure_reason = 0x1900f020
