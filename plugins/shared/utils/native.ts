@@ -1,5 +1,6 @@
 export const setSilentTyping = equicord.native.setSilentTyping?.bind(equicord.native);
 export const openChannel = equicord.native.openChannel?.bind(equicord.native);
+export const openAccountPanelProfile = equicord.native.openAccountPanelProfile?.bind(equicord.native);
 export const anonymisedUploads = equicord.native.anonymisedUploads?.bind(equicord.native);
 export const selfVideo = equicord.native.selfVideo?.bind(equicord.native);
 export const toggleSelfVideo = equicord.native.toggleSelfVideo?.bind(equicord.native);
@@ -17,6 +18,9 @@ export const setExternalMusicState = equicord.native.setExternalMusicState?.bind
 export const setMicLoopback = equicord.native.setMicLoopback?.bind(equicord.native);
 export const setStreamerMode = equicord.native.setStreamerMode?.bind(equicord.native);
 export const setLocalActivity = equicord.native.setLocalActivity?.bind(equicord.native);
+export const setMemberBanners = equicord.native.setMemberBanners?.bind(equicord.native);
+export const setUsrbgBanners = equicord.native.setUsrbgBanners?.bind(equicord.native);
+export const profileBanners = equicord.native.profileBanners?.bind(equicord.native);
 export const setRelativeTimeFloor = equicord.native.setRelativeTimeFloor?.bind(equicord.native);
 export const selfVoiceState = equicord.native.selfVoiceState?.bind(equicord.native);
 export const toggleSelfMute = equicord.native.toggleSelfMute?.bind(equicord.native);

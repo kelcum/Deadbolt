@@ -319,7 +319,12 @@ pub fn for_row(row: Row) -> Vec<Decoration> {
 }
 
 pub fn clicked(click: &str) {
-    if let Ok(payload) = serde_json::from_str(click) {
-        crate::bridge::dispatch_event("equicord:member-decorator-click", payload);
+    if let Ok(payload) = serde_json::from_str::<Value>(click) {
+        let event = if payload["slot"] == "profile_section" {
+            "equicord:extension-click"
+        } else {
+            "equicord:member-decorator-click"
+        };
+        crate::bridge::dispatch_event(event, payload);
     }
 }

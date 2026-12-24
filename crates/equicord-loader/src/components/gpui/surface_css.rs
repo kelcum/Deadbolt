@@ -4,8 +4,8 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 
 use cssparser::{
-    AtRuleParser, DeclarationParser, ParseError, Parser, ParserInput, ParserState, QualifiedRuleParser,
-    RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token, parse_important,
+    AtRuleParser, DeclarationParser, ParseError, Parser, ParserState, QualifiedRuleParser, RuleBodyItemParser,
+    RuleBodyParser, StyleSheetParser, Token, parse_important,
 };
 
 use super::surface_style::{self as style, PropertyValue, SurfaceStyle};
@@ -605,15 +605,15 @@ impl Css {
         }
     }
 
-    fn nested<'i>(&mut self, input: &mut Parser<'i, '_>) -> Result<(), ParseError<'i, ()>> {
+    fn nested<'i>(&mut self, input: &mut Parser<'i>) -> Result<(), ParseError<()>> {
         if self.depth >= MAX_SELECTOR_DEPTH {
-            return Err(input.new_custom_error(()));
+            return Err(ParseError::custom(()));
         }
         self.depth += 1;
         let mut rules = RuleBodyParser::new(input, self);
         while let Some(item) = rules.next() {
-            if let Err((error, text)) = item {
-                rules.parser.issue(error.location.line, text);
+            if let Err((_, text, location)) = item {
+                rules.parser.issue(location.line, text);
             }
         }
         self.depth -= 1;
@@ -628,11 +628,11 @@ impl<'i> DeclarationParser<'i> for Css {
     fn parse_value<'t>(
         &mut self,
         name: cssparser::CowRcStr<'i>,
-        input: &mut Parser<'i, 't>,
+        input: &mut Parser<'i>,
         start: &ParserState,
-    ) -> Result<(), ParseError<'i, ()>> {
+    ) -> Result<(), ParseError<()>> {
         if !name.starts_with("--") {
-            return Err(input.new_custom_error(()));
+            return Err(ParseError::custom(()));
         }
         let declaration = Declarations.parse_value(name, input, start)?;
         self.rules.push((vec![RuleSelector::Root], vec![declaration]));
@@ -659,10 +659,10 @@ impl<'i> AtRuleParser<'i> for Css {
     fn parse_prelude<'t>(
         &mut self,
         name: cssparser::CowRcStr<'i>,
-        input: &mut Parser<'i, 't>,
-    ) -> Result<(), ParseError<'i, ()>> {
+        input: &mut Parser<'i>,
+    ) -> Result<(), ParseError<()>> {
         if !name.eq_ignore_ascii_case("media") {
-            return Err(input.new_custom_error(()));
+            return Err(ParseError::custom(()));
         }
         input.expect_parenthesis_block()?;
         input.parse_nested_block(|condition| {
@@ -670,7 +670,7 @@ impl<'i> AtRuleParser<'i> for Css {
             condition.expect_colon()?;
             if self.issues.is_some() {
                 if !matches!(condition.expect_ident()?.as_ref(), "light" | "dark") {
-                    return Err(condition.new_custom_error(()));
+                    return Err(ParseError::custom(()));
                 }
             } else {
                 condition.expect_ident_matching(if self.light { "light" } else { "dark" })?;
@@ -681,17 +681,12 @@ impl<'i> AtRuleParser<'i> for Css {
         Ok(())
     }
 
-    fn parse_block<'t>(
-        &mut self,
-        _: (),
-        _: &ParserState,
-        input: &mut Parser<'i, 't>,
-    ) -> Result<(), ParseError<'i, ()>> {
+    fn parse_block<'t>(&mut self, _: (), _: &ParserState, input: &mut Parser<'i>) -> Result<(), ParseError<()>> {
         self.nested(input)
     }
 }
 
-fn selector<'i>(input: &mut Parser<'i, '_>) -> Result<Selector, ParseError<'i, ()>> {
+fn selector<'i>(input: &mut Parser<'i>) -> Result<Selector, ParseError<()>> {
     input.skip_whitespace();
     let mut node = compound(input, 0)?;
     let mut ancestors = Vec::new();
@@ -706,7 +701,7 @@ fn selector<'i>(input: &mut Parser<'i, '_>) -> Result<Selector, ParseError<'i, (
             break;
         }
         if node.part != Part::Container || ancestors.len() == MAX_SELECTOR_DEPTH {
-            return Err(input.new_custom_error(()));
+            return Err(ParseError::custom(()));
         }
         let relation = if input.try_parse(|parser| parser.expect_delim('>')).is_ok() {
             input.skip_whitespace();
@@ -714,7 +709,7 @@ fn selector<'i>(input: &mut Parser<'i, '_>) -> Result<Selector, ParseError<'i, (
         } else if spaced {
             Relation::Descendant
         } else {
-            return Err(input.new_custom_error(()));
+            return Err(ParseError::custom(()));
         };
         ancestors.push((node, relation));
         node = compound(input, 0)?;
@@ -727,7 +722,7 @@ fn selector<'i>(input: &mut Parser<'i, '_>) -> Result<Selector, ParseError<'i, (
     }
 
     if node.component.is_some() || (!has_data && !native && !matches!(node.part, Part::Svg | Part::Node)) {
-        return Err(input.new_custom_error(()));
+        return Err(ParseError::custom(()));
     }
     Ok(Selector {
         target: node,
@@ -737,9 +732,9 @@ fn selector<'i>(input: &mut Parser<'i, '_>) -> Result<Selector, ParseError<'i, (
     })
 }
 
-fn compound<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<Compound, ParseError<'i, ()>> {
+fn compound<'i>(input: &mut Parser<'i>, depth: usize) -> Result<Compound, ParseError<()>> {
     if depth == MAX_PSEUDO_DEPTH {
-        return Err(input.new_custom_error(()));
+        return Err(ParseError::custom(()));
     }
     let start = input.position();
     let mut node = Compound {
@@ -774,7 +769,7 @@ fn compound<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<Compound, Pa
             .next()
             .is_none_or(|part| !part.starts_with(char::is_uppercase))
         {
-            return Err(input.new_custom_error(()));
+            return Err(ParseError::custom(()));
         }
         node.component = Some(name);
         return Ok(node);
@@ -803,7 +798,7 @@ fn compound<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<Compound, Pa
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                 {
-                    return Err(input.new_custom_error(()));
+                    return Err(ParseError::custom(()));
                 }
                 node.id.get_or_insert_default().push_str(part);
             }
@@ -818,7 +813,7 @@ fn compound<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<Compound, Pa
                             Token::Ident(name) if name.eq_ignore_ascii_case("image") => Part::Image,
                             Token::Ident(name) if name.eq_ignore_ascii_case("before") => Part::Before,
                             Token::Ident(name) if name.eq_ignore_ascii_case("after") => Part::After,
-                            _ => return Err(input.new_custom_error(())),
+                            _ => return Err(ParseError::custom(())),
                         };
                         break;
                     }
@@ -838,14 +833,14 @@ fn compound<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<Compound, Pa
                                 Token::Number { int_value: Some(n), .. } if *n > 0 => Index::Number(*n as usize),
                                 Token::Ident(name) if name.eq_ignore_ascii_case("odd") => Index::Odd,
                                 Token::Ident(name) if name.eq_ignore_ascii_case("even") => Index::Even,
-                                _ => return Err(input.new_custom_error(())),
+                                _ => return Err(ParseError::custom(())),
                             };
                             return Ok(Pseudo::Child {
                                 reverse: name.eq_ignore_ascii_case("nth-last-child"),
                                 index,
                             });
                         }
-                        let parse_branch = |input: &mut Parser<'i, '_>| {
+                        let parse_branch = |input: &mut Parser<'i>| {
                             input.skip_whitespace();
                             compound(input, depth + 1)
                         };
@@ -858,10 +853,10 @@ fn compound<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<Compound, Pa
                         } else if name.eq_ignore_ascii_case("where") {
                             Ok(Pseudo::Where(branches))
                         } else {
-                            Err(input.new_custom_error(()))
+                            Err(ParseError::custom(()))
                         }
                     })?,
-                    _ => return Err(input.new_custom_error(())),
+                    _ => return Err(ParseError::custom(())),
                 };
                 node.pseudos.push(pseudo);
             }
@@ -872,15 +867,15 @@ fn compound<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<Compound, Pa
         }
     }
     if input.position() == start {
-        return Err(input.new_custom_error(()));
+        return Err(ParseError::custom(()));
     }
     Ok(node)
 }
 
-fn attribute<'i>(input: &mut Parser<'i, '_>) -> Result<Attribute, ParseError<'i, ()>> {
+fn attribute<'i>(input: &mut Parser<'i>) -> Result<Attribute, ParseError<()>> {
     let name = input.expect_ident_cloned()?.to_string();
     if !(name.starts_with("data-") || name == "id" && input.is_exhausted()) {
-        return Err(input.new_custom_error(()));
+        return Err(ParseError::custom(()));
     }
     if input.is_exhausted() {
         return Ok(Attribute {
@@ -898,7 +893,7 @@ fn attribute<'i>(input: &mut Parser<'i, '_>) -> Result<Attribute, ParseError<'i,
         Token::PrefixMatch => AttributeValue::Prefix(text),
         Token::SuffixMatch => AttributeValue::Suffix(text),
         Token::SubstringMatch => AttributeValue::Contains(text),
-        _ => return Err(input.new_custom_error(())),
+        _ => return Err(ParseError::custom(())),
     };
     let ignore_case = input.try_parse(|input| input.expect_ident_matching("i")).is_ok();
     if !ignore_case {
@@ -916,7 +911,7 @@ impl<'i> QualifiedRuleParser<'i> for Css {
     type QualifiedRule = ();
     type Error = ();
 
-    fn parse_prelude<'t>(&mut self, input: &mut Parser<'i, 't>) -> Result<Self::Prelude, ParseError<'i, ()>> {
+    fn parse_prelude<'t>(&mut self, input: &mut Parser<'i>) -> Result<Self::Prelude, ParseError<()>> {
         Ok(input.parse_comma_separated_ignoring_errors(|input| {
             if input
                 .try_parse(|input| {
@@ -933,7 +928,7 @@ impl<'i> QualifiedRuleParser<'i> for Css {
                 return match name.as_ref() {
                     "theme-light" => Ok(RuleSelector::Mode(true)),
                     "theme-dark" => Ok(RuleSelector::Mode(false)),
-                    _ => Err(input.new_custom_error(())),
+                    _ => Err(ParseError::custom(())),
                 };
             }
             if input
@@ -958,10 +953,10 @@ impl<'i> QualifiedRuleParser<'i> for Css {
         &mut self,
         selectors: Vec<RuleSelector>,
         _: &ParserState,
-        input: &mut Parser<'i, 't>,
-    ) -> Result<Self::QualifiedRule, ParseError<'i, ()>> {
+        input: &mut Parser<'i>,
+    ) -> Result<Self::QualifiedRule, ParseError<()>> {
         if selectors.is_empty() {
-            return Err(input.new_custom_error(()));
+            return Err(ParseError::custom(()));
         }
         if selectors.iter().all(|selector| matches!(selector, RuleSelector::Root))
             || selectors
@@ -974,7 +969,7 @@ impl<'i> QualifiedRuleParser<'i> for Css {
         for result in RuleBodyParser::new(input, &mut Declarations) {
             match result {
                 Ok(value) => declarations.push(value),
-                Err((error, text)) => self.issue(error.location.line, text),
+                Err((_, text, location)) => self.issue(location.line, text),
             }
         }
         self.rules.push((selectors, declarations));
@@ -1001,9 +996,9 @@ impl<'i> DeclarationParser<'i> for Declarations {
     fn parse_value<'t>(
         &mut self,
         name: cssparser::CowRcStr<'i>,
-        input: &mut Parser<'i, 't>,
+        input: &mut Parser<'i>,
         _: &ParserState,
-    ) -> Result<Declaration, ParseError<'i, ()>> {
+    ) -> Result<Declaration, ParseError<()>> {
         let start = input.position();
         let (end, important) = loop {
             let end = input.position();
@@ -1030,7 +1025,7 @@ impl<'i> DeclarationParser<'i> for Declarations {
         } else {
             let property = style::css_property(&name.to_ascii_lowercase());
             let value = DeclarationValue::Property(
-                PropertyValue::parse(&property, text).ok_or_else(|| input.new_custom_error(()))?,
+                PropertyValue::parse(&property, text).ok_or_else(|| ParseError::custom(()))?,
             );
             (property, value)
         };
@@ -1057,8 +1052,7 @@ fn compile(css: &str) -> Stylesheet {
 }
 
 pub(crate) fn diagnostics(css: &str) -> Vec<(u32, String)> {
-    let mut input = ParserInput::new(css);
-    let mut parser = Parser::new(&mut input);
+    let mut parser = Parser::new(css);
     let mut body = Css {
         light: false,
         issues: Some(Vec::new()),
@@ -1067,10 +1061,10 @@ pub(crate) fn diagnostics(css: &str) -> Vec<(u32, String)> {
     };
     let mut errors = Vec::new();
     for result in StyleSheetParser::new(&mut parser, &mut body) {
-        if let Err((error, text)) = result
+        if let Err((_, text, location)) = result
             && errors.len() < 100
         {
-            errors.push((error.location.line, text));
+            errors.push((location.line, text));
         }
     }
     for (line, text) in errors {
@@ -1082,8 +1076,7 @@ pub(crate) fn diagnostics(css: &str) -> Vec<(u32, String)> {
 }
 
 fn compile_mode(css: &str, light: bool) -> Stylesheet {
-    let mut input = ParserInput::new(css);
-    let mut tokens = Parser::new(&mut input);
+    let mut tokens = Parser::new(css);
     let mut body = Css {
         light,
         issues: None,

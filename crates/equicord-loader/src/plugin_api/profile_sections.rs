@@ -29,6 +29,22 @@ static SCOPE_APP: AtomicUsize = AtomicUsize::new(0);
 static SCOPE_SIDE_BAR: AtomicBool = AtomicBool::new(false);
 static CARD_MODE: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_SHOWN: AtomicBool = AtomicBool::new(false);
+static BEFORE_ROLES: AtomicBool = AtomicBool::new(false);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static ROLE_SECTION: AtomicUsize = AtomicUsize::new(0);
+static ACTIVITY_SHOWN: AtomicBool = AtomicBool::new(false);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static BANNER_HEIGHT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static BANNER: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static ACTIVITY_CARD: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static PROFILE_PALETTE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    pub(crate) static COLLECTION_COLORS: std::cell::Cell<[Option<[f32; 4]>; 2]> = const { std::cell::Cell::new([None; 2]) };
+}
 
 const MAX_PROFILE_SECTIONS: usize = 8;
 #[cfg(target_arch = "x86_64")]
@@ -47,6 +63,7 @@ struct Factory {
 }
 
 struct Profile {
+    has_activity: bool,
     request: u64,
     requested_at: Instant,
     pending: HashMap<(bool, String), u64>,
@@ -192,6 +209,7 @@ fn resolve(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
     }
     let now = Instant::now();
     let profile = registry.profiles.entry(key).or_insert_with(|| Profile {
+        has_activity: false,
         request,
         requested_at: now,
         pending: HashMap::new(),
@@ -568,123 +586,216 @@ fn visible_profile_sections() -> Vec<crate::plugin_api::extensions::ExtensionEnt
         .collect()
 }
 
-#[repr(C)]
-struct RoleSection([u64; 4]);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static THEME_FIELDS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+static PROFILE_LIGHT: AtomicUsize = AtomicUsize::new(2);
 
-#[allow(clippy::too_many_arguments)]
-extern "C-unwind" fn roles_detour(
-    card: usize,
-    props: usize,
-    key: usize,
-    len: usize,
-    roles: usize,
-    shown: usize,
-    widths: usize,
-    hidden: usize,
-    expanded: usize,
-    member: usize,
-    window: usize,
-    cx: usize,
-) -> RoleSection {
-    // SAFETY: the checked role builder returns its 32-byte element indirectly on all three ABIs.
-    let original: extern "C-unwind" fn(
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-        usize,
-    ) -> RoleSection = unsafe { core::mem::transmute(ROLES_TRAMP.load(Ordering::Acquire)) };
-    let mut section = original(
-        card, props, key, len, roles, shown, widths, hidden, expanded, member, window, cx,
-    );
-    let user = SCOPE_USER.load(Ordering::Relaxed);
-    if section.0[0] == 0 || !crate::plugin_api::extensions::is_snowflake(user) || !gpui::is_ready() {
-        return section;
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn theme_fields(image: &Image, body: usize) -> Option<(usize, usize)> {
+    use crate::utils::ops::{Operand, Target};
+    let roles = function_using(image, b"pb-roles-last-{}-{}").ok()?;
+    let mut common = None::<BTreeSet<_>>;
+    for start in [roles, body] {
+        let (_, end) = image.function_bounds(start)?;
+        let mut candidates = BTreeSet::new();
+        let mut modes = HashMap::new();
+        flow::walk_with_output::<()>(image, start, end, |insn, state| {
+            match insn.op {
+                Op::Compare {
+                    lhs,
+                    rhs: Operand::Imm(value @ (2 | 255)),
+                } => {
+                    if let Value::Loaded {
+                        from: flow::Holder::Argument(1),
+                        offset,
+                        size: 1,
+                    } = state.operand(lhs)
+                    {
+                        modes.entry(offset).or_insert_with(BTreeSet::new).insert(value);
+                    }
+                }
+                Op::Call(Target::Direct(target)) => {
+                    if let Value::Loaded {
+                        from: flow::Holder::Argument(1),
+                        offset,
+                        size: 4,
+                    } = state.argument(0)
+                        && modes.get(&(offset + 8)).is_some_and(|seen| seen.len() == 2)
+                        && offset > 0
+                    {
+                        candidates.insert((target, offset as usize, offset as usize + 8));
+                    }
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        if let Some(previous) = common.take() {
+            candidates.retain(|field| previous.contains(field));
+        }
+        common = Some(candidates);
     }
-    let g = Gpui;
+    let fields = common?;
+    let &(_, rgb, mode) = fields.first()?;
+    (fields.len() == 1).then_some((rgb, mode))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn profile_contrast(mode: u8, rgb: u32) -> usize {
+    match mode {
+        0 => 1,
+        1 => 0,
+        2 => usize::from(299 * (rgb >> 16 & 255) + 587 * (rgb >> 8 & 255) + 114 * (rgb & 255) >= 127500),
+        _ => 2,
+    }
+}
+
+fn profile_is_light(profile: &Json) -> Option<bool> {
+    ["guild_member_profile", "user_profile"]
+        .into_iter()
+        .find_map(|field| profile[field]["theme_colors"][0].as_u64())
+        .map(|rgb| 299 * (rgb >> 16 & 255) + 587 * (rgb >> 8 & 255) + 114 * (rgb & 255) >= 127500)
+}
+
+fn light_profile(user: u64, guild: u64) -> bool {
+    match PROFILE_LIGHT.load(Ordering::Relaxed) {
+        0 => return false,
+        1 => return true,
+        _ => {}
+    }
+    type ProfileColors = HashMap<(u64, u64), (Instant, Option<bool>)>;
+    static COLORS: LazyLock<Mutex<ProfileColors>> = LazyLock::new(Mutex::default);
+    let mut colors = COLORS.lock().unwrap_or_else(|err| err.into_inner());
+    let key = (user, guild);
+    let cached = colors.get(&key).copied();
+    if cached.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(10)) {
+        if colors.len() >= MAX_PROFILES {
+            colors.clear();
+        }
+        colors.insert(key, (Instant::now(), cached.and_then(|(_, light)| light)));
+        std::thread::spawn(move || {
+            let id = user.to_string();
+            let mut profile = crate::api::state::query(
+                "profile",
+                &id,
+                &if guild == 0 { String::new() } else { guild.to_string() },
+            );
+            if guild != 0 && profile.is_null() {
+                profile = crate::api::state::query("profile", &id, "");
+            }
+            let light = profile_is_light(&profile);
+            let mut colors = COLORS.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some((_, old)) = colors.get_mut(&key)
+                && *old != light
+            {
+                *old = light;
+                drop(colors);
+                gpui::redraw_workspace();
+            }
+        });
+    }
+    cached
+        .and_then(|(_, light)| light)
+        .unwrap_or_else(crate::api::styles::host_light_mode)
+}
+
+extern "C-unwind" fn append_role_control(mut list: usize, add_role: usize) -> usize {
+    use crate::plugin_api::member_list_decorators::{Decoration, Icon, rows};
+    // SAFETY: the checked two-argument append target is saved before redirecting this call.
+    let append: extern "C-unwind" fn(usize, usize) -> usize =
+        unsafe { core::mem::transmute(ROLES_TRAMP.load(Ordering::Acquire)) };
+    let user = SCOPE_USER.load(Ordering::Relaxed);
+    let Some(native) = crate::patches::better_activities::native() else {
+        return append(list, add_role);
+    };
+    if list == 0 || !crate::plugin_api::extensions::is_snowflake(user) || !gpui::is_ready() {
+        return append(list, add_role);
+    }
     let ctx = crate::plugin_api::extensions::live_context();
     if ctx.guild_id == 0 {
-        return section;
+        return append(list, add_role);
     }
-    let user = user.to_string();
     let guild = ctx.guild_id.to_string();
     let channel = ctx.channel_id.to_string();
-    let mut row = None;
-    let entries = crate::plugin_api::extensions::visible_for_slot("profile_section");
-    for entry in entries
+    let user_id = user.to_string();
+    for entry in crate::plugin_api::extensions::visible_for_slot("profile_section")
         .iter()
-        .filter(|e| e.meta["location"] == "roles" && entry_matches_profile_user(e, &user, &guild, &channel))
+        .filter(|e| e.meta["location"] == "roles" && entry_matches_profile_user(e, &user_id, &guild, &channel))
         .take(MAX_PROFILE_SECTIONS)
     {
-        let Some(icon) = g.valid_icon(&entry.meta) else {
+        let Some(icon) = Gpui.valid_icon(&entry.meta) else {
             continue;
         };
-        let Ok(place) = gpui::interned(&format!("profile-roles-{}-{}", entry.owner, entry.id)) else {
-            continue;
-        };
+        let light = light_profile(user, ctx.guild_id);
         let payload = json!({
             "slot": "profile_section", "owner": entry.owner, "id": entry.id,
-            "userId": user, "guildId": guild,
+            "userId": user_id, "guildId": guild,
         });
-        let (color, hover, _) = Gpui::slot_icon_colors(&entry.meta);
-        let button = g.slot_glyph_button_owned(
-            place,
-            &payload.to_string(),
-            &short_label(entry, 32),
-            g.hover_icon(icon, 16.0, color, hover),
-            24.0,
-            6.0,
-            Some([0.0, 0.0, 0.5, 0.12]),
-            |arg| {
-                if let Ok(payload) = serde_json::from_str(arg) {
-                    crate::bridge::dispatch_event("equicord:extension-click", payload);
-                }
-            },
-        );
-        let button = g.style(button, |style| style.border());
-        let line = row.take().unwrap_or_else(|| {
-            let line = g.style(g.flex(g.div()), |style| {
-                style.width(1.0);
-                style.put(style.layout.align_items, 4u8);
-                style.px::<2>(style.layout.gap, 4.0);
-            });
-            g.push_any(line, section.0)
-        });
-        row = Some(g.child(line, button));
+        let button = Decoration {
+            icon: Some(Icon::Native(icon.to_owned())),
+            text: None,
+            tooltip: Some(short_label(entry, 32)),
+            color: [0.72, 0.08, if light { 0.18 } else { 0.9 }, 0.8],
+            background: None,
+            size: 14.0,
+            click: Some(payload.to_string()),
+        };
+        // SAFETY: the role list owns each native element passed to its append function.
+        unsafe {
+            let item = rows::member_item(native, &button, native.scale());
+            list = append(
+                list,
+                native.styled(item, |style| {
+                    style.px::<4>(style.layout.padding, 4.0);
+                    style.px::<4>(style.layout.corner_radii, 6.0);
+                    style.border_with_color([0.0, 0.0, if light { 0.0 } else { 1.0 }, 0.13]);
+                }),
+            );
+        }
     }
-    if let Some(row) = row {
-        g.into_any(row, section.0.as_mut_ptr().cast());
+    append(list, add_role)
+}
+
+fn role_control_call(image: &Image, section: usize) -> Result<(usize, usize), String> {
+    use crate::utils::image::Callees;
+    let list = function_using(image, b"pb-roles-list")?;
+    if !image.callees(section, Callees::DIRECT_AND_SLOT_CALLS).contains(&list) {
+        return Err("profile does not build the role list".into());
     }
-    section
+    let toggle = function_using(image, b"profile.roles-toggle")?;
+    let calls = image.branches_of(list, Callees::DIRECT_AND_SLOT_CALLS);
+    let [.., (_, build), (_, first), (site, last)] = calls[..] else {
+        return Err("role list has no final controls".into());
+    };
+    if build != toggle || first != last {
+        return Err("role list controls changed".into());
+    }
+    crate::utils::arguments::forwards(image, last, 2).map_err(|err| err.describe("role control"))?;
+    Ok((site, last))
 }
 
 pub fn install_roles(image: &Image, section: usize) -> Result<(), String> {
-    crate::utils::arguments::forwards(image, section, if image.arm64 { 12 } else { 13 })
-        .map_err(|err| err.describe("role section"))?;
-    // SAFETY: the card's role section was matched by its id and both call sites, and the detour forwards every argument.
-    let hook = unsafe { crate::utils::hook::Hook::install(section, roles_detour as *const () as usize, &ROLES_TRAMP) }?;
-    std::mem::forget(hook);
-    Ok(())
+    let (site, append) = role_control_call(image, section)?;
+    crate::utils::hook::replace_direct_call(image, site, append, append_role_control as *const () as usize, || {
+        ROLES_TRAMP.store(append, Ordering::Release);
+        Ok(())
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 #[repr(u8)]
 enum Placement {
     Card,
     Sections,
     Collections,
+    BeforeContent,
     All,
 }
 
 fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Placement) -> Option<Div> {
-    let card = if placement == Placement::Collections {
+    let collections = matches!(placement, Placement::Collections | Placement::BeforeContent);
+    let card = if collections {
         None
     } else {
         build_profile_sections_div(g, &visible_profile_sections())
@@ -693,9 +804,11 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
         return card;
     }
     let mut sections = std::panic::catch_unwind(|| resolve(user_id, side_bar)).unwrap_or_default();
-    sections.retain(|(_, _, _, collection)| {
-        placement == Placement::All || *collection == (placement == Placement::Collections)
-    });
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if BANNER.load(Ordering::Acquire) != 0 {
+        sections.retain(|(owner, _, _, collection)| owner != "Timezones" || *collection);
+    }
+    sections.retain(|(_, _, _, collection)| placement == Placement::All || *collection == collections);
     if sections.is_empty() {
         return card;
     }
@@ -703,8 +816,9 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
         style.width(1.0);
         style.px::<2>(style.layout.gap, 8.0);
     });
-    for (owner, id, node, collection) in &sections {
+    for (owner, id, node, collection) in &mut sections {
         let slot = if *collection {
+            node["light"] = light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id).into();
             "profile_collection"
         } else {
             "profile_section"
@@ -745,12 +859,24 @@ extern "C" fn eq_profile_div_post(out: *mut u8, user_id: u64) {
 }
 
 extern "C" fn eq_profile_popout_post(out: *mut [u64; 4], user_id: u64) {
-    let placement = if MEMBER_SINCE_SHOWN.swap(false, Ordering::Relaxed) {
-        Placement::Collections
-    } else {
-        Placement::All
-    };
-    eq_profile_any_post(out, user_id, SCOPE_SIDE_BAR.load(Ordering::Relaxed), placement);
+    let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
+    let activity = ACTIVITY_SHOWN.swap(false, Ordering::Relaxed);
+    if !MEMBER_SINCE_SHOWN.swap(false, Ordering::Relaxed) {
+        let placement = if activity || BEFORE_ROLES.load(Ordering::Relaxed) {
+            Placement::Sections
+        } else {
+            Placement::All
+        };
+        eq_profile_any_post(out, user_id, side_bar, placement);
+    }
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(profile) = registry.profiles.get_mut(&(user_id, side_bar))
+        && profile.has_activity != activity
+    {
+        profile.has_activity = activity;
+        drop(registry);
+        gpui::redraw_workspace();
+    }
 }
 
 extern "C" fn eq_member_since_post(out: *mut [u64; 4]) {
@@ -758,40 +884,339 @@ extern "C" fn eq_member_since_post(out: *mut [u64; 4]) {
     if user_id == 0 {
         return;
     }
+    // SAFETY: the dates builder has returned its Option<AnyElement> in this slot.
+    if out.is_null() || unsafe { (*out)[0] } == 0 {
+        return;
+    }
     MEMBER_SINCE_SHOWN.store(true, Ordering::Relaxed);
-    eq_profile_any_post(
-        out,
-        user_id,
-        SCOPE_SIDE_BAR.load(Ordering::Relaxed),
-        Placement::Sections,
-    );
+    let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
+    let placement = if BEFORE_ROLES.load(Ordering::Relaxed)
+        || ACTIVITY_SHOWN.load(Ordering::Relaxed)
+        || had_activity(user_id, side_bar)
+    {
+        Placement::Sections
+    } else {
+        Placement::All
+    };
+    eq_profile_any_post(out, user_id, side_bar, placement);
 }
 
-extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool, placement: Placement) {
+fn had_activity(user: u64, side_bar: bool) -> bool {
+    REGISTRY
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .profiles
+        .get(&(user, side_bar))
+        .is_some_and(|profile| profile.has_activity)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn role_section_calls(image: &Image, body: usize) -> Result<([usize; 2], usize), String> {
+    let roles = function_using(image, b"pb-roles-last-{}-{}")?;
+    let (_, end) = image.function_bounds(body).ok_or("profile body has no bounds")?;
+    let sites: Vec<_> = image
+        .calls_in(body, end)
+        .into_iter()
+        .filter_map(|(site, target)| (target == roles).then_some(site))
+        .collect();
+    let [first, second] = sites[..] else {
+        return Err(format!("expected two profile role calls, found {}", sites.len()));
+    };
+    crate::utils::arguments::forwards(image, roles, 13).map_err(|err| err.describe("profile roles"))?;
+    Ok(([first, second], roles))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(clippy::too_many_arguments)]
+extern "C-unwind" fn role_section(
+    out: *mut [u64; 4],
+    card: usize,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+    f: usize,
+    h: usize,
+    mode: u8,
+    i: usize,
+    j: usize,
+    k: usize,
+) -> *mut [u64; 4] {
+    // SAFETY: Both profile calls return an optional AnyElement and forward the same 13 arguments.
+    let original: extern "C-unwind" fn(
+        *mut [u64; 4],
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        u8,
+        usize,
+        usize,
+        usize,
+    ) -> *mut [u64; 4] = unsafe { core::mem::transmute(ROLE_SECTION.load(Ordering::Acquire)) };
+    let result = original(out, card, a, b, c, d, e, f, h, mode, i, j, k);
+    let user = SCOPE_USER.load(Ordering::Relaxed);
+    let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
+    if user != 0
+        && !ACTIVITY_SHOWN.load(Ordering::Relaxed)
+        && !had_activity(user, side_bar)
+        && !MEMBER_SINCE_SHOWN.load(Ordering::Relaxed)
+        && !BEFORE_ROLES.load(Ordering::Relaxed)
+        && eq_profile_any_post(out, user, side_bar, Placement::BeforeContent)
+    {
+        BEFORE_ROLES.store(true, Ordering::Relaxed);
+    }
+    result
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn banner_call(image: &Image, bodies: &ProfileBodies) -> Result<(usize, usize, usize), String> {
+    let target = function_using(image, b"profile-banner-host")?;
+    let [site] = image.call_refs(target)[..] else {
+        return Err("profile banner call is not unique".into());
+    };
+    crate::utils::arguments::forwards(image, target, 5).map_err(|err| err.describe("profile banner"))?;
+    let (_, end) = image.function_bounds(target).ok_or("profile banner has no bounds")?;
+    let mut dimensions = BTreeSet::new();
+    let mut card = false;
+    let mut div = false;
+    flow::walk_with_output::<()>(image, target, end, |insn, state| {
+        match insn.op {
+            Op::Load {
+                dst,
+                mem: mem @ Mem { base: Some(base), .. },
+                size: 4,
+                ..
+            } if dst.0 >= 32 && state.value(base) == Value::Argument(1) && mem.accessed() > 0 => {
+                dimensions.insert(mem.accessed() as usize);
+            }
+            Op::Load {
+                mem: mem @ Mem { base: Some(base), .. },
+                size: 8,
+                ..
+            } if state.value(base) == Value::Argument(0) && mem.accessed() as usize == bodies.card_user => card = true,
+            Op::Call(crate::utils::ops::Target::Direct(callee)) if state.argument(0) == Value::Output => {
+                div |= image
+                    .function_bounds(callee)
+                    .is_some_and(|(a, b)| gpui::surface_layers::returns_div(image, a, b));
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+    if !card || !div {
+        return Err(format!("unrecognized profile banner (card {card}, div {div})"));
+    }
+    let mut heights = dimensions
+        .iter()
+        .filter(|&&offset| dimensions.contains(&(offset + size_of::<f32>())));
+    let (Some(&height), None) = (heights.next(), heights.next()) else {
+        return Err("profile banner height is not unique".into());
+    };
+    Ok((site, target, height))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: usize) -> *mut u8 {
+    // SAFETY: The checked call target is saved before patching the call.
+    let original: Body = unsafe { core::mem::transmute(BANNER.load(Ordering::Acquire)) };
+    let result = original(out, card, a, b, cx);
+    let user = card_user(card);
+    if user == 0 || out.is_null() || !gpui::is_ready() {
+        return result;
+    }
+    // SAFETY: The banner uses the same card and Context as the profile body.
+    let (side_bar, app) = unsafe {
+        (
+            ((card + CARD_MODE.load(Ordering::Relaxed)) as *const u8).read() == 2,
+            (cx as *const *mut core::ffi::c_void).read(),
+        )
+    };
+    let label = REGISTRY
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .profiles
+        .get(&(user, side_bar))
+        .and_then(|profile| profile.nodes.get(&(false, "timezones-profile".to_owned())))
+        .and_then(|node| Some((node["text"].as_str()?.to_owned(), node["tooltip"].as_str()?.to_owned())));
+    let Some((text, tooltip)) = label else {
+        return result;
+    };
+    // SAFETY: The banner builder reads this float from its live profile props.
+    let height = unsafe { ((a + BANNER_HEIGHT.load(Ordering::Relaxed)) as *const f32).read_unaligned() };
+    if !(24.0..=1024.0).contains(&height) {
+        return result;
+    }
+    gpui::render_with_app(app, || {
+        let g = Gpui;
+        let badge = g.style(g.div(), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset + 8, 8.0);
+            style.px::<1>(style.layout.inset, height - 24.0);
+            style.px::<1>(style.layout.size + 8, 20.0);
+            style.px::<4>(style.layout.corner_radii, 4.0);
+            style.px::<4>(style.layout.padding, 2.0);
+            style.px::<1>(style.layout.padding + 8, 6.0);
+            style.px::<1>(style.layout.padding + 24, 6.0);
+            style.background([0., 0., 0., 0.5]);
+        });
+        let badge = g.child(badge, g.text(&text, 11., 500., [0., 0., 1., 1.]));
+        let badge = g.child(badge, g.cover_button("timezones-profile", &tooltip, 2, |_| {}));
+        let div = out.cast::<Div>();
+        // SAFETY: The original initialized the verified Div return slot. Move it back with the badge attached.
+        unsafe { div.write(g.child(div.read(), badge)) };
+    });
+    result
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn activity_call(image: &Image, body: usize) -> Result<(usize, usize, bool), String> {
+    let (_, end) = image.function_bounds(body).ok_or("profile body has no bounds")?;
+    let cards = functions_referencing(image, b"activity-spotify-track");
+    let calls: Vec<_> = image
+        .calls_in(body, end)
+        .into_iter()
+        .filter(|(_, target)| cards.contains(target))
+        .collect();
+    let [(site, target)] = calls[..] else {
+        return Err(format!("expected one profile activity call, found {}", calls.len()));
+    };
+    crate::utils::arguments::forwards(image, target, 19).map_err(|err| err.describe("profile activity"))?;
+    use crate::components::theme_engine::ManaTheme;
+    let props = flow::walk_with_output(image, body, end, |insn, state| {
+        if let Op::Call(crate::utils::ops::Target::Direct(callee)) = insn.op
+            && callee == target
+        {
+            return ControlFlow::Break(state.argument(5));
+        }
+        ControlFlow::Continue(())
+    });
+    let mut fields = BTreeSet::new();
+    if let Some((_, end)) = image.function_bounds(target) {
+        flow::walk_with_output::<()>(image, target, end, |insn, state| {
+            if let Op::Load {
+                mem: mem @ Mem { base: Some(base), .. },
+                size: 8,
+                ..
+            } = insn.op
+                && state.value(base) == Value::Argument(4)
+            {
+                fields.insert(mem.accessed() as usize);
+            }
+            ControlFlow::Continue(())
+        });
+    }
+    let palette = props == Some(Value::Argument(1))
+        && fields.contains(&std::mem::offset_of!(ManaTheme, palette_tag))
+        && fields.contains(&std::mem::offset_of!(ManaTheme, palette_ptr));
+    Ok((site, target, palette))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(clippy::too_many_arguments)]
+extern "C-unwind" fn activity_card(
+    out: *mut [u64; 4],
+    a: usize,
+    b: usize,
+    c: u8,
+    d: u8,
+    e: usize,
+    f: u8,
+    h: usize,
+    i: usize,
+    j: usize,
+    k: u8,
+    l: usize,
+    m: usize,
+    n: usize,
+    o: usize,
+    p: usize,
+    q: usize,
+    r: usize,
+    s: usize,
+) -> *mut [u64; 4] {
+    // SAFETY: the relay saves the checked Win64 target before replacing the profile's 19-argument call.
+    let original: extern "C-unwind" fn(
+        *mut [u64; 4],
+        usize,
+        usize,
+        u8,
+        u8,
+        usize,
+        u8,
+        usize,
+        usize,
+        usize,
+        u8,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+    ) -> *mut [u64; 4] = unsafe { core::mem::transmute(ACTIVITY_CARD.load(Ordering::Acquire)) };
+    let result = original(out, a, b, c, d, e, f, h, i, j, k, l, m, n, o, p, q, r, s);
+    let user = SCOPE_USER.load(Ordering::Relaxed);
+    if user != 0 && !ACTIVITY_SHOWN.swap(true, Ordering::Relaxed) {
+        let side_bar = SCOPE_SIDE_BAR.load(Ordering::Relaxed);
+        if !BEFORE_ROLES.load(Ordering::Relaxed)
+            && (!MEMBER_SINCE_SHOWN.load(Ordering::Relaxed) || had_activity(user, side_bar))
+        {
+            let presence = crate::api::state::query("presence", &user.to_string(), "");
+            eq_profile_any_post(out, user, side_bar, collection_placement(&presence["activities"]));
+        }
+    }
+    result
+}
+
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+fn collection_placement(activities: &Json) -> Placement {
+    let mut cards = activities.as_array().into_iter().flatten().filter(|a| a["type"] != 4);
+    if cards.next().is_some_and(|a| a["type"] != 2 && a["name"] != "Spotify")
+        && cards.any(|a| a["type"] == 2 || a["name"] == "Spotify")
+    {
+        Placement::Collections
+    } else {
+        Placement::BeforeContent
+    }
+}
+
+extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool, placement: Placement) -> bool {
     if crate::plugin_api::extensions::is_snowflake(user_id) {
         crate::plugin_api::extensions::record_profile_user(user_id);
     }
     if out.is_null() || !gpui::is_ready() {
-        return;
+        return false;
     }
     // SAFETY: `out` holds the initialized 32-byte `AnyElement` (or `Option<AnyElement>`) from modal body.
     let orig = unsafe { *out };
     if orig[0] == 0 {
-        return;
+        return false;
     }
     let g = Gpui;
     let app = SCOPE_APP.load(Ordering::Relaxed) as *mut core::ffi::c_void;
     let Some(section) = gpui::render_with_app(app, || profile_sections_div(&g, user_id, side_bar, placement)) else {
-        return;
+        return false;
     };
     let outer = g.style(g.flex_col(g.flex(g.div())), |style| {
         style.width(1.0);
         style.px::<2>(style.layout.gap, 8.0);
     });
-    let outer = g.push_any(outer, orig);
-    let outer = g.child(outer, section);
+    let outer = if placement == Placement::BeforeContent {
+        g.push_any(g.child(outer, section), orig)
+    } else {
+        g.child(g.push_any(outer, orig), section)
+    };
     // SAFETY: `orig` was moved into `outer`; `into_any` writes the replacement `AnyElement` into `out`.
     g.into_any(outer, out.cast());
+    true
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -970,13 +1395,52 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
     // SAFETY: `card` is the card Phoenix is rendering, and the mode offset was located in this body.
     let side_bar = card >= 0x10000 && unsafe { ((card + CARD_MODE.load(Ordering::Relaxed)) as *const u8).read() } == 2;
     SCOPE_SIDE_BAR.store(side_bar, Ordering::Relaxed);
+    #[cfg(windows)]
+    if let Some(&(rgb, mode)) = THEME_FIELDS.get()
+        && a >= 0x10000
+    {
+        // SAFETY: both builders read these fields from the same live profile props argument.
+        let contrast = unsafe {
+            let mode = ((a + mode) as *const u8).read();
+            let rgb = if mode == 2 {
+                ((a + rgb) as *const u32).read_unaligned()
+            } else {
+                0
+            };
+            profile_contrast(mode, rgb)
+        };
+        PROFILE_LIGHT.store(contrast, Ordering::Relaxed);
+    }
+    #[cfg(windows)]
+    let previous_colors = {
+        use crate::components::theme_engine::{ManaTheme, palette_token};
+        let colors = if PROFILE_PALETTE.load(Ordering::Relaxed) && a >= 0x10000 {
+            let theme = a as *const ManaTheme;
+            // SAFETY: the activity builder reads both palette fields from these live profile props.
+            unsafe {
+                [
+                    "user-profile-overlay-background",
+                    "user-profile-overlay-background-hover",
+                ]
+                .map(|token| palette_token((*theme).palette_tag, (*theme).palette_ptr, token))
+            }
+        } else {
+            [None; 2]
+        };
+        COLLECTION_COLORS.replace(colors)
+    };
     MEMBER_SINCE_SHOWN.store(false, Ordering::Relaxed);
+    BEFORE_ROLES.store(false, Ordering::Relaxed);
+    ACTIVITY_SHOWN.store(false, Ordering::Relaxed);
     SCOPE_USER.store(user, Ordering::Relaxed);
     // SAFETY: `cx` is the card's `&mut Context`, which starts with its `&mut App`.
     SCOPE_APP.store(unsafe { (cx as *const usize).read() }, Ordering::Relaxed);
     let result = original(out, card, a, b, cx);
     SCOPE_USER.store(0, Ordering::Relaxed);
     eq_profile_popout_post(out.cast(), user);
+    #[cfg(windows)]
+    COLLECTION_COLORS.set(previous_colors);
+    PROFILE_LIGHT.store(2, Ordering::Relaxed);
     result
 }
 
@@ -1035,6 +1499,10 @@ pub fn install(image: &Image) -> String {
     }
     CARD_USER.store(bodies.card_user, Ordering::Relaxed);
     CARD_MODE.store(bodies.card_mode, Ordering::Relaxed);
+    #[cfg(windows)]
+    if let Some(fields) = theme_fields(image, bodies.popout_any) {
+        let _ = THEME_FIELDS.set(fields);
+    }
     // SAFETY: every target starts a builder found by its strings, returns its element in the sret it takes
     // first, and its detour forwards every argument the check counted.
     let mut targets = vec![(bodies.popout_any, popout_detour as *const () as usize, &POPOUT_TRAMP)];
@@ -1052,18 +1520,64 @@ pub fn install(image: &Image) -> String {
         ));
     }
     match unsafe { Hook::install_all(&targets) } {
-        Ok(()) => format!(
-            "profile_sections: hooked popout at {:#x}, about section at {} and {}, user at card {:#x}",
-            bodies.popout_any - image.base,
-            bodies
-                .about_div
-                .map_or("none".to_owned(), |about_div| format!("{:#x}", about_div - image.base)),
-            member_since.map_or_else(
-                |err| format!("no member since: {err}"),
-                |found| format!("member since at {:#x}", found.dates - image.base)
-            ),
-            bodies.card_user
-        ),
+        Ok(()) => {
+            #[cfg(windows)]
+            if let Err(err) = role_section_calls(image, bodies.popout_any).and_then(|(sites, target)| {
+                for site in sites {
+                    crate::utils::hook::replace_direct_call(
+                        image,
+                        site,
+                        target,
+                        role_section as *const () as usize,
+                        || {
+                            ROLE_SECTION.store(target, Ordering::Release);
+                            Ok(())
+                        },
+                    )?;
+                }
+                Ok(())
+            }) {
+                crate::log(&format!("profile_sections: {err}"));
+            }
+            #[cfg(windows)]
+            if let Err(err) = banner_call(image, &bodies).and_then(|(site, target, height)| {
+                crate::utils::hook::replace_direct_call(image, site, target, banner as *const () as usize, || {
+                    BANNER_HEIGHT.store(height, Ordering::Relaxed);
+                    BANNER.store(target, Ordering::Release);
+                    Ok(())
+                })
+            }) {
+                crate::log(&format!("profile_sections: {err}"));
+            }
+            #[cfg(windows)]
+            if let Err(err) = activity_call(image, bodies.popout_any).and_then(|(site, target, palette)| {
+                PROFILE_PALETTE.store(palette, Ordering::Relaxed);
+                crate::utils::hook::replace_direct_call(
+                    image,
+                    site,
+                    target,
+                    activity_card as *const () as usize,
+                    || {
+                        ACTIVITY_CARD.store(target, Ordering::Release);
+                        Ok(())
+                    },
+                )
+            }) {
+                crate::log(&format!("profile_sections: {err}"));
+            }
+            format!(
+                "profile_sections: hooked popout at {:#x}, about section at {} and {}, user at card {:#x}",
+                bodies.popout_any - image.base,
+                bodies
+                    .about_div
+                    .map_or("none".to_owned(), |about_div| format!("{:#x}", about_div - image.base)),
+                member_since.map_or_else(
+                    |err| format!("no member since: {err}"),
+                    |found| format!("member since at {:#x}", found.dates - image.base)
+                ),
+                bodies.card_user
+            )
+        }
         Err((target, err)) => {
             MEMBER_SINCE_TRAMP.store(0, Ordering::Relaxed);
             format!("profile_sections: hook at {target:#x} failed: {err}")
@@ -1087,6 +1601,65 @@ mod tests {
     use super::*;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Offset, Pins};
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn locates_the_profile_activity_and_banner_calls() {
+        let Some((_mem, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let bodies = locate_profile_bodies(&image).unwrap();
+        let (_, _, palette) = activity_call(&image, bodies.popout_any).unwrap();
+        assert!(palette);
+        banner_call(&image, &bodies).unwrap();
+        role_section_calls(&image, bodies.popout_any).unwrap();
+    }
+
+    #[test]
+    fn profile_contrast_prefers_the_server_theme() {
+        let mut profile = json!({"user_profile": {"theme_colors": [0xbfbfbf, 0xaaaaaa]}});
+        assert_eq!(profile_is_light(&profile), Some(true));
+        profile["guild_member_profile"] = json!({"theme_colors": [0x252525, 0x303030]});
+        assert_eq!(profile_is_light(&profile), Some(false));
+        assert_eq!(profile_is_light(&Json::Null), None);
+    }
+
+    #[test]
+    fn collections_precede_spotify_with_or_without_a_game() {
+        let spotify = json!({"name": "Spotify", "type": 2});
+        let game = json!({"name": "Gramophone", "type": 0});
+        assert!(collection_placement(&json!([spotify])) == Placement::BeforeContent);
+        assert!(collection_placement(&json!([{"type":4}, spotify, game])) == Placement::BeforeContent);
+        assert!(collection_placement(&json!([game, spotify])) == Placement::Collections);
+    }
+
+    #[test]
+    fn locates_the_control_after_the_role_toggle() {
+        let Some((_mem, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let section = function_using(&image, b"pb-roles-last-{}-{}").unwrap();
+        role_control_call(&image, section).unwrap();
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn profile_theme_uses_the_same_fields_for_roles_and_activities() {
+        let Some((_mem, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let body = locate_profile_bodies(&image).unwrap().popout_any;
+        assert!(theme_fields(&image, body).is_some());
+    }
+
+    #[test]
+    fn profile_contrast_respects_explicit_and_automatic_modes() {
+        assert_eq!(profile_contrast(0, 0), 1);
+        assert_eq!(profile_contrast(1, 0xffffff), 0);
+        assert_eq!(profile_contrast(2, 0xbfbfbf), 1);
+        assert_eq!(profile_contrast(2, 0x111111), 0);
+        assert_eq!(profile_contrast(255, 0), 2);
+    }
 
     #[test]
     fn locates_profile_sections_hooks() {

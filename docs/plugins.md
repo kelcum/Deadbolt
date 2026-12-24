@@ -74,6 +74,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Read or watch the chat input's text by channel | `DraftStore.getDraft` and `DraftStore.getDrafts` from `@api/Stores`, the `equicord:draft-change` event | `plugins/draftNavigator` |
 | Insert text at the cursor of the chat input, or replace the whole draft | `insertTextIntoChatInputBox` from `@utils/discord`, `equicord.composer.setDraft` | `plugins/quickMention` |
 | Read, watch or set streamer mode | `StreamerModeStore.enabled`, the `equicord:streamer-mode` event, `setStreamerMode` from `@utils/native` | `plugins/streamerModeOnStream` |
+| Draw users' banners behind their member list rows | `setMemberBanners` from `@utils/native` | `plugins/bannersEverywhere` |
 | Round relative times like "3 days ago" down instead of to the nearest unit | `setRelativeTimeFloor` from `@utils/native` | `plugins/dontRoundMyTimestamps` |
 | Show your own activity next to Phoenix's games, music and custom status | `setLocalActivity` from `@utils/native` | `plugins/richPresence` |
 | Get a user Phoenix has cached | `getCachedUser` from `@api/Users` | `plugins/relationshipNotifier` |
@@ -94,6 +95,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Read a slash command's reply target | `ctx.messageReference` in `execute(args, ctx)` | `plugins/spotifyShareCommands` keeps the target by returning content |
 | Add slash commands, with replies only you see | `commands` in the manifest, or `registerCommand` from `@api/Commands` | `plugins/betterCommands` |
 | Add buttons to the chat input bar | `addChatBarButton` from `@api/ChatButtons` | `plugins/silentMessageToggle` |
+| Add buttons to the box a message is edited in, or know when an edit starts | `addChatBarButton` with `chat: "edit"`, the `equicord:message-edit` event | `plugins/addAttachments` |
 | Wrap the native and plugin chat buttons | Pass `chatBarButtonWrapper: { open, priority?, hideWhenDisabled? }` to `addChatBarButton` or `updateChatBarButton`. Higher priorities wrap lower ones. The default is zero. Wrappers require a nonempty native action list. `hideWhenDisabled` hides the wrapper when Send is disabled, only its optional divider accompanies it and no plugin button is enabled. Unknown native actions keep the wrapper visible. | `plugins/hideChatButtons` |
 | Add buttons to the expression picker or the GIF picker | `addExpressionPickerButton` from `@api/ExpressionPicker`, `addGifPickerButton` from `@api/GifPicker` | `plugins/favoriteAnything`, `plugins/gifProviderSwitcher` |
 | Add buttons to the bar over a hovered message | `messagePopoverButton` in the manifest, or `addMessagePopoverButton` from `@api/MessagePopover` | `plugins/baseDecoder` |
@@ -215,6 +217,8 @@ There is no JSX here. `render` returns a decoration, an array of them or nothing
 A row is `{ id, label, onClick(event) }`, and `event` has the `messageId`, `channelId`, `guildId` and `userId` the menu was opened on, where known, and the modifier keys held on the click. A boolean `checked` makes it a checkbox, with `radio: true` a radio row. A click does not change `checked`, call `updateContextMenuItem` for that. `danger` draws the row red. Use `color: "#rrggbb"` to request a custom label color. Unsupported renderers use the default. `icon` is one of Phoenix's icon paths, `after` and `before` place it next to the row with that label, and `requires` (`"guild"`, `"message"` and so on, see `equicord.d.ts`) hides it where that is missing.
 
 `render(context)` decides per opening, like the patch callbacks of Equicord. `context` has the `navId` and the ids the menu was opened on. The optional string fields `roleId`, `emojiId`, `stickerId` and `attachmentId` identify the clicked item. They require a recognized native Copy ID row. Role menus use the Copy Role ID callback. The expression picker and media viewer need a row ID of the form `devmode-copy-id-<id>`. Hide the action when the field is absent. On message menus, `context.selectedText` holds up to 16 KiB of selected UTF-8 text. It is absent for longer selections, when Phoenix has no `search-google` row or when the selection cannot be matched to the message. The callback runs on the JS thread once each time the menu opens, while Phoenix waits up to 100 ms, and returns what to change for this opening (`label`, `checked`, `danger`, `icon`, `children`, `onClick`), `{}` to show the row as it is, or null to hide it. A row whose plugin does not answer in time is hidden.
+
+`openContextMenu(event, navId, items)` opens a menu of your own at the pointer of a surface event. `items` is a function that returns rows with `id`, `label`, `action`, `checked` and `disabled`.
 
 `children` makes a submenu, with `{ type: "separator" }` for a line, and children can have children of their own. Radio rows show the same check mark as checkboxes. The server menu may show a row with `children` as a plain row.
 

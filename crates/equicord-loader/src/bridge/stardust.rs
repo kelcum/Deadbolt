@@ -696,6 +696,22 @@ fn workers_handle_bundled_events_and_unsubscribe() {
     for name in ["AlwaysAnimate", "Experiments"] {
         let mut source = super::builtin(name).unwrap();
         source.enabled = true;
+        if name == "AlwaysAnimate" {
+            source.code = std::borrow::Cow::Borrowed(
+                r#"
+                definePlugin({
+                    gatewayBefore: {
+                        READY(data) {
+                            data.user_settings.animate_emoji = true;
+                            data.user_settings.animate_stickers = 0;
+                            return data;
+                        },
+                        USER_SETTINGS_UPDATE() {}
+                    }
+                });
+            "#,
+            );
+        }
         engine.load(source);
     }
     assert_eq!(engine.active_count(), 2);

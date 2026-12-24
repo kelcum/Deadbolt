@@ -2171,6 +2171,7 @@
                     return sendMenu(slot, tgt, itemId, items);
                 },
             });
+            const windowMenus = makeSlot("window_menu");
             const accessorySlot = makeSlot("message_accessory");
             function toUiNode(value, inline = false) {
                 if (Array.isArray(value)) {
@@ -2609,6 +2610,10 @@
             };
             return Object.freeze({
                 contextMenus: Object.freeze({
+                    open({ clientX, clientY }, navId, items) {
+                        windowMenus.add(navId, { x: clientX, y: clientY });
+                        return windowMenus.openMenu(navId, items);
+                    },
                     addPatch(navId, patch) {
                         for (const id of [navId].flat().map(String)) {
                             if (!navPatches.has(id)) navPatches.set(id, new Set());

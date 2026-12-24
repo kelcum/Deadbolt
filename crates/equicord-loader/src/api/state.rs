@@ -1363,20 +1363,37 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         // Phoenix keeps the profiles it fetched as their REST responses, keyed by user and guild.
         "profile" => {
             let guild = (!arg2.is_empty()).then_some(arg2);
-            let row = phoenix_cache(|cache| cache.texts(c"SELECT v FROM meta WHERE k='domain.profiles'", &[])?.pop());
-            let Some(Value::Object(mut domain)) = row.and_then(|row| serde_json::from_str(&row).ok()) else {
-                return "null".to_owned();
-            };
-            let Some(Value::Array(profiles)) = domain.remove("profiles") else {
-                return "null".to_owned();
-            };
-            profiles
+            phoenix_profiles()
                 .into_iter()
                 .filter(|entry| entry["key"][0] == arg1 && guild.is_none_or(|guild| entry["key"][1] == guild))
                 .max_by_key(|entry| entry["fetched_at_ms"].as_u64())
                 .map_or_else(|| "null".to_owned(), |mut entry| entry["value"].take().to_string())
         }
+        "profileBanners" => {
+            let mut profiles = phoenix_profiles();
+            profiles.sort_by_key(|entry| entry["fetched_at_ms"].as_u64());
+            let banners: Map<String, Value> = profiles
+                .iter()
+                .filter_map(|entry| {
+                    let banner = entry["value"]["user_profile"]["banner"].as_str()?;
+                    let banner = json!({ "banner": banner, "fetchedAt": entry["fetched_at_ms"] });
+                    Some((entry["key"][0].as_str()?.to_owned(), banner))
+                })
+                .collect();
+            Value::Object(banners).to_string()
+        }
         _ => "null".to_owned(),
+    }
+}
+
+fn phoenix_profiles() -> Vec<Value> {
+    let row = phoenix_cache(|cache| cache.texts(c"SELECT v FROM meta WHERE k='domain.profiles'", &[])?.pop());
+    let Some(Value::Object(mut domain)) = row.and_then(|row| serde_json::from_str(&row).ok()) else {
+        return Vec::new();
+    };
+    match domain.remove("profiles") {
+        Some(Value::Array(profiles)) => profiles,
+        _ => Vec::new(),
     }
 }
 

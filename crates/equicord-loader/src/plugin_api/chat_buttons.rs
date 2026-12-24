@@ -116,7 +116,7 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
                 .as_str()
                 .filter(|text| !text.trim().is_empty())
                 .map_or_else(|| display_label(entry), |text| text.chars().take(160).collect());
-            let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+            let (color, hover, bg) = Gpui::bar_icon_colors(&entry.meta, false);
             if disabled {
                 let glyph = g.hover_icon(icon_path, 20.0, color, color);
                 let area = g.style(g.flex(g.div()), |style| {
@@ -282,7 +282,11 @@ fn composer_entries() -> Vec<ExtensionEntry> {
     let main = main_channel == 0 || COMPOSER_CHANNEL.load(Ordering::Relaxed) == main_channel;
     extensions::visible_for_slot("chat_button")
         .into_iter()
-        .filter(|entry| main || entry.meta["chat"].as_str() != Some("main"))
+        .filter(|entry| match entry.meta["chat"].as_str() {
+            Some("main") => main,
+            Some("edit") => false,
+            _ => true,
+        })
         .collect()
 }
 

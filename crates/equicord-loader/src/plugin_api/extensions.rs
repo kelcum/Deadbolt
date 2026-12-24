@@ -136,6 +136,7 @@ pub const VALID_SLOTS: &[&str] = &[
     "profile_section",
     "expression_picker",
     "gif_picker",
+    "window_menu",
 ];
 
 #[derive(Clone, Debug)]
@@ -167,6 +168,7 @@ fn slot_bit(slot: &str) -> u32 {
         "profile_section" => 1 << 10,
         "expression_picker" => 1 << 11,
         "gif_picker" => 1 << 12,
+        "window_menu" => 1 << 13,
         _ => 0,
     }
 }
@@ -193,6 +195,7 @@ pub fn register(owner: &str, slot: &str, target: &str, id: &str, meta: Value) ->
         return Err("extension id is required".to_owned());
     }
     let hidden = is_hidden(slot, owner, id);
+    let redraw = slot == "header_bar" || slot == "chat_button" && meta["chat"] == "edit";
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
     if slot == "message_accessory" {
         let scoped = reg
@@ -241,7 +244,7 @@ pub fn register(owner: &str, slot: &str, target: &str, id: &str, meta: Value) ->
     if slot == "message_accessory" || row_factory {
         redraw_accessories(accessory_factory || row_factory);
     }
-    if slot == "header_bar" {
+    if redraw {
         crate::components::gpui::redraw_workspace();
     }
     Ok(())
@@ -301,7 +304,8 @@ pub fn unregister(owner: &str, slot: &str, target: &str, id: &str) -> bool {
 /// Enables dynamic inline text, labels, badge counters, and `UiNode` updates without
 /// unregistering or losing click handlers.
 pub fn update(owner: &str, slot: &str, target: &str, id: &str, patch: Value) -> bool {
-    let redraw = patch.get("menu").is_some() || (slot == "chat_button" && patch.get("chatBarButtonWrapper").is_some());
+    let redraw = patch.get("menu").is_some()
+        || slot == "chat_button" && (patch.get("chatBarButtonWrapper").is_some() || patch.get("messageIds").is_some());
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = reg
         .iter_mut()
@@ -327,7 +331,9 @@ pub fn update(owner: &str, slot: &str, target: &str, id: &str, patch: Value) -> 
     if slot == "message_accessory" {
         redraw_accessories(false);
     }
-    if redraw {
+    if slot == "window_menu" {
+        super::notifications::card::redraw();
+    } else if redraw {
         crate::components::gpui::redraw_workspace();
     }
     true

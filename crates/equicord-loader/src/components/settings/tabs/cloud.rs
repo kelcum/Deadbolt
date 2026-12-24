@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -12,7 +12,7 @@ use crate::api::settings_model::{self, CLOUD_KEYS, CORE_KEYS, Literal, TOGGLES};
 use crate::api::{datastore, gateway, local_net, styles};
 use crate::components::artwork;
 use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
-use crate::patches::middle_click_tweaks;
+use crate::patches::authorize_page;
 use crate::plugin_api::notifications::{self, card::Click};
 use crate::plugin_api::settings;
 use crate::{home, log, plugins};
@@ -597,6 +597,14 @@ fn authorize() {
     me(move |id| authorize_for(setup, id));
 }
 
+fn oauth_response(result: Result<Response, String>) -> Value {
+    result
+        .ok()
+        .filter(|r| r.status == 200)
+        .map(|r| json(&r))
+        .unwrap_or_default()
+}
+
 fn authorize_for(setup: usize, id: String) {
     let base = base();
     if state()["secrets"][format!("{base}:{id}")].is_string() {
@@ -604,12 +612,12 @@ fn authorize_for(setup: usize, id: String) {
     }
     let url = format!("{base}/v1/oauth/settings");
     let done = move |result: Result<Response, String>| {
-        let config = result
-            .ok()
-            .filter(|response| response.status == 200)
-            .map(|response| json(&response));
-        let config = config.unwrap_or_default();
-        let (Some(client), Some(redirect)) = (config["clientId"].as_str(), config["redirectUri"].as_str()) else {
+        if SETUP.load(Ordering::Acquire) != setup {
+            return finish();
+        }
+        let config = oauth_response(result);
+        let client = config["clientId"].as_str().and_then(|s| s.parse::<u64>().ok());
+        let (Some(client), Some(redirect)) = (client, config["redirectUri"].as_str()) else {
             settings_model::set(AUTHENTICATED, false);
             return report("Setup failed, couldn't get the OAuth configuration.".to_owned());
         };
@@ -617,35 +625,19 @@ fn authorize_for(setup: usize, id: String) {
             settings_model::set(AUTHENTICATED, false);
             return report("Authorization redirect did not match the configured cloud backend.".to_owned());
         }
-        if !middle_click_tweaks::catches_urls() {
-            return report("Setup failed, the authorization redirect cannot be caught on this build.".to_owned());
-        }
-        let link = format!(
-            "discord://-/oauth2/authorize?client_id={}&response_type=code&redirect_uri={}&scope=identify",
-            escape(client),
+        let query = format!(
+            "client_id={client}&response_type=code&redirect_uri={}&scope=identify",
             escape(redirect)
         );
-        let grant = Grant {
+        *AWAITED.lock().unwrap_or_else(|err| err.into_inner()) = Some(Grant {
             setup,
             base,
             id,
             redirect: redirect.to_owned(),
-            since: Instant::now(),
-        };
-        *AWAITED.lock().unwrap_or_else(|err| err.into_inner()) = Some(grant);
-        // A second Phoenix hands the link to this one, which opens its own authorize page.
-        std::thread::spawn(move || {
-            let handed = std::env::current_exe().and_then(|exe| {
-                std::process::Command::new(exe)
-                    .env_remove("LD_PRELOAD")
-                    .env_remove("DYLD_INSERT_LIBRARIES")
-                    .args(["--url", "--", &link])
-                    .status()
-            });
-            if let Err(err) = handed {
-                notifications::show(format!("Setup failed: {err}"));
-            }
         });
+        if !authorize_page::open(&query) {
+            return report("Could not open Discord's authorization page.".to_owned());
+        }
         finish();
     };
     rest::public_get(json!({"method":"GET","path":url}), done);
@@ -656,21 +648,16 @@ struct Grant {
     base: String,
     id: String,
     redirect: String,
-    since: Instant,
 }
 
 // True for the redirect the authorize page opens, which then stays out of the browser.
 pub fn take_redirect(url: &str) -> bool {
-    let mut awaited = AWAITED.lock().unwrap_or_else(|err| err.into_inner());
-    let Some(grant) = awaited.take_if(|grant| {
-        grant.since.elapsed() < Duration::from_secs(600)
-            && url
-                .strip_prefix(&grant.redirect)
-                .is_some_and(|query| query.starts_with('?'))
+    let Some(grant) = AWAITED.lock().unwrap_or_else(|err| err.into_inner()).take_if(|grant| {
+        url.strip_prefix(&grant.redirect)
+            .is_some_and(|query| query.starts_with('?'))
     }) else {
         return false;
     };
-    drop(awaited);
     *REDIRECTED.lock().unwrap_or_else(|err| err.into_inner()) = Some((grant, url.to_owned()));
     submit(redeem, false, Box::new(|_| {}));
     true
@@ -687,20 +674,31 @@ fn redeem() {
     if SETUP.load(Ordering::Acquire) != setup {
         return finish();
     }
-    if !location.contains("code=") {
+    if !location
+        .split(['?', '&'])
+        .any(|part| part.strip_prefix("code=").is_some_and(|code| !code.is_empty()))
+    {
         return settle("Authorization was cancelled.".to_owned());
     }
-    let request = json!({ "method": "GET", "path": location, "headers": { "Accept": "application/json" } });
-    rest::external(&request, move |result| {
-        let data = result.map(|response| json(&response)).unwrap_or_default();
-        let Some(secret) = data["secret"].as_str() else {
-            let reason = brief(data["error"].as_str().unwrap_or("no secret returned"));
-            return report(format!("Setup failed: {reason}."));
-        };
-        if !save(|state| state["secrets"][format!("{base}:{id}")] = Value::from(secret)) {
-            return report("Setup failed, the cloud secret could not be saved.".to_owned());
+    me(move |current| {
+        if current != id || SETUP.load(Ordering::Acquire) != setup {
+            return finish();
         }
-        connect(setup);
+        let request = json!({ "method": "GET", "path": location, "headers": { "Accept": "application/json" } });
+        rest::external(&request, move |result| {
+            if SETUP.load(Ordering::Acquire) != setup {
+                return finish();
+            }
+            let data = oauth_response(result);
+            let Some(secret) = data["secret"].as_str().filter(|s| !s.is_empty()) else {
+                let reason = brief(data["error"].as_str().unwrap_or("no secret returned"));
+                return report(format!("Setup failed: {reason}."));
+            };
+            if !save(|state| state["secrets"][format!("{base}:{id}")] = Value::from(secret)) {
+                return report("Setup failed, the cloud secret could not be saved.".to_owned());
+            }
+            connect(setup);
+        });
     });
 }
 
@@ -1539,42 +1537,50 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn the_awaited_redirect_is_redeemed_and_nothing_else_is_taken() {
+    fn cloud_redeems_only_a_code_at_the_awaited_redirect() {
         let _home = crate::api::settings_model::tests::Home::new("redirect");
-        crate::api::rest::set_test_mock(Some(|_: &Value| {
-            Ok(crate::api::rest::Response {
-                status: 200,
-                text: r#"{"secret":"made-up-secret"}"#.to_owned(),
-                bytes: Vec::new(),
-                headers: Default::default(),
-            })
-        }));
         let redirect = "https://cloud.equicord.org/v1/oauth/callback";
-        let awaited = || super::Grant {
-            setup: super::SETUP.load(std::sync::atomic::Ordering::Acquire),
-            base: "https://cloud.equicord.org".to_owned(),
-            id: "1".to_owned(),
-            redirect: redirect.to_owned(),
-            since: std::time::Instant::now(),
-        };
-        let secret = || super::state()["secrets"]["https://cloud.equicord.org:1"].clone();
-
-        *super::AWAITED.lock().unwrap() = Some(awaited());
-        for other in [
-            redirect.to_owned(),
-            format!("{redirect}s?code=1"),
-            "https://example.com/v1/oauth/callback?code=1".to_owned(),
+        for (location, taken) in [
+            ("https://example.com/v1/oauth/callback?code=1", false),
+            ("https://cloud.equicord.org/v1/oauth/callback", false),
+            ("https://cloud.equicord.org/v1/oauth/callbacks?code=1", false),
+            ("https://cloud.equicord.org/v1/oauth/callback?error=access_denied", true),
+            ("https://cloud.equicord.org/v1/oauth/callback?othercode=1", true),
+            ("https://cloud.equicord.org/v1/oauth/callback?code=", true),
+            ("https://cloud.equicord.org/v1/oauth/callback?code=1", true),
         ] {
-            assert!(!super::take_redirect(&other), "{other}");
+            crate::api::rest::set_test_mock(Some(move |request: &Value| {
+                assert_eq!(request["method"], "GET");
+                let body = if request["path"] == "/users/@me" {
+                    json!({"id":"1"})
+                } else {
+                    assert_eq!(request["path"], "https://cloud.equicord.org/v1/oauth/callback?code=1");
+                    assert_eq!(request["headers"], json!({"Accept":"application/json"}));
+                    json!({"secret":"made-up-secret"})
+                };
+                Ok(crate::api::rest::Response {
+                    status: 200,
+                    text: body.to_string(),
+                    bytes: Vec::new(),
+                    headers: Default::default(),
+                })
+            }));
+            *super::AWAITED.lock().unwrap() = Some(super::Grant {
+                setup: super::SETUP.load(std::sync::atomic::Ordering::Acquire),
+                base: "https://cloud.equicord.org".to_owned(),
+                id: "1".to_owned(),
+                redirect: redirect.to_owned(),
+            });
+            assert_eq!(super::take_redirect(location), taken, "{location}");
+            assert_eq!(super::AWAITED.lock().unwrap().is_none(), taken, "{location}");
+            crate::api::rest::clear_test_mock();
+            let secret = super::state()["secrets"]["https://cloud.equicord.org:1"].clone();
+            if location.ends_with("?code=1") && taken {
+                assert_eq!(secret, "made-up-secret");
+            } else {
+                assert_eq!(secret, Value::Null, "{location}");
+            }
         }
-        assert!(super::take_redirect(&format!("{redirect}?error=access_denied")));
-        assert!(!super::take_redirect(&format!("{redirect}?code=1")));
-        assert_eq!(secret(), Value::Null);
-
-        *super::AWAITED.lock().unwrap() = Some(awaited());
-        assert!(super::take_redirect(&format!("{redirect}?code=1")));
-        crate::api::rest::clear_test_mock();
-        assert_eq!(secret(), "made-up-secret");
     }
 
     #[test]

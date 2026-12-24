@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use cssparser::{ParseError, Parser, ParserInput, Token};
+use cssparser::{ParseError, Parser, Token};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Translation {
@@ -63,8 +63,7 @@ pub(super) fn translation(text: &str) -> Option<Translation> {
 
 impl Transform {
     pub(super) fn parse(text: &str) -> Option<Self> {
-        let mut tokens = ParserInput::new(text);
-        let mut css = Parser::new(&mut tokens);
+        let mut css = Parser::new(text);
         let mut total = Self::default();
         if css.try_parse(|p| p.expect_ident_matching("none")).is_ok() {
             return css.is_exhausted().then_some(total);
@@ -90,7 +89,7 @@ impl Transform {
             .then_some(total)
     }
 
-    fn parse_function<'i>(p: &mut Parser<'i, '_>, function: &str) -> Result<Self, ParseError<'i, ()>> {
+    fn parse_function<'i>(p: &mut Parser<'i>, function: &str) -> Result<Self, ParseError<()>> {
         let mut transform = Self::default();
         if matches!(function, "scale" | "scalex" | "scaley") {
             let first = p.expect_number()?;
@@ -117,12 +116,12 @@ impl Transform {
                 if function == "translate3d" {
                     p.expect_comma()?;
                     if length(p, false)? != zero {
-                        return Err(p.new_custom_error(()));
+                        return Err(ParseError::custom(()));
                     }
                 }
                 [first, second]
             }
-            _ => return Err(p.new_custom_error(())),
+            _ => return Err(ParseError::custom(())),
         };
         transform.translation = Translation {
             pixels: [x.0, y.0],
@@ -171,14 +170,14 @@ impl Transform {
     }
 }
 
-fn length<'i>(p: &mut Parser<'i, '_>, percent: bool) -> Result<(f32, f32), ParseError<'i, ()>> {
+fn length<'i>(p: &mut Parser<'i>, percent: bool) -> Result<(f32, f32), ParseError<()>> {
     match p.next().cloned() {
         Ok(Token::Dimension { value, unit, .. }) if unit.eq_ignore_ascii_case("px") && value.is_finite() => {
             Ok((value, 0.0))
         }
         Ok(Token::Percentage { unit_value, .. }) if percent && unit_value.is_finite() => Ok((0.0, unit_value)),
         Ok(Token::Number { value: 0.0, .. }) => Ok((0.0, 0.0)),
-        _ => Err(p.new_custom_error(())),
+        _ => Err(ParseError::custom(())),
     }
 }
 
@@ -246,7 +245,7 @@ pub(super) fn origin(text: &str) -> Option<Translation> {
         Length(f32, f32),
     }
     impl Position {
-        fn parse<'i>(p: &mut Parser<'i, '_>) -> Result<Self, ParseError<'i, ()>> {
+        fn parse<'i>(p: &mut Parser<'i>) -> Result<Self, ParseError<()>> {
             if let Ok(keyword) = p.try_parse(|p| p.expect_ident_cloned()) {
                 match keyword.to_ascii_lowercase().as_str() {
                     "center" => return Ok(Self::Center),
@@ -254,7 +253,7 @@ pub(super) fn origin(text: &str) -> Option<Translation> {
                     "right" => return Ok(Self::Horizontal(1.0)),
                     "top" => return Ok(Self::Vertical(0.0)),
                     "bottom" => return Ok(Self::Vertical(1.0)),
-                    _ => return Err(p.new_custom_error(())),
+                    _ => return Err(ParseError::custom(())),
                 }
             }
             let (pixels, fraction) = length(p, true)?;
@@ -269,8 +268,7 @@ pub(super) fn origin(text: &str) -> Option<Translation> {
             }
         }
     }
-    let mut tokens = ParserInput::new(text);
-    let mut css = Parser::new(&mut tokens);
+    let mut css = Parser::new(text);
     let first = Position::parse(&mut css).ok()?;
     let second = if css.is_exhausted() {
         Position::Center

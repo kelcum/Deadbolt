@@ -9,7 +9,6 @@ use super::{
     clip::{ClipBoundary, MaskStack, ViewportScope},
     locate,
     raw_mask::OverflowMask,
-    retention::Retention,
     sprite,
 };
 use crate::components::gpui::{surface_style_layout::ComputedFields, surface_transform::Affine};
@@ -30,7 +29,6 @@ struct Sites {
     scale: usize,
     masks: Option<MaskStack>,
     overflow: Option<OverflowMask>,
-    retention: Option<Retention>,
 }
 
 static MASKS: OnceLock<Option<MaskStack>> = OnceLock::new();
@@ -286,10 +284,6 @@ pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &Comput
     if masks.is_some() && overflow.is_none() {
         crate::log("surface classes: native overflow rectangle unavailable");
     }
-    let retention = Retention::locate(image, &replay, &sprites);
-    if retention.is_none() {
-        crate::log("surface classes: culled paint retention unavailable");
-    }
     let next = replay.next_scene;
     let replay_entry = replay.entry;
     SITES
@@ -300,7 +294,6 @@ pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &Comput
             scale,
             masks,
             overflow,
-            retention,
         })
         .map_err(|_| "GPUI paint scaler already initialized")?;
     // SAFETY: replay and the clipping helper verified the by-value primitive
@@ -537,25 +530,6 @@ unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8, caller: u
     };
     let index = prepared.geometry.length;
     let window = scene as usize - sites.replay.next_scene;
-    if let Some(retention) = sites.retention.as_ref().filter(|_| cached::drawing(window)) {
-        // SAFETY: insertion owns the original operation. The native clipping
-        // helper only borrows its projected copy. On cull, move the original
-        // to the cache Vec and leave the current draw lists untouched.
-        if unsafe {
-            retention.retain(
-                scene.add(sites.replay.operations).cast(),
-                index,
-                OPERATION_SIZE,
-                operation,
-                copy.0.as_ptr().cast(),
-            )
-        } {
-            if let Some((scope, clip)) = prepared.capture {
-                cached::remember_clip(window, scope, index, clip);
-            }
-            return 0;
-        }
-    }
     // SAFETY: ownership of this native by-value sprite passes to insertion
     // through the copied slot. The loader does not drop either representation.
     unsafe {
@@ -684,7 +658,7 @@ fn surface_transform_locates_device_scale() {
 }
 
 #[test]
-fn surface_transform_locates_native_paint_retention() {
+fn surface_transform_locates_native_paint_insertion() {
     for fixture in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
         let Some((_memory, image)) = crate::utils::image::testing::load(fixture) else {
             continue;
@@ -696,23 +670,19 @@ fn surface_transform_locates_native_paint_retention() {
         );
         let sprites = sprite::SpritePaint::locate(&image, replay.entry)
             .unwrap_or_else(|| panic!("{fixture}: native sprite geometry unavailable"));
-        assert!(
-            Retention::locate(&image, &replay, &sprites).is_some(),
-            "{fixture}: native culling and cache reservation unavailable",
-        );
         crate::utils::arguments::forwards(&image, sprites.insertion, 2)
             .unwrap_or_else(|error| panic!("{fixture}: {}", error.describe("GPUI sprite insert")));
     }
 }
 
 #[test]
-fn surface_transform_keeps_cached_sprite_input() {
+fn surface_transform_only_restores_sprites_appended_by_phoenix() {
     let old = [12; MATRIX_SIZE];
     let new = [34; MATRIX_SIZE];
     let mut record = [0u8; OPERATION_SIZE];
     record[..8].copy_from_slice(&6u64.to_ne_bytes());
     record[sprite::MATRIX..sprite::MATRIX + MATRIX_SIZE].copy_from_slice(&new);
-    let mut scene = [1usize, record.as_mut_ptr() as usize, 1];
+    let mut scene = [1usize, record.as_mut_ptr() as usize, 0];
     let cached = CachedField {
         length: 0,
         tag: 6,
@@ -721,8 +691,12 @@ fn surface_transform_keeps_cached_sprite_input() {
         original: old,
         projected: new,
     };
-    // SAFETY: scene contains an initialized one-entry Vec header to the test record.
-    unsafe { restore_cached(scene.as_mut_ptr().cast(), 0, cached) };
+    assert!(!unsafe { restore_cached(scene.as_mut_ptr().cast(), 0, CachedField { ..cached }) });
+    assert_eq!(scene[2], 0);
+    assert_eq!(record[sprite::MATRIX..sprite::MATRIX + MATRIX_SIZE], new);
+
+    scene[2] = 1;
+    assert!(unsafe { restore_cached(scene.as_mut_ptr().cast(), 0, cached) });
     assert_eq!(record[sprite::MATRIX..sprite::MATRIX + MATRIX_SIZE], old);
 }
 

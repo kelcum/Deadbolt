@@ -2,7 +2,6 @@
 // read-lock the store through the client handle, look the id up in the users map,
 // fall back to the signed in user, release the lock. See docs/re/avatars.md.
 
-#[cfg(any(windows, target_os = "macos"))]
 use std::sync::OnceLock;
 
 #[cfg(target_arch = "x86_64")]
@@ -15,7 +14,6 @@ use crate::components::gpui::{abi, call_target};
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{Image, Survivors, choose};
 
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 #[derive(PartialEq)]
 struct Store {
     read: usize,
@@ -23,12 +21,11 @@ struct Store {
     lookup: usize,
     users: usize,
     current: usize,
+    id: usize,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 static STORE: OnceLock<Option<Store>> = OnceLock::new();
 
-#[cfg(any(windows, target_os = "macos"))]
 #[repr(C)]
 struct Location {
     file: *const u8,
@@ -38,10 +35,8 @@ struct Location {
 }
 
 // SAFETY: points at a static string.
-#[cfg(any(windows, target_os = "macos"))]
 unsafe impl Sync for Location {}
 
-#[cfg(any(windows, target_os = "macos"))]
 static LOCATION: Location = Location {
     file: "equicord".as_ptr(),
     len: 8,
@@ -49,15 +44,13 @@ static LOCATION: Location = Location {
     col: 1,
 };
 
-// User record fields, from the avatar URL builder and the display name helper.
+// User record fields around the id, from the avatar URL builder and the display name helper.
 #[cfg(any(windows, target_os = "macos"))]
-const ID: usize = 0x40;
+const USERNAME_BEFORE_ID: usize = 0x10;
 #[cfg(any(windows, target_os = "macos"))]
-const USERNAME: usize = 0x30;
+const GLOBAL_NAME_AFTER_ID: usize = 0x8;
 #[cfg(any(windows, target_os = "macos"))]
-const GLOBAL_NAME: usize = 0x48;
-#[cfg(any(windows, target_os = "macos"))]
-const AVATAR: usize = 0x58;
+const AVATAR_AFTER_ID: usize = 0x18;
 
 // The store read is the first call after the instruction that loads the
 // location, the lookup is the call after it. Both are positions in `addresses`.
@@ -84,6 +77,7 @@ pub fn avatar_url_builder(image: &Image) -> Result<usize, String> {
 }
 
 const MAX_FIELD: usize = 0x10000;
+const MAX_RECORD: usize = 0x100;
 
 fn store_at(image: &Image, site: usize) -> Result<Store, String> {
     if image.arm64 {
@@ -158,8 +152,8 @@ fn store_at(image: &Image, site: usize) -> Result<Store, String> {
             .filter(|ins| Some(ins.memory_base()) == store && ins.memory_index() == Register::None && field(ins))
             .map(|ins| ins.memory_displacement64() as usize)
             .ok_or("users map missing")?;
-        let current = code[lookup..]
-            .iter()
+        let mut rest = code[lookup..].iter();
+        let current = rest
             .find(|ins| {
                 ins.code() == Code::Cmp_rm32_imm8
                     && ins.op0_kind() == OpKind::Memory
@@ -170,12 +164,23 @@ fn store_at(image: &Image, site: usize) -> Result<Store, String> {
             })
             .map(|ins| ins.memory_displacement64() as usize)
             .ok_or("signed in user missing")?;
+        let id = rest
+            .find(|ins| {
+                matches!(ins.code(), Code::Cmp_rm64_r64 | Code::Cmp_r64_rm64)
+                    && Some(ins.memory_base()) == store
+                    && ins.memory_index() == Register::None
+                    && field(ins)
+            })
+            .and_then(|ins| (ins.memory_displacement64() as usize).checked_sub(current))
+            .filter(|&id| id < MAX_RECORD)
+            .ok_or("signed in user id missing")?;
         Ok(Store {
             read: read_target,
             release,
             lookup: lookup_target,
             users,
             current,
+            id,
         })
     }
 }
@@ -390,7 +395,8 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
     let users = users.ok_or("users map missing")?;
     // After lookup, Phoenix checks the signed-in user discriminant `!= 2`:
     // e.g. `add x8, store, #0x8000; ldr x9, [x8, #0xee0]; cmp x9, #2`.
-    let mut current = None;
+    // The next field it loads from there is the id.
+    let (mut current, mut id) = (None, None);
     let mut loaded_from: [Option<usize>; 32] = [None; 32];
     for &(_, _, ins) in &insns[lookup..] {
         match ins {
@@ -424,6 +430,12 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
             } if offset >= 0 && rt < 31 => {
                 if let Some(&(_, base_off)) = store_regs.iter().find(|&&(r, _)| r == rn) {
                     let off = base_off + offset as usize;
+                    if let Some(current) = current
+                        && (current + 1..current + MAX_RECORD).contains(&off)
+                    {
+                        id = Some(off - current);
+                        break;
+                    }
                     if off < MAX_FIELD {
                         loaded_from[rt as usize] = Some(off);
                     }
@@ -434,22 +446,19 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
                 rn,
                 imm: -2,
                 flags: true,
-            } if rn < 31 => {
-                if let Some(off) = loaded_from[rn as usize] {
-                    current = Some(off);
-                    break;
-                }
-            }
+            } if rn < 31 && current.is_none() => current = loaded_from[rn as usize],
             _ => {}
         }
     }
     let current = current.ok_or("signed in user missing")?;
+    let id = id.ok_or("signed in user id missing")?;
     Ok(Store {
         read: read_target,
         release,
         lookup: lookup_target,
         users,
         current,
+        id,
     })
 }
 
@@ -462,12 +471,10 @@ unsafe fn text(field: *const u8) -> Option<String> {
 }
 
 // Locates the store off the UI thread, so the first lookup from a render is cheap.
-#[cfg(any(windows, target_os = "macos"))]
 pub fn prepare(host: &Image) {
     store(Some(host));
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 fn store(host: Option<&Image>) -> Option<&'static Store> {
     STORE
         .get_or_init(|| {
@@ -495,6 +502,48 @@ fn store(host: Option<&Image>) -> Option<&'static Store> {
         .as_ref()
 }
 
+// SAFETY: `client` must be a live client. The record is only valid while `run` runs.
+unsafe fn read_store<R>(client: usize, run: impl FnOnce(&Store, usize) -> R) -> Option<R> {
+    let store = store(None)?;
+    let mut guard = [0usize; 4];
+    #[cfg(target_arch = "aarch64")]
+    arm64::call_sret(
+        store.read,
+        guard.as_mut_ptr().cast(),
+        [
+            &client as *const usize as usize,
+            &LOCATION as *const Location as usize,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+    );
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let read: extern "C" fn(*mut usize, *const usize, *const Location) = std::mem::transmute(store.read);
+        read(guard.as_mut_ptr(), &client, &LOCATION);
+    }
+    let out = run(store, guard[0]);
+    let release: extern "C" fn(*mut usize) = std::mem::transmute(store.release);
+    release(guard.as_mut_ptr());
+    Some(out)
+}
+
+unsafe fn current_record(store: &Store, base: usize) -> Option<usize> {
+    let record = base + store.current;
+    ((record as *const u64).read_unaligned() != 2).then_some(record)
+}
+
+pub unsafe fn current(client: usize) -> Option<u64> {
+    read_store(client, |store, base| {
+        current_record(store, base).map(|record| ((record + store.id) as *const u64).read_unaligned())
+    })
+    .flatten()
+}
+
 // None before Phoenix has a client, or when the user is not cached.
 #[cfg(any(windows, target_os = "macos"))]
 pub fn get(id: u64) -> Option<Value> {
@@ -502,50 +551,28 @@ pub fn get(id: u64) -> Option<Value> {
     if client == 0 {
         return None;
     }
-    let store = store(None)?;
     // SAFETY: the same calls the avatar URL builder makes. The guard holds the read
     // lock until release, and the record is only read while it is held.
     unsafe {
-        let mut guard = [0usize; 4];
-        #[cfg(target_arch = "aarch64")]
-        arm64::call_sret(
-            store.read,
-            guard.as_mut_ptr().cast(),
-            [
-                &client as *const usize as usize,
-                &LOCATION as *const Location as usize,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ],
-        );
-        #[cfg(not(target_arch = "aarch64"))]
-        {
-            let read: extern "C" fn(*mut usize, *const usize, *const Location) = std::mem::transmute(store.read);
-            read(guard.as_mut_ptr(), &client, &LOCATION);
-        }
-        let base = guard[0];
-        let lookup: extern "C" fn(usize, *const u64) -> usize = std::mem::transmute(store.lookup);
-        let mut record = lookup(base + store.users, &id);
-        if record == 0 && ((base + store.current) as *const u64).read_unaligned() != 2 {
-            record = base + store.current;
-        }
-        let user = (record != 0 && ((record + ID) as *const u64).read_unaligned() == id).then(|| {
-            let field = |at: usize| text((record + at) as *const u8);
-            json!({
-                "id": id.to_string(),
-                "username": field(USERNAME),
-                "globalName": field(GLOBAL_NAME),
-                "global_name": field(GLOBAL_NAME),
-                "avatar": field(AVATAR),
+        read_store(client, |store, base| {
+            let lookup: extern "C" fn(usize, *const u64) -> usize = std::mem::transmute(store.lookup);
+            let mut record = lookup(base + store.users, &id);
+            if record == 0 {
+                record = current_record(store, base).unwrap_or(0);
+            }
+            (record != 0 && ((record + store.id) as *const u64).read_unaligned() == id).then(|| {
+                let at = record + store.id;
+                let field = |at: usize| text(at as *const u8);
+                json!({
+                    "id": id.to_string(),
+                    "username": field(at - USERNAME_BEFORE_ID),
+                    "globalName": field(at + GLOBAL_NAME_AFTER_ID),
+                    "global_name": field(at + GLOBAL_NAME_AFTER_ID),
+                    "avatar": field(at + AVATAR_AFTER_ID),
+                })
             })
-        });
-        let release: extern "C" fn(*mut usize) = std::mem::transmute(store.release);
-        release(guard.as_mut_ptr());
-        user
+        })
+        .flatten()
     }
 }
 
@@ -578,6 +605,7 @@ mod tests {
             pins.address("store.release", store.release);
             pins.pin("store.users_offset", Offset(store.users));
             pins.pin("store.current_offset", Offset(store.current));
+            pins.pin("store.user_id_offset", Offset(store.id));
         }
     }
 

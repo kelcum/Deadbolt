@@ -16,9 +16,13 @@ const LANGUAGE_ICON_MAP: Record<string, string> = {
     "mdx": "markdown",
 };
 
+export function languageSlug(language: string | null): string {
+    const name = language?.toLowerCase() || "github";
+    return LANGUAGE_ICON_MAP[name] ?? name.replace(/\s+/g, "");
+}
+
 export function getLanguageIconUrl(language: string | null): string {
-    if (!language) return "https://cdn.jsdelivr.net/gh/devicons/devicon@develop/icons/github/github-original.svg";
-    const normalized = LANGUAGE_ICON_MAP[language.toLowerCase()] ?? language.toLowerCase().replace(/\s+/g, "");
+    const normalized = languageSlug(language);
     return `https://cdn.jsdelivr.net/gh/devicons/devicon@develop/icons/${normalized}/${normalized}-original.svg`;
 }
 

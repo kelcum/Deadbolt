@@ -45,6 +45,7 @@ macro_rules! song_logo {
 // Equicord SpecialCard artwork from sticker 1311070116305436712, wrapped for GPUI.
 static ASSETS: &[(&str, &[u8])] = &[
     ("equicord/ghost.svg", include_bytes!("../assets/ghost.svg")),
+    ("equicord/permissions.svg", include_bytes!("../assets/permissions.svg")),
     (DONATIONS, include_bytes!("../assets/donation-pattern.svg")),
     (CONTRIBUTIONS, include_bytes!("../assets/contribution-pattern.svg")),
     (BADGE_PATTERN, include_bytes!("../assets/badge-pattern.svg")),

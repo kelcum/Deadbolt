@@ -409,6 +409,15 @@ pub fn show_clicking(data: &Value, click: card::Click) -> Option<u64> {
         return Some(id);
     }
     let [icon, image] = [icon, image].map(|url| url.map(str::to_owned));
+    if toast.is_some() && image.is_none() {
+        card::push(card);
+        std::thread::spawn(move || {
+            if let Some((path, _)) = icon.as_deref().and_then(image_asset) {
+                card::set_toast_icon(id, path);
+            }
+        });
+        return Some(id);
+    }
     std::thread::spawn(move || {
         card::push(card::Card {
             icon: icon.as_deref().and_then(image_asset).map(|(path, _)| path),

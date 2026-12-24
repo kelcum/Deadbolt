@@ -13,7 +13,6 @@ pub(super) const QUAD_CLIP: usize = 0xe0;
 pub(super) struct SpritePaint {
     pub(super) insertion: usize,
     pub(super) geometry: usize,
-    pub(super) layers: usize,
     pub(super) quads: bool,
 }
 
@@ -25,7 +24,7 @@ impl SpritePaint {
                 .filter_map(|&(pc, ins)| target(image, pc, ins))
                 .filter_map(|entry| {
                     let body = arm_body(image, entry)?;
-                    let layers = arm_layer_count(&body)?;
+                    arm_layer_count(&body)?;
                     let (geometry, quads) = body
                         .iter()
                         .take(70)
@@ -34,7 +33,6 @@ impl SpritePaint {
                     Some(Self {
                         insertion: entry,
                         geometry,
-                        layers,
                         quads,
                     })
                 })
@@ -45,7 +43,7 @@ impl SpritePaint {
                 .filter_map(|ins| locate::call_target(image, ins))
                 .filter_map(|entry| {
                     let body = x64_function(image, entry)?;
-                    let layers = x64_layer_count(image, &body)?;
+                    x64_layer_count(image, &body)?;
                     let (geometry, quads) = body
                         .iter()
                         .take(54)
@@ -54,7 +52,6 @@ impl SpritePaint {
                     Some(Self {
                         insertion: entry,
                         geometry,
-                        layers,
                         quads,
                     })
                 })
