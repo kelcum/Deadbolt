@@ -1,6 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, RelationshipStore, UserStore } from "@api/Stores";
-import { DeadboltDevs } from "@utils/constants";
+import { ChannelStore, GuildStore, PermissionStore, RelationshipStore, UserStore } from "@api/Stores";
+import { DeadboltDevs, PermissionsBits } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { openChannel } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -52,7 +52,7 @@ function getRows(): Row[] {
     const priorities = settings.store.priorities.filter(({ owner }) => owner === me).map(({ channel }) => channel);
     return [...new Set([...unread, ...waiting, ...priorities])].flatMap(id => {
         const channel = ChannelStore.getChannel(id);
-        return channel ? [{
+        return channel && (!channel.guild_id || PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel)) ? [{
             id,
             guildId: channel.guild_id,
             label: channel.name || dmName(channel) || "Direct message",

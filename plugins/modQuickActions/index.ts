@@ -134,11 +134,12 @@ definePlugin({
             const name = UserStore.getUser(userId)?.username ?? "this member";
             const member = `/guilds/${guildId}/members/${userId}`;
             const items: Equicord.ContextMenuChildItem[] = [];
+            const lengths = parseLengths(settings.store.timeouts);
             if (PermissionStore.can(PermissionsBits.MODERATE_MEMBERS, guild)) items.push(
-                {
+                ...(lengths.length ? [{
                     id: "vc-modquick-timeout",
                     label: "Timeout",
-                    children: parseLengths(settings.store.timeouts).map(({ ms, label }) => ({
+                    children: lengths.map(({ ms, label }) => ({
                         id: `vc-modquick-timeout-${ms}`,
                         label,
                         onClick: () => openAction({
@@ -149,7 +150,7 @@ definePlugin({
                             run: headers => RestAPI.patch({ url: member, headers, body: { communication_disabled_until: new Date(Date.now() + ms).toISOString() } }),
                         }),
                     })),
-                },
+                }] : []),
                 {
                     id: "vc-modquick-untimeout",
                     label: "Remove Timeout",

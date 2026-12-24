@@ -126,6 +126,8 @@ function displayHost(host: string) {
     return decoded === host ? host : `${decoded} (${host})`;
 }
 
+const NOT_FAKE = ["switch", "paypay", "discordpy"].map(skeleton);
+
 const matchesDomain = (host: string, domain: string) => host === domain || host.endsWith("." + domain);
 
 function checkUrl(url: URL, trusted: string[]): string | null {
@@ -143,7 +145,7 @@ function checkUrl(url: URL, trusted: string[]): string | null {
     if (giftBait) {
         const target = SCAM_TARGETS.find(t => labelSkeleton.includes(t));
         if (target && BAIT_RE.test(label)) return `is a fake ${target === "steam" ? "Steam" : "Discord"} gift or login page.`;
-        if (/nitro/i.test(url.pathname)) return "offers Nitro but isn't Discord. Real Nitro gifts only come from discord.gift or discord.com.";
+        if (/nitro/i.test(url.pathname) && /discord|gift|free/i.test(url.href)) return "offers Nitro but isn't Discord. Real Nitro gifts only come from discord.gift or discord.com.";
     }
 
     if (lookalikes) {
@@ -151,15 +153,15 @@ function checkUrl(url: URL, trusted: string[]): string | null {
             const brandSkeleton = skeleton(brand.name);
             const limit = brand.name.length >= 10 ? 2 : brand.name.length >= 6 ? 1 : 0;
             const hit = [labelSkeleton, ...labelSkeleton.split("-")].some(token =>
-                token === brandSkeleton
+                !NOT_FAKE.includes(token) && (token === brandSkeleton
                     ? brand.strict || label !== brand.name
-                    : limit > 0 && distance(token, brandSkeleton) <= limit
+                    : limit > 0 && distance(token, brandSkeleton) <= limit)
             );
             if (hit) return `looks like ${brand.domains[0]} but isn't.`;
         }
     }
 
-    if (punycode && decoded !== host) {
+    if (punycode && /[^\x00-\x7f]/.test(decoded)) {
         const chars = [...label];
         if (chars.some(c => c in CONFUSABLES) && chars.every(c => c in CONFUSABLES || /[\x00-\x7f]/.test(c)))
             return "mixes in lookalike letters from another alphabet.";

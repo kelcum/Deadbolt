@@ -357,6 +357,9 @@ pub fn interested(event: &str) -> bool {
             | "MESSAGE_UPDATE"
             | "MESSAGE_DELETE"
             | "MESSAGE_DELETE_BULK"
+            | "MESSAGE_REACTION_ADD"
+            | "MESSAGE_REACTION_REMOVE"
+            | "MESSAGE_REACTION_REMOVE_ALL"
     )
 }
 
@@ -378,6 +381,9 @@ fn record_user(state: &mut ClientState, user: &Value) {
     let Some(id) = user.get("id").and_then(Value::as_str) else {
         return;
     };
+    if user.get("username").is_none() && state.users.contains_key(id) {
+        return;
+    }
     let encoded = compact(user);
     if !state.users.contains_key(id) {
         if state.users.len() >= MAX_USERS {
@@ -635,6 +641,69 @@ fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str
     }
 }
 
+fn advance_last_message(state: &mut ClientState, channel: &Value, message: &Value) {
+    let (Some(channel), Some(message)) = (channel.as_str(), message.as_str()) else {
+        return;
+    };
+    let number = |id: &str| id.parse::<u64>().unwrap_or(0);
+    if let Some((_, stored)) = state.channels.get_mut(channel)
+        && let Ok(mut entry) = serde_json::from_str::<Value>(stored)
+        && number(entry["last_message_id"].as_str().unwrap_or("0")) < number(message)
+    {
+        entry["last_message_id"] = json!(message);
+        *stored = compact(&entry);
+    }
+}
+
+fn record_reaction(state: &mut ClientState, event: &str, data: &Value) {
+    let (Some(channel), Some(message)) = (data["channel_id"].as_str(), data["message_id"].as_str()) else {
+        return;
+    };
+    let own = state.me_id.is_some() && state.me_id.as_deref() == data["user_id"].as_str();
+    let Some(cached) = state.message_mut(channel, message) else {
+        return;
+    };
+    let Ok(mut parsed) = serde_json::from_str::<Value>(&cached.json) else {
+        return;
+    };
+    if !parsed["reactions"].is_array() {
+        parsed["reactions"] = json!([]);
+    }
+    let Some(reactions) = parsed["reactions"].as_array_mut() else {
+        return;
+    };
+    let emoji = &data["emoji"];
+    let found = reactions.iter().position(|reaction| {
+        reaction["emoji"]["id"] == emoji["id"] && (!emoji["id"].is_null() || reaction["emoji"]["name"] == emoji["name"])
+    });
+    match (event, found) {
+        ("MESSAGE_REACTION_REMOVE_ALL", _) => reactions.clear(),
+        ("MESSAGE_REACTION_ADD", Some(at)) => {
+            if own && reactions[at]["me"] == true {
+                return;
+            }
+            reactions[at]["count"] = json!(reactions[at]["count"].as_u64().unwrap_or(0) + 1);
+            if own {
+                reactions[at]["me"] = json!(true);
+            }
+        }
+        ("MESSAGE_REACTION_ADD", None) => reactions.push(json!({ "emoji": emoji, "count": 1, "me": own })),
+        (_, Some(at)) => {
+            let count = reactions[at]["count"].as_u64().unwrap_or(0).saturating_sub(1);
+            if count == 0 {
+                reactions.remove(at);
+            } else {
+                reactions[at]["count"] = json!(count);
+                if own {
+                    reactions[at]["me"] = json!(false);
+                }
+            }
+        }
+        _ => return,
+    }
+    cached.set(&parsed);
+}
+
 fn record_presence(state: &mut ClientState, p: &Value) {
     let Some(uid) = p
         .get("user")
@@ -644,6 +713,16 @@ fn record_presence(state: &mut ClientState, p: &Value) {
     else {
         return;
     };
+    if let Some(fields) = p["user"].as_object().filter(|user| user.contains_key("username"))
+        && let Some(mut user) = state
+            .users
+            .get(uid)
+            .and_then(|user| serde_json::from_str::<Value>(user).ok())
+        && let Some(stored) = user.as_object_mut()
+    {
+        stored.extend(fields.iter().map(|(key, value)| (key.clone(), value.clone())));
+        record_user(state, &user);
+    }
     let entry = json!({
         "user_id": uid,
         "status": p.get("status").and_then(Value::as_str).unwrap_or("offline"),
@@ -662,10 +741,10 @@ fn record_presence(state: &mut ClientState, p: &Value) {
     }
     if !state.presences.contains_key(uid) {
         if state.presences.len() >= MAX_PRESENCES {
-            while let Some(oldest) = state.presence_order.pop_front() {
-                if state.presences.remove(&oldest).is_some() {
-                    break;
-                }
+            let friend = |id: &String| state.relationships.get(id).is_some_and(|(kind, _)| *kind == Some(1));
+            let at = state.presence_order.iter().position(|id| !friend(id)).unwrap_or(0);
+            if let Some(oldest) = state.presence_order.remove(at) {
+                state.presences.remove(&oldest);
             }
         }
         state.presence_order.push_back(uid.to_owned());
@@ -1028,6 +1107,9 @@ pub fn ingest(event: &str, data_json: &str) {
                     _ => "updated_channels",
                 };
                 state.read_states.channel_updates(guild, &data[field]);
+                for update in data[field].as_array().into_iter().flatten() {
+                    advance_last_message(state, &update["id"], &update["last_message_id"]);
+                }
             }
         }
         "THREAD_MEMBERS_UPDATE" => {
@@ -1052,6 +1134,12 @@ pub fn ingest(event: &str, data_json: &str) {
                 .read_states
                 .message(&data, own && data["type"].as_u64() != Some(46));
             record_message(state, &data);
+            if data["flags"].as_u64().unwrap_or(0) & 64 == 0 {
+                advance_last_message(state, &data["channel_id"], &data["id"]);
+            }
+        }
+        "MESSAGE_REACTION_ADD" | "MESSAGE_REACTION_REMOVE" | "MESSAGE_REACTION_REMOVE_ALL" => {
+            record_reaction(state, event, &data);
         }
         "MESSAGE_ACK" => state.read_states.ack(&data),
         "MESSAGE_UPDATE" => {

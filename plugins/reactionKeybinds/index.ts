@@ -15,7 +15,7 @@ const settings = definePluginSettings({
 });
 
 function onKeyDown(e: KeyboardEvent) {
-    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !/^Digit[1-9]$/.test(e.code)) return;
+    if (e.repeat || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !/^Digit[1-9]$/.test(e.code)) return;
     const emoji = settings.store.emojis.trim().split(/\s+/)[Number(e.code.slice(5)) - 1];
     const channelId = SelectedChannelStore.getChannelId();
     if (!emoji || !channelId) return;

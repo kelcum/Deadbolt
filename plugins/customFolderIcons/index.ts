@@ -1,9 +1,10 @@
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
+
+import { foldersOf } from "../shared/guildFolders";
 
 interface FolderIcon {
     url: string;
@@ -70,15 +71,12 @@ function openImageModal(folderId: string): void {
 
 const guildContextMenuPatch: NavContextMenuPatchCallback = (children, { guildId }) => {
     if (!guildId) return;
-    const folders = getLegacyUserSetting<any[]>("guild_folders", []);
-    const folder = Array.isArray(folders)
-        ? folders.find(f => f?.id != null && Array.isArray(f.guild_ids) && f.guild_ids.map(String).includes(guildId))
-        : undefined;
-    if (folder?.id == null) return;
+    const folder = foldersOf().find(({ guildIds }) => guildIds.includes(guildId));
+    if (!folder) return;
     children.push({
         id: "custom-folder-icons",
         label: "Change Icon",
-        onClick: () => openImageModal(String(folder.id)),
+        onClick: () => openImageModal(folder.id),
     });
 };
 

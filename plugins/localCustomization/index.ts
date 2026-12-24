@@ -130,6 +130,6 @@ definePlugin({
     settingsAboutComponent: () => ({ type: "button", id: "open-aliases", label: "Manage Local Aliases", action: "open" }),
     onAboutAction() { openEditor(); },
 
-    gateway: { READY: reload },
+    gateway: { READY: reload, "equicord:channel-select": reload },
     start: reload,
 });

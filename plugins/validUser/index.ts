@@ -8,6 +8,7 @@ import definePlugin from "@utils/types";
 const MENTION_RE = /<@!?(\d{17,20})>/g;
 const userCache = new Map<string, Record<string, any>>();
 const missingUsers = new Set<string>();
+const MAX_LOOKUPS = 5;
 const inFlight = new Set<string>();
 const retryPending = new Set<string>();
 const retryCounts = new Map<string, number>();
@@ -123,14 +124,14 @@ function hydrateMentions(msg: Record<string, any>): boolean {
     let m: RegExpExecArray | null;
     while ((m = MENTION_RE.exec(msg.content)) !== null) {
         const id = m[1];
-        if (existing.has(id)) continue;
+        if (existing.has(id) || id === UserStore.getCurrentUser()?.id) continue;
         const cached = resolveCachedUser(id);
         if (cached) {
             if (!Array.isArray(msg.mentions)) msg.mentions = [];
             msg.mentions.push(cached);
             existing.add(id);
             changed = true;
-        } else {
+        } else if (inFlight.size < MAX_LOOKUPS) {
             fetchUser(id, typeof msg.channel_id === "string" ? msg.channel_id : undefined, typeof msg.id === "string" ? msg.id : undefined);
         }
     }

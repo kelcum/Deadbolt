@@ -75,11 +75,11 @@ definePlugin({
         inputType: ApplicationCommandInputType.BUILT_IN,
         options: [{
             name: "scope",
-            description: "Which servers to include.",
+            description: "This server, or all servers combined.",
             type: ApplicationCommandOptionType.STRING,
             choices: [
-                { name: "this server", value: "server" },
-                { name: "all servers combined", value: "all" },
+                { name: "server", value: "server" },
+                { name: "all", value: "all" },
             ],
         }],
         execute(args, ctx) {

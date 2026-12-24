@@ -599,6 +599,7 @@ pub(super) unsafe fn apply(out: *mut u8, fields: &ComputedFields, name: &str, va
                 // Match GPUI's solid background builder, including a previously absent fill.
                 slot.cast::<u64>().write_unaligned(0);
                 slot.add(8).cast::<[f32; 4]>().write_unaligned(color);
+                slot.add(0x18).write_bytes(0, 48);
             }
             Value::ZIndex(_)
             | Value::Fixed

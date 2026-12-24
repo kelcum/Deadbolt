@@ -87,7 +87,8 @@ const contractions: Record<string, string> = {
     "y'all": "you all",
     "here's": "here is",
 };
-const missing: Record<string, string> = Object.fromEntries(Object.keys(contractions).map(word => [word.replace(/'/g, ""), word]));
+const REAL_WORDS = ["i'll", "she'd", "we'd"];
+const missing: Record<string, string> = Object.fromEntries(Object.keys(contractions).filter(word => !REAL_WORDS.includes(word)).map(word => [word.replace(/'/g, ""), word]));
 const missingWords = new RegExp(`\\b(${Object.keys(missing).join("|")})\\b`, "gi");
 const contracted = new RegExp(`\\b(${Object.keys(contractions).join("|")})\\b`, "gi");
 
@@ -109,7 +110,7 @@ definePlugin({
         if (store.quickDisable) return;
 
         const blocks: string[] = [];
-        let text = message.content.replace(/```[\s\S]*?```|`[\s\S]*?`/g, block => `__CODE_BLOCK_${blocks.push(block) - 1}__`);
+        let text = message.content.replace(/```[\s\S]*?```|`[\s\S]*?`|https?:\/\/\S+|<[^<>\s]+>/g, block => `__CODE_BLOCK_${blocks.push(block) - 1}__`);
 
         if (store.fixApostrophes || store.expandContractions) {
             text = text.replace(missingWords, word => {

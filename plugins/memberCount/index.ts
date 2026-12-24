@@ -63,8 +63,11 @@ function getCounts(guildId: string) {
     const online = live?.online ?? (typeof guild?.approximate_presence_count === "number" ? guild.approximate_presence_count : undefined);
     const voice = settings.store.voiceActivity
         ? ChannelStore.getChannels(guildId)
-            .filter(channel => (channel.type === 2 || channel.type === 13) && PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel))
-            .reduce((sum, channel) => sum + VoiceStateStore.getVoiceStatesForChannel(channel.id).length, 0)
+            .filter(channel => channel.type === 2 || channel.type === 13)
+            .reduce((sum, channel) => {
+                const { length } = VoiceStateStore.getVoiceStatesForChannel(channel.id);
+                return length && PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel) ? sum + length : sum;
+            }, 0)
         : 0;
     return { total, online, voice };
 }

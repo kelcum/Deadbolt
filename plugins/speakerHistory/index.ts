@@ -35,14 +35,28 @@ function buildBody(): Equicord.UiNode {
     };
 }
 
+function followCall() {
+    const call = currentCall();
+    if (call !== callId) {
+        callId = call;
+        spoke.clear();
+        speaking.clear();
+    }
+    return call;
+}
+
 function openList() {
+    followCall();
     modal?.close();
     modal = openModal({
         title: "Who Spoke Recently",
         size: "sm",
         body: buildBody(),
         footer: [{ label: "Close", action: "close", variant: "primary" }],
-        onAction: () => { modal?.close(); },
+        onAction() {
+            clearInterval(ticker);
+            modal?.close();
+        },
         onClose() {
             clearInterval(ticker);
             modal = undefined;
@@ -65,13 +79,7 @@ definePlugin({
 
     gateway: {
         "equicord:speaking"({ userId, speakingFlags }: { userId: string; speakingFlags: number; }) {
-            const call = currentCall();
-            if (call !== callId) {
-                callId = call;
-                spoke.clear();
-                speaking.clear();
-            }
-            if (!call) return;
+            if (!followCall()) return;
             if (speakingFlags) speaking.add(userId);
             else speaking.delete(userId);
             spoke.set(userId, Date.now());

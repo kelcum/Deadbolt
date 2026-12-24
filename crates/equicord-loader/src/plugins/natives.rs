@@ -249,7 +249,7 @@ pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
     let style_count = crate::api::styles::list_styles().as_array().map_or(0, Vec::len);
     let command_count = crate::plugin_api::commands::list().as_array().map_or(0, Vec::len);
     let summary = format!(
-        "**Equicord {version}** (`{git_hash}`) on `{os}/{arch}` ({exe})\n\
+        "**Deadbolt {version}** (`{git_hash}`) on `{os}/{arch}` ({exe})\n\
          Plugins: {}/{} enabled ({} userplugin(s))\n\
          Active registrations: {} command(s), {} badge(s), {} style(s), {} notice(s)",
         enabled.len(),

@@ -59,7 +59,7 @@ function remember(channelId: string, text: string) {
 function onDraftChange({ channelId, draft }: { channelId: string; draft: string; }) {
     const previous = lastDraft.get(channelId) ?? "";
     lastDraft.set(channelId, draft);
-    if (previous.length - draft.length < settings.store.minLength) return;
+    if (previous.length - draft.length < settings.store.minLength || /^\/[\w-]+/.test(previous)) return;
     if (lastSent.get(channelId) === previous.trim()) {
         lastSent.delete(channelId);
         return;
@@ -130,7 +130,8 @@ definePlugin({
     },
 
     onBeforeMessageSend(channelId, { content }) {
-        lastSent.set(channelId, content.trim());
+        lastSent.set(channelId, (lastDraft.get(channelId) || content).trim());
+        if (versions[channelId]) versions[channelId] = versions[channelId].filter(({ text }) => text.trim() !== content.trim());
     },
 
     async start() {

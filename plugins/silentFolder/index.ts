@@ -1,20 +1,15 @@
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { getLegacyUserSetting } from "@api/UserSettings";
+import { GuildStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import definePlugin, { OptionType } from "@utils/types";
 
+import { foldersOf } from "../shared/guildFolders";
 import { setGuildSilenced } from "../shared/guildMute";
 
 const BATCH = 100;
 const READ_EVERY = 10 * 60_000;
-
-interface Folder {
-    id: string;
-    name: string;
-    guildIds: string[];
-}
 
 let queue = Promise.resolve();
 let readTimer: ReturnType<typeof setInterval> | undefined;
@@ -40,11 +35,6 @@ const settings = definePluginSettings({
     },
 });
 
-function foldersOf(): Folder[] {
-    const folders = getLegacyUserSetting<Record<string, any>[]>("guild_folders", []) ?? [];
-    return folders.filter(f => f.id != null && f.guild_ids?.length).map(f => ({ id: String(f.id), name: f.name || `Folder ${f.id}`, guildIds: f.guild_ids.map(String) }));
-}
-
 const parse = (value: string): string[] => JSON.parse(value || "[]");
 const selectedIds = () => parse(settings.store.folders);
 const toggled = (id: string) => selectedIds().includes(id) ? selectedIds().filter(x => x !== id) : [...selectedIds(), id];
@@ -63,7 +53,14 @@ async function applyMutes() {
     for (const guildId of new Set([...managed, ...wanted])) {
         const silent = wanted.includes(guildId);
         if (silent === managed.includes(guildId)) continue;
-        await setGuildSilenced(guildId, silent);
+        if (silent || GuildStore.getGuild(guildId)) {
+            try {
+                await setGuildSilenced(guildId, silent);
+            } catch (error) {
+                log.error("[SilentFolder] Discord refused a change.", error);
+                continue;
+            }
+        }
         managed = silent ? [...managed, guildId] : managed.filter(id => id !== guildId);
         settings.store.managed = JSON.stringify(managed);
         await new Promise(resolve => setTimeout(resolve, 500));

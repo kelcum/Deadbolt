@@ -75,10 +75,20 @@ const userContext: Equicord.NavContextMenuPatchCallback = (children, { userId })
         label: "Online Alerts",
         checked: watched,
         onClick() {
+            if (!watched) baseline(userId);
             settings.store.watchedUsers = (watched ? ids.filter(id => id !== userId) : [...ids, userId]).join(", ");
         },
     });
 };
+
+function baseline(id: string) {
+    const presence = PresenceStore.getPresence(id);
+    seen.set(id, { online: (presence?.status ?? "offline") !== "offline", games: gamesOf(presence?.activities) });
+}
+
+function remember() {
+    for (const id of [...watchedIds(), ...(settings.store.allFriends ? RelationshipStore.getFriends().map(friend => String(friend.id)) : [])]) baseline(id);
+}
 
 function check({ user, status, activities }: PresenceUpdate) {
     if (!isWatched(user.id)) return;
@@ -109,13 +119,10 @@ definePlugin({
     },
     gateway: {
         PRESENCE_UPDATE: check,
+        READY: remember,
+        READY_SUPPLEMENTAL: remember,
     },
-    start() {
-        for (const id of [...watchedIds(), ...(settings.store.allFriends ? RelationshipStore.getFriends().map(friend => String(friend.id)) : [])]) {
-            const presence = PresenceStore.getPresence(id);
-            seen.set(id, { online: (presence?.status ?? "offline") !== "offline", games: gamesOf(presence?.activities) });
-        }
-    },
+    start: remember,
     stop() {
         seen.clear();
         lastAlert.clear();

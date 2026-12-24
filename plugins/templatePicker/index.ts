@@ -100,7 +100,7 @@ async function openPicker() {
                 case "name":
                 case "text":
                     if (editing) editing[kind] = value ?? "";
-                    return;
+                    break;
                 case "save":
                     if (editing) save(editing);
                     return;

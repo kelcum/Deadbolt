@@ -40,12 +40,12 @@ function deadGroups() {
     const cutoff = Date.now() - settings.store.staleMonths * 30 * DAY;
 
     return ChannelStore.getChannels()
-        .filter(channel => channel.type === GROUP_DM && !keep.includes(channel.id))
+        .filter(channel => channel.type === GROUP_DM && channel.last_message_id && !keep.includes(channel.id))
         .map(channel => ({
             id: channel.id,
             name: groupName(channel.id),
             members: recipientsOf(channel).length + 1,
-            lastActive: timestampFromSnowflake(channel.last_message_id ?? channel.id),
+            lastActive: timestampFromSnowflake(channel.last_message_id),
         }))
         .filter(group => group.lastActive < cutoff)
         .sort((a, b) => a.lastActive - b.lastActive);
@@ -101,7 +101,7 @@ definePlugin({
                 if (!dead.length) { sendBotMessage(ctx.channel.id, { content: "Nothing to leave right now." }); return; }
                 confirmAction({
                     title: "Leave quiet group chats",
-                    body: `Leave ${dead.length} quiet group chat${dead.length === 1 ? "" : "s"}? The other members will see that you left.`,
+                    body: `Leave ${dead.length} quiet group chat${dead.length === 1 ? "" : "s"}: ${dead.slice(0, 20).map(group => group.name.slice(0, 40)).join(", ")}${dead.length > 20 ? ` and ${dead.length - 20} more` : ""}? The other members will see that you left.`,
                     confirmText: "Leave",
                     onConfirm: () => { leave(dead.map(group => group.id), ctx.channel.id); },
                 });

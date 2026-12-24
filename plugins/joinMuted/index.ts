@@ -41,13 +41,19 @@ definePlugin({
     settings,
 
     gatewaySend: {
-        VOICE_STATE_UPDATE({ channel_id }: { channel_id: string | null; }) {
+        VOICE_STATE_UPDATE({ channel_id, guild_id }: { channel_id: string | null; guild_id?: string | null; }) {
             const previous = current;
             current = channel_id;
             if (!channel_id || channel_id === previous) return;
             if (previous && !settings.store.onSwitch) return;
-            if (!settings.store.calls && !ChannelStore.getChannel(channel_id)?.guild_id) return;
+            if (!settings.store.calls && !guild_id) return;
             setTimeout(applyMute, 0);
+        },
+    },
+
+    gateway: {
+        VOICE_STATE_UPDATE({ user_id, channel_id }: { user_id: string; channel_id: string | null; }) {
+            if (!channel_id && user_id === UserStore.getCurrentUser()?.id) current = null;
         },
     },
 

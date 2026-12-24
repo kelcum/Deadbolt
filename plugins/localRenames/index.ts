@@ -52,7 +52,11 @@ async function applyAll() {
     }
 }
 
-const renamedChannel = (channel: Payload) => rename("channels", channel) ? channel : undefined;
+const renamedChannel = (channel: Payload) => {
+    const saved = payloads.get(channel.id);
+    if (saved) payloads.set(channel.id, [saved[0], { ...channel }]);
+    return rename("channels", channel) ? channel : undefined;
+};
 
 const nameOption = [{ name: "name", description: "The name you want to see.", type: ApplicationCommandOptionType.STRING, required: true }];
 
@@ -60,7 +64,7 @@ async function setName(kind: Kind, id: string, name: string | undefined) {
     if (name) names[kind][id] = name;
     else delete names[kind][id];
     await save();
-    await refresh(kind, id);
+    await refresh(kind, id).catch(error => log.warn(`[LocalRenames] Could not refresh ${id}.`, error));
 }
 
 definePlugin({
@@ -160,7 +164,7 @@ definePlugin({
         names = { guilds: {}, channels: {} };
         for (const id of renamed) {
             const saved = payloads.get(id);
-            if (saved) dispatchGatewayEvent(...saved);
+            if (saved) dispatchGatewayEvent(saved[0], { ...saved[1], name: originals.get(id) ?? saved[1].name });
         }
         payloads.clear();
         originals.clear();

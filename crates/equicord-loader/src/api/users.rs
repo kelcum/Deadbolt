@@ -539,6 +539,7 @@ pub fn get(id: u64) -> Option<Value> {
                 "id": id.to_string(),
                 "username": field(USERNAME),
                 "globalName": field(GLOBAL_NAME),
+                "global_name": field(GLOBAL_NAME),
                 "avatar": field(AVATAR),
             })
         });

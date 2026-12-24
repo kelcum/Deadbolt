@@ -61,7 +61,7 @@ pub(crate) fn b64_decode(s: &str) -> Vec<u8> {
 
 fn before_limit(event: &str) -> Duration {
     match event {
-        "READY" | "READY_SUPPLEMENTAL" => READY_BEFORE_LIMIT,
+        "READY" | "READY_SUPPLEMENTAL" | "equicord:send" | "equicord:edit" => READY_BEFORE_LIMIT,
         _ => BEFORE_LIMIT,
     }
 }
@@ -439,7 +439,7 @@ pub(crate) fn dispatch_input_notification(event: &str) {
 }
 
 fn ask(event: &str, data: &str) -> Verdict {
-    if STALLED.load(Ordering::Relaxed) {
+    if STALLED.load(Ordering::Relaxed) && !matches!(event, "equicord:send" | "equicord:edit") {
         return Verdict::Pass;
     }
     let (reply, answer) = sync_channel(1);

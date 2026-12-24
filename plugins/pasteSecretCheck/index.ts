@@ -46,6 +46,14 @@ function findSecret(text: string) {
     return null;
 }
 
+function insertedText(before: string, after: string) {
+    let start = 0;
+    while (start < before.length && before[start] === after[start]) start++;
+    let end = 0;
+    while (end < Math.min(before.length, after.length) - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+    return after.slice(start, after.length - end);
+}
+
 definePlugin({
     name: "PasteSecretCheck",
     description: "Warns you right after you paste something into a message box that looks like an API key, token, card number or IBAN.",
@@ -56,9 +64,10 @@ definePlugin({
         "equicord:draft-change"({ channelId, draft }: { channelId: string; draft: string; }) {
             const before = drafts.get(channelId) ?? "";
             drafts.set(channelId, draft);
-            if (draft.length - before.length < MIN_PASTE) return;
-            const what = findSecret(draft);
-            if (what && findSecret(before) !== what) showAlert({
+            const inserted = insertedText(before, draft);
+            if (inserted.length < MIN_PASTE) return;
+            const what = findSecret(inserted) ?? (findSecret(before) ? null : findSecret(draft));
+            if (what) showAlert({
                 title: "Check what you pasted",
                 body: `This looks like ${what}. Make sure you really want to share it before you send the message.`,
             });

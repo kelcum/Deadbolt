@@ -9,7 +9,9 @@ pub fn patch(lib: &Path, exe: &Path) -> Result<Patched, String> {
     let dir = exe.parent().ok_or_else(|| format!("{} has no folder", exe.display()))?;
     let live = dir.join("version.dll");
     let flags = load_flags(exe).ok_or_else(|| format!("could not locate DependentLoadFlags in {}", exe.display()))?;
-    if flags.value.allows_app_dir() && live.is_file() {
+    if flags.value.allows_app_dir()
+        && std::fs::read(&live).is_ok_and(|installed| std::fs::read(lib).is_ok_and(|current| installed == current))
+    {
         return Ok(Patched::Already);
     }
     let mut file = std::fs::OpenOptions::new()

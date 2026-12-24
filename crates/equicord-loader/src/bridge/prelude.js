@@ -71,7 +71,7 @@
         }
     };
 
-    const listen = kind => (event, handler) => {
+    const listen = kind => (event, handler, first) => {
         if (typeof event !== "string" || typeof handler !== "function") throw new TypeError("expected an event name and a function");
         const map = handlers[kind];
         const entry = { handler, warned: false };
@@ -79,7 +79,8 @@
             map.set(event, new Set());
             host.subscribe(kind, event);
         }
-        map.get(event).add(entry);
+        if (first) map.set(event, new Set([entry, ...map.get(event)]));
+        else map.get(event).add(entry);
         return () => {
             const set = map.get(event);
             if (!set?.delete(entry) || set.size) return;
@@ -1290,7 +1291,7 @@
             guild: channel.guild_id ? stores.guild(channel.guild_id) : undefined,
             messageReference: message.messageReference,
         };
-        if (command.predicate && !command.predicate(ctx)) return { cancel: false };
+        if (command.predicate && !command.predicate(ctx)) return { reply: `/${command.name} can't be used here.` };
         let target = command;
         let args;
         try {
@@ -1379,7 +1380,7 @@
         if (registeredCommands.has(name) || !host.registerCommand(name, JSON.stringify({ ...command, name }))) {
             throw new Error(`Command '${name}' already exists.`);
         }
-        if (!registeredCommands.size) commandSends = listen("before")("equicord:send", onCommandSend);
+        if (!registeredCommands.size) commandSends = listen("before")("equicord:send", onCommandSend, true);
         const registered = { ...command, name };
         registeredCommands.set(name, registered);
         return () => registeredCommands.get(name) === registered && unregisterCommand(name);

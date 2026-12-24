@@ -3,11 +3,12 @@ import { addServerListElement, updateServerListElement } from "@api/ServerList";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { GuildStore } from "@api/Stores";
-import { getLegacyUserSetting } from "@api/UserSettings";
 import { EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
+
+import { foldersOf } from "../shared/guildFolders";
 
 const STORAGE_KEY = "hiddenGuildIds";
 const INDICATOR_ID = "hide-servers-indicator";
@@ -28,27 +29,8 @@ function loadHidden(): string[] {
     return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
 }
 
-function getGuildFolders(): GuildFolder[] {
-    const raw = getLegacyUserSetting<unknown>("guild_folders", []);
-    if (!Array.isArray(raw)) return [];
-    const out: GuildFolder[] = [];
-    for (const f of raw) {
-        if (!f || typeof f !== "object") continue;
-        const id = f.id != null ? String(f.id) : "";
-        const guildIds = Array.isArray(f.guild_ids) ? f.guild_ids.map(String).filter(Boolean) : [];
-        if (id && guildIds.length) {
-            out.push({
-                id,
-                name: typeof f.name === "string" && f.name.trim() ? f.name.trim() : `Folder ${id}`,
-                guildIds,
-            });
-        }
-    }
-    return out;
-}
-
 function getFolderForGuild(guildId: string): GuildFolder | undefined {
-    return getGuildFolders().find(f => f.guildIds.includes(guildId));
+    return foldersOf().find(f => f.guildIds.includes(guildId));
 }
 
 function hiddenGuildOnlyIds(hidden: string[]): string[] {
@@ -136,7 +118,7 @@ function hiddenServersMenu(): Equicord.UiNode {
     const hidden = new Set(hiddenGuildOnlyIds(loadHidden()));
     if (!hidden.size) return { type: "text", text: "No hidden servers" };
     const children: Equicord.UiNode[] = [];
-    for (const folder of [...getGuildFolders(), { id: "", name: "Guilds", guildIds: [...hidden] }]) {
+    for (const folder of [...foldersOf(), { id: "", name: "Guilds", guildIds: [...hidden] }]) {
         const ids = folder.guildIds.filter(id => hidden.delete(id));
         if (!ids.length) continue;
         const rows: Equicord.UiNode[] = [{
@@ -166,7 +148,7 @@ function restore(action: string) {
         restoreGuild(action.slice("unhide:".length));
     } else if (action.startsWith("unhide-folder:")) {
         const folderId = action.slice("unhide-folder:".length);
-        const folders = getGuildFolders();
+        const folders = foldersOf();
         if (!folderId) {
             const grouped = new Set(folders.flatMap(folder => folder.guildIds));
             saveHidden(loadHidden().filter(id => id.startsWith("folder-") || grouped.has(id)));
