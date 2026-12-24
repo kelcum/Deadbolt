@@ -8,7 +8,7 @@ use crate::utils::arguments::{self, Abi};
 use crate::utils::flow::{self, Holder, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
-use crate::utils::ops::{self, Op, Operand, Reg};
+use crate::utils::ops::{self, Op, Operand, Reg, Target};
 
 static FOUND: OnceLock<Speaking> = OnceLock::new();
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
@@ -127,8 +127,15 @@ fn arm(image: &Image, abi: Abi, case: usize, event_regs: u64) -> Arm {
     }
     let mut slots = Vec::new();
     let mut loads = Vec::new();
-    for insn in ops::code(image, case, case + 0x100) {
+    let mut code = ops::code(image, case, case + 0x100).into_iter();
+    let mut jumped = false;
+    while let Some(insn) = code.next() {
         let set = match insn.op {
+            Op::Jump(Target::Direct(target)) if !jumped => {
+                jumped = true;
+                code = ops::code(image, target, target + 0x100).into_iter();
+                None
+            }
             Op::Call(_) => {
                 let registers = flow::argument_registers(abi);
                 let home = if abi == Abi::Win64 { 0x20 } else { 0 };

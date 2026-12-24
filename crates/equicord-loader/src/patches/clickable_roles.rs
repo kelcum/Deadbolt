@@ -18,6 +18,7 @@ const MESSAGE_TYPES: [&[u8]; 2] = [
     b"discord_desktop_profile_view::roles::RolesMsg",
     b"discord_desktop_channel_members_view::dom_list::Msg",
 ];
+const HOSTED_ROW_MESSAGE: &[u8] = b"discord_desktop_channel_members_view::hosted_row::HostedRowMsg";
 const MAX_VISIBLE_MEMBERS: usize = 20;
 const CACHE_TTL: Duration = Duration::from_secs(60);
 
@@ -167,13 +168,18 @@ fn locate_adapter(image: &Image, message: &[u8]) -> Result<usize, String> {
     )
 }
 
+fn locate_member_adapter(image: &Image) -> Result<usize, String> {
+    let hosted = !image.find(HOSTED_ROW_MESSAGE).is_empty();
+    locate_adapter(image, if hosted { HOSTED_ROW_MESSAGE } else { MESSAGE_TYPES[1] })
+}
+
 pub fn locate(image: &Image) -> Result<Targets, String> {
     Ok(Targets {
         pill: unique(functions_referencing(image, b"\rprofile-role-\xc0"), "role pill")?,
         row: unique(functions_referencing(image, b"member-group-host"), "member list row")?,
         adapters: [
             locate_adapter(image, MESSAGE_TYPES[0])?,
-            locate_adapter(image, MESSAGE_TYPES[1])?,
+            locate_member_adapter(image)?,
         ],
         listeners: locate_listeners(image)?,
         click: locate_click(image)?,
@@ -711,7 +717,7 @@ mod tests {
             );
             pins.pin(
                 "members_adapter",
-                Some(at(locate_adapter(&image, MESSAGE_TYPES[1]).unwrap())),
+                Some(at(locate_member_adapter(&image).unwrap())),
             );
             for (index, listener) in locate_listeners(&image).expect(variable).into_iter().enumerate() {
                 pins.pin(&format!("listeners.{index}"), Some(at(listener)));
