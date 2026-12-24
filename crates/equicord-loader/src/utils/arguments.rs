@@ -1436,6 +1436,44 @@ impl Arm64Reader<'_, '_> {
         None
     }
 
+    // A `bl` to an outlined run that only saves registers into the frame reserved so far and may set x29.
+    fn outlined_saves(&self, target: usize) -> Option<FramePointer> {
+        let mut base = self.frame.base;
+        for (i, word) in (self.outlined)(target)?.as_chunks::<4>().0.iter().enumerate() {
+            let saved_to = match arm64::decode(u32::from_le_bytes(*word), target + i * 4) {
+                Ins::Add {
+                    rd: 29,
+                    rn: 31,
+                    imm,
+                    flags: false,
+                } => {
+                    base = FramePointer::At(self.frame.depth - imm);
+                    continue;
+                }
+                Ins::Store {
+                    rn: 31,
+                    offset,
+                    size,
+                    mode: Addressing::Offset,
+                    ..
+                } if offset >= 0 => offset + i64::from(size),
+                Ins::StorePair {
+                    rn: 31,
+                    offset,
+                    size,
+                    mode: Addressing::Offset,
+                    ..
+                } if offset >= 0 => offset + i64::from(size) * 2,
+                Ins::Ret => return Some(base),
+                _ => return None,
+            };
+            if saved_to > self.frame.depth {
+                return None;
+            }
+        }
+        None
+    }
+
     fn step(&mut self, next: &[(usize, u32, Ins)]) -> Result<usize, Refusal> {
         let (at, word, ins) = next[0];
         if matches!(ins, Ins::Udf) {
@@ -1471,6 +1509,13 @@ impl Arm64Reader<'_, '_> {
             if let Some(reserved) = self.outlined_prologue(next) {
                 self.frame.depth += reserved.size;
                 return Ok(reserved.instructions);
+            }
+            if let Ins::Bl(target) = ins
+                && !self.targets.contains(&at)
+                && let Some(base) = self.outlined_saves(target)
+            {
+                self.frame.base = base;
+                return Ok(1);
             }
             if let [
                 (_, _, Ins::Mov { rd: 15, imm }),
@@ -1783,11 +1828,13 @@ fn read_x86(
     table: &dyn Fn(usize) -> Option<i32>,
     tail: &dyn Fn(usize) -> Option<usize>,
 ) -> Result<usize, Refusal> {
-    let mut instructions: Vec<Instruction> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-        .into_iter()
-        .collect();
-    for &(at, part) in cold {
+    let mut instructions = Vec::new();
+    for (at, part) in std::iter::once((start, code)).chain(cold.iter().copied()) {
         instructions.extend(Decoder::with_ip(64, part, at as u64, DecoderOptions::NONE));
+        // A lone zero that pads the function does not decode.
+        instructions.pop_if(|last: &mut Instruction| {
+            last.is_invalid() && part[last.ip() as usize - at..].iter().all(|&byte| byte == 0)
+        });
     }
     let mut targets: HashSet<u64> = instructions
         .iter()
@@ -2927,6 +2974,18 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_that_pads_the_end_is_not_code() {
+        assert_eq!(
+            read(&[0x48, 0x89, 0xF8, 0xC3, 0x00], 0x1000, Abi::SysV, no_probe),
+            Ok(6)
+        );
+        assert_eq!(
+            read(&[0x48, 0x89, 0xF8, 0xC3, 0x06], 0x1000, Abi::SysV, no_probe),
+            Err(Refusal::Undecodable(0x1004))
+        );
+    }
+
+    #[test]
     fn refuses_bytes_that_do_not_decode() {
         assert_eq!(
             read(&[0x48, 0x89, 0xF8, 0x06, 0xC3], 0x1000, Abi::SysV, no_probe),
@@ -3339,6 +3398,30 @@ mod tests {
             read(&udf, 0x1000, Abi::Arm64, no_probe),
             Err(Refusal::Undecodable(0x1000))
         );
+    }
+
+    #[test]
+    fn arm64_reserves_the_frame_past_outlined_register_saves() {
+        // stp x29, x30, [sp, #-0x20]!; bl +0x1000; sub sp, sp, #0x10; cbz x0, +8; ldr x9, [sp, #0x30]; add sp, sp, #0x10; ldp x29, x30, [sp], #0x20; ret
+        let code = arm64_bytes(&[
+            0xA9BE_7BFD,
+            0x9400_0400,
+            0xD100_43FF,
+            0xB400_0040,
+            0xF940_1BE9,
+            0x9100_43FF,
+            0xA8C2_7BFD,
+            0xD65F_03C0,
+        ]);
+        // mov x29, sp; stp x20, x19, [sp, #0x10] or, past the frame, [sp, #0x20]; ret
+        for (save, expected) in [
+            (0xA901_4FF4, Ok(9)),
+            (0xA902_4FF4, Err(Refusal::FrameDiffersAtBranch(0x100C))),
+        ] {
+            let run = arm64_bytes(&[0x9100_03FD, save, 0xD65F_03C0]);
+            let outlined = |at| (at == 0x2004).then_some(&run[..]);
+            assert_eq!(read_arm64(&code, 0x1000, no_probe, outlined, &|_| None), expected);
+        }
     }
 
     #[test]

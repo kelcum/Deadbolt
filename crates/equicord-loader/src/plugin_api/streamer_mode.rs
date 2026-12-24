@@ -9,14 +9,18 @@ use crate::api::gateway;
 use crate::patches::locate::functions_referencing;
 use crate::plugin_api::notifications;
 use crate::plugins::natives;
+use crate::utils::arguments::Abi;
+#[cfg(target_arch = "aarch64")]
+use crate::utils::arm64;
 use crate::utils::flow::{self, Holder};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Callees, Image, Survivors, choose};
-use crate::utils::ops::Op;
+use crate::utils::image::{Callees, Image, Slots, Survivors, choose};
+use crate::utils::ops::{Op, Target};
 
 const UNKNOWN: u8 = 0;
 const OFF: u8 = 1;
 const ON: u8 = 2;
+const OUTLINED_BYTES: usize = 16;
 
 static KEY: AtomicUsize = AtomicUsize::new(0);
 static GET: AtomicUsize = AtomicUsize::new(0);
@@ -24,7 +28,9 @@ static SET: AtomicUsize = AtomicUsize::new(0);
 static CHANGED_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static STATE: AtomicU8 = AtomicU8::new(UNKNOWN);
 
+#[cfg(not(target_arch = "aarch64"))]
 type Key = extern "C-unwind" fn(*mut [u64; 8], *mut c_void);
+#[cfg(not(target_arch = "aarch64"))]
 type Get = extern "C-unwind" fn(*mut [u8; 32], u64, u64, *mut c_void);
 type Set = extern "C-unwind" fn(u64, u64, *mut c_void, *const u64);
 type Changed = extern "C-unwind" fn(u64, u64, u64, u64, *mut c_void);
@@ -49,9 +55,17 @@ fn common_callees(image: &Image, functions: &BTreeSet<usize>) -> BTreeSet<usize>
     functions
         .iter()
         .map(|&function| {
-            image
-                .callees(function, Callees::CALLS)
-                .into_iter()
+            let callees = image.callees(function, Callees::CALLS);
+            // An arm64 call can go through an outlined run that sets one argument and branches on.
+            let outlined = callees.iter().filter(|&&callee| {
+                image.arm64
+                    && image
+                        .function_bounds(callee)
+                        .is_some_and(|(start, end)| end - start <= OUTLINED_BYTES)
+            });
+            outlined
+                .flat_map(|&run| image.callees(run, Callees::CALLS))
+                .chain(callees.iter().copied())
                 .collect::<BTreeSet<_>>()
         })
         .reduce(|common, next| &common & &next)
@@ -59,9 +73,6 @@ fn common_callees(image: &Image, functions: &BTreeSet<usize>) -> BTreeSet<usize>
 }
 
 fn locate(image: &Image) -> Result<Found, String> {
-    if image.arm64 {
-        return Err("arm64 is not supported yet".to_owned());
-    }
     let type_users = functions_referencing(image, b"discord_desktop_app_api::platform::prefs::StreamerMode");
     let (to_json, setters, common, changed) = choose(
         functions_referencing(image, b"StreamerModeSettings"),
@@ -70,7 +81,14 @@ fn locate(image: &Image) -> Result<Found, String> {
             let [wrapper] = caller_functions(image, serialize).into_iter().collect::<Vec<_>>()[..] else {
                 return Err("not called from one function".to_owned());
             };
-            let setters = caller_functions(image, wrapper);
+            let mut setters = caller_functions(image, wrapper);
+            // Outlined runs that only end in the wrapper call are not setters.
+            setters.retain(|&setter| {
+                image
+                    .callees(setter, Callees::CALLS)
+                    .iter()
+                    .any(|&callee| callee != wrapper)
+            });
             if setters.len() < 4 {
                 return Err("its wrapper has few callers".to_owned());
             }
@@ -133,16 +151,34 @@ fn locate(image: &Image) -> Result<Found, String> {
         })
         .max_by_key(|&setter| (caller_functions(image, setter).len(), setter))
         .ok_or("no streamer mode setter takes the whole settings")?;
-    let key = common_callees(image, &caller_functions(image, set))
-        .into_iter()
-        .filter(|callee| image.callees(changed, Callees::CALLS).contains(callee))
-        .collect::<Vec<_>>();
-    let [key] = key[..] else {
-        return Err(format!("account key not unique ({} matches)", key.len()));
+    let abi =
+        crate::utils::arguments::abi(image).map_err(|refusal| refusal.describe("streamer mode change handler"))?;
+    let output = flow::output_register(abi);
+    let app = usize::from(abi != Abi::Arm64);
+    let (start, end) = image
+        .function_bounds(changed)
+        .ok_or("streamer mode change handler has no bounds")?;
+    let mut keys = BTreeSet::new();
+    flow::walk_outlined(image, flow::Returns::InRegister, start, end, |insn, state| {
+        let callee = match insn.op {
+            Op::Call(Target::Direct(callee)) => Some(callee),
+            Op::Call(Target::Slot(slot)) => image.slot(slot, Slots::InImage),
+            _ => None,
+        };
+        if let Some(callee) = callee
+            && matches!(state.value(output), flow::Value::Stack(_))
+            && state.argument(app) == flow::Value::Argument(4)
+        {
+            keys.insert(callee);
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    let [key] = keys.into_iter().collect::<Vec<_>>()[..] else {
+        return Err("account key not found once in the streamer mode change handler".to_owned());
     };
     for (function, arguments, name) in [
-        (key, 2, "account key"),
-        (get, 4, "streamer mode getter"),
+        (key, 1 + app, "account key"),
+        (get, 3 + app, "streamer mode getter"),
         (set, 4, "streamer mode setter"),
         (changed, 5, "streamer mode change handler"),
     ] {
@@ -154,16 +190,34 @@ fn locate(image: &Image) -> Result<Found, String> {
 fn account(app: *mut c_void) -> Option<(u64, u64)> {
     let mut out = [0u64; 8];
     // SAFETY: the account key helper writes an Option of the signed in account's two key words through the pointer.
-    let key: Key = unsafe { std::mem::transmute(KEY.load(Ordering::Acquire)) };
-    key(&mut out, app);
+    #[cfg(not(target_arch = "aarch64"))]
+    unsafe {
+        let key: Key = std::mem::transmute(KEY.load(Ordering::Acquire));
+        key(&mut out, app);
+    }
+    // SAFETY: as above, arm64 passes the pointer in x8.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        let args = [app as usize, 0, 0, 0, 0, 0, 0, 0];
+        arm64::call_sret(KEY.load(Ordering::Acquire), out.as_mut_ptr().cast(), args);
+    }
     (out[0] as u8 != 0).then_some((out[1], out[2]))
 }
 
 fn settings(app: *mut c_void, (a, b): (u64, u64)) -> u64 {
     let mut out = [0u8; 32];
     // SAFETY: the getter writes the pref record, its eight flag bytes four bytes in.
-    let get: Get = unsafe { std::mem::transmute(GET.load(Ordering::Acquire)) };
-    get(&mut out, a, b, app);
+    #[cfg(not(target_arch = "aarch64"))]
+    unsafe {
+        let get: Get = std::mem::transmute(GET.load(Ordering::Acquire));
+        get(&mut out, a, b, app);
+    }
+    // SAFETY: as above, arm64 passes the pointer in x8.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        let args = [a as usize, b as usize, app as usize, 0, 0, 0, 0, 0];
+        arm64::call_sret(GET.load(Ordering::Acquire), out.as_mut_ptr(), args);
+    }
     u64::from_le_bytes(out[4..12].try_into().unwrap_or_default())
 }
 
@@ -234,9 +288,6 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            if image.arm64 {
-                continue;
-            }
             let found = super::locate(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
             let mut pins = crate::utils::pins::Pins::open(&image, "streamer_mode");
             pins.address("account_key", found.key);
