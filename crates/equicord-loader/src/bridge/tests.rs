@@ -5567,6 +5567,9 @@ fn message_searches_open_only_the_clicked_image_or_selection() {
 
 #[test]
 fn batch4_plus_reacts_cancel_friend_and_voice_chat_utils() {
+    crate::plugins::natives::register("emojiForShortcode", |args| {
+        Ok(if args[0] == "smile" { json!("😄") } else { Value::Null })
+    });
     let mut rig = Rig::new();
     let rest = rig.record_rest();
 
@@ -5588,6 +5591,16 @@ fn batch4_plus_reacts_cancel_friend_and_voice_chat_utils() {
                 .starts_with("/channels/1/messages/m1/reactions/")
         );
     }
+    let shortcode = json!({ "channelId":"1", "content":"++:Smile:", "nonce":"2" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &shortcode), Some(Verdict::Drop)));
+    rig.pump();
+    assert_eq!(
+        rest.lock().unwrap()[1]["path"],
+        "/channels/1/messages/m1/reactions/%F0%9F%98%84/@me"
+    );
+    let unknown = json!({ "channelId":"1", "content":"+:unknown_code:", "nonce":"3" }).to_string();
+    assert!(!matches!(rig.before("equicord:send", &unknown), Some(Verdict::Drop)));
+    assert_eq!(rest.lock().unwrap().len(), 2);
     plugins::unregister("BetterPlusReacts");
 
     // CancelFriendRequest + VoiceChatUtilities

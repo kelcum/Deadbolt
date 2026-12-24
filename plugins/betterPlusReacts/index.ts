@@ -7,7 +7,7 @@ const MAX_HISTORY = 50;
 const recentByChannel = new Map<string, string[]>(); // channelId -> message IDs (oldest -> newest)
 
 const PLUS_CUSTOM_RE = /^(\++)<a?:([a-zA-Z0-9_]+):(\d+)>$/;
-const PLUS_SHORTCODE_RE = /^(\++):([a-zA-Z0-9_~-]+):$/;
+const PLUS_SHORTCODE_RE = /^(\++):([a-zA-Z0-9_+~-]+):$/;
 const PLUS_UNICODE_RE = /^(\++)((?:[\p{Regional_Indicator}]{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*))$/u;
 
 function resolveShortcodeEmoji(channelId: string, name: string): string | null {
@@ -27,7 +27,8 @@ function resolveShortcodeEmoji(channelId: string, name: string): string | null {
             return encodeURIComponent(`${match.name}:${match.id}`);
         }
     }
-    return null;
+    const unicode = equicord.native.emojiForShortcode?.(needle);
+    return unicode ? encodeURIComponent(unicode) : null;
 }
 
 function compareSnowflake(a: string, b: string): number {

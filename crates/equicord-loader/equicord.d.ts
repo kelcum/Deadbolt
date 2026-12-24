@@ -805,6 +805,7 @@ declare namespace Equicord {
         /** Opens a channel in Phoenix's window, at a message when one is given. Leave guildId out for DMs. */
         openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
         openUserProfile?(userId: string): boolean;
+        emojiForShortcode?(name: string): string | undefined;
         setMutualServerDetails?(userId: string | null, details?: Record<string, string>): boolean;
         /** Opens your profile popout above `trigger`, your server profile when a guild is given. */
         openAccountPanelProfile?(guildId: string | null, trigger: { x: number; y: number; width: number; height: number; }): boolean;
