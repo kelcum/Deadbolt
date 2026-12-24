@@ -11891,6 +11891,7 @@ fn deadbolt_command_plugins_reply_only_to_you() {
         "ReconnectNudges",
         "SessionRestore",
         "TasteCompare",
+        "GroupDMCleanup",
         "WorkspaceProfiles",
     ] {
         rig.builtin(name);
@@ -11939,6 +11940,7 @@ fn deadbolt_command_plugins_reply_only_to_you() {
         ("/reconnect", "**Karnak** - last message"),
         ("/dbsession restore", "No saved session"),
         ("/tastecode", "No listening history"),
+        ("/groupcleanup", "No group chats have been silent"),
         ("/dbworkspace list", "No workspaces"),
     ] {
         TOASTS.lock().unwrap().clear();
@@ -12062,4 +12064,153 @@ fn deadbolt_wrong_channel_guard_and_quiet_pings() {
         } });"#,
     );
     assert_eq!(rig.storage("PingProbe")["activities"], 1);
+}
+
+fn recent_snowflake() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    ((now.as_millis() as u64 - 1_420_070_400_000) << 22).to_string()
+}
+
+#[test]
+fn deadbolt_message_warnings_show_under_messages() {
+    let mut rig = Rig::new();
+    crate::api::state::ingest("READY", r#"{"user":{"id":"5","username":"me"}}"#);
+    for name in [
+        "AltTextShow",
+        "FancyTextDecode",
+        "LinkUnmask",
+        "SafeFileWarning",
+        "ScamLinkGuard",
+        "NewAccountWarning",
+    ] {
+        rig.builtin(name);
+    }
+    let author = json!({ "id": recent_snowflake(), "username": "new" });
+    let cases = [
+        (
+            "AltTextShow",
+            json!({ "attachments": [{ "id": "1", "filename": "a.png", "description": "a red cat" }] }),
+            "a red cat",
+        ),
+        (
+            "FancyTextDecode",
+            json!({ "content": "𝓱𝓮𝓵𝓵𝓸 there" }),
+            "Plain text: hello there",
+        ),
+        (
+            "LinkUnmask",
+            json!({ "content": "[click me](https://www.example.com/x)" }),
+            "click me goes to example.com",
+        ),
+        (
+            "SafeFileWarning",
+            json!({ "attachments": [{ "id": "1", "filename": "photo.png.exe" }] }),
+            "pretends to be a .png file but is really a Windows program",
+        ),
+        (
+            "ScamLinkGuard",
+            json!({ "content": "free https://dlscord-nitro.com/claim" }),
+            "is a fake Discord gift or login page",
+        ),
+    ];
+    for (id, (name, mut message, expected)) in (900..).zip(cases) {
+        message["author"] = author.clone();
+        let node = rig.message_accessory(name, 1, id, message);
+        assert_valid_ui_node(&node, name);
+        assert!(node.to_string().contains(expected), "{name}: {node}");
+    }
+    let decorations = || {
+        let entries = crate::plugin_api::extensions::visible_for_slot("message_decoration");
+        crate::plugin_api::message_accessories::resolve_nodes("message_decoration", 1, 900, entries)
+    };
+    decorations();
+    rig.pump();
+    let shown = decorations()
+        .iter()
+        .map(|entry| entry.meta["node"].to_string())
+        .collect::<String>();
+    assert!(shown.contains("New account, just now"), "{shown}");
+}
+
+#[test]
+fn deadbolt_menus_and_alerts() {
+    let mut rig = Rig::new();
+    crate::api::state::ingest(
+        "READY",
+        r#"{"user":{"id":"5","username":"me"},"users":[{"id":"7","username":"karnak"}],"relationships":[{"id":"7","type":1,"user":{"id":"7","username":"karnak"}}],"private_channels":[{"id":"8","type":1,"recipient_ids":["7"]}]}"#,
+    );
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[],"channels":[{"id":"51","type":0,"name":"general","last_message_id":"175928847299117063"}]}"#,
+    );
+    settings_model::put("plugins.OnlineAlerts.watchedUsers", json!("7"));
+    settings_model::put("plugins.RaidWatch.joins", json!(5));
+    for name in [
+        "ChannelLastActive",
+        "CopyMessageRange",
+        "OnlineAlerts",
+        "QuietDMs",
+        "RaidWatch",
+        "ReactionAlerts",
+        "ReactionKeybinds",
+        "SentHistory",
+    ] {
+        rig.builtin(name);
+    }
+    rig.pump();
+    for (nav, label) in [
+        ("channel-context", "Last message "),
+        ("message", "Start Copy Range Here"),
+        ("user-context", "Open DM without switching"),
+        ("user-context", "Online Alerts"),
+    ] {
+        let menu = json!({
+            "navId": nav, "navIds": [nav], "channelId": "51", "messageId": "60", "userId": "7", "children": []
+        });
+        let verdict = rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &menu.to_string());
+        let Some(Verdict::Replace(out)) = verdict else {
+            panic!("{nav} was not patched");
+        };
+        assert!(out.contains(label), "{label}: {out}");
+    }
+
+    rig.after(
+        "PRESENCE_UPDATE",
+        r#"{"user":{"id":"7"},"status":"offline","activities":[]}"#,
+    );
+    rig.after(
+        "PRESENCE_UPDATE",
+        r#"{"user":{"id":"7"},"status":"online","activities":[]}"#,
+    );
+    let recent = recent_snowflake();
+    rig.after(
+        "MESSAGE_REACTION_ADD",
+        &json!({
+            "channel_id": "8", "message_id": recent, "message_author_id": "5", "user_id": "7",
+            "emoji": { "id": null, "name": "🔥" }
+        })
+        .to_string(),
+    );
+    for id in 100..105 {
+        rig.after(
+            "GUILD_MEMBER_ADD",
+            &json!({ "guild_id": "50", "user": { "id": id.to_string() } }).to_string(),
+        );
+    }
+    rig.load(
+        "NotificationProbe",
+        r#"equicord.definePlugin({ name: "NotificationProbe", description: "", authors: [], start() {
+            equicord.storage.set("log", equicord.notifications.getLog().map(entry => entry.title + ": " + entry.body));
+        } });"#,
+    );
+    let log = rig.storage("NotificationProbe")["log"].to_string();
+    for expected in [
+        "karnak: Just came online.",
+        "karnak reacted 🔥",
+        "Possible raid in Attilan: 5 people",
+    ] {
+        assert!(log.contains(expected), "{expected}: {log}");
+    }
 }

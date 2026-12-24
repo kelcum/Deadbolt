@@ -1,6 +1,8 @@
 import { dispatchGatewayEvent } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
+import { ChannelStore } from "@api/Stores";
 import { openModal } from "@utils/modal";
+import { openChannel, showToast } from "@utils/native";
 
 export async function openInviteModal(code: string): Promise<boolean> {
     if (!/^[a-zA-Z0-9_-]+$/.test(code)) throw new Error("Invalid invite code.");
@@ -50,4 +52,15 @@ export function holdMessage(channelId: string, message: Equicord.OutgoingMessage
         }, 0);
     }
     return { cancel: true };
+}
+
+export async function ensureDm(userId: string): Promise<string> {
+    const existing = ChannelStore.getChannels().find(c => c.type === 1 && (c.recipients?.[0]?.id ?? c.recipient_ids?.[0]) === userId);
+    if (existing) return existing.id;
+    const { body } = await RestAPI.post<{ id: string; }>({ url: "/users/@me/channels", body: { recipient_id: userId } });
+    return body.id;
+}
+
+export function openDm(userId: string) {
+    ensureDm(userId).then(id => openChannel?.(id), () => showToast?.("Could not open the DM.", "critical"));
 }
