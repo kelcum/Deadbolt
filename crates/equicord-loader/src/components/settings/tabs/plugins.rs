@@ -1868,7 +1868,7 @@ pub(in crate::components::settings) fn render_ui_node(
                 select
             }
         }
-        "switch" => {
+        "switch" | "checkbox" => {
             let action = node["action"].as_str().unwrap_or_default();
             let Ok(token) = node_token(plugin, key, action, node) else {
                 return g.div();
