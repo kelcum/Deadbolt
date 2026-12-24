@@ -1,6 +1,6 @@
-import * as monaco from "monaco-editor/esm/vs/editor/editor.api.js";
-import "monaco-editor/esm/vs/language/css/monaco.contribution.js";
-import "monaco-editor/esm/vs/basic-languages/css/css.contribution.js";
+import * as monaco from "monaco-editor/editor/editor.api.js";
+import "monaco-editor/languages/features/css/register.js";
+import "monaco-editor/languages/definitions/css/register.js";
 import "./editor.css";
 
 self.MonacoEnvironment = {
