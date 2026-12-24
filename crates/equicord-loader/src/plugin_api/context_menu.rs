@@ -1682,8 +1682,16 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
         }
         // SAFETY: `(entries_ptr, entries_len)` is Phoenix's live `&[MenuEntry]`.
         let labels = unsafe { read_slice_labels(entries_ptr, entries_len) };
-        let mut target = classify_menu(&labels)?;
         let mut ctx = extensions::live_context();
+        let callbacks = ROLE_CALLBACKS.get().map_or(&[][..], Vec::as_slice);
+        let classified = classify_menu(&labels);
+        let mut target = match classified {
+            Some(target) => target,
+            None if entries_len == 1 && !already_injected && !callbacks.is_empty() && ctx.guild_id != 0 => {
+                "dev-context"
+            }
+            None => return None,
+        };
         if target == "message"
             && ctx.message_id != 0
             && CHAT_MSG_AUTHOR_FOR_MSG.load(Ordering::Acquire) == ctx.message_id
@@ -1737,6 +1745,11 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
             }
             buf.push(raw);
         }
+        let localized = if classified.is_none() {
+            Some(("roleId", localized_role(&buf[0], callbacks, ctx.guild_id)?))
+        } else {
+            None
+        };
         harvest_native_styles(&buf);
 
         if is_deleted_message {
@@ -1744,7 +1757,7 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
         }
         let details = MenuDetails {
             selection: take_selection(target, &ctx, &buf),
-            subject: menu_subject(target, &buf, ROLE_CALLBACKS.get().map_or(&[], Vec::as_slice)),
+            subject: localized.or_else(|| menu_subject(target, &buf, callbacks)),
         };
         if target == "image-context" && matches!(details.subject, Some(("attachmentId", _))) {
             target = "attachment-link-context";
@@ -1929,6 +1942,33 @@ unsafe fn read_string(field: *const usize, limit: usize) -> Option<String> {
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
+fn copy_callback_id(entry: &MenuEntry, callbacks: &[usize]) -> Option<String> {
+    let vt = usize::from_ne_bytes(entry.0[24..32].try_into().ok()?);
+    if entry.0[..8] != 2u64.to_ne_bytes() || !callbacks.contains(&vt) {
+        return None;
+    }
+    let rc = usize::from_ne_bytes(entry.0[16..24].try_into().ok()?);
+    if !crate::utils::sys::is_plausible_ptr(rc) {
+        return None;
+    }
+    // SAFETY: the matched Copy ID callback owns a String after its two Rc counts.
+    unsafe { read_string((rc + 24) as *const usize, 20) }
+}
+
+fn localized_role(entry: &MenuEntry, callbacks: &[usize], guild_id: u64) -> Option<u64> {
+    let raw = copy_callback_id(entry, callbacks)?;
+    let id = raw.parse().ok()?;
+    if !extensions::is_snowflake(id) || id == guild_id || raw != id.to_string() {
+        return None;
+    }
+    let guild = crate::api::state::query("guild", &guild_id.to_string(), "");
+    guild["roles"]
+        .as_array()?
+        .iter()
+        .any(|role| role["id"] == raw)
+        .then_some(id)
+}
+
 fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -> Option<(&'static str, u64)> {
     let target = match target {
         "guild-settings-role-context" => "dev-context",
@@ -1976,16 +2016,9 @@ fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -
             if let Some(id) = row_id.strip_prefix("devmode-copy-id-") {
                 (field, id.to_owned())
             } else {
-                let vt = usize::from_ne_bytes(entry.0[24..32].try_into().ok()?);
-                if entry.0[..8] != 2u64.to_ne_bytes() || !role_callbacks.contains(&vt) {
+                let Some(id) = copy_callback_id(&entry, role_callbacks) else {
                     continue;
-                }
-                let rc = usize::from_ne_bytes(entry.0[16..24].try_into().ok()?);
-                if !crate::utils::sys::is_plausible_ptr(rc) {
-                    return None;
-                }
-                // SAFETY: the matched Copy Role ID callback owns a String after its two Rc counts.
-                let id = unsafe { read_string((rc + 24) as *const usize, 20) }?;
+                };
                 (field, id)
             }
         };
@@ -4431,6 +4464,30 @@ mod tests {
             None
         );
         assert_eq!(menu_subject("dev-context", &[action("Copy Role ID", "")], &[]), None);
+    }
+
+    #[test]
+    fn localized_copy_id_requires_a_cached_role_in_the_current_guild() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let guild = 333333333333333333u64;
+        let role = 444444444444444444u64;
+        let text = role.to_string();
+        let callback = [1, 1, text.len(), text.as_ptr() as usize, text.len()];
+        let mut entry = row("");
+        entry.0[16..24].copy_from_slice(&(callback.as_ptr() as usize).to_ne_bytes());
+        entry.0[24..32].copy_from_slice(&123usize.to_ne_bytes());
+        crate::api::state::reset();
+        crate::api::state::ingest(
+            "GUILD_CREATE",
+            &json!({ "id": guild.to_string(), "roles": [{"id": text}] }).to_string(),
+        );
+        assert_eq!(localized_role(&entry, &[123], guild), Some(role));
+        assert_eq!(localized_role(&entry, &[456], guild), None);
+        assert_eq!(localized_role(&entry, &[123], guild + 1), None);
+        assert_eq!(localized_role(&entry, &[123], role), None);
+        crate::api::state::reset();
     }
 
     fn ids(entries: &[MenuEntry]) -> Vec<String> {

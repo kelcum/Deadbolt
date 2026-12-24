@@ -58,7 +58,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterMutualServers | Adds the cached join date, two highest roles and remaining count to the native server name. Missing role colors, overflow tooltip and requests for uncached members. |
 | betterPlusReacts | Resolves custom emoji and Phoenix Unicode shortcodes on send. Autocomplete after multiple plus signs is unverified. |
 | betterPollDetails | Enables the native vote count renderer before voting. Falls back to accessory counts and percentages when the hook is unavailable. Native percentages and the extra results action still need checking. |
-| betterRoleContext | role settings and menus without a recognized Copy Role ID callback, member list role headers, native role settings, image modal and member list UI |
+| betterRoleContext | Single-action menus can identify a cached role by its Copy ID callback in other languages. The guild ID alone cannot distinguish @everyone. Member list headers, native role settings and menus without a recognized role ID still need work. |
 | betterSessions | nothing changes in the real Devices panel (custom names, NEW badge, OS colored icon with platform badge, exact timestamp tooltip); these live in a plugin settings list instead; notification click does not open the sessions panel |
 | betterTimeMention | no @time autocomplete rows to pick the timestamp format, text is rewritten on send with a fixed format instead |
 | betterUploadButton | right click does not open the attach menu (single and double click are swapped instead) |
