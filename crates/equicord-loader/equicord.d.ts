@@ -870,6 +870,9 @@ declare namespace Equicord {
         /** Keeps avatars, icons, banners, decorations, nameplates, status emojis and role gradients still, even on hover
          * and with AlwaysAnimate on. False goes back to what Phoenix, or AlwaysAnimate, does. Call it with false in `stop`. */
         setReducedMotion?(enabled: boolean): boolean;
+        /** Puts these users first in the @ autocomplete, in this order, when it lists them. Ids it does not list are
+         * ignored, the other rows keep Phoenix's order and an empty array restores it. Call it with [] in `stop`. */
+        setMentionOrder?(userIds: string[]): boolean;
         /** Your own self mute and self deafen settings, null before Phoenix has a voice client. `equicord.gateway.on`
          * gets `equicord:self-voice-state` with the same object when either changes. */
         selfVoiceState?(): { mute: boolean; deaf: boolean } | null;
