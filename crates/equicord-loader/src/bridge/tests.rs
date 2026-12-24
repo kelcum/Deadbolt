@@ -7773,6 +7773,11 @@ fn batch6_badges_timezones_voice_and_profile_plugins() {
 
 #[test]
 fn batch7_profile_badges_roles_tags_and_mutuals_plugins() {
+    static DETAILS: std::sync::Mutex<Value> = std::sync::Mutex::new(Value::Null);
+    crate::plugins::natives::register("setMutualServerDetails", |args| {
+        *DETAILS.lock().unwrap() = args.clone();
+        Ok(json!(true))
+    });
     let mut rig = Rig::new();
     crate::api::state::reset();
 
@@ -7784,8 +7789,12 @@ fn batch7_profile_badges_roles_tags_and_mutuals_plugins() {
             "name": "Lab",
             "owner_id": "100",
             "channels": [{ "id": "c1", "guild_id": "g1", "name": "general", "type": 0 }],
-            "roles": [{ "id": "r1", "name": "Admin", "position": 10, "permissions": "8" }],
-            "members": [{ "user": { "id": "200", "username": "bob" }, "roles": ["r1"], "joined_at": "2024-01-15T00:00:00Z" }]
+            "roles": [
+                { "id": "r1", "name": "Admin", "position": 10, "permissions": "8" },
+                { "id": "r2", "name": "Member", "position": 1 },
+                { "id": "r3", "name": "Mod", "position": 5 }
+            ],
+            "members": [{ "user": { "id": "200", "username": "bob" }, "roles": ["r2", "r3", "r1"], "joined_at": "2024-01-15T00:00:00Z" }]
         }]
     }).to_string());
 
@@ -7803,7 +7812,20 @@ fn batch7_profile_badges_roles_tags_and_mutuals_plugins() {
     }
     rig.pump();
 
-    // Validate all ComponentOption UiNode trees
+    rig.after("equicord:mutual-servers", r#"{"userId":"200","guildIds":["g1","g2"]}"#);
+    assert_eq!(
+        *DETAILS.lock().unwrap(),
+        json!(["200", {"g1":"Joined 2024-01-15 · Admin · Mod · +1", "g2":""}])
+    );
+    rig.after("GUILD_MEMBER_LIST_UPDATE", r#"{"guild_id":"g1","ops":[{"item":{"member":{"user":{"id":"200"},"roles":[],"joined_at":"2023-02-03T00:00:00Z"}}}]}"#);
+    assert_eq!(*DETAILS.lock().unwrap(), json!(["200", {"g1":"Joined 2023-02-03"}]));
+    rig.after("equicord:mutual-servers", r#"{"userId":"300","guildIds":["g1"]}"#);
+    rig.after(
+        "GUILD_MEMBER_UPDATE",
+        r#"{"guild_id":"g1","user":{"id":"200"},"roles":["r1"]}"#,
+    );
+    assert_eq!(*DETAILS.lock().unwrap(), json!(["300", {"g1":""}]));
+
     for (plugin, key) in [
         ("ReviewDB", "buttons"),
         ("ShowBadgesInChat", "badgeSettings"),

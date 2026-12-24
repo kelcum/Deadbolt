@@ -55,6 +55,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterGifAltText | Updates live and loaded messages, including forwards. GIFV embeds use titles. Native alt text in the image modal is unverified. |
 | betterImageEditor | rememberCrop not applied (no crop zoom or position restore in the editor), originals not captured before cropping, shelf lives in plugin settings instead of the image editor |
 | betterInvites | The inviter row opens their profile and shows the invite expiry below the message. Server previews and integration into the native invite card are missing. |
+| betterMutualServers | Adds the cached join date, two highest roles and remaining count to the native server name. Missing role colors, overflow tooltip and requests for uncached members. |
 | betterPlusReacts | emoji autocomplete after multiple plusses, unicode shortcodes like ++:smile: not resolved (only custom guild emoji names) |
 | betterPollDetails | native vote counts and percentages not shown; counts are appended to answer text only for live gateway messages and vote events, not for polls loaded from history |
 | betterRoleContext | role settings and menus without a recognized Copy Role ID callback, member list role headers, native role settings, image modal and member list UI |
@@ -224,7 +225,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | --- | --- |
 | betterAudioPlayer | no oscilloscope or spectrograph visualizer on audio players, only settings and CSS |
 | betterBanReasons | custom reasons not added to the ban modal options, isTextInputDefault not read; only applies a reason delete duration when the typed reason matches |
-| betterMutualServers | no roles or join dates in the mutual servers list, only CSS |
 | betterRoleDot | no implementation: copy role color on dot click, bothStyles, copyRoleColorInProfilePopout |
 | betterSearch | no implementation of the extra channel search options |
 | betterSettings | organizeMenu not read (no categorized settings cog menu), disableFade is web CSS with no clear effect on Phoenix settings (unclear), eagerLoad only reads plugin settings and theme lists, not the settings menu |

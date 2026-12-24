@@ -114,6 +114,7 @@ better_folders.toggle = 0x17afae50
 better_gif_picker.load_favorites = 0xd172c06
 better_gif_picker.mode_offset = 0x4d7
 better_gif_picker.new = 0xd175d37
+better_mutual_servers.list = 0x11f1f118
 better_upload_button.on_attach_click = 0xea4b500
 block_krisp.krisp_global_init = none
 blur_nsfw.pick_obscure_reason = 0x1900f020
