@@ -1581,7 +1581,7 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
         size_of::<Button>(),
         size_of::<Svg>(),
     )?;
-    let switches = direct_calls(image, anchor(image, b"a11y-image-descriptions")?, 0x300, false)?;
+    let between = locate::switch_calls(image, basics)?.setters;
     // On Linux the setter sits one call below a wrapper. A setter can also drop the old value through a helper
     // that gets the field's address.
     let linux_arm64 = image.arm64 && image.read(image.base, 4) == Some(b"\x7fELF");
@@ -1658,12 +1658,6 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
         Err("GPUI setter field missing".to_owned())
     };
     // The label and description setters run once each, between the text conversions and copies they share.
-    let between: Vec<usize> = switches
-        .iter()
-        .skip(1)
-        .take_while(|&&call| call != builders.switch_into_div)
-        .copied()
-        .collect();
     let mut setters = between
         .iter()
         .filter(|&&call| between.iter().filter(|&&other| other == call).count() == 1)
@@ -3205,7 +3199,11 @@ impl Gpui {
             }
             self.callback(ptr.add(controls.builders.switch_change), change.action, change.vtable);
             #[cfg(not(target_arch = "aarch64"))]
-            {
+            if controls.builders.switch_in_parent {
+                let mut parent = self.div();
+                let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(controls.builders.switch_into_div);
+                child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), ptr);
+            } else {
                 let into_div: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(controls.builders.switch_into_div);
                 into_div(out.0.as_mut_ptr(), ptr);
             }
