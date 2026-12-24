@@ -87,7 +87,8 @@ function wrapPasted(content: string) {
     const at = content.indexOf(code);
     if (at < 0 || lines.length < settings.store.minLines) return content;
 
-    const lang = detectLanguage(code);
+    const detected = detectLanguage(code);
+    const lang = detected === "yaml" && !/^\s*(?:- )?[\w.-]+:\s+\S/m.test(code) ? "" : detected;
     if (!looksLikeCode(lines, lang) || (!lang && !settings.store.wrapUnknown)) return content;
 
     const wrapped = [content.slice(0, at).trimEnd(), `\`\`\`${lang}\n${code}\n\`\`\``, content.slice(at + code.length).trim()].filter(Boolean).join("\n");

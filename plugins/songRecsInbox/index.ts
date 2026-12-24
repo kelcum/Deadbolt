@@ -113,17 +113,19 @@ async function catchUp() {
             .slice(0, settings.store.maxChannels);
         for (const { id } of channels) {
             let after = snowflakeAt(since);
-            for (let page = 0; page < MAX_PAGES; page++) {
-                const { body } = await RestAPI.get<Record<string, any>[]>({ url: `/channels/${id}/messages`, query: { limit: PAGE_SIZE, after } });
-                for (const message of body) added += collect(message);
-                if (body.length < PAGE_SIZE) break;
-                after = body.reduce((newest, message) => BigInt(message.id) > BigInt(newest) ? message.id : newest, after);
+            try {
+                for (let page = 0; page < MAX_PAGES; page++) {
+                    const { body } = await RestAPI.get<Record<string, any>[]>({ url: `/channels/${id}/messages`, query: { limit: PAGE_SIZE, after } });
+                    for (const message of body) added += collect(message);
+                    if (body.length < PAGE_SIZE) break;
+                    after = body.reduce((newest, message) => BigInt(message.id) > BigInt(newest) ? message.id : newest, after);
+                }
+            } catch (error) {
+                ok = false;
+                log.error("[SongRecsInbox] Could not check a DM.", error);
             }
             await new Promise(resolve => setTimeout(resolve, 400));
         }
-    } catch (error) {
-        ok = false;
-        log.error("[SongRecsInbox] Could not check your DMs.", error);
     } finally {
         catching = false;
     }

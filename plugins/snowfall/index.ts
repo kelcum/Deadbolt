@@ -69,7 +69,7 @@ definePlugin({
             while (due >= 1 && flakes.length < 512) {
                 flakes.push({
                     x: Math.random(), drift: Math.random() * 200 - 100,
-                    size: 10 + Math.random() * (maxSize - 10),
+                    size: Math.round(10 + Math.random() * (maxSize - 10)),
                     opacity: 0.5 + Math.random() / 2, progress: 0,
                 });
                 due--;

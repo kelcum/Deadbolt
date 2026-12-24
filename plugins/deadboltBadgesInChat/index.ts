@@ -30,7 +30,7 @@ definePlugin({
         const badges = message.author ? getProfileBadges(message.author.id).filter(badge => badge.infoLabel === "Deadbolt" && badge.iconSrc) : [];
         if (!badges.length) return null;
         const { badgeSize, maxBadges } = settings.store;
-        const shown = badges.length > maxBadges ? badges.slice(0, maxBadges - 1) : badges;
+        const shown = badges.length > maxBadges ? badges.slice(0, Math.max(1, maxBadges - 1)) : badges;
         const rest = badges.length - shown.length;
         return {
             type: "row",

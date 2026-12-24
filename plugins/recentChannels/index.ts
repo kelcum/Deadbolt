@@ -95,6 +95,7 @@ function finish(go: boolean) {
 }
 
 function onKeyDown(e: KeyboardEvent) {
+    if (index >= 0 && !e.ctrlKey && !e.metaKey) finish(false);
     if (e.key === "Escape" && index >= 0) {
         e.preventDefault();
         finish(false);

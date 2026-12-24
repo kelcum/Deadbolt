@@ -180,7 +180,7 @@ definePlugin({
         },
         "equicord:messages-loaded"({ channelId }: { channelId: string; }) {
             const channel = ChannelStore.getChannel(channelId);
-            if (!channel || ![DM, GROUP_DM].includes(channel.type) || !channel.last_message_id) return;
+            if (!channel || ![DM, GROUP_DM].includes(channel.type)) return;
             const newest = MessageStore.getMessage(channelId, channel.last_message_id);
             if (newest) record(channelId, newest);
         },

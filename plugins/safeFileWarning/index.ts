@@ -31,7 +31,7 @@ function risky(name: string) {
     if (parts.length < 2) return null;
     const ext = parts[parts.length - 1];
     const extra = settings.store.extraExtensions.split(",").map(e => e.trim().replace(/^\./, "").toLowerCase()).filter(Boolean);
-    const kind = KINDS[ext] ?? (extra.includes(ext) ? `a .${ext} file` : null);
+    const kind = (Object.hasOwn(KINDS, ext) ? KINDS[ext] : null) ?? (extra.includes(ext) ? `a .${ext} file` : null);
     if (!kind) return null;
     const fake = parts.length > 2 && DOCUMENT.test(parts[parts.length - 2]);
     return fake ? `pretends to be a .${parts[parts.length - 2]} file but is really ${kind}.` : `is ${kind}.`;

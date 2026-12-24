@@ -167,6 +167,7 @@ static AVATAR_OUTCOMES: AtomicU8 = AtomicU8::new(0);
 // The EntityId of the view our modal last rendered in, for redraw_view.
 static MODAL_VIEW: AtomicU64 = AtomicU64::new(0);
 static MODAL_OPEN: AtomicBool = AtomicBool::new(false);
+static MODAL_OPENING: AtomicBool = AtomicBool::new(false);
 // Mana's text input: a FieldState entity that owns the text and a TextInput element
 // built from it on every render. See docs/re/text-input.md.
 struct Inputs {
@@ -1182,9 +1183,15 @@ pub fn open_custom_view_modal(name: impl Into<Cow<'static, str>>, size: u8, cont
     }
     CURRENT_MODAL_SIZE.store(size.min(MODAL_SIZE_XL), Ordering::Relaxed);
     *SHOWN.lock().unwrap_or_else(|err| err.into_inner()) = Some((name.into(), content));
-    crate::plugin_api::notifications::run_on_app(move |app| {
+    MODAL_OPENING.store(true, Ordering::Relaxed);
+    let queued = crate::plugin_api::notifications::run_on_app(move |app| {
+        MODAL_OPENING.store(false, Ordering::Relaxed);
         update_workspace(app, std::ptr::null_mut(), &OPEN_VIEW_CALLBACK);
-    })
+    });
+    if !queued {
+        MODAL_OPENING.store(false, Ordering::Relaxed);
+    }
+    queued
 }
 
 pub fn set_view_modal_meta(name: impl Into<Cow<'static, str>>, size: Option<u8>) {
@@ -1515,7 +1522,9 @@ unsafe extern "C-unwind" fn on_close_view(
     let close: extern "C" fn(*mut c_void, *mut c_void) = unsafe { transmute(close) };
     close(workspace, app);
     MODAL_OPEN.store(false, Ordering::Relaxed);
-    crate::components::plugin_modal::on_closed();
+    if !MODAL_OPENING.load(Ordering::Relaxed) {
+        crate::components::plugin_modal::on_closed();
+    }
 }
 
 // The host key thunk passes what the Workspace reader returns to a leaf that returns two words of it, a field and

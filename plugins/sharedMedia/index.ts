@@ -98,7 +98,7 @@ function sized({ preview, url, width, height, video }: Item, maxWidth: number, m
     return { ...size, src: src.href };
 }
 
-function openViewer(items: Item[], index: number, jump: (item: Item) => void) {
+function openViewer(items: Item[], index: number, jump: (item: Item) => void, back: () => void) {
     const body = (): Equicord.UiNode => {
         const { src, width, height } = sized(items[index], VIEW_WIDTH, VIEW_HEIGHT);
         const { message, name } = items[index];
@@ -117,6 +117,7 @@ function openViewer(items: Item[], index: number, jump: (item: Item) => void) {
         size: "xl",
         body: body(),
         footer: [
+            { label: "Back", action: "back", variant: "secondary" },
             { label: "Previous", action: "step:-1", variant: "secondary" },
             { label: "Next", action: "step:1", variant: "secondary" },
             { label: "Open original", action: "original", variant: "secondary" },
@@ -124,6 +125,7 @@ function openViewer(items: Item[], index: number, jump: (item: Item) => void) {
         ],
         onAction(action) {
             if (action === "original") openExternal?.(items[index].url);
+            else if (action === "back") back();
             else if (action === "jump") {
                 viewer.close();
                 jump(items[index]);
@@ -208,7 +210,8 @@ function openSharedMedia(channel: Record<string, any>) {
         };
     };
 
-    const modal = openModal({
+    let modal: Equicord.CustomModalHandle;
+    const show = () => modal = openModal({
         title: `Shared in ${name}`,
         size: "xl",
         body: body(),
@@ -221,7 +224,7 @@ function openSharedMedia(channel: Record<string, any>) {
             else if (kind === "original") openExternal?.(item.url);
             else if (kind === "jump") jump(item);
             else if (kind === "tab") {
-                tab = (value ?? tab) as Tab;
+                tab = index as Tab;
                 modal.update({ body: body() });
                 if (!states[tab].items.length) load();
             } else if (item.spoiler && !revealed.has(item)) {
@@ -230,7 +233,7 @@ function openSharedMedia(channel: Record<string, any>) {
             } else if (item.video) openExternal?.(item.url);
             else {
                 const images = states.media.items.filter(({ video, spoiler }) => !video && !spoiler);
-                openViewer(item.spoiler ? [item] : images, item.spoiler ? 0 : images.indexOf(item), jump);
+                openViewer(item.spoiler ? [item] : images, item.spoiler ? 0 : images.indexOf(item), jump, show);
             }
         },
     });
@@ -275,6 +278,7 @@ function openSharedMedia(channel: Record<string, any>) {
         modal.update({ body: body() });
     }
 
+    show();
     load();
 }
 

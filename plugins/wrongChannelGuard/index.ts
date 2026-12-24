@@ -34,6 +34,7 @@ let arrivalDraft = "";
 let typedBeforeArrival: { channelId: string; at: number; } | null = null;
 let lastTyped: { channelId: string; at: number; } | null = null;
 const armed = new Map<string, number>();
+const drafts = new Map<string, string>();
 
 function reset() {
     currentChannelId = SelectedChannelStore.getChannelId();
@@ -42,6 +43,8 @@ function reset() {
     typedBeforeArrival = null;
     lastTyped = null;
     armed.clear();
+    drafts.clear();
+    for (const { channelId, draft } of DraftStore.getDrafts()) drafts.set(channelId, draft);
 }
 
 function chatLabel(channelId: string) {
@@ -85,6 +88,8 @@ definePlugin({
             typedBeforeArrival = lastTyped;
         },
         "equicord:draft-change"({ channelId, draft }: { channelId: string; draft: string; }) {
+            if ((drafts.get(channelId) ?? "") === draft) return;
+            drafts.set(channelId, draft);
             if (draft.trim()) lastTyped = { channelId, at: Date.now() };
         },
     },

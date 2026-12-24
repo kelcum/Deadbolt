@@ -9121,7 +9121,7 @@ fn backend_user_settings_local_socket_and_debug_info() {
     // 4. native.getDebugInfo()
     plugins::natives::register("getDebugInfo", plugins::natives::get_debug_info);
     let dbg = plugins::natives::call("getDebugInfo", &json!([])).expect("getDebugInfo");
-    assert!(dbg["summary"].as_str().unwrap().contains("Equicord"));
+    assert!(dbg["summary"].as_str().unwrap().contains("Deadbolt"));
     assert!(dbg["os"].is_string() && dbg["arch"].is_string());
 
     crate::api::state::reset();
@@ -13241,4 +13241,130 @@ fn deadbolt_local_names_aliases_chimes_and_performance() {
     rig.engine.fire_all_timers();
     rig.pump();
     assert!(opened().contains("Plugin delay"), "{}", opened());
+}
+
+#[test]
+fn deadbolt_live_state_follows_messages_reactions_and_folders() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    static REPLIES: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+    plugins::natives::register("showToast", |args| {
+        REPLIES.lock().unwrap().push(args.clone());
+        Ok(Value::Null)
+    });
+    static CALLS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    crate::api::rest::set_test_mock(Some(|req: &Value| {
+        let method = req["method"].as_str().unwrap();
+        CALLS
+            .lock()
+            .unwrap()
+            .push(format!("{method} {}", req["path"].as_str().unwrap()));
+        Ok(crate::api::rest::Response {
+            status: 204,
+            headers: std::collections::BTreeMap::new(),
+            bytes: Vec::new(),
+            text: String::new(),
+        })
+    }));
+    let (friend, group, old) = ("175928847299117063", "300000000000000077", "1100000000000000000");
+    let ready = json!({
+        "user": { "id": "5", "username": "me" },
+        "users": [{ "id": friend, "username": "medusa", "global_name": "Medusa" }],
+        "relationships": [{ "id": friend, "type": 1 }],
+        "private_channels": [{ "id": group, "type": 3, "name": "Royal family", "recipient_ids": [friend], "last_message_id": old }],
+        "guilds": [],
+        "user_settings_proto": "chcKFQoIMgAUu/CKxgISAghvGgUKA09uZQ==",
+    });
+    crate::api::state::ingest("READY", &ready.to_string());
+    let guild = r#"{"id":"200000000000000050","name":"Attilan","owner_id":"5","roles":[],"channels":[]}"#;
+    crate::api::state::ingest("GUILD_CREATE", guild);
+    for name in ["ReactionKeybinds", "SilentFolder"] {
+        rig.builtin(name);
+    }
+    rig.pump();
+    let query = |kind: &str, id: &str| crate::api::state::query(kind, id, "");
+
+    let newest = "1585494445829128192";
+    let message =
+        json!({ "id": newest, "channel_id": group, "content": "hi", "author": { "id": friend, "username": "medusa" } });
+    crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+    assert_eq!(query("channel", group)["last_message_id"], newest);
+    let ephemeral = json!({ "id": "1585494445829128999", "channel_id": group, "flags": 64, "author": { "id": "1", "username": "bot" } });
+    crate::api::state::ingest("MESSAGE_CREATE", &ephemeral.to_string());
+    assert_eq!(query("channel", group)["last_message_id"], newest);
+    crate::api::state::ingest(
+        "MESSAGE_DELETE",
+        &json!({ "id": "1585494445829128999", "channel_id": group }).to_string(),
+    );
+
+    let presence =
+        json!({ "user": { "id": friend, "username": "medusa", "global_name": "Queen" }, "status": "online" });
+    crate::api::state::ingest("PRESENCE_UPDATE", &presence.to_string());
+    assert_eq!(query("user", friend)["global_name"], "Queen");
+    crate::api::state::ingest(
+        "PRESENCE_UPDATE",
+        &json!({ "user": { "id": friend }, "status": "online" }).to_string(),
+    );
+    assert_eq!(query("user", friend)["username"], "medusa");
+    for id in 0..2200u64 {
+        let other = json!({ "user": { "id": (400000000000000000 + id).to_string() }, "status": "online" });
+        crate::api::state::ingest("PRESENCE_UPDATE", &other.to_string());
+    }
+    assert_eq!(query("presence", friend)["status"], "online");
+
+    crate::plugin_api::extensions::record_active_channel(group.parse().unwrap());
+    let key =
+        json!({ "key": "1", "ctrl": false, "alt": true, "shift": false, "meta": false, "repeat": false });
+    let mut held = key.clone();
+    held["repeat"] = json!(true);
+    let reaction = json!({ "user_id": "5", "channel_id": group, "message_id": newest, "emoji": { "id": null, "name": "\u{1f44d}" } });
+    rig.before("equicord:keydown", &key.to_string());
+    rig.before("equicord:keydown", &held.to_string());
+    rig.pump();
+    crate::api::state::ingest("MESSAGE_REACTION_ADD", &reaction.to_string());
+    rig.before("equicord:keydown", &key.to_string());
+    rig.pump();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut calls = CALLS.lock().unwrap().clone();
+    calls.retain(|call| !call.starts_with("GET "));
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls[0].starts_with("PUT ") && calls[1].starts_with("DELETE "),
+        "{calls:?}"
+    );
+    crate::api::state::ingest("MESSAGE_REACTION_REMOVE", &reaction.to_string());
+    assert_eq!(query("messages", group)[0]["reactions"], json!([]));
+
+    let context = json!({ "navId": "guild-context", "navIds": ["guild-context"], "guildId": "200000000000000050", "children": [] });
+    let Some(Verdict::Replace(menu)) = rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &context.to_string())
+    else {
+        panic!("no folder item");
+    };
+    assert!(menu.contains("Mute Folder"), "{menu}");
+
+    rig.load("Guard", "equicord.messages.onBeforeSend(() => ({ cancel: true }));");
+    rig.builtin("CoinFlip");
+    rig.pump();
+    let send = json!({ "channelId": group, "content": "/coinflip", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &send), Some(Verdict::Drop)));
+    for _ in 0..3 {
+        rig.engine.fire_all_timers();
+        rig.pump();
+    }
+    assert!(!REPLIES.lock().unwrap().is_empty());
+}
+
+#[test]
+fn deadbolt_polish_wording_leaves_links_and_emojis_alone() {
+    let mut rig = Rig::new();
+    rig.builtin("PolishWording");
+    rig.pump();
+    let text = "see https://example.com/dont-panic <:cant:4000> in the shed and dont";
+    let send = json!({ "channelId": "1", "content": text, "nonce": "1" }).to_string();
+    let Some(Verdict::Replace(sent)) = rig.before("equicord:send", &send) else {
+        panic!("the message was not polished");
+    };
+    for kept in ["https://example.com/dont-panic", "<:cant:4000>", "the shed and don't"] {
+        assert!(sent.contains(kept), "{sent}");
+    }
 }

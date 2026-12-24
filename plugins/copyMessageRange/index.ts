@@ -61,7 +61,7 @@ function setStart(channelId: string, id: string) {
 function copyRange(channelId: string, endId: string) {
     if (!start) return;
     const [from, to] = [BigInt(start.id), BigInt(endId)].sort((a, b) => (a < b ? -1 : 1));
-    const picked = MessageStore.getMessages(channelId)
+    const picked = MessageStore.getMessages(channelId, 256)
         .filter(message => BigInt(message.id) >= from && BigInt(message.id) <= to)
         .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
     start = null;

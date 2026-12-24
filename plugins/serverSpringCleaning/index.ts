@@ -49,6 +49,7 @@ const fresh = (): Data => ({ trackedSince: Date.now(), seen: {}, keep: [] });
 
 let data = fresh();
 let dirty = false;
+const muted = new Set<string>();
 let flushTimer: ReturnType<typeof setInterval> | undefined;
 
 async function flush() {
@@ -84,7 +85,13 @@ async function staleServers() {
     const stale: Server[] = [];
     for (const server of candidates()) {
         if (server.since > cutoff) break;
-        if (!settings.store.hideMuted || !await isGuildMuted(server.id)) stale.push(server);
+        if (!settings.store.hideMuted) stale.push(server);
+        else if (muted.has(server.id)) continue;
+        else {
+            if (await isGuildMuted(server.id).catch(() => true)) muted.add(server.id);
+            else stale.push(server);
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
     }
     return stale;
 }

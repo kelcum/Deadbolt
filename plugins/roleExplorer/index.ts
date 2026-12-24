@@ -45,6 +45,7 @@ function openRoleExplorer(guildId: string) {
                 { type: "input", id: "role-search", value: query, placeholder: role ? "Search members" : "Search roles", action: "search" },
                 { type: "text", text: role ? `${items.length} matching members that Discord has loaded. This is not a full member list.` : `${items.length} matching roles`, size: 12, color: "muted" },
                 { type: "scroll", maxHeight: 360, gap: 8, children: rows.length ? rows : [{ type: "text", text: "No results.", color: "muted" }] },
+                ...(items.length > LIMIT ? [{ type: "text" as const, text: `${items.length - LIMIT} more, search to narrow it down.`, size: 12, color: "muted" }] : []),
             ],
         };
     };

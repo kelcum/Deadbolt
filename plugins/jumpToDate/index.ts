@@ -24,7 +24,11 @@ function dateOf(year: number, month: number, day: number, hour = 0, minute = 0) 
 function parseDate(input: string) {
     const text = input.trim().toLowerCase();
     const now = new Date();
-    const today = (days = 0, months = 0, years = 0) => new Date(now.getFullYear() - years, now.getMonth() - months, now.getDate() - days).getTime();
+    const today = (days = 0, months = 0) => {
+        const lastDay = new Date(now.getFullYear(), now.getMonth() - months + 1, 0).getDate();
+        const time = new Date(now.getFullYear(), now.getMonth() - months, Math.min(now.getDate(), lastDay) - days).getTime();
+        return Number.isNaN(time) ? null : time;
+    };
     if (text === "today") return today();
     if (text === "yesterday") return today(1);
 
@@ -35,7 +39,7 @@ function parseDate(input: string) {
             case "d": return today(count);
             case "w": return today(count * 7);
             case "m": return today(0, count);
-            default: return today(0, 0, count);
+            default: return today(0, count * 12);
         }
     }
 

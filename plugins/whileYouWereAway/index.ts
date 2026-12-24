@@ -105,7 +105,9 @@ function check() {
     awaySince = undefined;
     if (!entries.size || Date.now() - since < settings.store.awayMinutes * 60_000) return;
 
-    const list = [...entries].sort((a, b) => total(b[1]) - total(a[1]));
+    const unread = new Set(equicord.stores.unreadChannels().map(({ channel_id }) => channel_id));
+    const list = [...entries].filter(([channelId]) => unread.has(channelId)).sort((a, b) => total(b[1]) - total(a[1]));
+    if (!list.length) return;
     const sum = (key: "dms" | "mentions" | "replies") => list.reduce((count, [, entry]) => count + entry[key], 0);
     showNotification({
         title: "Welcome back",

@@ -140,7 +140,10 @@ definePlugin({
             unseen++;
         },
         MESSAGE_DELETE({ id }: { id: string; }) {
+            const at = entries.findIndex(e => e.id === id);
+            if (at < 0) return;
             entries = entries.filter(e => e.id !== id);
+            if (at < unseen) unseen--;
         },
     },
 

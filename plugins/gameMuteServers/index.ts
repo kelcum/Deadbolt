@@ -43,6 +43,11 @@ async function setMuted(guildId: string, muted: boolean) {
     await new Promise(resolve => setTimeout(resolve, settings.store.actionDelay));
 }
 
+async function unmute(id: string) {
+    if (!GuildStore.getGuild(id)) return;
+    await setMuted(id, false).catch(error => log.error("[GameMuteServers] Could not unmute a server.", error));
+}
+
 async function tick() {
     if (busy) return;
     busy = true;
@@ -51,13 +56,16 @@ async function tick() {
         for (const id of leftAlone) if (!wanted.has(id)) leftAlone.delete(id);
         for (const id of wanted) {
             if (mutedByUs.includes(id) || leftAlone.has(id)) continue;
-            if (await isGuildMuted(id)) leftAlone.add(id);
-            else await setMuted(id, true);
+            try {
+                if (await isGuildMuted(id)) leftAlone.add(id);
+                else await setMuted(id, true);
+            } catch (error) {
+                leftAlone.add(id);
+                log.error("[GameMuteServers] Could not mute a server.", error);
+            }
         }
         if (!settings.store.unmuteWhenDone) return;
-        for (const id of mutedByUs.filter(id => !wanted.has(id))) await setMuted(id, false);
-    } catch (error) {
-        log.error("[GameMuteServers] Could not change a server's mute.", error);
+        for (const id of mutedByUs.filter(id => !wanted.has(id))) await unmute(id);
     } finally {
         busy = false;
     }
@@ -119,12 +127,10 @@ definePlugin({
         tick();
     },
 
-    stop() {
+    async stop() {
         clearInterval(timer);
         leftAlone.clear();
         if (!settings.store.unmuteWhenDone) return;
-        for (const id of mutedByUs) setGuildMuted(id, false).catch(error => log.error("[GameMuteServers] Could not unmute a server.", error));
-        mutedByUs = [];
-        DataStore.set(MUTED_KEY, []);
+        for (const id of mutedByUs) await unmute(id);
     },
 });

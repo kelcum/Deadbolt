@@ -18,7 +18,7 @@ use super::gpui::{
 };
 
 const MODAL_PLACE_PREFIX: &str = "modal\x1f";
-const MOST_PLACES: usize = 256;
+const MOST_PLACES: usize = 2048;
 const CLOSE_ACTION: &str = "__eq_close__";
 const CONFIRM_ACTION: &str = "__eq_confirm__";
 const CLOSE_PLACE: &str = "modal\x1fclose";
@@ -271,6 +271,12 @@ fn on_modal_slide(arg: &str, fraction: f32, _: *mut c_void) {
 
 pub(super) fn on_modal_click(token: &str, _app: *mut c_void) {
     dispatch_modal_action(token, None);
+}
+
+fn on_modal_pick(token: &str, _app: *mut c_void) {
+    if let Some((action, value)) = token.split_once('\x1f') {
+        dispatch_modal_action(action, Some(value));
+    }
 }
 
 fn on_modal_input(place: &'static str, value: &str) {
@@ -915,6 +921,38 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
             }
             bar
         }
+        "select" => {
+            let mut bar = g.style(g.flex(g.div()), |style| {
+                style.px::<2>(style.layout.gap, 8.0);
+                style.put(style.layout.flex_wrap, 1u8);
+            });
+            let action = node["action"].as_str().unwrap_or_default();
+            for option in node["options"].as_array().into_iter().flatten() {
+                let value = match &option["value"] {
+                    Value::String(value) => value.clone(),
+                    value => value.to_string(),
+                };
+                let selected = option["value"] == node["value"];
+                let label = g.text(option["label"].as_str().unwrap_or(&value), 13.0, 500.0, TEXT);
+                let mut pill = g.style(g.div(), |style| {
+                    style.px::<1>(style.layout.padding, 6.0);
+                    style.px::<1>(style.layout.padding + 8, 10.0);
+                    style.px::<1>(style.layout.padding + 16, 6.0);
+                    style.px::<1>(style.layout.padding + 24, 10.0);
+                    style.px::<4>(style.layout.corner_radii, 6.0);
+                    style.background(if selected { BRAND } else { SURFACE });
+                });
+                pill = g.child(pill, label);
+                if !selected {
+                    pill = g.hover_background(pill, HOVER_PILL);
+                }
+                bar = g.child(
+                    bar,
+                    g.attach_left_click_owned(pill, &format!("{action}\x1f{value}"), on_modal_pick),
+                );
+            }
+            bar
+        }
         "card" => {
             let gap = node["gap"].as_f64().unwrap_or(8.0) as f32;
             let padding = node["padding"].as_f64().unwrap_or(12.0) as f32;
@@ -948,7 +986,7 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
             let name = node["name"].as_str().unwrap_or_default();
             super::settings::tabs::plugins::modal(g, name)
         }
-        "checkbox" => {
+        "checkbox" | "switch" => {
             let checked = node["value"].as_bool() == Some(true);
             let box_div = g.style(g.flex(g.div()), |style| {
                 style.px::<2>(style.layout.size, 20.0);

@@ -59,6 +59,10 @@ definePlugin({
     },
 
     gateway: {
+        READY() {
+            online.clear();
+            sync();
+        },
         PRESENCE_UPDATE({ user, status }: { user: { id: string; }; status: string; }) {
             if (isFriend(user.id)) update(user.id, status !== "offline");
         },

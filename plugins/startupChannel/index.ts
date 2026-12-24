@@ -36,6 +36,7 @@ definePlugin({
 
     contextMenus: {
         "channel-context": channelMenu,
+        "thread-context": channelMenu,
         "gdm-context": channelMenu,
         "user-context"(children, context) {
             if (context.channelId && ChannelStore.getChannel(context.channelId)?.type === DM) channelMenu(children, context);

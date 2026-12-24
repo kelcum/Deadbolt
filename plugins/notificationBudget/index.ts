@@ -93,14 +93,19 @@ async function release() {
     try {
         for (const [guildId, until] of Object.entries(state.quietUntil)) {
             if (until > Date.now()) continue;
-            await setGuildMuted(guildId, false);
+            if (GuildStore.getGuild(guildId)) {
+                try {
+                    await setGuildMuted(guildId, false);
+                } catch (error) {
+                    log.error("[NotificationBudget] Could not unmute a server.", error);
+                    continue;
+                }
+            }
             delete state.quietUntil[guildId];
             await saveState();
             const count = state.held.filter(h => h.guildId === guildId).length;
             if (count) showToast?.(`${nameOf(guildId)} is back. ${count} ping${count === 1 ? " was" : "s were"} held back, see /pingdigest.`);
         }
-    } catch (error) {
-        log.error("[NotificationBudget] Could not unmute a server.", error);
     } finally {
         busy = false;
     }
@@ -148,6 +153,10 @@ definePlugin({
                 const wasExempt = exempt.includes(id);
                 exempt = wasExempt ? exempt.filter(x => x !== id) : [...exempt, id];
                 await DataStore.set(EXEMPT_KEY, exempt);
+                if (!wasExempt && id in state.quietUntil) {
+                    state.quietUntil[id] = 0;
+                    release();
+                }
                 sendBotMessage(ctx.channel.id, { content: wasExempt ? "This server is on your ping budget again." : "This server is no longer limited by your ping budget." });
             },
         },
@@ -167,5 +176,7 @@ definePlugin({
     stop() {
         clearInterval(timer);
         hits.clear();
+        for (const id in state.quietUntil) state.quietUntil[id] = 0;
+        release();
     },
 });

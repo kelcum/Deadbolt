@@ -48,7 +48,7 @@ definePlugin({
         const reply = channelId && pending.get(channelId);
         if (!reply || typeof body?.content !== "string") return;
         pending.delete(channelId);
-        if (body.message_reference || !body.content.includes(reply.quote)) return;
+        if (body.message_reference || !/^> /m.test(body.content)) return;
         body.message_reference = { channel_id: channelId, message_id: reply.messageId };
         if (!settings.store.mention) body.allowed_mentions = { parse: ["users", "roles", "everyone"], replied_user: false };
     },

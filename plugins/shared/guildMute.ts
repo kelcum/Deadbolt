@@ -11,4 +11,4 @@ export const setGuildSilenced = (guildId: string, silent: boolean) => update(gui
     suppress_roles: silent,
 });
 
-export const isGuildMuted = (guildId: string) => update(guildId, {}).then(({ body }) => body?.muted === true, () => false);
+export const isGuildMuted = (guildId: string) => update(guildId, {}).then(({ body }) => body?.muted === true);

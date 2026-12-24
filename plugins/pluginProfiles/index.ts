@@ -30,7 +30,7 @@ function changesOf({ enabled, known }: Profile) {
 
 async function store(profile: Profile) {
     const others = (await load()).filter(({ name }) => name !== profile.name);
-    if (others.length >= MAX_PROFILES) return false;
+    if (profile.name !== PREVIOUS && others.length >= MAX_PROFILES) return false;
     await DataStore.set(KEY, [profile, ...others]);
     return true;
 }
@@ -100,6 +100,7 @@ async function openProfiles() {
             const [kind, index] = action.split(":");
             if (kind === "name") {
                 name = value ?? "";
+                modal.update({ body: body() });
                 return;
             }
             if (kind === "close" || kind === "use") {
@@ -113,8 +114,8 @@ async function openProfiles() {
                     showToast?.("Give the profile a name first.");
                     return;
                 }
-                if (!await store(capture(title))) showToast?.("Remove a profile first, 16 is the most you can keep.", "critical");
-                name = "";
+                if (await store(capture(title))) name = "";
+                else showToast?.("Remove a profile first, 16 is the most you can keep.", "critical");
             } else {
                 await DataStore.set(KEY, profiles.filter((_, i) => i !== Number(index)));
             }

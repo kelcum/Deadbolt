@@ -87,6 +87,7 @@ function openSearch(guildId: string) {
     const refresh = () => modal.update({ body: body(), footer: footer() });
 
     async function load() {
+        if (loading) return;
         loading = true;
         refresh();
         try {

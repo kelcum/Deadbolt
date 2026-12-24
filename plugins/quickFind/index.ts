@@ -49,7 +49,7 @@ function remember(channelId: string, older: Message[] = []) {
     seenByChannel.delete(channelId);
     seenByChannel.set(channelId, seen);
     if (seenByChannel.size > MAX_CACHED_CHANNELS) seenByChannel.delete(seenByChannel.keys().next().value!);
-    for (const message of [...MessageStore.getMessages(channelId), ...older]) seen.set(message.id, message);
+    for (const message of [...MessageStore.getMessages(channelId, 256), ...older]) seen.set(message.id, message);
     if (seen.size > MAX_SEEN_PER_CHANNEL) for (const { id } of [...seen.values()].sort(byNewest).slice(MAX_SEEN_PER_CHANNEL)) seen.delete(id);
     return seen;
 }
@@ -136,7 +136,7 @@ function open() {
         { label: "Load 100 older", action: "older", variant: "secondary", disabled: loading || exhausted },
         { label: "Close", action: "close", variant: "primary" },
     ];
-    const refresh = () => modal?.update({ body: body(), footer: footer() });
+    const refresh = () => { if (modal === handle) handle.update({ body: body(), footer: footer() }); };
 
     async function loadOlder() {
         loading = true;
@@ -153,7 +153,7 @@ function open() {
     }
 
     modal?.close();
-    modal = openModal({
+    const handle = modal = openModal({
         title: `Find in ${channel?.name ? (channel.guild_id ? "#" : "") + channel.name : "this chat"}`,
         size: "md",
         body: body(),
@@ -165,7 +165,7 @@ function open() {
             }
             if (action === "query" || action === "case") {
                 if (action === "query") last.query = value ?? "";
-                else caseSensitive = value === "true";
+                else caseSensitive = !caseSensitive;
                 refresh();
                 return;
             }
@@ -173,7 +173,7 @@ function open() {
             if (action.startsWith("jump:")) openChannel?.(channelId, channel?.guild_id, action.slice(5));
         },
         onClose() {
-            modal = undefined;
+            if (modal === handle) modal = undefined;
         },
     });
 }

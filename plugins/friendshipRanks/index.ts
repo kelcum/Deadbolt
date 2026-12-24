@@ -98,9 +98,9 @@ function shouldShowBadge(userId: string, requirement: number, index: number): bo
 
     const days = daysSince(rel.since);
 
-    if (RANKS[index + 1] == null) return days > requirement;
+    if (RANKS[index + 1] == null) return days >= requirement;
 
-    return days > requirement && days < RANKS[index + 1].requirement;
+    return days >= requirement && days < RANKS[index + 1].requirement;
 }
 
 function syncFriendBadges(): void {
