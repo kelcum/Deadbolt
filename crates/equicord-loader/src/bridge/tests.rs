@@ -11892,6 +11892,7 @@ fn deadbolt_command_plugins_reply_only_to_you() {
         "SessionRestore",
         "TasteCompare",
         "GroupDMCleanup",
+        "JumpToDate",
         "WorkspaceProfiles",
     ] {
         rig.builtin(name);
@@ -11940,6 +11941,7 @@ fn deadbolt_command_plugins_reply_only_to_you() {
         ("/reconnect", "**Karnak** - last message"),
         ("/dbsession restore", "No saved session"),
         ("/tastecode", "No listening history"),
+        ("/jumptodate someday", "I couldn't read that date"),
         ("/groupcleanup", "No group chats have been silent"),
         ("/dbworkspace list", "No workspaces"),
     ] {
@@ -12213,4 +12215,162 @@ fn deadbolt_menus_and_alerts() {
     ] {
         assert!(log.contains(expected), "{expected}: {log}");
     }
+}
+
+#[test]
+fn deadbolt_profiles_history_and_navigation() {
+    static OPENED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("openChannel", |args| {
+        OPENED.lock().unwrap().push(args[0].clone());
+        Ok(Value::Bool(true))
+    });
+    crate::api::state::ingest(
+        "READY",
+        r#"{"user":{"id":"5","username":"me"},"users":[{"id":"175928847299117063","username":"karnak","global_name":null,"avatar":null}],"relationships":[{"id":"175928847299117063","type":1}],"private_channels":[{"id":"8","type":1,"recipient_ids":["175928847299117063"]}]}"#,
+    );
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"50","name":"Attilan","owner_id":"5","roles":[{"id":"50","name":"@everyone","permissions":"1024"}],"channels":[
+            {"id":"52","type":4,"name":"text","permission_overwrites":[{"id":"50","type":0,"allow":"0","deny":"2048"}]},
+            {"id":"51","type":0,"name":"general","parent_id":"52","permission_overwrites":[]}]}"#,
+    );
+    for name in [
+        "ProfileHistory",
+        "NameHistoryInChat",
+        "LastSeen",
+        "WhoIsThis",
+        "UnansweredDMs",
+        "BackForward",
+        "ChannelDetails",
+        "PermissionDiff",
+        "JumpToDate",
+        "SearchUserHere",
+        "DraftHistory",
+        "QuickRestart",
+    ] {
+        rig.builtin(name);
+    }
+    rig.pump();
+
+    let message = json!({
+        "id": "175928847299117099", "channel_id": "8", "type": 0, "content": "hey", "timestamp": "2026-01-02T12:00:00Z",
+        "author": { "id": "175928847299117063", "username": "maximus", "global_name": null, "avatar": null }
+    })
+    .to_string();
+    rig.before("MESSAGE_CREATE", &message);
+    crate::api::state::ingest("MESSAGE_CREATE", &message);
+    rig.after("MESSAGE_CREATE", &message);
+    rig.after(
+        "PRESENCE_UPDATE",
+        r#"{"user":{"id":"175928847299117063"},"status":"online"}"#,
+    );
+    rig.pump();
+    let user = 175928847299117063;
+    crate::plugin_api::profile_sections::test_sections(user, false);
+    rig.pump();
+    let sections = format!("{:?}", crate::plugin_api::profile_sections::test_sections(user, false));
+    for expected in [
+        "Username was @karnak",
+        "You first saw them January 2, 2026 in your DMs.",
+        "Last Seen",
+    ] {
+        assert!(sections.contains(expected), "{expected}: {sections}");
+    }
+
+    rig.disable("NameHistoryInChat");
+    rig.builtin("NameHistoryInChat");
+    rig.pump();
+    let decorations = || {
+        let entries = crate::plugin_api::extensions::visible_for_slot("message_decoration");
+        crate::plugin_api::message_accessories::resolve_nodes("message_decoration", 8, 175928847299117099, entries)
+            .iter()
+            .map(|entry| entry.meta["node"].to_string())
+            .collect::<String>()
+    };
+    decorations();
+    rig.pump();
+    assert!(decorations().contains("Earlier names: karnak"), "{}", decorations());
+
+    let menu = json!({
+        "navId": "channel-context", "navIds": ["channel-context"], "channelId": "51", "guildId": "50", "children": []
+    });
+    let Some(Verdict::Replace(out)) = rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &menu.to_string())
+    else {
+        panic!("channel menu was not patched");
+    };
+    for label in ["Channel details", "Compare Permissions With Category", "Jump to Date"] {
+        assert!(out.contains(label), "{label}: {out}");
+    }
+    let modal = |rig: &mut Rig, owner: &str, id: &str| {
+        rig.click(
+            "context_menu",
+            owner,
+            id,
+            json!({ "target": "channel-context", "channelId": "51" }),
+        );
+        rig.pump();
+        let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
+        format!("{:?}", opened.last().unwrap())
+    };
+    let details = modal(&mut rig, "ChannelDetails", "db-channel-details");
+    assert!(details.contains("Attilan"), "{details}");
+    let diff = modal(&mut rig, "PermissionDiff", "vc-permissiondiff");
+    assert!(
+        diff.contains("Send Messages: Default here, Denied in category"),
+        "{diff}"
+    );
+
+    for id in ["51", "8"] {
+        rig.after(
+            "equicord:channel-select",
+            &json!({ "channelId": id, "guildId": null }).to_string(),
+        );
+    }
+    let mouse = |button: u8| {
+        json!({ "button": button, "ctrl": false, "alt": false, "shift": false, "meta": false }).to_string()
+    };
+    assert!(matches!(rig.before("equicord:mouseup", &mouse(3)), Some(Verdict::Drop)));
+    assert!(matches!(rig.before("equicord:mouseup", &mouse(4)), Some(Verdict::Drop)));
+    rig.pump();
+    assert_eq!(*OPENED.lock().unwrap(), [json!("51"), json!("8")]);
+}
+
+#[test]
+fn deadbolt_token_guard_and_draft_history() {
+    let mut rig = Rig::new();
+    crate::api::state::ingest("READY", r#"{"user":{"id":"5","username":"me"}}"#);
+    rig.builtin("TokenGuard");
+    let passes = |rig: &mut Rig, content: &str| {
+        let message = json!({ "channelId": "1", "content": content, "nonce": "2" }).to_string();
+        !matches!(rig.before("equicord:send", &message), Some(Verdict::Drop))
+    };
+    let token = ["MTc1OTI4ODQ3Mjk5MTE3MDYz", "GabcdE", "abcdefghijklmnopqrstuvwxyz1234"].join(".");
+    for secret in [token.as_str(), "password: hunter22"] {
+        assert!(!passes(&mut rig, secret), "{secret}");
+        assert!(passes(&mut rig, secret), "{secret}");
+    }
+    assert!(passes(&mut rig, "just a normal message"));
+    rig.disable("TokenGuard");
+
+    rig.builtin("DraftHistory");
+    rig.pump();
+    for draft in ["a long draft I would hate to lose", ""] {
+        rig.after(
+            "equicord:draft-change",
+            &json!({ "channelId": "1", "draft": draft }).to_string(),
+        );
+    }
+    rig.pump();
+    rig.load(
+        "DraftProbe",
+        r#"equicord.definePlugin({ name: "DraftProbe", description: "", authors: [], async start() {
+            equicord.storage.set("versions", await equicord.dataStore.get("DraftHistory_versions"));
+        } });"#,
+    );
+    rig.pump();
+    assert_eq!(
+        rig.storage("DraftProbe")["versions"]["1"][0]["text"],
+        "a long draft I would hate to lose"
+    );
 }
