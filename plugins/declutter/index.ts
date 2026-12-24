@@ -132,8 +132,8 @@ const settings = definePluginSettings({
     },
     removeGiftButton: {
         type: OptionType.BOOLEAN,
-        description: "Remove gift button.",
-        default: true,
+        description: "Hide the gift button. Its space stays empty.",
+        default: false,
         restartNeeded: true,
         onChange: updateStyles,
     },
@@ -200,7 +200,7 @@ function updateStyles() {
     const rules = hidden.length ? [hidden.join(", ") + " { display: none; }"] : [];
     // Keep native layout nodes mounted. Removing the gift node breaks composer prepaint.
     const collapsed = "{ opacity: 0; width: 0px; max-width: 0px; pointer-events: none; }";
-    if (options.removeGiftButton) rules.push("#composer-scroller > * > * > * > * > #mana-node " + collapsed);
+    if (options.removeGiftButton) rules.push("#composer-scroller > * > * > * > * > #mana-node { opacity: 0; pointer-events: none; }");
     if (options.removeProfileFrame) {
         // The full profile draws a separate frame over the banner and outside the card.
         rules.push("#profile-modal #profile-frame-overlay { transform: translateY(-200%); }");
