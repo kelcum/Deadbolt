@@ -14,6 +14,7 @@ pub mod banners_everywhere;
 pub mod better_activities;
 pub mod better_folders;
 pub mod better_gif_picker;
+pub mod better_mutual_servers;
 pub mod better_upload_button;
 pub mod block_krisp;
 pub mod blur_nsfw;
