@@ -1470,8 +1470,14 @@ fn render_extension_node_at(
                     render_extension_node_at(g, next, slot, owner, id, child, depth + 1),
                 );
             }
+            if let Some(action) = node["action"].as_str().filter(|action| !action.is_empty())
+                && let Some((_, token)) = control(next, slot, owner, id, action)
+            {
+                return g.attach_left_click_owned(container, &token, |token, _| ext_node_button(token));
+            }
             container
         }
+        "avatar" => crate::components::plugin_modal::render_node(g, node, depth),
         "card" => {
             let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
             let padding = node["padding"].as_f64().unwrap_or(8.0) as f32;

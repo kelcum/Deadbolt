@@ -4894,6 +4894,11 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
 
 #[test]
 fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_image_link_and_better_invites() {
+    static OPENED: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+    crate::plugins::natives::register("openUserProfile", |args| {
+        OPENED.lock().unwrap().push(args.clone());
+        Ok(json!(true))
+    });
     let mut rig = Rig::new();
 
     // Discord snowflake = (ms - 1420070400000) << 22
@@ -4979,7 +4984,12 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
         let text = if path.starts_with("https://oembed.tidal.com/") {
             json!({ "title": "Midnight City", "author_name": "M83", "thumbnail_url": "https://resources.tidal.com/img.jpg" }).to_string()
         } else if path.starts_with("/invites/equicord") {
-            json!({ "code": "equicord", "guild": { "name": "Equicord" }, "inviter": { "id": "200", "username": "thororen" } }).to_string()
+            json!({
+                "code": "equicord", "guild": { "name": "Equicord" },
+                "inviter": { "id": "100000000000000200", "username": "thororen" },
+                "expires_at": "2030-02-01T00:00:00Z"
+            })
+            .to_string()
         } else {
             "{}".to_owned()
         };
@@ -5010,6 +5020,16 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
         invite["children"][0]["children"][1]["text"],
         "thororen invited you to Equicord"
     );
+    let row = &invite["children"][0];
+    assert_eq!(row["action"], "100000000000000200");
+    assert_eq!(row["children"][0]["userId"], row["action"]);
+    assert!(invite["children"][1]["text"].as_str().unwrap().contains("2030"));
+    assert!(OPENED.lock().unwrap().is_empty());
+    rig.after(
+        "equicord:extension-action",
+        &json!({ "slot": "message_accessory", "owner": "BetterInvites", "id": "BetterInvites", "action": row["action"] }).to_string(),
+    );
+    assert_eq!(*OPENED.lock().unwrap(), [json!(["100000000000000200"])]);
     plugins::unregister("TidalEmbeds");
     plugins::unregister("BetterInvites");
     crate::api::rest::clear_test_mock();
