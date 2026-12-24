@@ -106,8 +106,8 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("PE");
                 ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(420.0));
@@ -119,10 +119,10 @@ impl eframe::App for App {
             });
         });
 
-        egui::SidePanel::left("strings")
+        egui::Panel::left("strings")
             .resizable(true)
-            .default_width(460.0)
-            .show(ctx, |ui| {
+            .default_size(460.0)
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("filter");
                     ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(220.0));
@@ -159,7 +159,7 @@ impl eframe::App for App {
                 });
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(i) = self.selected {
                     let off = self.strings[i].off;
