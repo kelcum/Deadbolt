@@ -1947,7 +1947,12 @@ impl Engine {
     fn before(&mut self, event: &str, data: String, deadline: Instant) -> Verdict {
         let mut data = data;
         let mut changed = false;
-        for index in self.listeners("before", event) {
+        let mut listeners = self.listeners("before", event);
+        if event == "equicord:send" {
+            let last = self.listeners("before", "equicord:send-last");
+            listeners.sort_by_key(|index| last.contains(index));
+        }
+        for index in listeners {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
