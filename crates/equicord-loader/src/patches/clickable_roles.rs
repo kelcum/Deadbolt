@@ -95,6 +95,11 @@ static MESSAGE: AnyVtable = AnyVtable {
     type_id: type_id::<0x436c_6963_6b52_6f6c>,
 };
 
+pub(super) static ROLE_DOT: AnyVtable = AnyVtable {
+    type_id: type_id::<0x526f_6c65_446f_7400>,
+    ..MESSAGE
+};
+
 unsafe extern "C" fn drop_decoration(click: *mut u8) {
     // SAFETY: a decoration's Rc holds the text `make_decoration_clickable` leaked, and Phoenix drops it once.
     unsafe { leaked_text::free(click.cast::<[usize; 2]>().read()) }
@@ -184,7 +189,7 @@ pub fn make_decoration_clickable(node: &mut usize, click: &str) {
     make_clickable(node, &DECORATION, || leaked_text::leak(click));
 }
 
-fn make_clickable(node: &mut usize, message: &'static AnyVtable, words: impl FnOnce() -> [usize; 2]) {
+pub(super) fn make_clickable(node: &mut usize, message: &'static AnyVtable, words: impl FnOnce() -> [usize; 2]) {
     let Some(click) = CLICK.get() else { return };
     // SAFETY: make_mut is leyline's `Rc::make_mut` for an element and returns the element, and the click message is
     // an `Option<Rc<dyn Any>>` at `field`. Phoenix frees the Rc `fill` puts there with the allocator it is given.
@@ -284,6 +289,13 @@ fn takes(message: *const [usize; 2]) -> bool {
     };
     if let Some((guild, role)) = ours(&MESSAGE) {
         open(guild, role);
+        return true;
+    }
+    if let Some((guild, role)) = ours(&ROLE_DOT) {
+        crate::bridge::dispatch_event(
+            "equicord:role-dot-click",
+            json!({ "guildId": guild.to_string(), "roleId": role.to_string() }),
+        );
         return true;
     }
     let Some((click, len)) = ours(&DECORATION) else {
@@ -614,13 +626,18 @@ pub fn install(image: &Image) -> String {
     ];
     // SAFETY: each detour takes the arguments its target reads and calls it through the trampoline.
     match unsafe { Hook::install_all(&hooks) } {
-        Ok(()) => format!(
-            "ClickableRoles: hooked the role pill at {:#x}, the member row at {:#x} and the adapters at {:#x}, {:#x}",
-            targets.pill - image.base,
-            targets.row - image.base,
-            targets.adapters[0] - image.base,
-            targets.adapters[1] - image.base,
-        ),
+        Ok(()) => {
+            if let Err(err) = super::better_role_dot::install(image, targets.pill) {
+                crate::log(&format!("BetterRoleDot: {err}"));
+            }
+            format!(
+                "ClickableRoles: hooked the role pill at {:#x}, the member row at {:#x} and the adapters at {:#x}, {:#x}",
+                targets.pill - image.base,
+                targets.row - image.base,
+                targets.adapters[0] - image.base,
+                targets.adapters[1] - image.base,
+            )
+        }
         Err((at, err)) => format!("ClickableRoles: hook at {:#x} failed: {err}", at - image.base),
     }
 }

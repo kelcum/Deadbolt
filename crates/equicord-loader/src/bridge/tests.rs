@@ -9794,6 +9794,51 @@ fn a_profile_badge_shows_when_its_plugin_answers_and_gets_its_clicks() {
 }
 
 #[test]
+fn better_role_dot_follows_the_highest_colored_role_in_the_current_guild() {
+    use crate::plugin_api::member_list_decorators::{Row, for_row};
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        &json!({ "id": "55", "roles": [
+            { "id": "10", "position": 3, "color": 0 },
+            { "id": "11", "position": 2, "colors": { "primary_color": 255 } },
+            { "id": "12", "position": 1, "color": 256 }
+        ] })
+        .to_string(),
+    );
+    settings_model::set("plugins.BetterRoleDot.bothStyles", true);
+    rig.builtin("BetterRoleDot");
+    let row = Row::Member {
+        guild: 55,
+        user: 1,
+        owner: false,
+    };
+    let request =
+        json!({ "rows": [{ "type": "guild", "guildId": "55", "userId": "1", "isOwner": false }] }).to_string();
+    rig.after(
+        "GUILD_MEMBER_LIST_UPDATE",
+        r#"{"guild_id":"55","ops":[{"items":[{"member":{"user":{"id":"1"},"roles":["10","11","12"]}}]}]}"#,
+    );
+    for_row(row);
+    rig.after("equicord:member-decorators", &request);
+    let shown = for_row(row);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].tooltip.as_deref(), Some("#0000ff"));
+    assert!(shown[0].click.is_some());
+    rig.after(
+        "GUILD_MEMBER_UPDATE",
+        r#"{"guild_id":"55","user":{"id":"1"},"roles":[]}"#,
+    );
+    for_row(row);
+    rig.after("equicord:member-decorators", &request);
+    assert!(for_row(row).is_empty());
+    rig.disable("BetterRoleDot");
+    settings_model::remove("plugins.BetterRoleDot.bothStyles");
+    crate::api::state::reset();
+}
+
+#[test]
 fn a_member_list_decorator_shows_in_the_lists_it_is_for_and_gets_its_clicks() {
     use crate::plugin_api::member_list_decorators::{Row, clicked, for_row};
     let mut rig = Rig::new();
