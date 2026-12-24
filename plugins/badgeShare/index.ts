@@ -45,6 +45,8 @@ function groupsOf(list: CustomBadge[]) {
 
 const ownedGroups = (userId: string) => groupsOf(badges.filter(badge => owns(badge, userId)));
 
+const offline = () => { throw new Error("Couldn't reach xan.gripe. Check your connection and try again."); };
+
 function linkAccount() {
     return new Promise<string>((resolve, reject) => {
         let linking = false;
@@ -79,8 +81,8 @@ async function createSession() {
     const { body: { location } } = await RestAPI.post<{ location: string; }>({ url: "/oauth2/authorize", query, body: { permissions: "0", authorize: true } });
     const token = /[#&]access_token=([^&]+)/.exec(location)?.[1];
     if (!token) throw new Error("Discord didn't hand over a login. Try again.");
-    const res = await fetch(`${API}/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: decodeURIComponent(token) }) });
-    const session = await res.json();
+    const res = await fetch(`${API}/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: decodeURIComponent(token) }) }).catch(offline);
+    const session = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(session.error ?? `Linking failed (${res.status}). Try again in a bit.`);
     if (session.userId !== myId()) throw new Error("That login was for a different account.");
     await DataStore.update<Record<string, Auth>>(AUTH_KEY, all => ({ ...all, [session.userId]: { token: session.token, expires: session.expires } }));
@@ -90,8 +92,8 @@ async function createSession() {
 async function post(path: string, payload: Record<string, string>) {
     const auth = (await DataStore.get<Record<string, Auth>>(AUTH_KEY))?.[myId()];
     const token = auth && auth.expires > Date.now() + 60_000 ? auth.token : await linkAccount();
-    const res = await fetch(API + path, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(payload) });
-    const body = await res.json();
+    const res = await fetch(API + path, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }).catch(offline);
+    const body = await res.json().catch(() => ({}));
     if (res.status === 401) await DataStore.update<Record<string, Auth>>(AUTH_KEY, all => {
         const { [myId()]: _, ...rest } = all ?? {};
         return rest;
@@ -159,7 +161,7 @@ definePlugin({
                 label: "Share a badge",
                 children: giveable.map(group => ({ id: `vc-badge-share-give-${group[0].id}`, label: groupName(group), onClick: () => confirmShare(group, userId) })),
             });
-            const wanted = ownedGroups(userId).filter(([badge]) => !badge.users.includes(me));
+            const wanted = groupsOf(badges.filter(badge => owns(badge, userId) && !badge.users.includes(me)));
             if (wanted.length) children.push({
                 id: "vc-badge-share-user",
                 label: "Request a badge",
@@ -212,6 +214,7 @@ definePlugin({
                     content: [
                         owned.length ? `**Your badges**\n${owned.join("\n")}` : "You don't own any custom badges yet.",
                         received.length ? `**Shared with you**\n${received.join("\n")}` : "",
+                        owned.length ? "Share one with `/sharebadge`." : "",
                     ].filter(Boolean).join("\n\n"),
                 });
             },

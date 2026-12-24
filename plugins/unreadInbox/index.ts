@@ -5,7 +5,8 @@ import { openModal } from "@utils/modal";
 import { openChannel } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const MAX_LISTED = 60;
+const PAGE = 50;
+const MAX_PRIORITIES = 250;
 const CATEGORY = 4;
 const FILTERS = [
     { label: "All unread", value: "unread" },
@@ -38,7 +39,8 @@ const isPriority = (id: string) => settings.store.priorities.some(({ owner, chan
 function togglePriority(id: string) {
     const owner = UserStore.getCurrentUser()!.id;
     const { priorities } = settings.store;
-    settings.store.priorities = isPriority(id) ? priorities.filter(p => p.owner !== owner || p.channel !== id) : [...priorities, { owner, channel: id }];
+    if (isPriority(id)) settings.store.priorities = priorities.filter(p => p.owner !== owner || p.channel !== id);
+    else if (priorities.length < MAX_PRIORITIES) settings.store.priorities = [...priorities, { owner, channel: id }];
 }
 
 const dmName = (channel: Record<string, any>) => (channel.recipients ?? channel.recipient_ids?.map(UserStore.getUser) ?? [])
@@ -52,7 +54,8 @@ function getRows(): Row[] {
     const priorities = settings.store.priorities.filter(({ owner }) => owner === me).map(({ channel }) => channel);
     return [...new Set([...unread, ...waiting, ...priorities])].flatMap(id => {
         const channel = ChannelStore.getChannel(id);
-        return channel && (!channel.guild_id || PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel)) ? [{
+        if (channel?.is_message_request || channel?.is_spam) waiting.delete(id);
+        return channel && (unread.has(id) || waiting.has(id) || priorities.includes(id)) && (!channel.guild_id || PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel)) ? [{
             id,
             guildId: channel.guild_id,
             label: channel.name || dmName(channel) || "Direct message",
@@ -65,10 +68,13 @@ function getRows(): Row[] {
 }
 
 function openInbox() {
+    const me = UserStore.getCurrentUser()?.id;
+    let limit = PAGE;
     let rows = getRows();
     let filter = "unread";
     let query = "";
     const body = (): Equicord.UiNode => {
+        if (UserStore.getCurrentUser()?.id !== me) return { type: "text", text: "Account changed. Reopen the inbox." };
         const found = rows.filter(row => (filter === "dms" ? row.unread && !row.guildId : row[filter as "unread" | "priority" | "waiting"])
             && `${row.group} ${row.label}`.toLowerCase().includes(query.toLowerCase()));
         return {
@@ -83,12 +89,12 @@ function openInbox() {
                         { type: "select", id: "inbox-filter", value: filter, options: FILTERS, action: "filter" },
                     ],
                 },
-                { type: "text", text: `${found.length} conversation${found.length === 1 ? "" : "s"}${found.length > MAX_LISTED ? `, showing the first ${MAX_LISTED}` : ""}`, size: 12, color: "muted" },
+                { type: "text", text: `${found.length} conversation${found.length === 1 ? "" : "s"}`, size: 12, color: "muted" },
                 {
                     type: "scroll",
                     maxHeight: 380,
                     gap: 8,
-                    children: found.slice(0, MAX_LISTED).map(row => ({
+                    children: found.slice(0, limit).map(row => ({
                         type: "row",
                         gap: 8,
                         align: "center",
@@ -107,6 +113,8 @@ function openInbox() {
                         ],
                     })),
                 },
+                ...(found.length > limit ? [{ type: "button" as const, id: "inbox-more", label: "Show more", action: "more" }] : []),
+                ...(found.length ? [] : [{ type: "text" as const, text: "No matching conversations.", color: "muted" }]),
             ],
         };
     };
@@ -120,14 +128,21 @@ function openInbox() {
         ],
         onAction(action, value) {
             const [kind, id] = action.split(":");
+            if (kind !== "close" && UserStore.getCurrentUser()?.id !== me) return void modal.update({ body: body() });
             if (kind === "close" || kind === "open") {
                 modal.close();
                 if (kind === "open") openChannel?.(id, rows.find(row => row.id === id)?.guildId);
                 return;
             }
-            if (kind === "query") query = value ?? "";
-            else if (kind === "filter") filter = value ?? "unread";
-            else {
+            if (kind === "more") limit += PAGE;
+            else if (kind === "query") {
+                query = value ?? "";
+                limit = PAGE;
+            } else if (kind === "filter") {
+                filter = value ?? "unread";
+                limit = PAGE;
+            } else {
+                limit = PAGE;
                 if (kind === "priority") togglePriority(id);
                 rows = getRows();
             }

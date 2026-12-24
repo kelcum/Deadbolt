@@ -1,9 +1,9 @@
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore, RelationshipStore, SelectedChannelStore, UserStore, WindowStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { openChannel } from "@utils/native";
-import { fromNow } from "@utils/text";
+import { formatDateTime, formatDay } from "@utils/text";
 import definePlugin, { OptionType } from "@utils/types";
 
 import { timestampFromSnowflake } from "../shared/snowflake";
@@ -55,20 +55,34 @@ function placeOf(channelId: string) {
     if (!channel) return "Unknown channel";
     if (channel.type === DM) return "Direct message";
     if (channel.type === GROUP_DM) return channel.name || "Group DM";
-    return `#${channel.name} in ${GuildStore.getGuild(channel.guild_id)?.name ?? "a server"}`;
+    const guild = GuildStore.getGuild(channel.guild_id);
+    return guild ? `#${channel.name} in ${guild.name}` : `#${channel.name}`;
 }
 
-function buildBody(): Equicord.UiNode {
+function timeOf(at: number) {
+    const full = formatDateTime(at);
+    return formatDay(at) === formatDay(Date.now()) ? full.slice(11) : full;
+}
+
+function addEntry(message: Record<string, any>, channelId: string) {
+    if (entries.some(e => e.id === message.id)) return;
+    const { author } = message;
+    entries = [{ id: message.id, channelId, authorId: author.id, authorName: message.member?.nick ?? author.global_name ?? author.username, text: previewOf(message) }, ...entries].slice(0, settings.store.maxEntries);
+    unseen = Math.min(unseen + 1, entries.length);
+}
+
+function buildList(since: number): Equicord.UiNode {
     if (!entries.length) return { type: "text", text: "No notifications yet. They show up here as Discord sends them." };
     return {
         type: "scroll",
         maxHeight: 440,
         gap: 12,
-        children: entries.map(({ id, channelId, authorId, authorName, text }) => ({
+        children: entries.map(({ id, channelId, authorId, authorName, text }, index) => ({
             type: "row",
             gap: 12,
             align: "center",
             children: [
+                ...(index < since ? [{ type: "dot" as const, color: "brand" }] : []),
                 { type: "avatar", userId: authorId, name: authorName, size: 32 },
                 {
                     type: "stack",
@@ -76,7 +90,7 @@ function buildBody(): Equicord.UiNode {
                     flexGrow: 1,
                     children: [
                         { type: "text", text: authorName, weight: 600 },
-                        { type: "text", text: `${placeOf(channelId)}, ${fromNow(timestampFromSnowflake(id))}`, size: 12, color: "muted" },
+                        { type: "text", text: `${placeOf(channelId)}, ${timeOf(timestampFromSnowflake(id))}`, size: 12, color: "muted" },
                         { type: "text", text, size: 14 },
                     ],
                 },
@@ -86,21 +100,34 @@ function buildBody(): Equicord.UiNode {
     };
 }
 
+function view(since: number) {
+    const body: Equicord.UiNode = {
+        type: "stack",
+        gap: 12,
+        children: [
+            { type: "text", text: "Your DMs, mentions and other notifications since Discord started. Click Jump to go to one.", size: 14, color: "muted" },
+            buildList(since),
+        ],
+    };
+    const footer: Equicord.CustomModalFooterButton[] = [
+        { label: "Clear", action: "clear", variant: "secondary", disabled: !entries.length },
+        { label: "Close", action: "close", variant: "primary" },
+    ];
+    return { body, footer };
+}
+
 function openHistory() {
+    const since = unseen;
     unseen = 0;
     modal?.close();
     modal = openModal({
         title: "Notification history",
         size: "md",
-        body: buildBody(),
-        footer: [
-            { label: "Clear", action: "clear", variant: "secondary" },
-            { label: "Close", action: "close", variant: "primary" },
-        ],
+        ...view(since),
         onAction(action) {
             if (action === "clear") {
                 entries = [];
-                modal?.update({ body: buildBody() });
+                modal?.update(view(0));
                 return;
             }
             modal?.close();
@@ -134,10 +161,15 @@ definePlugin({
     gateway: {
         "equicord:notification"({ channelId, messageId }: Equicord.MessageNotification) {
             const message = MessageStore.getMessage(channelId, messageId);
-            if (!message || entries.some(e => e.id === messageId)) return;
-            const { author } = message;
-            entries = [{ id: messageId, channelId, authorId: author.id, authorName: author.global_name ?? author.username, text: previewOf(message) }, ...entries].slice(0, settings.store.maxEntries);
-            unseen++;
+            if (message) addEntry(message, channelId);
+        },
+        MESSAGE_CREATE(message: Record<string, any>) {
+            const me = UserStore.getCurrentUser()?.id;
+            const { author, channel_id: channelId } = message;
+            if (!author || author.id === me || !message.mentions?.some((user: Record<string, any>) => user.id === me)) return;
+            if (RelationshipStore.getRelationship(author.id)?.type === 2) return;
+            if (WindowStore.isFocused() && SelectedChannelStore.getChannelId() === channelId) return;
+            addEntry(message, channelId);
         },
         MESSAGE_DELETE({ id }: { id: string; }) {
             const at = entries.findIndex(e => e.id === id);

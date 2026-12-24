@@ -66,7 +66,7 @@ async function quiet(guildId: string) {
 function onMessage(message: Record<string, any>) {
     const guildId = message.guild_id;
     const me = UserStore.getCurrentUser()?.id;
-    if (!guildId || !me || message.author.bot || message.author.id === me || exempt.includes(guildId) || !isPing(message, me)) return;
+    if (!guildId || !me || !message.author || message.author.bot || message.author.id === me || exempt.includes(guildId) || !isPing(message, me)) return;
 
     if (guildId in state.quietUntil) {
         state.held = [{
@@ -74,7 +74,7 @@ function onMessage(message: Record<string, any>) {
             channelId: message.channel_id,
             messageId: message.id,
             author: message.author.global_name ?? message.author.username,
-            snippet: message.content.replace(/\s+/g, " ").slice(0, 80),
+            snippet: (message.content ?? "").replace(/\s+/g, " ").slice(0, 80),
             t: Date.now(),
         }, ...state.held].slice(0, MAX_HELD);
         saveState();

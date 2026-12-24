@@ -29,6 +29,7 @@ interface RawUser {
 }
 
 let changes: Changes = {};
+let loaded = false;
 
 function detect(user: Record<string, any>, raw: RawUser) {
     const found: Change[] = [];
@@ -44,7 +45,7 @@ function detect(user: Record<string, any>, raw: RawUser) {
 
 function check(raw: RawUser | undefined) {
     const user = raw?.id ? UserStore.getUser(raw.id) : undefined;
-    if (!raw || !user) return;
+    if (!loaded || !raw || !user) return;
     const list = changes[raw.id] ?? [];
     const fresh = detect(user, raw).filter(change => list.find(c => c.field === change.field)?.to !== change.to);
     if (!fresh.length) return;
@@ -114,5 +115,10 @@ definePlugin({
 
     async start() {
         changes = (await DataStore.get<Changes>(PROFILE_HISTORY_KEY)) ?? {};
+        loaded = true;
+    },
+
+    stop() {
+        loaded = false;
     },
 });

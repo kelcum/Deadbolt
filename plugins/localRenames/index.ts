@@ -49,7 +49,11 @@ async function refresh(kind: Kind, id: string) {
 
 async function applyAll() {
     for (const kind of ["guilds", "channels"] as const) {
-        for (const id of Object.keys(names[kind])) await refresh(kind, id).catch(error => log.warn(`[LocalRenames] Could not rename ${id}.`, error));
+        for (const id of Object.keys(names[kind])) {
+            if (!(id in names[kind])) continue;
+            await refresh(kind, id).catch(error => log.warn(`[LocalRenames] Could not rename ${id}.`, error));
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
     }
 }
 
@@ -158,7 +162,7 @@ definePlugin({
 
     async start() {
         names = (await DataStore.get<typeof names>(STORE_KEY)) ?? names;
-        if (equicord.stores.me()) await applyAll();
+        if (equicord.stores.me()) applyAll();
     },
 
     stop() {

@@ -86,9 +86,9 @@ const isWanted = (channel?: Record<string, any>) => channel?.type === DM || (cha
 
 function collect(message: Record<string, any>) {
     const { id, author } = message;
-    if (author.bot || author.id === UserStore.getCurrentUser()?.id) return 0;
+    if (!author || author.bot || author.id === UserStore.getCurrentUser()?.id) return 0;
     let added = 0;
-    for (const url of message.content.match(MUSIC_LINK) ?? []) {
+    for (const url of message.content?.match(MUSIC_LINK) ?? []) {
         if (recs.some(rec => rec.url === url && rec.fromId === author.id)) continue;
         recs.push({ id, url, fromId: author.id, from: author.global_name ?? author.username, t: timestampFromSnowflake(id), title: embedTitle(message), done: false });
         added++;
