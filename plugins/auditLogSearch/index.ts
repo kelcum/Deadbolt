@@ -10,6 +10,8 @@ import { timestampFromSnowflake } from "../shared/snowflake";
 
 const PAGE = 100;
 
+let modal: Equicord.CustomModalHandle | undefined;
+
 const ACTIONS: Record<number, string> = {
     1: "Updated the server",
     10: "Created a channel", 11: "Updated a channel", 12: "Deleted a channel",
@@ -36,6 +38,7 @@ interface Row {
     id: string;
     title: string;
     details: string;
+    ids: string;
 }
 
 function textOf(value: unknown): string {
@@ -60,8 +63,8 @@ function openSearch(guildId: string) {
 
     const list = (): Equicord.UiNode[] => {
         const words = query.toLowerCase().split(/\s+/);
-        const found = rows.filter(({ title, details }) => words.every(word => `${title}\n${details}`.toLowerCase().includes(word)));
-        if (!found.length) return [{ type: "text", text: loading ? "Loading the audit log..." : "No entries match your search.", color: "muted" }];
+        const found = rows.filter(({ title, details, ids }) => words.every(word => `${title}\n${details}\n${ids}`.toLowerCase().includes(word)));
+        if (!found.length) return [{ type: "text", text: loading ? "Loading the audit log..." : rows.length ? "No entries match your search." : more ? "Couldn't load the audit log." : "No audit log entries yet.", color: "muted" }];
         return found.map(({ id, title, details }) => ({
             type: "stack",
             gap: 4,
@@ -84,7 +87,7 @@ function openSearch(guildId: string) {
         { label: "Load older entries", action: "more", variant: "secondary", disabled: loading || !more },
         { label: "Close", action: "close", variant: "primary" },
     ];
-    const refresh = () => modal.update({ body: body(), footer: footer() });
+    const refresh = () => modal?.update({ body: body(), footer: footer() });
 
     async function load() {
         if (loading) return;
@@ -95,6 +98,7 @@ function openSearch(guildId: string) {
             for (const user of [...body.users, ...body.webhooks, ...body.integrations]) names.set(user.id, user.username ?? user.name);
             rows = [...rows, ...body.audit_log_entries.map((entry: Record<string, any>) => ({
                 id: entry.id,
+                ids: `${entry.user_id} ${entry.target_id}`,
                 title: `${entry.user_id ? nameOf(entry.user_id) : "Discord"}: ${ACTIONS[entry.action_type] ?? `Action ${entry.action_type}`}`,
                 details: [
                     entry.target_id && `Target: ${nameOf(entry.target_id)}`,
@@ -110,13 +114,14 @@ function openSearch(guildId: string) {
         refresh();
     }
 
-    const modal = openModal({
+    modal?.close();
+    modal = openModal({
         title: "Search audit log",
         size: "lg",
         body: body(),
         footer: footer(),
         onAction(action, value) {
-            if (action === "close") modal.close();
+            if (action === "close") modal?.close();
             else if (action === "more") load();
             else {
                 query = value ?? "";
@@ -137,5 +142,8 @@ definePlugin({
             const guild = guildId && GuildStore.getGuild(guildId);
             if (guild && PermissionStore.can(PermissionsBits.VIEW_AUDIT_LOG, guild)) children.push({ id: "vc-auditlogsearch", label: "Search Audit Log", onClick: () => openSearch(guildId) });
         },
+    },
+    stop() {
+        modal?.close();
     },
 });

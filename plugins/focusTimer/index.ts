@@ -1,5 +1,6 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import { showNotification } from "@api/Notifications";
+import { UserStore } from "@api/Stores";
 import { DeadboltDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
@@ -8,6 +9,7 @@ import definePlugin from "@utils/types";
 let timer: ReturnType<typeof setTimeout> | undefined;
 let ticker: ReturnType<typeof setInterval> | undefined;
 let end = 0;
+let owner: string | undefined;
 let modal: Equicord.CustomModalHandle | undefined;
 
 function cancel() {
@@ -18,6 +20,7 @@ function cancel() {
 
 function startTimer(minutes: number) {
     cancel();
+    owner = UserStore.getCurrentUser()?.id;
     end = Date.now() + minutes * 60_000;
     timer = setTimeout(() => {
         cancel();
@@ -89,6 +92,11 @@ definePlugin({
         render: () => ({ icon: "icons/Timer.svg", label: "Focus timer", tooltip: "Focus timer", active: timer !== undefined, onClick: openPanel }),
     },
     toolboxActions: { "Focus timer": openPanel },
+    gateway: {
+        READY({ user }: { user: { id: string; }; }) {
+            if (user.id !== owner) cancel();
+        },
+    },
     stop() {
         cancel();
         modal?.close();

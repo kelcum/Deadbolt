@@ -59,6 +59,7 @@ function openDashboard() {
             if (action === "close") modal.close();
             else if (action === "refresh") measure();
             else if (copyToClipboard?.(rows().map(row => row.join(": ")).join("\n"))) showToast?.("Copied.", "success");
+            else showToast?.("Clipboard unavailable.", "critical");
         },
     });
     measure();

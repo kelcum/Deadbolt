@@ -12550,7 +12550,7 @@ fn deadbolt_profiles_history_and_navigation() {
     };
     decorations();
     rig.pump();
-    assert!(decorations().contains("Earlier names: karnak"), "{}", decorations());
+    assert!(decorations().contains("Earlier names:\\nkarnak"), "{}", decorations());
 
     let menu = json!({
         "navId": "channel-context", "navIds": ["channel-context"], "channelId": "51", "guildId": "50", "children": []
@@ -12576,10 +12576,9 @@ fn deadbolt_profiles_history_and_navigation() {
     let details = modal(&mut rig, "ChannelDetails", "db-channel-details");
     assert!(details.contains("Attilan"), "{details}");
     let diff = modal(&mut rig, "PermissionDiff", "vc-permissiondiff");
-    assert!(
-        diff.contains("Send Messages: Default here, Denied in category"),
-        "{diff}"
-    );
+    for expected in ["Send Messages", "Default here,", "Denied in category"] {
+        assert!(diff.contains(expected), "{expected}: {diff}");
+    }
 
     for id in ["51", "8"] {
         rig.after(

@@ -305,7 +305,15 @@ definePlugin({
     authors: [DeadboltDevs.K3],
     settings,
 
-    contextMenus: { "channel-context": channelMenu, "thread-context": channelMenu, "gdm-context": channelMenu },
+    contextMenus: {
+        "channel-context": channelMenu,
+        "thread-context": channelMenu,
+        "gdm-context": channelMenu,
+        "user-context"(children, context) {
+            const dm = context.userId && ChannelStore.getChannels().find(c => c.type === 1 && (c.recipient_ids?.[0] ?? c.recipients?.[0]?.id) === context.userId);
+            if (dm) channelMenu(children, { ...context, channelId: dm.id });
+        },
+    },
 
     gateway: {
         "equicord:keydown"({ key }: Equicord.KeyEvent) {

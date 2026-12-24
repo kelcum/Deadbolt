@@ -78,6 +78,9 @@ definePlugin({
     },
 
     gateway: {
+        VOICE_STATE_UPDATE({ user_id }: { user_id: string; }) {
+            if (user_id === UserStore.getCurrentUser()?.id) followCall();
+        },
         "equicord:speaking"({ userId, speakingFlags }: { userId: string; speakingFlags: number; }) {
             if (!followCall()) return;
             if (speakingFlags) speaking.add(userId);

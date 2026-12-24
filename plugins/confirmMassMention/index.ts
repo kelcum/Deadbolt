@@ -20,7 +20,7 @@ definePlugin({
         if (!match) return;
 
         const key = `${channelId}:${message.content}`;
-        if (armed.delete(key)) return;
+        if (armed.has(key)) return;
 
         armed.add(key);
         setTimeout(() => armed.delete(key), CONFIRM_WINDOW_MS);
@@ -30,6 +30,12 @@ definePlugin({
             `This message will ping @${match[1]}, so everyone ${match[1] === "here" ? "currently online in" : "in"} this channel will be notified. Press send again within 15 seconds if that's what you meant.`,
         );
         return holdMessage(channelId, message, options, { title: `Send @${match[1]}?`, why: `This message will ping @${match[1]}.` });
+    },
+
+    gateway: {
+        MESSAGE_CREATE({ channel_id, content }: { channel_id: string; content?: string; }) {
+            armed.delete(`${channel_id}:${content}`);
+        },
     },
 
     stop() {

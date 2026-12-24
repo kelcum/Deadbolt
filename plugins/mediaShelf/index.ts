@@ -8,15 +8,17 @@ import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
-interface Entry { id: string; name: string; size: number; data: string; }
+interface Entry { id: string; name: string; size: number; data?: string; }
 
 const LIMIT = 48 * 1024 * 1024;
 
 let shelfStore: ReturnType<typeof DataStore.createStore> | undefined;
 const store = () => shelfStore ??= DataStore.createStore("DeadboltMediaShelf", "files");
+const fileStore = (id: string) => DataStore.createStore("DeadboltMediaShelf", id);
 let modal: Equicord.CustomModalHandle | undefined;
 
 async function send(channelId: string, name: string, bytes: Uint8Array) {
+    const userId = UserStore.getCurrentUser()?.id;
     const { body } = await RestAPI.post({
         url: `/channels/${channelId}/attachments`,
         body: { files: [{ filename: name, file_size: bytes.length, id: "0", is_clip: false }] },
@@ -24,6 +26,7 @@ async function send(channelId: string, name: string, bytes: Uint8Array) {
     const [{ upload_url, upload_filename }] = body.attachments;
     const uploaded = await fetch(upload_url, { method: "PUT", body: bytes });
     if (!uploaded.ok) throw new Error(`Upload failed with status ${uploaded.status}`);
+    if (UserStore.getCurrentUser()?.id !== userId) throw new Error("Account changed");
     await RestAPI.post({
         url: `/channels/${channelId}/messages`,
         body: {
@@ -78,7 +81,7 @@ async function open() {
     let handle: Equicord.CustomModalHandle | undefined;
     const draw = () => handle?.update({ body: body() });
 
-    async function change(update: (old: Entry[]) => Entry[]) {
+    async function change(update: (old: Entry[]) => Entry[] | Promise<Entry[]>) {
         try {
             await DataStore.update<Entry[]>(key, old => update(old ?? []), store());
             entries = await DataStore.get<Entry[]>(key, store()) ?? [];
@@ -97,11 +100,13 @@ async function open() {
             return;
         }
         if (!files?.length) return;
-        await change(old => {
-            const items = [...old, ...files.map(file => ({ id: equicord.commands.generateId(), name: file.name, size: file.bytes.length, data: file.bytes.toBase64() }))];
+        const added = files.map(file => ({ id: equicord.commands.generateId(), name: file.name, size: file.bytes.length }));
+        await change(async old => {
+            const items = [...old, ...added];
             if (items.length > 40 || items.some(item => item.size > 12 * 1024 * 1024) || items.reduce((total, item) => total + item.size, 0) > LIMIT) {
                 throw new Error("Shelf limit: 40 files, 12 MiB per file and 48 MiB total.");
             }
+            for (const [i, { id }] of added.entries()) await DataStore.set("data", files[i].bytes.toBase64(), fileStore(id));
             return items;
         });
     }
@@ -112,7 +117,9 @@ async function open() {
             return;
         }
         try {
-            await send(channelId, entry.name, Uint8Array.fromBase64(entry.data));
+            const data = entry.data ?? await DataStore.get<string>("data", fileStore(entry.id));
+            if (!data) throw new Error("File is missing");
+            await send(channelId, entry.name, Uint8Array.fromBase64(data));
             handle?.close();
             showToast?.("File sent.", "success");
         } catch {
@@ -147,7 +154,10 @@ async function open() {
             draw();
             const entry = entries.find(item => item.id === id);
             if (kind === "add") await add();
-            else if (kind === "remove") await change(old => old.filter(item => item.id !== id));
+            else if (kind === "remove") {
+                await change(old => old.filter(item => item.id !== id));
+                if (!entries.some(item => item.id === id)) await DataStore.del("data", fileStore(id));
+            }
             else if (entry) await sendEntry(entry);
             busy = false;
             draw();

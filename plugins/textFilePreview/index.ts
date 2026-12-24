@@ -1,10 +1,9 @@
 import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
-import { MessageStore } from "@api/Stores";
+import { MessageStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { DeadboltDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -37,9 +36,19 @@ const previewable = (message?: Record<string, any>): Attachment[] => message?.at
 
 const nameOf = ({ filename }: Attachment) => filename.startsWith("SPOILER_") ? "Spoiler file" : filename;
 
-function decode(bytes: Uint8Array) {
+const CP1252 = "€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ";
+
+function decode(bytes: Uint8Array): { text: string; encoding: string; } {
     const littleEndian = bytes[0] === 0xff && bytes[1] === 0xfe;
-    if (!littleEndian && !(bytes[0] === 0xfe && bytes[1] === 0xff)) return new TextDecoder().decode(bytes);
+    if (!littleEndian && !(bytes[0] === 0xfe && bytes[1] === 0xff)) {
+        try {
+            return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), encoding: "UTF-8" };
+        } catch {
+            const parts: string[] = [];
+            for (let at = 0; at < bytes.length; at += 8192) parts.push(String.fromCharCode(...bytes.subarray(at, at + 8192)));
+            return { text: parts.join("").replace(/[\x80-\x9f]/g, c => CP1252[c.charCodeAt(0) - 0x80]), encoding: "Windows-1252" };
+        }
+    }
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const parts: string[] = [];
     for (let at = 2; at + 1 < bytes.length; at += 8192) {
@@ -47,20 +56,24 @@ function decode(bytes: Uint8Array) {
         for (let i = at; i < Math.min(at + 8192, bytes.length - 1); i += 2) codes.push(view.getUint16(i, littleEndian));
         parts.push(String.fromCharCode(...codes));
     }
-    return parts.join("");
+    return { text: parts.join(""), encoding: littleEndian ? "UTF-16LE" : "UTF-16BE" };
 }
 
 async function loadText({ url, size }: Attachment) {
     if (size > MAX_BYTES) throw new Error("This file is over the 16 MB preview limit.");
     const response = await fetch(url);
     if (!response.ok) throw new Error(`Couldn't open this file (HTTP ${response.status}). Its link may have expired.`);
-    const text = decode(await response.bytes());
+    const { text, encoding } = decode(await response.bytes());
     if (text.includes("\0")) throw new Error("This file looks like binary data, not text.");
-    return text.replace(/\r\n?/g, "\n");
+    return { text: text.replace(/\r\n?/g, "\n"), encoding };
 }
 
 function openPreview(attachment: Attachment) {
+    const userId = UserStore.getCurrentUser()?.id;
     let text = "";
+    let encoding = "";
+    let failed = false;
+    let font = 13;
     let lines: string[] | undefined;
     let first = 0;
     let target = -1;
@@ -74,20 +87,23 @@ function openPreview(attachment: Attachment) {
         return page().map((row, i) => `${first + i === target ? ">" : " "}${String(first + i + 1).padStart(width)}  ${row.length > MAX_LINE_CHARS ? `${row.slice(0, MAX_LINE_CHARS)}…` : row}`).join("\n");
     };
     const body = (): Equicord.UiNode => {
-        if (!lines) return { type: "text", text: status || "Loading the full file...", color: "muted" };
+        if (UserStore.getCurrentUser()?.id !== userId) return { type: "text", text: "Account changed. Reopen the preview." };
+        if (failed) return { type: "stack", gap: 8, children: [{ type: "text", text: status, color: "danger" }, { type: "button", id: "text-retry", label: "Retry", action: "retry" }] };
+        if (!lines) return { type: "text", text: "Loading full attachment...", color: "muted" };
         const button = (label: string, action: string, disabled = false): Equicord.UiNode => ({ type: "button", id: `text-${action}`, label, action, disabled });
         return {
             type: "stack",
             gap: 12,
             children: [
+                { type: "text", text: `${lines.length.toLocaleString()} lines · ${encoding} · Complete file`, size: 12, color: "muted" },
                 {
                     type: "row",
                     gap: 8,
                     align: "center",
                     children: [
-                        { type: "input", id: "text-query", value: query, placeholder: "Find in file", action: "query" },
+                        { type: "input", id: "text-query", value: query, placeholder: "Find in file (case sensitive)", action: "query" },
                         button("Previous", "find:-1", !query),
-                        button("Next", "find:1", !query),
+                        button("Find next", "find:1", !query),
                         { type: "input", id: "text-line", value: line, placeholder: "Line", action: "line" },
                         button("Go", "go", !line),
                     ],
@@ -98,11 +114,14 @@ function openPreview(attachment: Attachment) {
                     align: "center",
                     children: [
                         { type: "text", text: `Lines ${first + 1} to ${Math.min(first + PAGE_LINES, lines.length)} of ${lines.length.toLocaleString()}${status ? `. ${status}` : ""}`, size: 12, color: "muted", flexGrow: 1 },
-                        button("Earlier lines", "page:-1", first === 0),
-                        button("Later lines", "page:1", first + PAGE_LINES >= lines.length),
+                        button("First", "first", first === 0),
+                        button("Previous section", "page:-1", first === 0),
+                        button("Next section", "page:1", first + PAGE_LINES >= lines.length),
+                        button("Last", "last", first + PAGE_LINES >= lines.length),
                     ],
                 },
-                { type: "scroll", id: `text-${first}`, maxHeight: 460, children: [{ type: "code", text: numbered() }] },
+                { type: "slider", id: "text-font", value: font, markers: [10, 22], stickToMarkers: false, action: "font" },
+                { type: "scroll", id: `text-${first}`, maxHeight: 460, children: [{ type: "code", text: numbered(), size: font }] },
             ],
         };
     };
@@ -112,16 +131,15 @@ function openPreview(attachment: Attachment) {
     };
     const find = (step: number) => {
         const rows = lines!;
-        const wanted = query.toLowerCase();
         const from = target < 0 ? first - Number(step > 0) : target;
         for (let i = 1; i <= rows.length; i++) {
             const at = (from + step * i + rows.length * 2) % rows.length;
-            if (!rows[at].toLowerCase().includes(wanted)) continue;
+            if (!rows[at].includes(query)) continue;
             show(at);
-            status = `Match on line ${at + 1}`;
+            status = `Match on line ${(at + 1).toLocaleString()}.`;
             return;
         }
-        status = "No matches found";
+        status = "No matches found.";
     };
 
     const modal = openModal({
@@ -129,20 +147,25 @@ function openPreview(attachment: Attachment) {
         size: "xl",
         body: body(),
         footer: [
-            { label: "Copy these lines", action: "copy-page", variant: "secondary" },
+            { label: "Copy section", action: "copy-page", variant: "secondary" },
             { label: "Copy full file", action: "copy", variant: "primary" },
         ],
         onAction(action, value) {
+            if (UserStore.getCurrentUser()?.id !== userId) return void modal.update({ body: body() });
+            if (action === "retry") return void load();
             if (!lines) return;
             const [kind, step] = action.split(":");
             if (kind === "copy" || kind === "copy-page") {
-                if (copyToClipboard?.(kind === "copy" ? text : page().join("\n"))) showToast?.("Copied to clipboard.", "success");
-                return;
-            }
-            if (kind === "query") query = value ?? "";
+                status = !copyToClipboard?.(kind === "copy" ? text : page().join("\n")) ? "Could not copy the text." : kind === "copy" ? "Full file copied." : "Section copied.";
+            } else if (kind === "query") query = value ?? "";
             else if (kind === "line") line = value ?? "";
             else if (kind === "find") find(Number(step));
-            else if (kind === "page") {
+            else if (kind === "font") font = Math.round(Number(value));
+            else if (kind === "first" || kind === "last") {
+                first = kind === "first" ? 0 : Math.floor((lines.length - 1) / PAGE_LINES) * PAGE_LINES;
+                target = -1;
+                status = "";
+            } else if (kind === "page") {
                 first = Math.max(0, first + Number(step) * PAGE_LINES);
                 target = -1;
                 status = "";
@@ -151,18 +174,25 @@ function openPreview(attachment: Attachment) {
                 if (Number.isInteger(number) && number >= 1 && number <= lines.length) {
                     show(number - 1);
                     status = "";
-                } else status = `Enter a line between 1 and ${lines.length.toLocaleString()}`;
+                } else status = `Enter a line between 1 and ${lines.length.toLocaleString()}.`;
             }
             modal.update({ body: body() });
         },
     });
 
-    loadText(attachment).then(loaded => {
-        text = loaded;
-        lines = loaded.split("\n");
-    }, error => {
-        status = error.message;
-    }).then(() => modal.update({ body: body() }));
+    function load() {
+        failed = false;
+        modal.update({ body: body() });
+        loadText(attachment).then(loaded => {
+            ({ text, encoding } = loaded);
+            lines = text.split("\n");
+        }, error => {
+            failed = true;
+            status = error.message;
+        }).then(() => modal.update({ body: body() }));
+    }
+
+    load();
 }
 
 definePlugin({

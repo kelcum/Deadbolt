@@ -1,6 +1,6 @@
 import { addChatBarButton } from "@api/ChatButtons";
 import * as DataStore from "@api/DataStore";
-import { UserStore } from "@api/Stores";
+import { SelectedChannelStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { DeadboltDevs } from "@utils/constants";
 import { insertTextIntoChatInputBox } from "@utils/discord";
@@ -20,6 +20,7 @@ let removeButton: (() => void) | undefined;
 async function openPicker() {
     const userId = UserStore.getCurrentUser()?.id;
     if (!userId) return;
+    const channelId = SelectedChannelStore.getChannelId();
     const key = `zot:MessageTemplates:${userId}`;
     let entries = (await DataStore.get<Template[]>(key)) ?? [];
     let query = "";
@@ -80,8 +81,15 @@ async function openPicker() {
             showToast?.("Template limit reached.", "critical");
             return;
         }
-        entries = [...others, { name: title, text }];
-        await DataStore.set(key, entries);
+        const next = [...others, { name: title, text }];
+        try {
+            await DataStore.set(key, next);
+        } catch {
+            showToast?.("Could not save template.", "critical");
+            return;
+        }
+        entries = next;
+        showToast?.("Saved.", "success");
         editing = undefined;
         query = "";
         modal.update({ body: body() });
@@ -93,6 +101,11 @@ async function openPicker() {
         body: body(),
         footer: [{ label: "Close", action: "close", variant: "secondary" }],
         onAction(action, value) {
+            if (UserStore.getCurrentUser()?.id !== userId || (action.startsWith("insert:") && SelectedChannelStore.getChannelId() !== channelId)) {
+                showToast?.("Your account or channel changed. Reopen the picker.", "critical");
+                modal.close();
+                return;
+            }
             const at = action.indexOf(":");
             const kind = at < 0 ? action : action.slice(0, at);
             const template = at < 0 ? undefined : entries.find(e => e.name === action.slice(at + 1));

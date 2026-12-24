@@ -25,6 +25,7 @@ const ICON = "icons/Folder.svg";
 const LINK = /^https:\/\/discord\.com\/channels\/(@me|\d{17,20})\/(\d{17,20})(?:\/(\d{17,20}))?\/?$/;
 
 let modal: Equicord.CustomModalHandle | undefined;
+let modalUser: string | undefined;
 
 const button = (id: string, label: string, action: string, disabled = false): Equicord.UiNode => ({ type: "button", id, label, action, disabled, size: "small", variant: "secondary" });
 const input = (id: string, value: string, placeholder: string, multiline = false): Equicord.UiNode => ({ type: "input", id, value, placeholder, multiline, action: id });
@@ -33,6 +34,7 @@ const clip = (text: string) => text.length > 160 ? text.slice(0, 160) + "…" : 
 
 function openWorkspace() {
     const userId = UserStore.getCurrentUser()?.id;
+    modalUser = userId;
     if (!userId) {
         modal = openModal({ title: "Workspace", body: muted("Sign in to use your workspace."), footer: [{ label: "Close", action: "close", variant: "primary" }], onAction: () => modal?.close() });
         return;
@@ -225,6 +227,11 @@ definePlugin({
     headerBarButton: {
         icon: ICON,
         render: () => ({ icon: ICON, tooltip: "Workspace", onClick: openWorkspace }),
+    },
+    gateway: {
+        READY({ user }: { user: { id: string; }; }) {
+            if (user.id !== modalUser) modal?.close();
+        },
     },
     stop() {
         modal?.close();

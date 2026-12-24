@@ -27,14 +27,8 @@ const settings = definePluginSettings({
     }
 });
 
-let zones: Record<string, string> = {};
-let refresh: ReturnType<typeof setInterval> | undefined;
 const armed = new Map<string, number>();
 const allowed = new Map<string, number>();
-
-async function loadZones() {
-    zones = (await DataStore.get<Record<string, string>>(ZONES_KEY)) ?? {};
-}
 
 function localTime(timeZone: string) {
     const zone = resolveTimeZone?.(timeZone);
@@ -55,22 +49,17 @@ definePlugin({
     authors: [DeadboltDevs.K3],
     settings,
 
-    async start() {
-        await loadZones();
-        refresh = setInterval(loadZones, 60_000);
-    },
-
     stop() {
-        clearInterval(refresh);
         armed.clear();
         allowed.clear();
     },
 
-    onBeforeMessageSend(channelId, message, options) {
+    async onBeforeMessageSend(channelId, message, options) {
         const channel = ChannelStore.getChannel(channelId);
         if (channel?.type !== 1) return;
         const userId = channel.recipients?.[0]?.id ?? channel.recipient_ids?.[0];
-        const local = zones[userId] && localTime(zones[userId]);
+        const zones = await DataStore.get<Record<string, string>>(ZONES_KEY);
+        const local = zones?.[userId] ? localTime(zones[userId]) : undefined;
         if (!local || (allowed.get(channelId) ?? 0) > Date.now() || !isNight(local.hour)) return;
 
         if ((armed.get(channelId) ?? 0) > Date.now()) {

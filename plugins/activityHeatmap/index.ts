@@ -103,7 +103,7 @@ definePlugin({
 
     gateway: {
         MESSAGE_CREATE({ guild_id, timestamp, author }: Record<string, any>) {
-            if (!guild_id || (settings.store.ignoreBots && author.bot)) return;
+            if (!guild_id || (settings.store.ignoreBots && author?.bot)) return;
             const sent = new Date(timestamp);
             (grids[guild_id] ??= emptyGrid())[((sent.getDay() + 6) % 7) * 24 + sent.getHours()]++;
             dirty = true;

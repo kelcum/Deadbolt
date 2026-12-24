@@ -18,7 +18,10 @@ definePlugin({
     tags: ["Chat", "Friends"],
     authors: [DeadboltDevs.K3],
     gateway: {
-        READY: loadNotes,
+        READY() {
+            notes = {};
+            return loadNotes();
+        },
         USER_NOTE_UPDATE({ id, note }: { id: string; note: string; }) {
             notes[id] = note;
             refreshMessageDecorations(id);

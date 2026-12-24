@@ -66,9 +66,14 @@ function mark(guildId: string | undefined, kind: "viewed" | "posted") {
     dirty = true;
 }
 
+function days(time: number) {
+    const count = Math.floor((Date.now() - time) / DAY);
+    return `${count} day${count === 1 ? "" : "s"}`;
+}
+
 function ago(time: number) {
-    const days = Math.floor((Date.now() - time) / DAY);
-    return days < 60 ? `${days} day${days === 1 ? "" : "s"}` : `${Math.floor(days / 30)} months`;
+    const months = Math.floor((Date.now() - time) / DAY / 30);
+    return months < 2 ? days(time) : `${months} months`;
 }
 
 function candidates(): Server[] {
@@ -122,7 +127,7 @@ definePlugin({
                 const lines = stale.length
                     ? [`**${count(stale)} quiet for ${staleDays}+ days**`, ...stale.slice(0, LISTED).map(server => `🧹 ${describe(server)}`)]
                     : [
-                        `No servers have been quiet for ${staleDays}+ days yet. I've only been watching for ${ago(data.trackedSince)}, so this fills in over time.`,
+                        `No servers have been quiet for ${staleDays}+ days yet. I've only been watching for ${days(data.trackedSince)}, so this fills in over time.`,
                         "**Quietest right now**",
                         ...(await unmuted(Infinity, 5)).map(describe),
                     ];
@@ -188,7 +193,10 @@ definePlugin({
             mark(ChannelStore.getChannel(channelId)?.guild_id, "viewed");
         },
         MESSAGE_CREATE({ author, guild_id }: Record<string, any>) {
-            if (author.id === UserStore.getCurrentUser()?.id) mark(guild_id, "posted");
+            if (author?.id === UserStore.getCurrentUser()?.id) mark(guild_id, "posted");
+        },
+        USER_GUILD_SETTINGS_UPDATE({ guild_id, muted: isMuted }: Record<string, any>) {
+            if (isMuted === false) muted.delete(guild_id);
         },
     },
 

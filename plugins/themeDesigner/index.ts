@@ -10,7 +10,14 @@ const PRESETS = {
     Paper: { accent: "#3559cc", base: "#f5f5f8", panel: "#e6e8ee", text: "#20232c" },
 };
 
-type Palette = typeof PRESETS.Graphite;
+const FONTS = [
+    { label: "Discord default", value: "default" },
+    { label: "System", value: "system" },
+    { label: "Monospace", value: "mono" },
+];
+const FAMILIES: Record<string, string> = { system: "Segoe UI", mono: "Consolas" };
+
+type Palette = typeof PRESETS.Graphite & { font?: string; };
 
 const KEYS = ["accent", "base", "panel", "text"] as const;
 const STYLE_ID = "theme-designer";
@@ -24,13 +31,15 @@ const settings = definePluginSettings({
 });
 
 function validated(palette: Palette) {
-    return Object.fromEntries(KEYS.map(key => [key, HEX.test(palette[key]) ? palette[key] : PRESETS.Graphite[key]])) as Palette;
+    return { ...Object.fromEntries(KEYS.map(key => [key, HEX.test(palette[key]) ? palette[key] : PRESETS.Graphite[key]])), font: palette.font } as Palette;
 }
 
 function refresh() {
     if (!settings.store.apply) return void unregisterStyle(STYLE_ID);
     const p = validated(settings.store.palette);
-    registerStyle(STYLE_ID, `:root, .theme-dark, .theme-light { --background-primary: ${p.base}; --background-secondary: ${p.panel}; --background-tertiary: ${p.panel}; --background-base-lowest: ${p.panel}; --background-base-lower: ${p.panel}; --background-base-low: ${p.base}; --background-surface-high: ${p.base}; --text-normal: ${p.text}; --text-default: ${p.text}; --text-strong: ${p.text}; --header-primary: ${p.text}; --brand-500: ${p.accent}; --brand-560: ${p.accent}; }`);
+    const family = FAMILIES[p.font ?? ""];
+    const font = family ? `@font-face { font-family: "gg sans"; src: local("${family}"); } ` : "";
+    registerStyle(STYLE_ID, `${font}:root, .theme-dark, .theme-light { --background-primary: ${p.base}; --background-secondary: ${p.panel}; --background-tertiary: ${p.panel}; --background-base-lowest: ${p.panel}; --background-base-lower: ${p.panel}; --background-base-low: ${p.base}; --background-surface-high: ${p.base}; --text-normal: ${p.text}; --text-default: ${p.text}; --text-strong: ${p.text}; --header-primary: ${p.text}; --brand-500: ${p.accent}; --brand-560: ${p.accent}; }`);
 }
 
 function luminance(hex: string) {
@@ -65,6 +74,12 @@ function openDesigner() {
                     align: "center",
                     children: [{ type: "text", text: key, width: 60 }, { type: "color", id: key, value: palette[key], action: key }],
                 })),
+                {
+                    type: "row",
+                    gap: 8,
+                    align: "center",
+                    children: [{ type: "text", text: "Font", width: 60 }, { type: "select", id: "font", value: palette.font ?? "default", options: FONTS, action: "font" }],
+                },
                 {
                     type: "stack",
                     gap: 12,

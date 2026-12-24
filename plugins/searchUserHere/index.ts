@@ -7,6 +7,7 @@ import { formatDateTime } from "@utils/text";
 import definePlugin from "@utils/types";
 
 const PAGE_SIZE = 25;
+let popup: Equicord.CustomModalHandle | undefined;
 const NOT_SEARCHABLE = [4, 14, 15, 16];
 
 interface Scope {
@@ -104,7 +105,7 @@ function openSearch(userId: string, scope: Scope) {
             })),
             ...(done && !messages.length ? [{ type: "text" as const, text: `${name} hasn't sent anything here that search can find.` }] : []),
             ...(error ? [{ type: "text" as const, text: error, color: "danger" as const }] : []),
-            ...(done ? [] : [{ type: "button" as const, id: "load-more", label: loading ? "Searching..." : error ? "Try again" : "Load more", action: "more" }]),
+            ...(done ? [] : [{ type: "button" as const, id: "load-more", label: loading ? "Searching..." : error ? "Try again" : "Load more", disabled: loading, action: "more" }]),
         ],
     });
 
@@ -141,7 +142,7 @@ function openSearch(userId: string, scope: Scope) {
         modal.update({ body: body() });
     }
 
-    const modal = openModal({
+    const modal = popup = openModal({
         title: `Messages from ${name}`,
         size: "lg",
         body: body(),
@@ -175,5 +176,9 @@ definePlugin({
                 ? { id: "vc-search-user-here", label, onClick: () => openSearch(userId, scopes[0]) }
                 : { id: "vc-search-user-here", label, children: scopes.map(scope => ({ id: `vc-search-user-here-${scope.id}`, label: scope.label, onClick: () => openSearch(userId, scope) })) });
         },
+    },
+
+    stop() {
+        popup?.close();
     },
 });

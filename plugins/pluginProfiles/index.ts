@@ -64,6 +64,7 @@ function confirmApply(profile: Profile) {
 async function openProfiles() {
     let profiles = await load();
     let name = "";
+    let shown = "";
     const body = (): Equicord.UiNode => ({
         type: "stack",
         gap: 12,
@@ -86,11 +87,24 @@ async function openProfiles() {
                     align: "center",
                     children: [
                         { type: "text", text: `${profile.name}, ${profile.enabled.length} on`, flexGrow: 1 },
+                        { type: "button", id: `profile-preview-${i}`, label: "Preview changes", variant: shown === profile.name ? "primary" : "secondary", action: `preview:${i}` },
                         { type: "button", id: `profile-use-${i}`, label: "Switch", action: `use:${i}` },
                         { type: "button", id: `profile-remove-${i}`, label: "Remove", variant: "danger_secondary", action: `remove:${i}` },
                     ],
                 })) : [{ type: "text", text: "No profiles yet. Name the plugins you have on now and save them.", color: "muted" }],
             },
+            ...profiles.filter(profile => profile.name === shown).map((profile): Equicord.UiNode => {
+                const { enable, disable } = changesOf(profile);
+                return {
+                    type: "card",
+                    gap: 8,
+                    children: [
+                        { type: "text", text: `${profile.name}: ${enable.length} enable, ${disable.length} disable`, weight: 600 },
+                        { type: "text", text: `Enable: ${enable.join(", ") || "None"}`, size: 12 },
+                        { type: "text", text: `Disable: ${disable.join(", ") || "None"}`, size: 12 },
+                    ],
+                };
+            }),
         ],
     });
     const modal = openModal({
@@ -105,6 +119,11 @@ async function openProfiles() {
                 modal.update({ body: body() });
                 return;
             }
+            if (kind === "preview") {
+                shown = profiles[Number(index)].name;
+                modal.update({ body: body() });
+                return;
+            }
             if (kind === "close" || kind === "use") {
                 modal.close();
                 if (kind === "use") confirmApply(profiles[Number(index)]);
@@ -116,7 +135,10 @@ async function openProfiles() {
                     showToast?.("Give the profile a name first.");
                     return;
                 }
-                if (await store(capture(title))) name = "";
+                if (await store(capture(title))) {
+                    name = "";
+                    showToast?.("Saved plugin enablement profile.", "success");
+                }
                 else showToast?.("Remove a profile first, 16 is the most you can keep.", "critical");
             } else {
                 await DataStore.set(key(), profiles.filter((_, i) => i !== Number(index)));
