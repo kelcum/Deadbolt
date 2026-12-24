@@ -52,6 +52,7 @@ unsafe extern "C-unwind" fn draw_window(window: usize, app: usize) -> usize {
     // SAFETY: Hook::install publishes the original before redirecting callers.
     let original: unsafe extern "C-unwind" fn(usize, usize) -> usize =
         unsafe { std::mem::transmute(DRAW.load(Ordering::Acquire)) };
+    let outer_window = super::surface_refs::replace_native_window(window);
     let collects_focus = super::surface_refs::begin_focus(window);
     let collects_targets = super::surface_targets::cache_available() && super::surface_refs::begin_target_frame(window);
     // SAFETY: Native sidebar setters run inside this Window and App draw borrow.
@@ -64,6 +65,7 @@ unsafe extern "C-unwind" fn draw_window(window: usize, app: usize) -> usize {
             })
         })
     };
+    super::surface_refs::replace_native_window(outer_window);
     crate::components::theme_engine::window_drawn();
     // Anchor a new header transition to the frame that shows its starting layout.
     super::header_cache::frame_drawn(window);
