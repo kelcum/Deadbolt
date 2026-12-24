@@ -1,3 +1,4 @@
+import { updateMessage } from "@api/MessageUpdater";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -10,8 +11,8 @@ function altFromUrl(url: unknown): string | null {
 
     let name = cleaned
         .slice(cleaned.lastIndexOf("/") + 1)
-        .replace(/\d/g, "")
         .replace(/\.(gif|mp4|webm|webp)$/i, "")
+        .replace(/\d/g, "")
         .split(/[,\-_ ]+/g)
         .filter(Boolean)
         .slice(0, 20)
@@ -24,43 +25,47 @@ function altFromUrl(url: unknown): string | null {
     return name ? `GIF - ${name}` : null;
 }
 
-function improveGifAlt(msg: Record<string, any>): boolean {
-    let changed = false;
+function gifPatch(msg: Record<string, any>) {
+    const patch: Record<string, any[]> = {};
     if (Array.isArray(msg?.attachments)) {
-        for (const att of msg.attachments) {
-            if (!att) continue;
-            const isGif = att.content_type === "image/gif"
-                || /\.gif(?:$|\?)/i.test(String(att.filename ?? att.url ?? ""));
-            if (isGif && (!att.description || att.description === "GIF")) {
-                const alt = altFromUrl(att.url || att.proxy_url || att.filename);
-                if (alt) {
-                    att.description = alt;
-                    changed = true;
-                }
-            }
+        for (const [index, att] of msg.attachments.entries()) {
+            if (!att || (att.description && att.description !== "GIF")) continue;
+            const isGif = att.content_type ? att.content_type === "image/gif"
+                : /\.gif(?:$|[?#])/i.test(att.filename || att.url || att.proxy_url || "");
+            if (!isGif) continue;
+            const description = altFromUrl(att.url || att.proxy_url || att.filename);
+            if (!description) continue;
+            patch.attachments ??= [...msg.attachments];
+            patch.attachments[index] = { ...att, description };
         }
     }
     if (Array.isArray(msg?.embeds)) {
-        for (const emb of msg.embeds) {
-            const isGifEmbed = emb?.type === "gifv"
-                || (emb?.type === "image" && /\.gif(?:$|\?)/i.test(String(emb.url ?? emb.image?.url ?? "")));
-            if (isGifEmbed && (!emb.title || emb.title === "GIF")) {
-                const alt = altFromUrl(emb.url || emb.video?.url || emb.image?.url || emb.thumbnail?.url);
-                if (alt) {
-                    emb.title = alt;
-                    changed = true;
-                }
-            }
+        for (const [index, emb] of msg.embeds.entries()) {
+            if (!emb || (emb.title && emb.title !== "GIF")) continue;
+            const isGif = emb.type === "gifv"
+                || (emb.type === "image" && /\.gif(?:$|[?#])/i.test(emb.image?.url || emb.url || ""));
+            if (!isGif) continue;
+            const title = altFromUrl(emb.url || emb.video?.url || emb.image?.url || emb.thumbnail?.url);
+            if (!title) continue;
+            patch.embeds ??= [...msg.embeds];
+            patch.embeds[index] = { ...emb, title };
         }
     }
     if (Array.isArray(msg?.message_snapshots)) {
-        for (const snap of msg.message_snapshots) {
-            if (snap?.message && improveGifAlt(snap.message)) {
-                changed = true;
-            }
+        for (const [index, snap] of msg.message_snapshots.entries()) {
+            if (!snap?.message) continue;
+            const changes = gifPatch(snap.message);
+            if (!changes) continue;
+            patch.message_snapshots ??= [...msg.message_snapshots];
+            patch.message_snapshots[index] = { ...snap, message: { ...snap.message, ...changes } };
         }
     }
-    return changed;
+    return patch.attachments || patch.embeds || patch.message_snapshots ? patch : undefined;
+}
+
+function improveGifAlt(msg: Record<string, any>) {
+    const patch = gifPatch(msg);
+    if (patch) return { ...msg, ...patch };
 }
 
 definePlugin({
@@ -71,11 +76,13 @@ definePlugin({
     tags: ["Media", "Accessibility", "Customisation"],
 
     gatewayBefore: {
-        MESSAGE_CREATE(msg: Record<string, any>) {
-            if (improveGifAlt(msg)) return msg;
-        },
-        MESSAGE_UPDATE(msg: Record<string, any>) {
-            if (improveGifAlt(msg)) return msg;
-        },
+        MESSAGE_CREATE: improveGifAlt,
+        MESSAGE_UPDATE: improveGifAlt,
+    },
+
+    renderMessageAccessory({ message, channelId, messageId }) {
+        const patch = gifPatch(message);
+        if (patch) updateMessage(channelId, messageId, patch);
+        return null;
     },
 });

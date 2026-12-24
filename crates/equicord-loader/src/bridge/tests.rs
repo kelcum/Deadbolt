@@ -5138,6 +5138,28 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     assert_eq!(parsed["attachments"][0]["description"], "GIF - happy cat dance");
     assert_eq!(parsed["member"]["nick"], "Alex");
 
+    let history = json!({
+        "id": "106", "channel_id": "103", "content": "keep",
+        "attachments": [
+            {"filename": "happy%20cat_12.gif", "description": "GIF"},
+            {"filename": "happy.gif", "description": "A dancing cat"},
+            {"filename": "still.gif", "content_type": "image/png"}
+        ],
+        "message_snapshots": [{"message": {"embeds": [{"type": "gifv", "video": {"url":"https://example.com/cat-jump2.mp4?size=10"}}]}}]
+    });
+    crate::api::state::ingest("MESSAGE_CREATE", &history.to_string());
+    let entries = crate::plugin_api::extensions::visible_for_slot("message_accessory");
+    crate::plugin_api::message_accessories::resolve(103, 106, entries, || None);
+    rig.pump();
+    let updated = crate::api::state::query("message", "103", "106");
+    assert_eq!(updated["content"], "keep");
+    assert_eq!(updated["attachments"][0]["description"], "GIF - happy cat");
+    assert_eq!(updated["attachments"][1]["description"], "A dancing cat");
+    assert!(updated["attachments"][2].get("description").is_none());
+    assert_eq!(
+        updated["message_snapshots"][0]["message"]["embeds"][0]["title"],
+        "GIF - cat jump"
+    );
     rig.after("MESSAGE_CREATE", &out);
     let decos = crate::plugin_api::extensions::list(Some("message_decoration"), Some("m_batch4"));
     let label = |id: &str| {
