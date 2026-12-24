@@ -2362,15 +2362,18 @@ fn written_size(image: &Image, new: usize) -> usize {
     written
 }
 
-fn stored_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String> {
-    let basics = super::locate::basics(image)?;
-    let children: std::collections::BTreeSet<usize> = hosted_type(image, "text_area::TextArea")?
+fn text_area_children(image: &Image) -> Result<std::collections::BTreeSet<usize>, String> {
+    Ok(hosted_type(image, "text_area::TextArea")?
         .into_iter()
         .flat_map(|name| image.lea_refs(name))
         .filter_map(|site| image.function_start(site))
         .flat_map(|into_any| callers(image, into_any))
         .filter_map(|site| image.function_start(site))
-        .collect();
+        .collect())
+}
+
+fn text_area_child(image: &Image, children: &std::collections::BTreeSet<usize>) -> Result<usize, String> {
+    let basics = super::locate::basics(image)?;
     let area_child = children
         .iter()
         .copied()
@@ -2386,10 +2389,16 @@ fn stored_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String
                     .is_ok_and(|calls| calls.get(1).is_some_and(|&push| pushes_child(image, push, &basics)))
         })
         .ok_or("TextArea Div child missing")?;
-    let size = text_input_size(image, area_child)?;
-    if size > size_of::<InputBuffer>() {
+    if text_input_size(image, area_child)? > size_of::<InputBuffer>() {
         return Err("TextArea layout changed".to_owned());
     }
+    Ok(area_child)
+}
+
+fn stored_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String> {
+    let children = text_area_children(image)?;
+    let area_child = text_area_child(image, &children)?;
+    let size = text_input_size(image, area_child)?;
     let clone = direct_calls(image, inputs.input_new, 0x40, true)?;
     let mut news = std::collections::BTreeSet::new();
     for user in children.iter().flat_map(|&child| callers(image, child)) {
@@ -2412,29 +2421,14 @@ fn stored_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String
 // The sticker upload form builds its description TextArea right before it names it.
 fn prepare_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String> {
     let site = anchor(image, b"sticker-description")?;
-    let (start, end) = image.function_bounds(site).ok_or("sticker form outside a function")?;
+    let start = image.function_start(site).ok_or("sticker form outside a function")?;
     let area_new = *direct_calls(image, start, site - start, false)?
         .last()
         .ok_or("TextArea::new missing")?;
     if direct_calls(image, area_new, 0x40, true)? != direct_calls(image, inputs.input_new, 0x40, true)? {
         return stored_text_area(image, inputs);
     }
-    let into_any: Vec<usize> = hosted_type(image, "text_area::TextArea")?
-        .into_iter()
-        .flat_map(|name| image.lea_refs(name))
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    let area_child = direct_calls(image, site, end - site, false)?
-        .into_iter()
-        .find(|&call| {
-            direct_calls(image, call, 0x40, true)
-                .is_ok_and(|calls| calls.first().is_some_and(|first| into_any.contains(first)))
-        })
-        .ok_or("TextArea Div child missing")?;
-    if text_input_size(image, area_child)? > size_of::<InputBuffer>() {
-        return Err("TextArea layout changed".to_owned());
-    }
-    Ok([area_new, area_child])
+    Ok([area_new, text_area_child(image, &text_area_children(image)?)?])
 }
 
 // Phoenix passes this string to the setter as a field's placeholder.
