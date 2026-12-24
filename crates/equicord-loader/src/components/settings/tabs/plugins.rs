@@ -2087,6 +2087,7 @@ fn setting_row(
     let input = || {
         g.style(g.div(), |style| {
             style.flex_grow(1.0);
+            style.px::<1>(style.layout.min_size, 0.0);
         })
     };
     let value = value.as_str().unwrap_or(&text);
