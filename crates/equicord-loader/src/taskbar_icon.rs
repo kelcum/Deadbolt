@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -82,20 +82,6 @@ unsafe extern "system" {
     fn CoUninitialize();
 }
 
-fn launcher(exe: &Path) -> PathBuf {
-    exe.parent()
-        .and_then(Path::parent)
-        .zip(exe.file_name())
-        .map(|(root, name)| root.join(name))
-        .filter(|launcher| launcher.is_file())
-        .unwrap_or_else(|| exe.to_path_buf())
-}
-
-fn app_id(exe: &Path) -> String {
-    let channel = exe.file_stem().unwrap_or_default().to_string_lossy();
-    format!("Deadbolt.Phoenix.{channel}")
-}
-
 impl ShellIdentity {
     fn prepare(exe: &Path) -> std::io::Result<Self> {
         let custom = exe.with_file_name(BRANDING_ICON);
@@ -115,7 +101,7 @@ impl ShellIdentity {
         let mut icon_location: Vec<_> = icon.as_os_str().encode_wide().collect();
         icon_location.extend([b',' as u16, b'0' as u16, 0]);
         let mut command = vec![b'"' as u16];
-        command.extend(launcher(exe).as_os_str().encode_wide());
+        command.extend(exe.as_os_str().encode_wide());
         command.extend([b'"' as u16, 0]);
         Ok(Self {
             icon: icon_location,
@@ -126,7 +112,7 @@ impl ShellIdentity {
                 .encode_utf16()
                 .chain([0])
                 .collect(),
-            app_id: app_id(exe).encode_utf16().chain([0]).collect(),
+            app_id: "Deadbolt.Phoenix".encode_utf16().chain([0]).collect(),
         })
     }
 
@@ -328,30 +314,4 @@ pub(crate) fn start() {
             }
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{app_id, launcher};
-
-    #[test]
-    fn relaunches_through_the_launcher_and_only_falls_back_when_it_is_missing() {
-        let root = std::env::temp_dir().join(format!("equicord-launcher-{}", std::process::id()));
-        let versioned = root.join("phoenix-2.0.1");
-        std::fs::create_dir_all(&versioned).unwrap();
-        let exe = versioned.join("DiscordCanary.exe");
-        std::fs::write(&exe, "").unwrap();
-        assert_eq!(launcher(&exe), exe);
-        std::fs::write(root.join("DiscordCanary.exe"), "").unwrap();
-        assert_eq!(launcher(&exe), root.join("DiscordCanary.exe"));
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn every_channel_has_its_own_app_id() {
-        let id = |name: &str| app_id(std::path::Path::new(name));
-        assert_eq!(id("Discord.exe"), "Deadbolt.Phoenix.Discord");
-        assert_eq!(id("DiscordPTB.exe"), "Deadbolt.Phoenix.DiscordPTB");
-        assert_eq!(id("DiscordCanary.exe"), "Deadbolt.Phoenix.DiscordCanary");
-    }
 }
