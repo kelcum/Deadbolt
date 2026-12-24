@@ -4874,6 +4874,20 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
         fwd_content.contains("*Forwarded from <#9001>*") && fwd_content.contains("> nsfw hello"),
         "{fwd_content}"
     );
+    crate::api::state::ingest("GUILD_CREATE", r#"{"id":"101","name":"Source"}"#);
+    let forwarded = json!({
+        "message_reference": { "type": 1, "guild_id": "101", "channel_id": "9001", "message_id": "1200000000000000000" }
+    });
+    let footer = rig.message_accessory("BetterForwards", 2, 8, forwarded.clone());
+    assert_eq!(footer["action"], "101:9001:1200000000000000000");
+    assert_eq!(footer["children"][0]["text"], "Source / #nsfw");
+    assert!(footer["children"][1]["text"].as_str().unwrap().contains("2024"));
+    crate::api::state::ingest(
+        "CHANNEL_CREATE",
+        r#"{"id":"3","guild_id":"101","type":0,"name":"other"}"#,
+    );
+    let footer = rig.message_accessory("BetterForwards", 3, 9, forwarded);
+    assert_eq!(footer["children"][0]["text"], "#nsfw");
     rig.disable("BetterForwards");
     crate::api::state::reset();
 }
