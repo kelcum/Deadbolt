@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use cssparser::{ParseError, Parser, ParserInput, Token};
+use cssparser::{ParseError, Parser, Token};
 use serde_json::Value as Json;
 
 use super::surface_style_layout::ComputedFields;
@@ -247,8 +247,7 @@ pub(super) fn parse(name: &str, text: &str) -> Option<Value> {
             .map(Value::GridTemplate);
     }
     if matches!(name, "content" | "font-family") && text.starts_with(['"', '\'']) {
-        let mut input = ParserInput::new(text);
-        let mut parser = Parser::new(&mut input);
+        let mut parser = Parser::new(text);
         let value = parser.expect_string_cloned().ok()?;
         parser.expect_exhausted().ok()?;
         return Some(Value::Text(value.as_ref().into()));
@@ -373,8 +372,7 @@ fn picture(text: &str) -> Option<Option<std::sync::Arc<Picture>>> {
     if text.eq_ignore_ascii_case("none") {
         return Some(None);
     }
-    let mut input = ParserInput::new(text);
-    let mut layers = Parser::new(&mut input);
+    let mut layers = Parser::new(text);
     let mut tint = None;
     loop {
         let url = match layers.next().ok()?.clone() {
@@ -417,8 +415,7 @@ fn shadows(text: &str) -> Option<Vec<Shadow>> {
     if text.eq_ignore_ascii_case("none") {
         return Some(Vec::new());
     }
-    let mut input = ParserInput::new(text);
-    let mut parser = Parser::new(&mut input);
+    let mut parser = Parser::new(text);
     let parsed: Result<_, ParseError<()>> = parser.parse_comma_separated(|layer| {
         let (mut lengths, mut color, mut inset) = (Vec::new(), None, false);
         while !layer.is_exhausted() {
@@ -436,7 +433,7 @@ fn shadows(text: &str) -> Option<Vec<Shadow>> {
                     }
                     color = Some(layer.slice_from(start).trim());
                 }
-                _ => return Err(layer.new_custom_error(())),
+                _ => return Err(ParseError::custom(())),
             }
         }
         let color = match color {
@@ -445,7 +442,7 @@ fn shadows(text: &str) -> Option<Vec<Shadow>> {
             Some(text) if text.eq_ignore_ascii_case("transparent") => Some([0.0; 4]),
             Some(text) => Some(
                 crate::api::styles::parse_css_color(text)
-                    .ok_or_else(|| layer.new_custom_error(()))?
+                    .ok_or_else(|| ParseError::custom(()))?
                     .0,
             ),
         };
@@ -453,10 +450,10 @@ fn shadows(text: &str) -> Option<Vec<Shadow>> {
             [x, y] => (x, y, 0.0, 0.0),
             [x, y, blur] => (x, y, blur, 0.0),
             [x, y, blur, spread] => (x, y, blur, spread),
-            _ => return Err(layer.new_custom_error(())),
+            _ => return Err(ParseError::custom(())),
         };
         if blur < 0.0 || ![x, y, blur, spread].iter().all(|value| value.is_finite()) {
-            return Err(layer.new_custom_error(()));
+            return Err(ParseError::custom(()));
         }
         Ok(Shadow {
             color,

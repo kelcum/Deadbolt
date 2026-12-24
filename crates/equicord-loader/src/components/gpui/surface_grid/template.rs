@@ -1,4 +1,4 @@
-use cssparser::{ParseError, Parser, ParserInput, Token};
+use cssparser::{ParseError, Parser, Token};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Breadth {
@@ -38,8 +38,7 @@ impl Template {
     }
 
     pub(in crate::components::gpui) fn parse(input: &str) -> Option<Self> {
-        let mut input = ParserInput::new(input);
-        let mut css = Parser::new(&mut input);
+        let mut css = Parser::new(input);
         let mut value = Self {
             tracks: Vec::new(),
             lines: vec![Vec::new()],
@@ -66,7 +65,7 @@ impl Template {
                         .iter()
                         .any(|keyword| name.eq_ignore_ascii_case(keyword))
                         {
-                            return Err(p.new_custom_error::<_, ()>(()));
+                            return Err(ParseError::<()>::custom(()));
                         }
                         names.push(name.to_string());
                     }
@@ -87,12 +86,12 @@ impl Track {
         Some([self.min.to_taffy(rem_size, scale)?, self.max.to_taffy(rem_size, scale)?])
     }
 
-    fn parse<'i>(css: &mut Parser<'i, '_>) -> Result<Self, ParseError<'i, ()>> {
+    fn parse<'i>(css: &mut Parser<'i>) -> Result<Self, ParseError<()>> {
         if css.try_parse(|p| p.expect_function_matching("minmax")).is_ok() {
             return css.parse_nested_block(|p| {
                 let min = Breadth::parse(p)?;
                 if matches!(min, Breadth::Fraction(_)) {
-                    return Err(p.new_custom_error(()));
+                    return Err(ParseError::custom(()));
                 }
                 p.expect_comma()?;
                 Ok(Self {
@@ -133,7 +132,7 @@ impl Breadth {
         (value.is_finite() && value >= 0.0).then(|| (u64::from(value.to_bits()) << 32) | tag)
     }
 
-    fn parse<'i>(css: &mut Parser<'i, '_>) -> Result<Self, ParseError<'i, ()>> {
+    fn parse<'i>(css: &mut Parser<'i>) -> Result<Self, ParseError<()>> {
         let token = css.next()?.clone();
         let nonnegative = |value: f32| value.is_finite() && value >= 0.0;
         let value = match &token {
@@ -150,10 +149,10 @@ impl Breadth {
                 } else if unit.eq_ignore_ascii_case("fr") {
                     Self::Fraction(*value)
                 } else {
-                    return Err(css.new_unexpected_token_error(token));
+                    return Err(ParseError::unexpected_token());
                 }
             }
-            _ => return Err(css.new_unexpected_token_error(token)),
+            _ => return Err(ParseError::unexpected_token()),
         };
         Ok(value)
     }
