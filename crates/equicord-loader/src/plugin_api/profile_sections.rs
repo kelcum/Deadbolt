@@ -1517,6 +1517,8 @@ pub fn install(image: &Image) -> String {
     if let Some(fields) = theme_fields(image, bodies.popout_any) {
         let _ = THEME_FIELDS.set(fields);
     }
+    #[cfg(windows)]
+    let activity = activity_call(image, bodies.popout_any);
     // SAFETY: every target starts a builder found by its strings, returns its element in the sret it takes
     // first, and its detour forwards every argument the check counted.
     let mut targets = vec![(bodies.popout_any, popout_detour as *const () as usize, &POPOUT_TRAMP)];
@@ -1564,7 +1566,7 @@ pub fn install(image: &Image) -> String {
                 crate::log(&format!("profile_sections: {err}"));
             }
             #[cfg(windows)]
-            if let Err(err) = activity_call(image, bodies.popout_any).and_then(|(site, target, palette, arguments)| {
+            if let Err(err) = activity.and_then(|(site, target, palette, arguments)| {
                 let detour = if arguments == 18 {
                     activity_card_18 as *const ()
                 } else {
