@@ -1,6 +1,4 @@
-use cssparser::{
-    AtRuleParser, Delimiter, ParseError, Parser, ParserInput, ParserState, QualifiedRuleParser, StyleSheetParser,
-};
+use cssparser::{AtRuleParser, Delimiter, ParseError, Parser, ParserState, QualifiedRuleParser, StyleSheetParser};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::c_void;
 use std::io::Read;
@@ -365,10 +363,10 @@ impl<'i> AtRuleParser<'i> for FontFaces {
     fn parse_prelude<'t>(
         &mut self,
         name: cssparser::CowRcStr<'i>,
-        input: &mut Parser<'i, 't>,
-    ) -> Result<(), ParseError<'i, ()>> {
+        input: &mut Parser<'i>,
+    ) -> Result<(), ParseError<()>> {
         if !name.eq_ignore_ascii_case("font-face") {
-            return Err(input.new_custom_error(()));
+            return Err(ParseError::custom(()));
         }
         input.expect_exhausted()?;
         Ok(())
@@ -378,8 +376,8 @@ impl<'i> AtRuleParser<'i> for FontFaces {
         &mut self,
         _: (),
         _: &ParserState,
-        input: &mut Parser<'i, 't>,
-    ) -> Result<Self::AtRule, ParseError<'i, ()>> {
+        input: &mut Parser<'i>,
+    ) -> Result<Self::AtRule, ParseError<()>> {
         let mut family = None;
         let mut src = None;
         while !input.is_exhausted() {
@@ -404,7 +402,7 @@ impl<'i> AtRuleParser<'i> for FontFaces {
                 input.expect_semicolon()?;
             }
         }
-        family.zip(src).ok_or_else(|| input.new_custom_error(()))
+        family.zip(src).ok_or_else(|| ParseError::custom(()))
     }
 }
 
@@ -499,8 +497,7 @@ fn sync_font_loader_state() {
     let light = styles::host_light_mode();
     let css = styles::active_css(light);
     let mut theme = styles::palette_from_vars(styles::parse_css_variables_for_mode(&css, light));
-    let mut input = ParserInput::new(&css);
-    let mut parser = Parser::new(&mut input);
+    let mut parser = Parser::new(&css);
     let mut local = HashSet::new();
     let mut heading = None;
     for (name, source) in StyleSheetParser::new(&mut parser, &mut FontFaces)
@@ -750,14 +747,13 @@ mod tests {
 
     #[test]
     fn font_faces_read_local_and_file_sources_without_following_imports() {
-        let mut input = ParserInput::new(
+        let mut parser = Parser::new(
             r#"@import "other.css";
             @font-face { font-family: 'gg sans'; src: local("Example Font"); font-weight: 600 }
             @font-face { font-family: Example; src: url("fonts/example.ttf") }
             #x { font-family: Another }
         "#,
         );
-        let mut parser = Parser::new(&mut input);
         let faces: Vec<_> = StyleSheetParser::new(&mut parser, &mut FontFaces)
             .filter_map(Result::ok)
             .collect();

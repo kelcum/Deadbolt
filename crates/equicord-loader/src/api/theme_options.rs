@@ -115,7 +115,7 @@ fn parameters(css: &str) -> Vec<Parameter> {
 }
 
 pub(crate) fn apply(file: &str, css: String) -> String {
-    use cssparser::{Parser, ParserInput, Token};
+    use cssparser::{Parser, Token};
 
     let params: BTreeMap<_, _> = parameters(&css)
         .into_iter()
@@ -125,7 +125,7 @@ pub(crate) fn apply(file: &str, css: String) -> String {
         return css;
     }
     fn scan(
-        input: &mut Parser<'_, '_>,
+        input: &mut Parser<'_>,
         params: &BTreeMap<String, String>,
         depth: u8,
         out: &mut Vec<(usize, usize, String)>,
@@ -158,9 +158,8 @@ pub(crate) fn apply(file: &str, css: String) -> String {
             }
         }
     }
-    let mut input = ParserInput::new(&css);
     let mut edits = Vec::new();
-    scan(&mut Parser::new(&mut input), &params, 0, &mut edits);
+    scan(&mut Parser::new(&css), &params, 0, &mut edits);
     let mut result = String::with_capacity(css.len());
     let mut start = 0;
     for (from, end, value) in edits {
