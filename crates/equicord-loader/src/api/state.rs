@@ -111,6 +111,7 @@ const HYDRATE_TTL: Duration = Duration::from_secs(60);
 struct ClientState {
     me: Option<Box<str>>,
     me_id: Option<String>,
+    ready_accounts: Vec<u64>,
     status: String,
     self_activities: Box<str>,
     users: HashMap<String, Box<str>>,
@@ -175,6 +176,7 @@ impl Default for ClientState {
         Self {
             me: None,
             me_id: None,
+            ready_accounts: Vec::new(),
             status: "online".to_owned(),
             self_activities: "[]".into(),
             users: HashMap::new(),
@@ -739,6 +741,11 @@ pub fn ingest(event: &str, data_json: &str) {
             state.message_channel_order.clear();
             if let Some(user) = data.get("user") {
                 state.me_id = user.get("id").and_then(Value::as_str).map(str::to_owned);
+                if let Some(id) = state.me_id.as_deref().and_then(|id| id.parse().ok())
+                    && !state.ready_accounts.contains(&id)
+                {
+                    state.ready_accounts.push(id);
+                }
                 state.me = Some(compact(user));
                 record_user(state, user);
             }
@@ -1275,38 +1282,50 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         // Phoenix keeps the profiles it fetched as their REST responses, keyed by user and guild.
         "profile" => {
             let guild = (!arg2.is_empty()).then_some(arg2);
-            phoenix_profiles()
+            phoenix_cache(phoenix_profiles)
+                .unwrap_or_default()
                 .into_iter()
                 .filter(|entry| entry["key"][0] == arg1 && guild.is_none_or(|guild| entry["key"][1] == guild))
                 .max_by_key(|entry| entry["fetched_at_ms"].as_u64())
                 .map_or_else(|| "null".to_owned(), |mut entry| entry["value"].take().to_string())
         }
-        "profileBanners" => {
-            let mut profiles = phoenix_profiles();
-            profiles.sort_by_key(|entry| entry["fetched_at_ms"].as_u64());
-            let banners: Map<String, Value> = profiles
-                .iter()
-                .filter_map(|entry| {
-                    let banner = entry["value"]["user_profile"]["banner"].as_str()?;
-                    let banner = json!({ "banner": banner, "fetchedAt": entry["fetched_at_ms"] });
-                    Some((entry["key"][0].as_str()?.to_owned(), banner))
-                })
-                .collect();
-            Value::Object(banners).to_string()
-        }
+        "profileBanners" => profile_banners(|id| phoenix_profiles(&crate::sqlite::Db::cache(id)?)).to_string(),
         _ => "null".to_owned(),
     }
 }
 
-fn phoenix_profiles() -> Vec<Value> {
-    let row = phoenix_cache(|cache| cache.texts(c"SELECT v FROM meta WHERE k='domain.profiles'", &[])?.pop());
-    let Some(Value::Object(mut domain)) = row.and_then(|row| serde_json::from_str(&row).ok()) else {
-        return Vec::new();
-    };
-    match domain.remove("profiles") {
-        Some(Value::Array(profiles)) => profiles,
-        _ => Vec::new(),
+fn profile_banners(read: impl Fn(u64) -> Option<Vec<Value>>) -> Value {
+    let accounts = with_state(|s| s.ready_accounts.clone()).unwrap_or_default();
+    let mut banners = Map::new();
+    for entry in accounts.into_iter().filter_map(read).flatten() {
+        let (Some(user), Some(banner), Some(time)) = (
+            entry["key"][0].as_str(),
+            entry["value"]["user_profile"]["banner"].as_str(),
+            entry["fetched_at_ms"].as_u64(),
+        ) else {
+            continue;
+        };
+        if banners
+            .get(user)
+            .and_then(|b: &Value| b["fetchedAt"].as_u64())
+            .is_some_and(|old| old >= time)
+        {
+            continue;
+        }
+        banners.insert(user.to_owned(), json!({ "banner": banner, "fetchedAt": time }));
     }
+    Value::Object(banners)
+}
+
+fn phoenix_profiles(cache: &crate::sqlite::Db) -> Option<Vec<Value>> {
+    let row = cache
+        .texts(c"SELECT v FROM meta WHERE k='domain.profiles'", &[])?
+        .pop()?;
+    let mut domain = serde_json::from_str::<Value>(&row).ok()?;
+    let Value::Array(profiles) = domain.get_mut("profiles")?.take() else {
+        return None;
+    };
+    Some(profiles)
 }
 
 fn phoenix_cache<R>(read: impl FnOnce(&crate::sqlite::Db) -> Option<R>) -> Option<R> {
@@ -2492,6 +2511,26 @@ mod tests {
         assert_eq!(message_author("200", "500"), None);
         assert_eq!(message_author("200", "501").as_deref(), Some("390884143749136386"));
         assert_eq!(message_author("200", "600").as_deref(), Some("390884143749136386"));
+    }
+
+    #[test]
+    fn banner_refresh_uses_the_newest_profile_across_ready_accounts() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        for accounts in [["848339671629299742", "1"], ["1", "848339671629299742"]] {
+            reset();
+            for id in accounts {
+                ingest("READY", &json!({ "user": { "id": id } }).to_string());
+            }
+            let banners = profile_banners(|id| {
+                let (banner, time) = if id == 1 { ("old", 10) } else { ("new", 20) };
+                Some(vec![json!({
+                    "key": ["1", null],
+                    "value": { "user_profile": { "banner": banner } },
+                    "fetched_at_ms": time
+                })])
+            });
+            assert_eq!(banners, json!({ "1": { "banner": "new", "fetchedAt": 20 } }));
+        }
     }
 
     #[test]

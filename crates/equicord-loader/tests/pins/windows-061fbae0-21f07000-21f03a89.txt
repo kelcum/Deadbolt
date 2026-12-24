@@ -85,6 +85,7 @@ banner.frame_notices = 0x884aeb7
 banners_everywhere.nameplate_offset = 0xe0
 banners_everywhere.picture.fit_offset = 0x97
 banners_everywhere.picture.full_offset = 0x9d
+banners_everywhere.picture.play_offset = 0x9b
 banners_everywhere.popout.nameplate_offset = 0xa8
 banners_everywhere.push_image_site.0 = 0x12522bdc
 banners_everywhere.push_image_site.1 = 0x12524611

@@ -51,6 +51,7 @@ struct Row {
 struct Picture {
     fit: usize,
     full: usize,
+    play: usize,
 }
 
 #[derive(Debug)]
@@ -145,7 +146,7 @@ fn flags(image: &Image, builder: usize, size: usize) -> Result<[usize; 2], Strin
 }
 
 // The renderer tests whether a picture is full size, and if not, its width, its height and whether that is fixed.
-fn picture(image: &Image, flags: [usize; 2]) -> Result<Picture, String> {
+fn picture(image: &Image, flags: [usize; 2], play: usize) -> Result<Picture, String> {
     let mut found = Vec::new();
     for function in functions_referencing(image, b"{}.tint_mask") {
         let Some((start, end)) = image.function_bounds(function) else {
@@ -192,7 +193,11 @@ fn picture(image: &Image, flags: [usize; 2]) -> Result<Picture, String> {
             let tested = branches.iter().filter(|(_, target)| target == at);
             for (_, holder, full) in tested.filter_map(|(site, _)| last_before(*site)).chain(previous) {
                 if holder == from && full > height && !flags.contains(full) {
-                    found.push(Picture { fit: *fit, full: *full });
+                    found.push(Picture {
+                        fit: *fit,
+                        full: *full,
+                        play,
+                    });
                 }
             }
         }
@@ -235,9 +240,10 @@ fn locate(image: &Image, targets: &Targets) -> Result<Found, String> {
         };
         builders.insert(builder, sites);
     }
+    let play = super::always_animate::picture_play(image, targets.image_size)?;
     let mut pictures = Vec::new();
     for &builder in builders.keys() {
-        pictures.push(picture(image, flags(image, builder, targets.image_size)?)?);
+        pictures.push(picture(image, flags(image, builder, targets.image_size)?, play)?);
     }
     pictures.dedup();
     let [picture] = pictures[..] else {
@@ -289,6 +295,7 @@ extern "C-unwind" fn fill_mask(mask: usize, picture: *mut u8) -> usize {
     unsafe {
         picture.add(at.fit).write(COVER);
         picture.add(at.full).write(1);
+        picture.add(at.play).write(u8::from(on("animate")));
         let mask = native.styled(mask, |style| {
             let full = (u64::from(1f32.to_bits()) << 32) | 2;
             style.put(style.layout.size, [full; 2]);
@@ -438,6 +445,7 @@ mod tests {
             );
             pins.pin("picture.fit_offset", Offset(found.picture.fit));
             pins.pin("picture.full_offset", Offset(found.picture.full));
+            pins.pin("picture.play_offset", Offset(found.picture.play));
             let first = rows[0];
             pins.pin("nameplate_offset", Offset(first.nameplate));
             let mut popout = rows.iter().filter(|row| row.user_id != first.user_id);
