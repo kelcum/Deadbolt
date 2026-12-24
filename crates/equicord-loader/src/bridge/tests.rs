@@ -8678,6 +8678,51 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
 }
 
 #[test]
+fn better_search_extracts_typed_filters_and_keeps_literal_search_text() {
+    let mut rig = Rig::new();
+    rig.builtin("BetterSearch");
+    let content = concat!(
+        "find \"slop:5\" slop:101 commandId:12 includeNsfw: FALSE ",
+        "repliedToMessageId:111111111111111111 repliedToUserId:222222222222222222 ",
+        "mentionsRoleId:333333333333333333 mentionEveryone:true embedType:image ",
+        "embedProvider:Example commandId:444444444444444444 commandName:play slop:100"
+    );
+    let event = "equicord:search-filters";
+    let Some(Verdict::Replace(out)) = rig.before(event, &json!({ "content": content }).to_string()) else {
+        panic!("missing search filters");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["content"], r#"find "slop:5" slop:101 commandId:12"#);
+    assert_eq!(
+        parsed["filters"],
+        json!([
+            ["include_nsfw", "false"],
+            ["replied_to_message_id", "111111111111111111"],
+            ["replied_to_user_id", "222222222222222222"],
+            ["mentions_role_id", "333333333333333333"],
+            ["mention_everyone", "true"],
+            ["embed_type", "image"],
+            ["embed_provider", "Example"],
+            ["command_id", "444444444444444444"],
+            ["command_name", "play"],
+            ["slop", "100"]
+        ])
+    );
+    for text in [
+        "ordinary search",
+        "includeNsfw:maybe",
+        "slop:-1",
+        "from:abc",
+        "\"commandName:play\"",
+    ] {
+        assert!(!matches!(
+            rig.before(event, &json!({ "content": text }).to_string()),
+            Some(Verdict::Replace(_))
+        ));
+    }
+}
+
+#[test]
 fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
     let mut rig = Rig::new();
     played();
