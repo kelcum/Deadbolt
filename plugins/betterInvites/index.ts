@@ -1,6 +1,8 @@
+import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
 import { RestAPI } from "@api/RestAPI";
 import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openUserProfile } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const INVITE_RE = /https?:\/\/(?:(?:www\.)?discord\.gg|(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com\/invite)\/([a-zA-Z0-9-]{2,32})/gi;
@@ -77,30 +79,43 @@ definePlugin({
     authors: [Devs.iamme, Devs.thororen],
     tags: ["Appearance", "Customisation", "Chat", "Servers"],
 
-    async renderMessageAccessory({ message }) {
-        const codes = extractCodes(String(message.content ?? ""));
-        if (!codes.length) return null;
-        const invites = await Promise.all(codes.map(code => inviteCache.has(code) ? inviteCache.get(code) : fetchInvite(code)));
-        const nodes: Equicord.UiNode[] = [];
-        for (const info of invites) {
-            if (!info) continue;
-            const children: Equicord.UiNode[] = [];
-            if (info.inviterId) {
-                const isSelf = UserStore.getCurrentUser()?.id === info.inviterId;
-                children.push(
-                    { type: "avatar", userId: info.inviterId, name: info.inviterName, size: 18 },
-                    { type: "text", text: isSelf ? `You sent an invite to join ${info.guildName}` : `${info.inviterName} invited you to ${info.guildName}`, size: 14 },
-                );
+    start() {
+        addMessageAccessory("BetterInvites", async ({ message }) => {
+            const codes = extractCodes(String(message.content ?? ""));
+            if (!codes.length) return null;
+            const invites = await Promise.all(codes.map(code => inviteCache.has(code) ? inviteCache.get(code) : fetchInvite(code)));
+            const nodes: Equicord.UiNode[] = [];
+            for (const info of invites) {
+                if (!info) continue;
+                if (info.inviterId) {
+                    const isSelf = UserStore.getCurrentUser()?.id === info.inviterId;
+                    const text = isSelf ? `You sent an invite to join ${info.guildName}` : `${info.inviterName || "Someone"} invited you to ${info.guildName}`;
+                    nodes.push({
+                        type: "row",
+                        gap: 4,
+                        align: "center",
+                        action: openUserProfile ? info.inviterId : undefined,
+                        children: [
+                            { type: "avatar", userId: info.inviterId, name: info.inviterName, size: 18 },
+                            { type: "text", text, size: 14 },
+                        ],
+                    });
+                }
+                if (info.expiresAt) {
+                    const expires = new Date(info.expiresAt);
+                    if (Number.isFinite(expires.getTime())) {
+                        nodes.push({ type: "text", text: `Expires ${expires.toLocaleString()}`, color: "muted", size: 12 });
+                    }
+                }
             }
-            if (info.expiresAt) {
-                children.push({ type: "markdown", text: `This invite will expire <t:${Math.round(new Date(info.expiresAt).getTime() / 1000)}:R>`, color: "muted" });
-            }
-            if (children.length) nodes.push({ type: "row", gap: 4, align: "center", wrap: true, children });
-        }
-        return nodes.length ? nodes : null;
+            return nodes.length ? nodes : null;
+        }, undefined, event => {
+            if (event.action) openUserProfile?.(event.action);
+        });
     },
 
     stop() {
+        removeMessageAccessory("BetterInvites");
         inviteCache.clear();
         inFlight.clear();
     },

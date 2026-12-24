@@ -782,7 +782,7 @@ fn json_spans<'a>(mut line: &'a str, remaining: &mut usize) -> impl Iterator<Ite
     })
 }
 
-fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
+pub(super) fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
     if depth >= MAX_NODE_DEPTH {
         return g.div();
     }

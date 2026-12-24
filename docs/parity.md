@@ -54,7 +54,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterForwards | The footer links to the original message and shows the cached source server, channel and time. Missing dontFollowForwards, selfForward, the attachment and embed picker, and source server popouts. The resend hook only handles requests that reach it. |
 | betterGifAltText | Updates live and loaded messages, including forwards. GIFV embeds use titles. Native alt text in the image modal is unverified. |
 | betterImageEditor | rememberCrop not applied (no crop zoom or position restore in the editor), originals not captured before cropping, shelf lives in plugin settings instead of the image editor |
-| betterInvites | preview (lurk) discoverable servers by clicking the name, clickable inviter avatar to open profile; info is shown as an extra rich embed on live gateway messages only, not in the invite card |
+| betterInvites | The inviter row opens their profile and shows the invite expiry below the message. Server previews and integration into the native invite card are missing. |
 | betterPlusReacts | emoji autocomplete after multiple plusses, unicode shortcodes like ++:smile: not resolved (only custom guild emoji names) |
 | betterPollDetails | native vote counts and percentages not shown; counts are appended to answer text only for live gateway messages and vote events, not for polls loaded from history |
 | betterRoleContext | role settings and menus without a recognized Copy Role ID callback, member list role headers, native role settings, image modal and member list UI |
