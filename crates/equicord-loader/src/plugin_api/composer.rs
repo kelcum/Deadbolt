@@ -60,6 +60,13 @@ struct Pane {
 enum Edit {
     Insert(String),
     Set(String),
+    Replace {
+        channel: u64,
+        draft: String,
+        start: usize,
+        end: usize,
+        text: String,
+    },
 }
 
 struct Job {
@@ -392,6 +399,26 @@ unsafe extern "C-unwind" fn in_editor(job: *const Job, state: *mut u8, _vtable: 
         let mut cx = [app as u64, id, counts, low, high];
         let (text, start, end) = match edit {
             Edit::Set(text) => (text, 0, usize::MAX),
+            Edit::Replace {
+                channel,
+                draft,
+                start,
+                end,
+                text,
+            } => {
+                let Some(fields) = FIELDS.get() else { return };
+                if extensions::live_context().channel_id != *channel {
+                    return;
+                }
+                let [ptr, len] = (state.add(fields.text) as *const [usize; 2]).read_unaligned();
+                if ptr == 0
+                    || len != draft.len()
+                    || std::slice::from_raw_parts(ptr as *const u8, len) != draft.as_bytes()
+                {
+                    return;
+                }
+                (text, *start, *end)
+            }
             Edit::Insert(text) => {
                 let range = match state.add(edits.marked_tag).read() {
                     0 => edits.selection,
@@ -408,11 +435,12 @@ unsafe extern "C-unwind" fn in_editor(job: *const Job, state: *mut u8, _vtable: 
     }
 }
 
-fn edit(args: &Value, edit: fn(String) -> Edit) -> Result<Value, String> {
+fn edit(args: &Value, edit: impl FnOnce(String) -> Edit) -> Result<Value, String> {
     let text = args[0]
         .as_str()
         .filter(|text| text.len() <= TEXT_LIMIT)
         .ok_or("the text is not a string of at most 32 KiB")?;
+    let edit = edit(text.to_owned());
     let channel = extensions::live_context().channel_id;
     let handle = {
         let panes = PANES.lock().unwrap_or_else(|error| error.into_inner());
@@ -420,7 +448,10 @@ fn edit(args: &Value, edit: fn(String) -> Edit) -> Result<Value, String> {
             .values()
             .filter(|pane| pane.channel == channel)
             .max_by_key(|pane| pane.seen)
-            .or_else(|| panes.values().max_by_key(|pane| pane.seen))
+            .or_else(|| match edit {
+                Edit::Replace { .. } => None,
+                _ => panes.values().max_by_key(|pane| pane.seen),
+            })
             .map(|pane| pane.handle)
             .ok_or("no chat input was drawn yet")?
     };
@@ -428,10 +459,7 @@ fn edit(args: &Value, edit: fn(String) -> Edit) -> Result<Value, String> {
         WAITING.fetch_sub(1, Ordering::AcqRel);
         return Err("too many chat input edits are waiting".to_owned());
     }
-    let mut job = Job {
-        edit: edit(text.to_owned()),
-        handle,
-    };
+    let mut job = Job { edit, handle };
     let queued = notifications::run_on_app(move |app| {
         WAITING.fetch_sub(1, Ordering::AcqRel);
         let (Some(fields), Some(update)) = (FIELDS.get(), open_channel::update_entity()) else {
@@ -493,6 +521,33 @@ pub fn install(image: &Image) -> String {
             let edits = EDITS.get_or_init(|| edits);
             natives::register("insertText", |args| edit(args, Edit::Insert));
             natives::register("setDraft", |args| edit(args, Edit::Set));
+            natives::register("replaceLastInDraft", |args| {
+                let channel = args[1]
+                    .as_str()
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .ok_or("missing channel")?;
+                if channel == 0 || channel != extensions::live_context().channel_id {
+                    return Ok(Value::Null);
+                }
+                let draft = args[2]
+                    .as_str()
+                    .filter(|s| s.len() <= TEXT_LIMIT)
+                    .ok_or("invalid draft")?;
+                let needle = args[3]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("missing text to replace")?;
+                let Some(start) = draft.rfind(needle) else {
+                    return Ok(Value::Null);
+                };
+                edit(args, |text| Edit::Replace {
+                    channel,
+                    draft: draft.to_owned(),
+                    start,
+                    end: start + needle.len(),
+                    text,
+                })
+            });
             format!("edits through {:#x}", edits.replace - image.base)
         }
         (Ok(_), None) => "no edits, update_entity was not found".to_owned(),

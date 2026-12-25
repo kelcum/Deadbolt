@@ -801,6 +801,7 @@ declare namespace Equicord {
 
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */
     interface Natives {
+        replaceLastInDraft?(replacement: string, channelId: string, draft: string, match: string): void;
         setSilentTyping?(enabled: boolean, checkChannel?: boolean): void;
         /** Opens a channel in Phoenix's window, at a message when one is given. Leave guildId out for DMs. */
         openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
