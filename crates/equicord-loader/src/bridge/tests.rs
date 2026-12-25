@@ -3502,6 +3502,7 @@ fn anonymise_file_names_and_fix_file_extensions_rewrite_uploads() {
 fn custom_commands_imports_message_tags_even_when_already_enabled() {
     let mut rig = Rig::new();
     let tags = json!({"greet": {"name":"greet", "message":"Hello"}});
+    settings_model::remove("plugins.CustomCommands.tagsList");
     settings_model::put("plugins.MessageTags.tagsList", tags.clone());
     settings_model::set("plugins.CustomCommands.enabled", true);
     rig.builtin("CustomCommands");
