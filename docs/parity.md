@@ -171,7 +171,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | messagePeek | DM rows show cached message previews below names, minute timestamps and activity after an hour. Missing uncached history fetches, rich activity rendering and mutes set before plugin startup. |
 | messageTranslate | Translates visible history. Up to 32 cached messages can show text replacements at once. Other rows use separate translations. Subtext lacks Discord formatting. |
 | middleClickTweaks | The editor paste hook respects the time limit. Focus mode needs the x64 Windows or Linux focus locator. Pasting outside the editor is unpatched. |
-| moreCommands | imgtogif only replies that it is unavailable (needs GIF encoding, so no attachment option either), friendcloud sends a text list instead of an avatar cloud image, uwuEverything setting not read |
+| moreCommands | imgtogif and friendcloud save local GIF and PNG files. Missing a draft upload prompt and the uwuEverything setting. Avatar clouds are limited to 100 users. |
 | moreUserTags | tags are plain pills, not Discord's own tag component; dontShowBotTag and noAppsAllowed not read (no patch of the BOT tag text); tag settings stored apart from settings.store.tagSettings; permissions only known for members the loader has seen |
 | musicControls | Spotify playback controls and polling only on macOS through AppleScript, Windows and Linux fall back to presence data; no song, artist and album context menus (copy name or link, view cover), no volume slider, no lyrics context menu (copy lyric, provider switch) or lyrics modal |
 | mutualGroupDMs | no mutual groups tab with count in the profile, list is plain text in a dialog, only the most recent group can be opened, no group icons |

@@ -316,6 +316,85 @@ fn gif_maker_offers_supported_images_and_respects_the_selected_attachment() {
 }
 
 #[test]
+fn more_commands_resizes_gifs_and_builds_an_avatar_cloud() {
+    use crate::api::{rest, state};
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "READY",
+        r#"{"user":{"id":"100"},"users":[{"id":"101","username":"A"},{"id":"102","username":"B"}],"guilds":[]}"#,
+    );
+    rest::set_test_mock(Some(|req: &Value| {
+        assert_eq!(req["path"], "/users/@me/affinities/users");
+        let text =
+            json!({"user_affinities":[{"user_id":"101","dm_probability":0.1},{"user_id":"102","dm_probability":0.9}]})
+                .to_string();
+        Ok(rest::Response {
+            status: 200,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name MoreCommands\n"))
+        .unwrap();
+    settings_model::set("plugins.MoreCommands.enabled", true);
+    rig.load("MoreCommands",&[
+        "((equicord, fetch) => {\n",code,r#"
+        })({
+            ...equicord,
+            commands: {...equicord.commands, uploads: {...equicord.commands.uploads,
+                getUpload: () => ({filename:"sample.png",isImage:true,item:{file:{bytes: async () => new Uint8Array([1])}}})
+            }},
+            images: {
+                decode: async () => [40,70].map(delay => ({width:8,height:4,delay,data:new Uint8Array(128).fill(255)})),
+                canvas: async (width,height,layers) => {
+                    if (layers.length === 2) equicord.storage.set("cloud",layers.map(l => [l.width,l.image.data[3],l.image.data[83]]));
+                    return {width,height};
+                },
+                encodeGif: async frames => new Uint8Array(frames.flatMap(f => [f.width,f.height,f.delay])),
+                encodePng: async () => new Uint8Array([42])
+            },
+            files: {...equicord.files,saveBytes: (name,bytes) => equicord.storage.set("export",[name,...bytes])}
+        },async () => ({ok:true,bytes:async () => new Uint8Array([1])}));
+        "#,
+    ].concat());
+    rig.pump();
+    crate::plugin_api::commands::set_native_args(
+        "/imgtogif sample.png 12".to_owned(),
+        json!([
+            {"name":"image","value":"sample.png","upload":{"id":7,"filename":"sample.png","size":1}},
+            {"name":"width","value":12}
+        ]),
+    );
+    for (command, expected) in [
+        ("/imgtogif sample.png 12", json!(["sample.gif", 12, 6, 40, 12, 6, 70])),
+        ("/friendcloud", json!(["affinities-cloud.png", 42])),
+    ] {
+        let payload = json!({"channelId":"1","content":command,"nonce":"1"}).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)));
+        let (sender, tasks) = channel::<Task>();
+        let close = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(sender);
+        });
+        rig.engine.run(&tasks);
+        close.join().unwrap();
+        rig.pump();
+        assert_eq!(rig.storage("MoreCommands")["export"], expected);
+    }
+    assert_eq!(
+        rig.storage("MoreCommands")["cloud"],
+        json!([[240, 0, 255], [120, 0, 255]])
+    );
+    rig.disable("MoreCommands");
+    rest::clear_test_mock();
+    state::reset();
+}
+
+#[test]
 fn gif_maker_previews_the_bubble_and_preserves_frame_delays() {
     let mut rig = Rig::new();
     crate::api::state::reset();
