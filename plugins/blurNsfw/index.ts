@@ -1,3 +1,4 @@
+import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
@@ -77,6 +78,11 @@ definePlugin({
     isVencord: true,
     isModified: true,
     settings,
+
+    renderMessageAccessory({ message, channelId, messageId }) {
+        const patch = spoilerAttachments(message);
+        if (patch) updateMessage(channelId, messageId, { attachments: patch.attachments });
+    },
 
     gatewayBefore: {
         MESSAGE_CREATE(data: Record<string, any>) {

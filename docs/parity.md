@@ -67,7 +67,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterUploadButton | Single click opens the file picker. Right click uses the native attachment menu. The hit area and menu still need live verification. |
 | betterYoutubeEmbeds | Rewrites YouTube player URLs on live and loaded messages and expands each video description separately below the message. Ad filtering, Watch Together and blocked player recovery are missing. |
 | blockKeywords | Filters gateway messages and hides matching history rows after content loads. The blocked message count and unread bar behavior are missing. |
-| blurNsfw | uses Phoenix media obscuring, so media is revealed by click rather than hover and blurAmount only toggles it on or off (no pixel radius) |
+| blurNsfw | Applies spoiler filenames to loaded and live media and uses native obscuring. Reveal requires a click. The configured amount only toggles the blur. |
 | cleanChannelName | the channel settings show the cleaned name while editing (saving keeps the original name unless you change it), Keep Original Name and ignoredChannels apply live only to channels whose payload came this session, the others at their next update |
 | clientSideBlock | messages loaded from history are not filtered (only gateway events), hideVc drops the blocked users voice state instead of hiding the channel, blocked message count bar and mutual friends list not filtered |
 | clipsEnhancements | extra clip durations, resolutions and framerates not added to clips settings, Clips settings link only shows a toast; RPC tagging is applied at upload time (unclear Phoenix uploads carry is_clip) |
