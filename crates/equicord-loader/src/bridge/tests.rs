@@ -4329,6 +4329,11 @@ fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
     plugins::unregister("Translate");
     crate::api::rest::clear_test_mock();
 
+    static VIEWED: Mutex<Option<String>> = Mutex::new(None);
+    plugins::natives::register("openUserProfile", |args| {
+        *VIEWED.lock().unwrap() = args[0].as_str().map(str::to_owned);
+        Ok(Value::Bool(true))
+    });
     rig.builtin("IRememberYou");
     rig.pump();
     let ready = json!({
@@ -4347,6 +4352,18 @@ fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
         "equicord:send",
         r#"{"channelId":"dm1","content":"<@20000000000000000>","nonce":"2","flags":0}"#,
     );
+    let plugin = "IRememberYou";
+    let key = "rememberedUsers";
+    rig.ui_action(plugin, key, "filter", Some("ALIce"));
+    let results = rig.render_ui(plugin, key).unwrap();
+    let rows = results["children"][1]["children"][0]["children"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["children"][1]["name"], "alice");
+    let action = rows[1]["children"][3]["action"].as_str().unwrap();
+    rig.ui_action(plugin, key, action, None);
+    assert_eq!(VIEWED.lock().unwrap().as_deref(), Some("20000000000000000"));
+    rig.ui_action(plugin, key, "filter", Some("unknown"));
+    assert!(rig.render_ui(plugin, key).unwrap().to_string().contains("No matches"));
     settings_model::set("plugins.IRememberYou.enabled", false);
     rig.engine
         .handle(Task::Setting("plugins.IRememberYou.enabled".to_owned()));
