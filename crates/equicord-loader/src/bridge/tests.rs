@@ -6989,6 +6989,53 @@ fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
 }
 
 #[test]
+fn fake_nitro_marks_local_media_and_preserves_unrelated_images() {
+    let mut rig = Rig::new();
+    let plugin = "FakeNitro";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name FakeNitro\n"))
+        .unwrap();
+    settings_model::set("plugins.FakeNitro.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+            })({...equicord, messages: {...equicord.messages, updateMessage(channel, id, patch) {
+                equicord.storage.set(id, patch);
+                return true;
+            }}});"#,
+        ]
+        .concat(),
+    );
+    let url = "https://cdn.discordapp.com/emojis/123.gif?name=wave";
+    let other = json!({"type":"image","url":"https://cdn.discordapp.com/emojis/456.png"});
+    let message = json!({"content":url,"embeds":[{"type":"image","url":url},other]});
+    let notice = rig.message_accessory(plugin, 51, 52, message);
+    assert!(notice["text"].as_str().unwrap().contains("FakeNitro"));
+    assert_eq!(
+        rig.storage(plugin)["52"],
+        json!({"content":"<a:wave:123>","embeds":[other]})
+    );
+    let sticker = "https://media.discordapp.net/stickers/789.png?name=wave";
+    let data = json!({"id":"53","channel_id":"51","content":sticker});
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &data.to_string()) else {
+        panic!("missing sticker");
+    };
+    let converted: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(converted["sticker_items"][0]["id"], "789");
+    assert_eq!(rig.message_accessory(plugin, 51, 53, converted), notice);
+    assert!(rig.storage(plugin)["53"].is_null());
+    let edit = json!({"id":"53","channel_id":"51","content":"https://example.invalid/emojis/123.png"});
+    assert!(matches!(
+        rig.before("MESSAGE_UPDATE", &edit.to_string()),
+        Some(Verdict::Pass)
+    ));
+}
+
+#[test]
 fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show_me_your_name() {
     let mut rig = Rig::new();
 
