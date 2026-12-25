@@ -15436,6 +15436,7 @@ fn party_mode_shows_combos_for_typing_at_each_intensity() {
         .iter()
         .find(|(_, code)| code.starts_with("// @name PartyMode\n"))
         .unwrap();
+    settings_model::set("plugins.PartyMode.enabled", true);
     rig.load(
         "PartyMode",
         &[
