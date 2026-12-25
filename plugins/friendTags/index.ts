@@ -1,8 +1,10 @@
 import * as DataStore from "@api/DataStore";
+import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { UserStore } from "@api/Stores";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
+import { confirmAction, openModal } from "@utils/modal";
+import { openChannel, openUserProfile, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "vc-friendtags-tags";
@@ -209,12 +211,161 @@ const settings = definePluginSettings({
     },
 });
 
+function parseUserTags(text: string): string[] {
+    const trimmed = text.trim();
+    if (!trimmed) return [];
+    const matches = trimmed.match(/&([^&]+)/g);
+    if (matches) {
+        return matches.map(m => m.slice(1).trim().toLowerCase()).filter(Boolean);
+    }
+    return [trimmed.toLowerCase()];
+}
+
+function queryTaggedUsers(query: string): { userId: string; label: string; tags: string[]; }[] {
+    const requested = parseUserTags(query);
+    const matchingTags = Object.entries(tagsMap).filter(([tag, ids]) => {
+        if (!ids.length) return false;
+        if (!requested.length) return true;
+        return requested.some(q => tag === q || tag.includes(q));
+    });
+    const byUser = new Map<string, string[]>();
+    for (const [tag, ids] of matchingTags) {
+        for (const uid of ids) {
+            const list = byUser.get(uid) ?? [];
+            list.push(tag);
+            byUser.set(uid, list);
+        }
+    }
+    return [...byUser.entries()]
+        .map(([userId, tags]) => {
+            const u = UserStore.getUser(userId);
+            return { userId, label: String(u?.global_name || u?.username || userId), tags };
+        })
+        .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+async function openDmForUser(userId: string): Promise<void> {
+    const existing = ChannelStore.getChannels().find((ch: any) =>
+        ch?.type === 1 && Array.isArray(ch.recipients)
+        && ch.recipients.some((r: any) => String(r?.id ?? r) === userId),
+    );
+    if (existing?.id) {
+        openChannel?.(String(existing.id), null);
+        return;
+    }
+    try {
+        const res = await RestAPI.post<{ id?: string; }>({
+            url: "/users/@me/channels",
+            body: { recipient_id: userId },
+        });
+        if (res.body?.id) openChannel?.(String(res.body.id), null);
+        else showToast?.("Could not open DM channel.", "warning");
+    } catch {
+        showToast?.("Could not open DM channel.", "danger");
+    }
+}
+
+function openTagSwitcher(): void {
+    let query = "&";
+    const buildBody = (): Equicord.UiNode => {
+        const tagNames = Object.keys(tagsMap).sort();
+        const chips: Equicord.UiNode[] = tagNames.map(tag => ({
+            type: "button",
+            id: `ft-chip-${tag}`,
+            label: `&${tag} (${tagsMap[tag].length})`,
+            variant: "secondary",
+            size: "small",
+            action: `chip:${tag}`,
+        }));
+        const results = queryTaggedUsers(query === "&" ? "" : query);
+        const rows: Equicord.UiNode[] = results.length
+            ? results.map(item => ({
+                type: "row",
+                gap: 8,
+                justify: "between",
+                align: "center",
+                children: [
+                    {
+                        type: "row",
+                        gap: 8,
+                        align: "center",
+                        flexGrow: 1,
+                        children: [
+                            { type: "avatar", userId: item.userId, name: item.label, size: 24 },
+                            {
+                                type: "stack",
+                                gap: 2,
+                                flexGrow: 1,
+                                children: [
+                                    { type: "text", text: item.label, weight: 600 },
+                                    { type: "text", text: item.tags.map(t => `&${t}`).join(" · "), size: 12, color: "muted" },
+                                ],
+                            },
+                        ],
+                    },
+                    { type: "button", id: `ft-dm-${item.userId}`, label: "Open DM", variant: "primary", size: "small", action: `dm:${item.userId}` },
+                    { type: "button", id: `ft-prof-${item.userId}`, label: "Profile", variant: "secondary", size: "small", action: `profile:${item.userId}` },
+                ],
+            }))
+            : [{
+                type: "text",
+                text: tagNames.length ? "No tagged friends match that query." : "Create tags in FriendTags settings or from a user's context menu.",
+                color: "muted",
+            }];
+
+        return {
+            type: "stack",
+            gap: 8,
+            children: [
+                { type: "input", id: "ft-query", value: query, placeholder: "Search with &tag...", action: "query" },
+                ...(chips.length ? [{ type: "row" as const, gap: 6, wrap: true, children: chips }] : []),
+                { type: "scroll", maxHeight: 320, gap: 6, children: rows },
+            ],
+        };
+    };
+
+    const modal = openModal({
+        title: "Friend Tags Switcher",
+        size: "md",
+        body: buildBody(),
+        onAction(action, value) {
+            if (action === "query") {
+                query = value ?? "";
+                modal.update({ body: buildBody() });
+            } else if (action.startsWith("chip:")) {
+                query = `&${action.slice(5)}`;
+                modal.update({ body: buildBody() });
+            } else if (action.startsWith("dm:")) {
+                const uid = action.slice(3);
+                modal.close();
+                void openDmForUser(uid);
+            } else if (action.startsWith("profile:")) {
+                const uid = action.slice(8);
+                modal.close();
+                openUserProfile?.(uid);
+            }
+        },
+    });
+}
+
 definePlugin({
     name: "FriendTags",
     description: "Allows you to filter by custom tags in the quick switcher by starting a search with &",
     tags: ["Shortcuts"],
     authors: [Devs.Samwich],
     settings,
+    toolboxActions: {
+        "Search Friend Tags": () => openTagSwitcher(),
+    },
+    headerBarButton: {
+        icon: "icons/Tag.svg",
+        render: () => Object.keys(tagsMap).length > 0 ? {
+            icon: "icons/Tag.svg",
+            label: "Friend Tags",
+            tooltip: "Search Friend Tags (&tag)",
+            onClick: openTagSwitcher,
+        } : null,
+    },
     contextMenus: {
         "user-context": (children, { userId }) => {
             if (!userId) return;
