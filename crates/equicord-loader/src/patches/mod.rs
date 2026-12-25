@@ -61,6 +61,8 @@ pub mod middle_click_tweaks;
 pub mod native_audio;
 pub mod never_pause_previews;
 pub mod no_mosaic;
+#[cfg(target_arch = "x86_64")]
+pub mod no_pending_count;
 pub mod no_role_headers;
 pub mod no_rpc;
 pub mod no_typing_animation;

@@ -6317,6 +6317,29 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
 }
 
 #[test]
+fn no_pending_count_preserves_request_rows() {
+    let mut rig = Rig::new();
+    rig.builtin("NoPendingCount");
+    let request = json!({"id":"100","type":3,"user":{"id":"100"}});
+    let dm = json!({"id":"200","type":1,"is_message_request":true,"is_spam":false});
+    let ready = json!({"relationships":[request], "private_channels":[dm], "user_trial_offer":{"id":"300"}});
+    let Some(Verdict::Replace(out)) = rig.before("READY", &ready.to_string()) else {
+        panic!("expected the premium offer to be filtered");
+    };
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert!(result.get("user_trial_offer").is_none());
+    assert_eq!(result["relationships"][0], request);
+    assert_eq!(result["private_channels"][0], dm);
+    for (event, data) in [("RELATIONSHIP_ADD", request), ("CHANNEL_CREATE", dm)] {
+        assert!(!matches!(
+            rig.before(event, &data.to_string()),
+            Some(Verdict::Drop | Verdict::Replace(_))
+        ));
+    }
+    rig.disable("NoPendingCount");
+}
+
+#[test]
 fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     let mut rig = Rig::new();
 

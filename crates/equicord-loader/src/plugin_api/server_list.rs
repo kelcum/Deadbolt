@@ -420,7 +420,7 @@ fn face(image: &Image) -> Result<usize, String> {
     Ok(face)
 }
 
-fn badge_text(image: &Image) -> Result<usize, String> {
+pub(crate) fn badge_text(image: &Image) -> Result<usize, String> {
     image
         .choose_in_file(&[BADGE_METRICS], 47, Survivors::One, |(format, end)| {
             flow::walk_with_output(image, format, end, |insn, state| match state.test(insn) {
@@ -1296,6 +1296,8 @@ pub fn install(image: &Image) -> String {
     match badge_text(image) {
         Ok(found) => {
             let _ = BADGE_TEXT.set(found);
+            #[cfg(target_arch = "x86_64")]
+            status.push(crate::patches::no_pending_count::install(image, found));
         }
         Err(err) => status.push(format!("badge count: {err}")),
     }
