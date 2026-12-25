@@ -1600,13 +1600,13 @@ pub fn install(image: &Image) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub(crate) fn test_age_sections(user: u64, side_bar: bool, age: Duration) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     registry.profiles.get_mut(&(user, side_bar)).unwrap().requested_at -= age;
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub(crate) fn test_sections(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
     resolve(user, side_bar)
 }

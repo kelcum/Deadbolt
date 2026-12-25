@@ -10,7 +10,9 @@ mod prelude_bytecode;
 pub(crate) use engine::fetch_public;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "quickjs")]
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 #[cfg(windows)]
 use std::sync::Arc;
@@ -630,15 +632,18 @@ fn parse_static(code: &'static str) -> Result<Source, String> {
     parse_cow(Cow::Borrowed(code), false)
 }
 
+#[cfg(feature = "quickjs")]
 pub(super) struct MetaEntry {
     code_hash: u64,
     settings: Value,
 }
 
+#[cfg(feature = "quickjs")]
 fn meta_cache_path() -> PathBuf {
     home().join("cache").join("plugin-meta.json")
 }
 
+#[cfg(feature = "quickjs")]
 fn load_meta_cache(path: &PathBuf) -> BTreeMap<String, MetaEntry> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
@@ -656,6 +661,7 @@ fn load_meta_cache(path: &PathBuf) -> BTreeMap<String, MetaEntry> {
         .collect()
 }
 
+#[cfg(feature = "quickjs")]
 fn prune_meta_cache(cache: &mut BTreeMap<String, MetaEntry>, sources: &[Source]) -> bool {
     let names: BTreeSet<&str> = sources.iter().map(|source| source.name.as_str()).collect();
     let cached = cache.len();
@@ -663,6 +669,7 @@ fn prune_meta_cache(cache: &mut BTreeMap<String, MetaEntry>, sources: &[Source])
     cache.len() != cached
 }
 
+#[cfg(feature = "quickjs")]
 fn meta_cache_json(cache: &BTreeMap<String, MetaEntry>) -> serde_json::Result<Vec<u8>> {
     let mut out = vec![b'{'];
     for (index, (name, entry)) in cache.iter().enumerate() {
@@ -678,6 +685,7 @@ fn meta_cache_json(cache: &BTreeMap<String, MetaEntry>) -> serde_json::Result<Ve
     Ok(out)
 }
 
+#[cfg(feature = "quickjs")]
 fn save_meta_cache(path: &PathBuf, cache: &BTreeMap<String, MetaEntry>) {
     let Some(dir) = path.parent() else {
         return;

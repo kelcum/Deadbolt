@@ -230,3 +230,44 @@ pub fn dispatch(op: &str, payload: &Value) -> Result<Value, String> {
         _ => Err(format!("unknown settings op: {op}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stardust_settings_cannot_be_modified_through_plugin_dispatch() {
+        let _home = settings_model::tests::Home::new("stardust-settings-protect");
+        settings_model::put("stardust.grants.Dev.host.request", Value::Bool(false));
+        settings_model::put("plugins.Demo.flag", Value::Bool(true));
+
+        assert!(dispatch("set", &json!({ "path": "stardust", "value": {} })).is_err());
+        assert!(
+            dispatch(
+                "set",
+                &json!({ "path": "stardust.grants.Dev.host.request", "value": true })
+            )
+            .is_err()
+        );
+        assert!(dispatch("delete", &json!({ "path": "stardust" })).is_err());
+        assert!(dispatch("delete", &json!({ "path": "stardust.grants.Dev.host.request" })).is_err());
+        assert!(
+            dispatch(
+                "move",
+                &json!({ "path": "plugins.Demo.flag", "value": "stardust.grants.Dev.host.request" })
+            )
+            .is_err()
+        );
+        assert!(
+            dispatch(
+                "move",
+                &json!({ "path": "stardust.grants.Dev.host.request", "value": "plugins.Demo.flag" })
+            )
+            .is_err()
+        );
+        assert_eq!(
+            settings_model::value("stardust.grants.Dev.host.request"),
+            Some(Value::Bool(false))
+        );
+    }
+}
