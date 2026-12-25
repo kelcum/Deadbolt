@@ -8849,6 +8849,67 @@ fn show_hidden_channels_forgets_a_voice_channel_the_filter_skips_on_update() {
 }
 
 #[test]
+fn copy_emoji_markdown_resolves_only_unambiguous_custom_selections() {
+    let mut rig = Rig::new();
+    let plugin = "CopyEmojiMarkdown";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name CopyEmojiMarkdown\n"))
+        .unwrap();
+    settings_model::set("plugins.CopyEmojiMarkdown.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+            })({...equicord, native: {
+                ...equicord.native, showToast() {},
+                emojiForShortcode: name => name === "wave" ? "👋" : null,
+                shortcodeForEmoji: emoji => emoji === "👋" ? "wave" : null,
+                copyToClipboard(text) { equicord.storage.set("copied",text); return true; }
+            }});
+            "#,
+        ]
+        .concat(),
+    );
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"20","channel_id":"10","content":"<a:Cat:11> <a:Cat:11> <:Same:22> <:Same:33> <:wave:44>"}"#,
+    );
+    let mut menu = json!({
+        "navId":"message","navIds":["message"],"channelId":"10","messageId":"20",
+        "children":[[{"id":"search-google","native":0}]]
+    });
+    for (selection, expected) in [
+        (":Cat:", Some("<a:Cat:11>")),
+        ("<:Other~2:55>", Some("<:Other:55>")),
+        ("<a:Spin~1:66>", Some("<a:Spin:66>")),
+        (":wave:", Some("👋")),
+        (":Same:", None),
+        (":Unknown:", None),
+        ("<:Other:55> extra", None),
+    ] {
+        menu["selectedText"] = json!(selection);
+        let result = rig.before("equicord:context-menu-patch", &menu.to_string());
+        let offered = matches!(result, Some(Verdict::Replace(ref data)) if data.contains("copy-selected-emoji"));
+        assert_eq!(offered, expected.is_some(), "{selection}");
+        if let Some(markdown) = expected {
+            rig.click(
+                "context_menu",
+                plugin,
+                "copy-selected-emoji",
+                json!({"target":"message","channelId":"10","messageId":"20"}),
+            );
+            assert_eq!(rig.storage(plugin)["copied"], markdown);
+        }
+    }
+    rig.disable(plugin);
+    crate::api::state::reset();
+}
+
+#[test]
 fn message_searches_open_only_the_clicked_image_or_selection() {
     let mut rig = Rig::new();
     static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
