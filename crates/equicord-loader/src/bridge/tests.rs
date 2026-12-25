@@ -5072,7 +5072,8 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
             json!({ "title": "Midnight City", "author_name": "M83", "thumbnail_url": "https://resources.tidal.com/img.jpg" }).to_string()
         } else if path.starts_with("/invites/equicord") {
             json!({
-                "code": "equicord", "guild": { "name": "Equicord" },
+                "code": "equicord", "guild": { "name": "Equicord", "description": "Test server" },
+                "approximate_member_count": 50, "approximate_presence_count": 12, "channel": {"name": "welcome"},
                 "inviter": { "id": "100000000000000200", "username": "thororen" },
                 "expires_at": "2030-02-01T00:00:00Z"
             })
@@ -5117,6 +5118,22 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
         &json!({ "slot": "message_accessory", "owner": "BetterInvites", "id": "BetterInvites", "action": row["action"] }).to_string(),
     );
     assert_eq!(*OPENED.lock().unwrap(), [json!(["100000000000000200"])]);
+    let action = &invite["children"][2]["action"];
+    rig.after(
+        "equicord:extension-action",
+        &json!({ "slot": "message_accessory", "owner": "BetterInvites", "id": "BetterInvites", "action": action })
+            .to_string(),
+    );
+    let preview = crate::components::plugin_modal::OPENED
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    assert_eq!(preview["children"][0]["text"], "Test server");
+    assert_eq!(preview["children"][1]["text"], "50 members · 12 online");
+    assert_eq!(preview["children"][2]["text"], "#welcome");
+    assert_eq!(OPENED.lock().unwrap().len(), 1);
     plugins::unregister("TidalEmbeds");
     plugins::unregister("BetterInvites");
     crate::api::rest::clear_test_mock();
