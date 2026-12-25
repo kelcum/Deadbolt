@@ -221,7 +221,9 @@ Return `{ label, content }` from `render` to override the tab name for this prof
 
 For expensive content, supply `isVisible({ user })` alongside `render`. The tab shows its registered label when the check passes and calls `render` only while selected. Both callbacks receive `isSelected` and may return promises. If you switch away while `isVisible` is pending, the old check cannot start a render. Without a visibility check, the tab renders even when inactive so it can return a custom label or hide itself.
 
-For multiple tabs use `addProfileTab(id, label, render, priority, isVisible)` and `removeProfileTab(id)` from `@api/ProfileTabs`. IDs belong to the plugin. Manifest tabs use the plugin name as their ID. Actions fire `equicord:extension-click` with slot `profile_tab`, the plugin owner, tab ID, profile user ID and action. The selected tab renders again after the click handler, so update its state before awaiting other work. Cache network results since renders can repeat.
+For multiple tabs use `addProfileTab(id, label, render, priority, isVisible)` and `removeProfileTab(id)` from `@api/ProfileTabs`. Higher priorities appear first. IDs belong to the plugin. Manifest tabs use the plugin name as their ID.
+
+Only the selected tab can send control events. Actions fire `equicord:extension-action` and then `equicord:extension-click` with slot `profile_tab`, the plugin owner, tab ID, profile user ID and action. The selected tab renders again after the click handler, so update its state before awaiting other work. Cache network results since renders can repeat.
 
 ## Member list decorators
 

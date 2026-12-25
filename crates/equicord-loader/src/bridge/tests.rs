@@ -18749,6 +18749,43 @@ fn profile_tabs_with_visibility_checks_wait_for_selection() {
 }
 
 #[test]
+fn profile_tab_actions_require_the_selected_tab() {
+    use crate::components::settings::tabs::plugins::dispatch_ext_action;
+    use crate::plugin_api::profile_sections::{select_tab, test_tabs};
+
+    let mut rig = Rig::new();
+    let plugin = "TabControls";
+    rig.load(
+        plugin,
+        r#"
+        equicord.definePlugin({
+            renderProfileTab: { label:"Controls", render:()=>({type:"button",label:"Open",action:"open"}) },
+            gateway: {
+                "equicord:extension-action"({action}) { equicord.storage.set("action", action); },
+                "equicord:extension-click"({action}) { equicord.storage.set("click", action); }
+            }
+        });
+        "#,
+    );
+    let user = 848339671629299742;
+    let id = json!([user, plugin]).to_string();
+    test_tabs(user);
+    rig.pump();
+    select_tab(user, Some((plugin, plugin)));
+    dispatch_ext_action("profile_tab", plugin, &id, "open", None);
+    rig.pump();
+    select_tab(user, None);
+    dispatch_ext_action("profile_tab", plugin, &id, "stale", None);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["click"], "open");
+    dispatch_ext_action("profile_tab", plugin, "broken", "malformed", None);
+    rig.pump();
+    let stored = rig.storage(plugin);
+    assert_eq!(stored["action"], "open");
+    assert_eq!(stored["click"], "open");
+}
+
+#[test]
 fn profile_tab_labels_follow_the_render_for_each_user() {
     use crate::components::settings::tabs::plugins::dispatch_ext_action;
     use crate::plugin_api::profile_sections::{select_tab, test_tabs};

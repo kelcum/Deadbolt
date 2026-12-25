@@ -374,7 +374,10 @@ fn resolve(user: u64, view: View) -> Resolved {
     result
 }
 
-pub(crate) fn refresh_tab(user: u64, owner: &str, id: &str) {
+pub(crate) fn dispatch_tab_action(owner: &str, token: &str, action: &str, value: Option<&str>) {
+    let Ok((user, id)) = serde_json::from_str::<(u64, String)>(token) else {
+        return;
+    };
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     let request = registry.next_request;
     let Some(profile) = registry.profiles.get_mut(&(user, View::Tabs)) else {
@@ -391,6 +394,14 @@ pub(crate) fn refresh_tab(user: u64, owner: &str, id: &str) {
     profile.pending.insert(key.clone(), request);
     registry.next_request += 1;
     drop(registry);
+    let mut payload = json!({
+        "slot": "profile_tab", "owner": owner, "id": id, "action": action, "userId": user.to_string(),
+    });
+    if let Some(value) = value {
+        payload["value"] = Json::String(value.to_owned());
+    }
+    crate::bridge::dispatch_event("equicord:extension-action", payload.clone());
+    crate::bridge::dispatch_event("equicord:extension-click", payload);
     dispatch_render(user, View::Tabs, request, vec![(key, true)]);
 }
 
