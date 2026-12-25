@@ -936,6 +936,9 @@ pub(super) fn extension_op(owner: &str, op: &str, payload: &str) -> String {
                 crate::plugin_api::profile_sections::kind(&payload),
             )
         }),
+        "profileTabSelected" => json!({
+            "ok": crate::plugin_api::profile_sections::tab_selected(owner, &payload)
+        }),
         "profileSectionResult" => json!({
             "ok": crate::plugin_api::profile_sections::accept(owner, &payload)
         }),

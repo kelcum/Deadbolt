@@ -18609,6 +18609,49 @@ fn profile_tabs_ignore_late_results_after_switching() {
 }
 
 #[test]
+fn profile_tabs_skip_deferred_content_after_selection_changes() {
+    use crate::plugin_api::profile_sections::{select_tab, test_tabs};
+    let mut rig = Rig::new();
+    rig.load(
+        "SlowVisibility",
+        r#"
+        const waiting = [];
+        equicord.definePlugin({
+            renderProfileTab: {
+                label: "Details",
+                isVisible({ isSelected }) {
+                    return !isSelected || new Promise(resolve => waiting.push(resolve));
+                },
+                render({ userId }) {
+                    equicord.storage.set(userId, true);
+                    return "Loaded";
+                }
+            },
+            gateway: { FINISH_VISIBILITY: () => waiting.splice(0).forEach(resolve => resolve(true)) }
+        });
+        "#,
+    );
+    let user = 848339671629299742;
+    let other = user + 1;
+    test_tabs(user);
+    test_tabs(other);
+    rig.pump();
+    for id in [user, other] {
+        select_tab(id, Some(("SlowVisibility", "SlowVisibility")));
+    }
+    rig.pump();
+    select_tab(user, None);
+    rig.pump();
+    rig.after("FINISH_VISIBILITY", "{}");
+    rig.pump();
+    let loaded = rig.storage("SlowVisibility");
+    assert!(loaded[user.to_string()].is_null());
+    assert_eq!(loaded[other.to_string()], true);
+    assert_eq!(test_tabs(other).0[0].1["text"], "Loaded");
+    rig.disable("SlowVisibility");
+}
+
+#[test]
 fn profile_tabs_with_visibility_checks_wait_for_selection() {
     use crate::plugin_api::profile_sections::{select_tab, test_age_tabs, test_tabs};
     let mut rig = Rig::new();
