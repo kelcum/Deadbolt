@@ -6,8 +6,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -119,9 +119,46 @@ enum ModalMode {
     ScrollableConfirm { id: u64, owner: String },
 }
 
+struct Preview(String);
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        super::artwork::remove(&self.0);
+    }
+}
+
+fn prepare_previews(node: &mut Value, previews: &mut Vec<Arc<Preview>>, depth: usize) {
+    if depth >= MAX_NODE_DEPTH || previews.len() >= 8 {
+        return;
+    }
+    if node["type"] == "image"
+        && let Some(data) = node["src"]
+            .as_str()
+            .and_then(|src| src.strip_prefix("data:image/png;base64,"))
+        && data.len() <= 512 * 1024
+    {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let bytes = crate::bridge::b64_decode(data);
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+        if let Ok((1..=512, 1..=512)) = reader.into_dimensions() {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = format!("equicord/modal/{id}.png");
+            super::artwork::add(path.clone(), bytes);
+            node["src"] = Value::String(path.clone());
+            previews.push(Arc::new(Preview(path)));
+        }
+    }
+    if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
+        for child in children {
+            prepare_previews(child, previews, depth + 1);
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ActivePluginModal {
     mode: ModalMode,
+    previews: Vec<Arc<Preview>>,
     title: String,
     size: u8,
     body: Value,
@@ -385,11 +422,15 @@ pub fn open_custom(id: u64, owner: String, title: String, size: Option<&str>, bo
     #[cfg(test)]
     OPENED.lock().unwrap_or_else(|e| e.into_inner()).push(body.clone());
     let shown_title = title.clone();
+    let mut body = body;
+    let mut previews = Vec::new();
+    prepare_previews(&mut body, &mut previews, 0);
     let prev = ACTIVE_MODAL
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .replace(ActivePluginModal {
             mode: ModalMode::Custom { id, owner },
+            previews,
             title,
             size: modal_size,
             body,
@@ -494,7 +535,9 @@ pub fn update_custom(
     if let Some(s) = size {
         active.size = parse_size(Some(s));
     }
-    if let Some(b) = body {
+    if let Some(mut b) = body {
+        active.previews.clear();
+        prepare_previews(&mut b, &mut active.previews, 0);
         active.body = b;
     }
     if let Some(f) = footer {
@@ -572,6 +615,7 @@ pub fn open_scrollable_alert(title: String, message: String) -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .replace(ActivePluginModal {
             mode: ModalMode::ScrollableAlert,
+            previews: Vec::new(),
             title,
             size: MODAL_SIZE_LG,
             body,
@@ -627,6 +671,7 @@ pub fn open_scrollable_confirm(id: u64, owner: String, title: String, message: S
         .unwrap_or_else(|e| e.into_inner())
         .replace(ActivePluginModal {
             mode: ModalMode::ScrollableConfirm { id, owner },
+            previews: Vec::new(),
             title,
             size: MODAL_SIZE_LG,
             body,
@@ -1365,6 +1410,21 @@ fn render_active_modal(g: &Gpui, _title: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modal_previews_only_register_small_pngs() {
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR5kAAAAASUVORK5CYII=";
+        let mut body = json!({"type":"row","children":[
+            {"type":"image","src":png},
+            {"type":"image","src":"data:image/png;base64,AAAA"},
+            {"type":"image","src":"icons/Image.svg"}
+        ]});
+        let mut previews = Vec::new();
+        prepare_previews(&mut body, &mut previews, 0);
+        assert_eq!(previews.len(), 1);
+        assert_eq!(body["children"][0]["src"], previews[0].0);
+        assert_eq!(body["children"][2]["src"], "icons/Image.svg");
+    }
 
     #[test]
     fn json_colors_keep_indentation_escapes_and_number_spelling() {

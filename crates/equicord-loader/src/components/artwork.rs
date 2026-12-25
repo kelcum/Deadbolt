@@ -308,7 +308,6 @@ pub fn add(path: impl Into<Cow<'static, str>>, bytes: impl Into<Arc<[u8]>>) {
 }
 
 /// Stops serving `path` and frees its bytes.
-#[cfg(any(target_os = "macos", test))]
 pub fn remove(path: &str) {
     RUNTIME
         .write()
