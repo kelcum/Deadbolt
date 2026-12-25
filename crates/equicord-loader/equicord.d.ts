@@ -893,6 +893,9 @@ declare namespace Equicord {
         openEquicordSettings?(title: string): boolean;
         getDebugInfo?(): {
             equicordVersion: string;
+            buildChannel: string | null;
+            clientVersion: string | null;
+            buildId: string | null;
             gitHash: string;
             os: string;
             arch: string;

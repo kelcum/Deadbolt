@@ -8994,6 +8994,12 @@ fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() 
 fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
     let mut rig = Rig::new();
     crate::api::state::reset();
+    plugins::natives::register("getDebugInfo", |_| {
+        Ok(json!({
+            "clientVersion":"2.0.123456", "buildChannel":"stable", "buildId":"abc12345-6789",
+            "equicordVersion":"1.2.3", "gitHash":"0123456789"
+        }))
+    });
 
     crate::api::state::ingest(
         "READY",
@@ -9046,12 +9052,23 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
         .render_ui("DiscordDevBanner", "format")
         .expect("DiscordDevBanner.format");
     assert_valid_ui_node(&dev_ui, "DiscordDevBanner.format");
+    let banner = || {
+        crate::plugin_api::extensions::all_entries()
+            .into_iter()
+            .find(|entry| entry.owner == "DiscordDevBanner")
+            .unwrap()
+            .meta["node"]["text"]
+            .clone()
+    };
+    assert_eq!(banner(), "stable 123456 (abc12345) | Equicord 1.2.3 (012345678)");
     rig.ui_action(
         "DiscordDevBanner",
         "format",
         "set-format",
         Some("Phoenix {equicordVersion}"),
     );
+    assert_eq!(banner(), "Phoenix 1.2.3");
+    plugins::natives::register("getDebugInfo", plugins::natives::get_debug_info);
 
     crate::api::state::reset();
 }
