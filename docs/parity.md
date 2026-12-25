@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 101 are at parity, 224 are partial, 36 are stubs and 3 have no upstream.
+Of 364 plugins, 101 are at parity, 225 are partial, 35 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -218,6 +218,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | roleColorEverywhere | shows primary colors on user and role mentions below messages, shared with MentionAvatars. Missing inline and composer colors, gradients, message text, member headers, voice users, reactors and poll results |
 | rpcEditor | edits matching activities on initial gateway presence and subsequent presence updates. Does not patch the local activity store |
 | scheduledMessages | attachments are not scheduled (send hook has no uploads), no phantom messages in chat (only a status button on the latest message for the next item), no reactions on phantom messages |
+| searchFix | flips sort order and resets offsets above 5000 in the native search builder. Falls back to blocking oversized GETs if the hook misses. Live pagination needs verification |
 | sedEnhanced | does not edit the replied-to own message when replying, always targets the last own message |
 | sendTimestamps | plain text date input instead of a date picker |
 | serverInfo | no click to view the server icon or banner full size, user rows do not open profiles, mutual users tab shows no mutual server icons, owner avatar not clickable; no info icon on the server header menu row |
@@ -291,7 +292,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | profileSets | only lists stored presets in an alert from a profile button; no settings tab, cannot save, load, update, rename, delete, reorder, export or import presets, no server section picker, no toolbox action |
 | quoter | no implementation, no quote image creation from a message, settings not read |
 | reactErrorDecoder | no implementation; Phoenix has no React so there are no minified React errors to decode |
-| searchFix | search is a GET request whose URL cannot be rewritten, so offsets over 5000 are blocked with a toast instead of flipping sort order; the body rewrite path never applies to GET; magnifying glass error is avoided but results past 5000 are not reachable |
 | sekaiStickers | settings only, no chat bar button, no sticker maker modal, AutoCloseModal not read |
 | serverSearch | no implementation, no search button in the server list to open the quick switcher |
 | shikiCodeblocks | no Shiki syntax highlighting, no codeblock header with language name or devicon, no copy button; only registers CSS for theme background and foreground colors; tryDiscordHighlighter and ignoredLanguages not read |
