@@ -6,6 +6,7 @@ declare namespace Equicord {
         opacity?: number;
         color?: string;
         text?: string;
+        icon?: string;
         round?: boolean;
         sprite?: { url: string; columns: number; rows: number; column: number; row: number };
     }
