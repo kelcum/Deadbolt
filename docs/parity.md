@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 96 are at parity, 183 are partial, 80 are stubs and 3 have no upstream.
+Of 362 plugins, 96 are at parity, 184 are partial, 79 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -84,6 +84,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | copyStatusUrls | Adds cached activity links to user and activity menus. Uncached button URLs and right click on the button itself are missing. |
 | crashHandler | Closes a failed plugin dialog and identifies its owner. Users can open Home from the notification. Other client state and native crashes are outside this recovery path. |
 | cursorBuddy | Supports Oneko colors and idle animations. Horse window shake is missing. Overlay rendering needs live checks on Windows arm64, Linux arm64 and Intel Mac. |
+| customFolderIcons | Edit an HTTPS image URL and size from a server in the folder. The native rail uses a neutral background for solid icons. Folder menu integration and live rendering need verification. |
 | customIdle | idle timeout only rewrites outgoing presence: values under 10 min cannot make Phoenix go idle earlier, and for longer values the blocked idle is never re-sent once the timeout passes (unclear); decoupling phone notification afk not done |
 | customRPC | no toolbox actions (Show Custom RPC toggle, profile switcher) though toolboxActions exists; own activity buttons stay hidden on your profile (upstream patch); no settings about/preview component |
 | dearrow | dearrow by default only applies to live MESSAGE_CREATE/UPDATE embeds, not messages loaded from history (those need the manual toggle); toggle is a popover button instead of a button on the embed |
@@ -236,7 +237,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterAudioPlayer | no oscilloscope or spectrograph visualizer on audio players, only settings and CSS |
 | betterBanReasons | custom reasons not added to the ban modal options, isTextInputDefault not read; only applies a reason delete duration when the typed reason matches |
 | commandPalette | no palette: hotkey never registered, no command list, search, navigation, status, theme, plugin management, custom commands or DM sending |
-| customFolderIcons | icon is applied through a web DOM CSS selector (data-list-item-id, folderIconWrapper), unclear whether the Phoenix CSS engine exposes those on folders, so the icon likely never shows; menu is on guild-context with no folder id in its context; no URL input, size slider or preview modal (clipboard URL and confirm dialog instead) |
 | customStatusTimeouts | settings only, no extra timeout presets added to the status menu and Forever ordering not applied |
 | customTimestamps | settings editor with preview only, formats are never applied to message timestamps, tooltips, aria labels or <t:> markdown tooltips |
 | customUserColors | colors are stored but never applied: no colored names in messages, replies, DM list or servers; dmList and colorInServers settings never read; color is taken from clipboard instead of a color picker modal |
