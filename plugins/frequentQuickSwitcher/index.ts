@@ -1,9 +1,182 @@
+import * as DataStore from "@api/DataStore";
+import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { openChannel } from "@utils/native";
 import definePlugin from "@utils/types";
+
+const STORE_KEY = "equicord-frequent-quick-switcher-counts";
+const MAX_RESULTS = 20;
+
+let counts: Record<string, number> = {};
+let active = false;
+let saveTimer: number | undefined;
+
+function scheduleSave(): void {
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+        saveTimer = undefined;
+        void DataStore.set(STORE_KEY, counts);
+    }, 1000);
+}
+
+function recordVisit(channelId: string | undefined): void {
+    if (!active || !channelId || !/^\d{16,20}$/.test(channelId)) return;
+    counts[channelId] = (counts[channelId] ?? 0) + 1;
+    scheduleSave();
+}
+
+function formatChannelLabel(channel: Record<string, any>): { title: string; subtitle: string; } {
+    if (channel.guild_id) {
+        const guild = GuildStore.getGuild(String(channel.guild_id));
+        return {
+            title: `#${channel.name || channel.id}`,
+            subtitle: guild?.name ? String(guild.name) : `Server ${channel.guild_id}`,
+        };
+    }
+    if (channel.name) {
+        return { title: String(channel.name), subtitle: "Group DM" };
+    }
+    const recipients: any[] = Array.isArray(channel.recipients) ? channel.recipients : [];
+    const names = recipients
+        .map(r => r?.global_name || r?.username || (typeof r === "string" ? UserStore.getUser(r)?.username : undefined))
+        .filter(Boolean);
+    return {
+        title: names.length ? names.join(", ") : `DM ${channel.id}`,
+        subtitle: recipients.length > 1 ? "Group DM" : "Direct Message",
+    };
+}
+
+function getFrequentChannels(query: string): { id: string; guildId: string | null; title: string; subtitle: string; uses: number; }[] {
+    const q = query.trim().toLowerCase();
+    const out: { id: string; guildId: string | null; title: string; subtitle: string; uses: number; }[] = [];
+    for (const [id, uses] of Object.entries(counts)) {
+        if (!uses || uses <= 0) continue;
+        const ch = ChannelStore.getChannel(id);
+        if (!ch) continue;
+        const { title, subtitle } = formatChannelLabel(ch);
+        if (q && !title.toLowerCase().includes(q) && !subtitle.toLowerCase().includes(q)) continue;
+        out.push({
+            id,
+            guildId: ch.guild_id ? String(ch.guild_id) : null,
+            title,
+            subtitle,
+            uses,
+        });
+    }
+    out.sort((a, b) => b.uses - a.uses || a.title.localeCompare(b.title));
+    return out.slice(0, MAX_RESULTS);
+}
+
+function openFrequentSwitcher(): void {
+    let query = "";
+    const buildBody = (): Equicord.UiNode => {
+        const results = getFrequentChannels(query);
+        const rows: Equicord.UiNode[] = results.length
+            ? results.map(item => ({
+                type: "button",
+                id: `fqs-open-${item.id}`,
+                label: `${item.title} · ${item.subtitle} (${item.uses})`,
+                variant: "secondary",
+                action: `open:${item.id}`,
+            }))
+            : [{
+                type: "text",
+                text: Object.keys(counts).length
+                    ? "No frequent channels match that filter."
+                    : "Visit channels to build your frequent channels list.",
+                color: "muted",
+            }];
+        return {
+            type: "stack",
+            gap: 8,
+            children: [
+                { type: "input", id: "fqs-query", value: query, placeholder: "Filter frequent channels...", action: "query" },
+                { type: "scroll", maxHeight: 340, gap: 6, children: rows },
+            ],
+        };
+    };
+
+    const modal = openModal({
+        title: "Frequent Channels",
+        size: "md",
+        body: buildBody(),
+        onAction(action, value) {
+            if (action === "query") {
+                query = value ?? "";
+                modal.update({ body: buildBody() });
+            } else if (action.startsWith("open:")) {
+                const id = action.slice(5);
+                const ch = ChannelStore.getChannel(id);
+                if (ch) {
+                    openChannel?.(id, ch.guild_id ? String(ch.guild_id) : null);
+                    modal.close();
+                }
+            }
+        },
+    });
+}
+
+function handleKeydown(e: KeyboardEvent): void {
+    if (e.textInputFocused) return;
+    if (e.code === "KeyK" && (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey) {
+        openFrequentSwitcher();
+    }
+}
 
 definePlugin({
     name: "FrequentQuickSwitcher",
     description: "Rewrites and filters the quick switcher results to be your most frequent channels",
     tags: ["Shortcuts", "Servers"],
     authors: [Devs.Samwich],
+
+    toolboxActions: {
+        "Open Frequent Channels": () => openFrequentSwitcher(),
+    },
+
+    headerBarButton: {
+        icon: "icons/Clock.svg",
+        render: () => ({
+            icon: "icons/Clock.svg",
+            label: "Frequent Channels",
+            tooltip: "Frequent Channels (Ctrl+Shift+K)",
+            onClick: openFrequentSwitcher,
+        }),
+    },
+
+    async start() {
+        active = true;
+        addKeyListener("keydown", handleKeydown, { passive: true });
+        const saved = await DataStore.get<Record<string, number>>(STORE_KEY);
+        if (!active) return;
+        if (saved && typeof saved === "object") {
+            for (const [id, uses] of Object.entries(saved)) {
+                if (/^\d{16,20}$/.test(id) && typeof uses === "number" && uses > 0) {
+                    counts[id] = (counts[id] ?? 0) + uses;
+                }
+            }
+        }
+    },
+
+    stop() {
+        active = false;
+        removeKeyListener("keydown", handleKeydown);
+        if (saveTimer !== undefined) {
+            clearTimeout(saveTimer);
+            saveTimer = undefined;
+        }
+    },
+
+    gateway: {
+        "equicord:channel-select"(data: { channelId?: string; }) {
+            recordVisit(data?.channelId);
+        },
+        MESSAGE_CREATE(data: Record<string, any>) {
+            const me = UserStore.getCurrentUser();
+            if (me?.id && data?.author?.id === me.id && data?.channel_id) {
+                recordVisit(String(data.channel_id));
+            }
+        },
+    },
 });
