@@ -159,15 +159,16 @@ impl Panel {
             }));
         }
         let content = selected.and_then(|index| tabs.get(index)).map(|tab| {
-            use crate::components::settings::tabs::plugins::{entry_places, render_placed_extension_node};
+            use crate::components::settings::tabs::plugins::{NodeContext, entry_places, render_extension_node_at};
             let id = json!([user, tab.key.id]).to_string();
-            let content = render_placed_extension_node(
+            let content = render_extension_node_at(
                 &g,
+                &entry_places("profile_tab", &tab.key.owner, &tab.key.id),
                 "profile_tab",
                 &tab.key.owner,
                 &id,
                 &tab.node,
-                &entry_places("profile_tab", &tab.key.owner, &tab.key.id),
+                NodeContext { depth: 0, light },
             );
             g.menu_scroll(content, "equicord-profile-tab-body", 320.0)
         });
