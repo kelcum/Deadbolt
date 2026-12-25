@@ -199,7 +199,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | pictureInPicture | enables Phoenix sticky media playback where available without changing saved preferences. Needs live verification. Missing the manual video button and loop setting support |
 | pinIcon | shows pins from loaded history and retains up to 512 pending pin events for uncached rows. Older pins need successful history hydration, unavailable on Linux arm64 |
 | platformIndicators | message and profile icon tooltips need live verification. colorMobileIndicator does not change the native avatar status mask |
-| previewMessage | no attachment preview, not on arm64, the button follows the chat input that changed last rather than each one |
+| previewMessage | follows the selected channel's saved and live drafts. Missing attachment previews, independent buttons for simultaneous composers and arm64 draft tracking |
 | questify | no Quests page changes (tile colors, reordering, tile context menu, saved filters and sort); declared but not read: questButtonMiddleClickAction, makeMobileVideoQuestsDesktopCompatible, preventVideoQuestsPausing, resumeInterruptedQuests, autoCompleteQuestCombinations, hideNonAutoCompletableQuests, newExcludedQuestAlertSound and volume |
 | randomVoice | autoStream not read (no screen share on join), no right-click menu on the button (servers, state filters, join settings, parameters), autoCamera only sets self_video in the gateway payload so camera start is unclear, keybinds require Windows or Linux x64 and unmodified binds require known text focus state |
 | recentDMSwitcher | no Alt+Tab style overlay (default visualStyle), overlayMode, overlayRowLength, overlayShowAvatars and toastDurationMs not read |
