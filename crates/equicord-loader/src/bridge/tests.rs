@@ -7626,20 +7626,42 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
         fwd_content.contains("*Forwarded from <#9001>*") && fwd_content.contains("> nsfw hello"),
         "{fwd_content}"
     );
-    crate::api::state::ingest("GUILD_CREATE", r#"{"id":"101","name":"Source"}"#);
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"101","name":"Source","icon":"a_test","description":"Source server","member_count":17}"#,
+    );
     let forwarded = json!({
         "message_reference": { "type": 1, "guild_id": "101", "channel_id": "9001", "message_id": "1200000000000000000" }
     });
     let footer = rig.message_accessory("BetterForwards", 2, 8, forwarded.clone());
-    assert_eq!(footer["action"], "101:9001:1200000000000000000");
-    assert_eq!(footer["children"][0]["text"], "Source / #nsfw");
-    assert!(footer["children"][1]["text"].as_str().unwrap().contains("2024"));
+    let server = &footer["children"][0];
+    assert_eq!(server["action"], "server:101");
+    assert_eq!(server["label"], "Source");
+    assert!(server["image"].as_str().unwrap().contains("a_test.gif"));
+    let source = &footer["children"][1];
+    assert_eq!(source["action"], "101:9001:1200000000000000000");
+    assert_eq!(source["children"][0]["text"], "#nsfw");
+    assert!(source["children"][1]["text"].as_str().unwrap().contains("2024"));
+    rig.after(
+        "equicord:extension-action",
+        &json!({"owner":"BetterForwards","slot":"message_accessory","id":"BetterForwards","action":server["action"]})
+            .to_string(),
+    );
+    let preview = crate::components::plugin_modal::OPENED
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    assert_eq!(preview["children"][1]["text"], "Source server");
+    assert_eq!(preview["children"][2]["text"], "17 members");
     crate::api::state::ingest(
         "CHANNEL_CREATE",
         r#"{"id":"3","guild_id":"101","type":0,"name":"other"}"#,
     );
     let footer = rig.message_accessory("BetterForwards", 3, 9, forwarded);
-    assert_eq!(footer["children"][0]["text"], "#nsfw");
+    assert_eq!(footer["children"].as_array().unwrap().len(), 1);
+    assert_eq!(footer["children"][0]["children"][0]["text"], "#nsfw");
     rig.disable("BetterForwards");
     crate::api::state::reset();
 }
