@@ -125,7 +125,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | friendCodes | lists, creates, copies and revokes friend codes through a modal, header bar button, toolbox action and plugin settings using /users/@me/invites; embedding directly inside Phoenix's native Add Friend tab remains missing |
 | friendTags | manages tags, user context menus and opens a &tag switcher modal from the toolbox or header bar to open tagged users' DMs and profiles; filtering inside Phoenix's native Ctrl+K quick switcher remains missing |
 | gameActivityToggle | Both the user area and toolbox update the synced game activity setting. The toolbox shows the next action instead of a checkbox. |
-| ghosted | ghost icon is a nickname icon on the author instead of on the DM list entry and never shows for group DMs; ghosted users list is a text confirm dialog with only Clear All, no per DM clear button or click to open the DM |
+| ghosted | DM decorators and the counter use the same filters. The list opens DMs and clears individual entries or all entries. Group DM placement still needs a live check. |
 | gifMaker | Make GIF resizes, captions and exports the first supported message image attachment. Three system font families. No Google Fonts, speech bubbles, video, embeds, GIF picker, image menu, edited preview or send |
 | githubRepos | profile section is a generic button shown for every user instead of a repo preview with language icons; no GitHub profile tab |
 | globalBadges | No CSP allow host notice. Needs Tested: round icons, both badge copy actions and the server invite modal |

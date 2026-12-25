@@ -8251,6 +8251,39 @@ fn auto_jump_opens_the_channel_of_a_notification_unless_focused_or_muted() {
 }
 
 #[test]
+fn ghosted_rechecks_filtered_dms_without_waiting_for_another_message() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let key = "plugins.Ghosted.ignoreGroupDms";
+    settings_model::set(key, true);
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"456","type":3,"name":"Group"}"#);
+    rig.builtin("Ghosted");
+    rig.pump();
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"id":"123","channel_id":"456","author":{"id":"200"},"content":"hello?"}"#,
+    );
+    let counter = || {
+        crate::plugin_api::extensions::list(Some("server_list"), None)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "ghosted-counter")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(counter()["hidden"], true);
+    settings_model::set(key, false);
+    rig.engine.handle(Task::Setting(key.into()));
+    assert_eq!(counter()["meta"]["badge"], 1);
+    assert_eq!(counter()["meta"]["tooltip"], "Group");
+    rig.before("equicord:send", r#"{"channelId":"456","content":"hello"}"#);
+    assert_eq!(counter()["hidden"], true);
+    rig.disable("Ghosted");
+    crate::api::state::reset();
+}
+
+#[test]
 fn batch8_content_warning_ghosted_drafts_and_collections_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
