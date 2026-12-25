@@ -13888,6 +13888,26 @@ fn spotify_idle_activity_expires_and_never_crosses_accounts() {
 }
 
 #[test]
+fn experiments_preview_plain_developer_links_without_applying_treatments() {
+    let mut rig = Rig::new();
+    rig.builtin("Experiments");
+    let card = rig.message_accessory(
+        "Experiments",
+        31,
+        32,
+        json!({"content": "dev://experiment/example_a/-1 dev://experiment/example_a/-1 dev://experiment/example_b/Blue-Button\n\
+            dev://playground/virtual-currency ||dev://experiment/private|| \x60dev://experiment/code\x60\n\
+            dev://experiment/__proto__ dev://playground/unknown dev://experiment/bad/path/extra <dev://experiment/hidden>"}),
+    );
+    assert_valid_ui_node(&card, "Experiments");
+    let cards = card["children"].as_array().unwrap();
+    assert_eq!(cards.len(), 3);
+    assert_eq!(cards[0]["children"][0]["children"][2]["text"], "Treatment -1");
+    assert_eq!(cards[1]["children"][0]["children"][2]["text"], "Treatment Blue-Button");
+    assert_eq!(cards[2]["children"][0]["children"][1]["text"], "virtual-currency");
+}
+
+#[test]
 fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
