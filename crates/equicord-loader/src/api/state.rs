@@ -413,6 +413,7 @@ fn record_channel(state: &mut ClientState, ch: &Value, guild_id: Option<&str>) {
         "parent_id": ch.get("parent_id").cloned().unwrap_or(Value::Null),
         "user_limit": ch.get("user_limit").and_then(Value::as_u64).unwrap_or(0),
         "nsfw": ch.get("nsfw").and_then(Value::as_bool).unwrap_or(false),
+        "thread_metadata": ch.get("thread_metadata"),
         "permission_overwrites": ch.get("permission_overwrites").cloned().unwrap_or_else(|| json!([])),
     });
     if let Some(gid) = resolved_guild {
@@ -564,6 +565,7 @@ fn record_guild(state: &mut ClientState, guild: &Value, self_member: Option<Valu
         "name": field("name").and_then(Value::as_str).unwrap_or_default(),
         "icon": field("icon").cloned().unwrap_or(Value::Null),
         "owner_id": field("owner_id").cloned().unwrap_or(Value::Null),
+        "rules_channel_id": field("rules_channel_id"),
         "features": field("features").cloned().unwrap_or_else(|| json!([])),
         "roles": array_field("roles"),
         "emojis": array_field("emojis"),

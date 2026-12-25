@@ -12094,6 +12094,28 @@ fn prepare_option_fills_display_names_down_to_the_choices() {
 }
 
 #[test]
+fn channel_badges_read_the_current_thread_state() {
+    use crate::plugin_api::extensions;
+    let mut rig = Rig::new();
+    let id = "300000000000000001";
+    let thread = json!({ "id": id, "guild_id": "20", "type": 11, "name": "Test", "thread_metadata": {"locked": true} });
+    crate::api::state::ingest("THREAD_CREATE", &thread.to_string());
+    extensions::record_active_channel(id.parse().unwrap());
+    settings_model::set("plugins.ChannelBadges.oneBadgePerChannel", true);
+    rig.builtin("ChannelBadges");
+    rig.after("equicord:render-header-bar", "{}");
+    rig.pump();
+    let badge = extensions::all_entries()
+        .into_iter()
+        .find(|entry| entry.owner == "ChannelBadges")
+        .unwrap();
+    assert_eq!(badge.meta["node"]["type"], "badge");
+    assert_eq!(badge.meta["node"]["text"], "Locked");
+    extensions::clear_active_channel();
+    crate::api::state::reset();
+}
+
+#[test]
 fn preview_message_shows_its_button_only_while_the_draft_has_text() {
     let mut rig = Rig::new();
     plugins::natives::register("getDraft", |_| Ok(json!("")));
