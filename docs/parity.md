@@ -161,7 +161,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | loginWithQR | no QR image decoding, cannot drop, choose or paste an image of the code, only a typed or pasted login link is accepted; no Scan QR Code entry in the settings sidebar |
 | markdownTables | Aligned tables below messages support per-table Raw toggles, bold cells and timestamps. Horizontal scrolling needs live verification. Missing inline replacement and mixed formatting. Skips spoiler messages and caps previews at 256 cells. |
 | mediaPlaybackSpeed | Voice and audio attachments use the plugin player. Click the rate for a picker from 0.25x to 3.5x or adjust in 0.25x steps. Native embed controls and video playback speed are unchanged. |
-| memberCount | The member list uses channel-specific online groups when updates identify a channel, otherwise the guild count. Missing thread sections and server tooltips. |
+| memberCount | The member list uses thread membership and presence updates, then channel groups or the guild count. Thread counts need live verification. Server tooltips are missing. |
 | mentionAvatars | User avatars and role icons appear below messages. Plugin modal mentions use native avatars. Missing inline chat and composer icons and animated hover. Previews skip spoiler messages and show up to 20 distinct mentions. |
 | messageBurst | Replies, uploads, stickers and TTS stay separate. Cancelling a merged send can still leave a failed message in chat. |
 | messageClickActions | Click actions include copying, quoting, reacting, pinning, deleting and opening existing threads. Missing native edit, reply and thread creation, selected-text quotes and a full emoji picker. |
