@@ -163,7 +163,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | mediaPlaybackSpeed | Voice and audio attachments use the plugin player. Click the rate for a picker from 0.25x to 3.5x or adjust in 0.25x steps. Native embed controls and video playback speed are unchanged. |
 | memberCount | The member list uses thread membership and presence updates, then channel groups or the guild count. Thread counts need live verification. Server tooltips are missing. |
 | mentionAvatars | User avatars and role icons appear below messages. Partial mentions fall back to cached server nicknames and avatars. Plugin modal mentions use native avatars. Missing inline chat and composer icons and animated hover. Previews skip spoiler messages and show up to 20 distinct mentions. |
-| messageBurst | Replies, uploads, stickers and TTS stay separate. Cancelling a merged send can still leave a failed message in chat. |
+| messageBurst | Queues edits per message so a delayed update cannot drop later parts of a burst. Replies, uploads, stickers and TTS stay separate. Cancelling a merged send can still leave a failed message in chat. |
 | messageClickActions | Click actions include copying, quoting, reacting, pinning, deleting and opening existing threads. Missing native edit, reply and thread creation, selected-text quotes and a full emoji picker. |
 | messageColors | Hex, RGB, RGBA and HSL previews support text, background and block modes below the message. Missing inline rendering. Skips spoiler messages and caps previews at 24. |
 | messageLinkEmbeds | Native previews support compact and rich layouts, optional backgrounds and jumps to the source. Missing nested previews, full message formatting and galleries beyond the first image. |
