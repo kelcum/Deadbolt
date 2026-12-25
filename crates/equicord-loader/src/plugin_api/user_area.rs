@@ -937,6 +937,18 @@ fn on_music_seek(pct: f32, app: *mut c_void) {
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn on_music_action_with_app(action: &'static str, app: *mut c_void) {
+    if action == "music:info" {
+        if let Some((track, true, _)) = active_music_track() {
+            crate::bridge::dispatch_event(
+                "equicord:music-info",
+                json!({
+                    "service": track.service, "title": track.title, "artist": track.artist,
+                    "album": track.album, "link": track.link, "cover": track.artwork_asset
+                }),
+            );
+        }
+        return;
+    }
     let is_spotify = SPOTIFY_STATE
         .lock()
         .ok()
@@ -1308,6 +1320,7 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             style.px::<2>(style.layout.gap, 10.0);
             style.put(style.layout.align_items, 4u8); // Center
         });
+        let top_row = g.attach_right_click(top_row, "music:info", on_music_action_with_app);
         card = g.child(card, g.child(g.child(top_row, art_slot), info));
 
         // Row 2: Scrubber Progress Bar + Timestamps (`00:10` .. `02:16`)
