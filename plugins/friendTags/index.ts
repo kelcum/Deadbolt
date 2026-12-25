@@ -1,25 +1,17 @@
 import * as DataStore from "@api/DataStore";
-import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, UserStore } from "@api/Stores";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
-import { openChannel, openUserProfile, showToast } from "@utils/native";
+import { openUserProfile } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
+import { loadTags, normalizeTag, openDmForUser, queryTaggedUsers, STORE_KEY } from "./search";
 
-const STORE_KEY = "vc-friendtags-tags";
 let tagsMap: Record<string, string[]> = {};
 let draftTag = "";
 const draftUsersByTag: Record<string, string> = {};
 const draftRenameByTag: Record<string, string> = {};
 let started = false;
-
-function normalizeTag(raw: string): string {
-    const tag = raw.trim().replace(/^&/, "").replace(/\s+/g, " ").trim().toLowerCase();
-    if (!tag || tag.length > 32 || tag.includes("&") || tag.includes(":")) return "";
-    if (Object.hasOwn(Object.prototype, tag) || tag === "__proto__" || tag === "constructor" || tag === "prototype") return "";
-    return tag;
-}
 
 function saveTags(): void {
     void DataStore.set(STORE_KEY, JSON.stringify(Object.entries(tagsMap).map(([tagName, userIds]) => ({ tagName, userIds }))));
@@ -211,60 +203,6 @@ const settings = definePluginSettings({
     },
 });
 
-function parseUserTags(text: string): string[] {
-    const trimmed = text.trim();
-    if (!trimmed) return [];
-    const matches = trimmed.match(/&([^&]+)/g);
-    if (matches) {
-        return matches.map(m => m.slice(1).trim().toLowerCase()).filter(Boolean);
-    }
-    return [trimmed.toLowerCase()];
-}
-
-function queryTaggedUsers(query: string): { userId: string; label: string; tags: string[]; }[] {
-    const requested = parseUserTags(query);
-    const matchingTags = Object.entries(tagsMap).filter(([tag, ids]) => {
-        if (!ids.length) return false;
-        if (!requested.length) return true;
-        return requested.some(q => tag === q || tag.includes(q));
-    });
-    const byUser = new Map<string, string[]>();
-    for (const [tag, ids] of matchingTags) {
-        for (const uid of ids) {
-            const list = byUser.get(uid) ?? [];
-            list.push(tag);
-            byUser.set(uid, list);
-        }
-    }
-    return [...byUser.entries()]
-        .map(([userId, tags]) => {
-            const u = UserStore.getUser(userId);
-            return { userId, label: String(u?.global_name || u?.username || userId), tags };
-        })
-        .sort((a, b) => a.label.localeCompare(b.label));
-}
-
-async function openDmForUser(userId: string): Promise<void> {
-    const existing = ChannelStore.getChannels().find((ch: any) =>
-        ch?.type === 1 && Array.isArray(ch.recipients)
-        && ch.recipients.some((r: any) => String(r?.id ?? r) === userId),
-    );
-    if (existing?.id) {
-        openChannel?.(String(existing.id), null);
-        return;
-    }
-    try {
-        const res = await RestAPI.post<{ id?: string; }>({
-            url: "/users/@me/channels",
-            body: { recipient_id: userId },
-        });
-        if (res.body?.id) openChannel?.(String(res.body.id), null);
-        else showToast?.("Could not open DM channel.", "warning");
-    } catch {
-        showToast?.("Could not open DM channel.", "danger");
-    }
-}
-
 function openTagSwitcher(): void {
     let query = "&";
     const buildBody = (): Equicord.UiNode => {
@@ -277,7 +215,7 @@ function openTagSwitcher(): void {
             size: "small",
             action: `chip:${tag}`,
         }));
-        const results = queryTaggedUsers(query === "&" ? "" : query);
+        const results = queryTaggedUsers(tagsMap, query === "&" ? "" : query);
         const rows: Equicord.UiNode[] = results.length
             ? results.map(item => ({
                 type: "row",
@@ -383,12 +321,8 @@ definePlugin({
 
     async start() {
         started = true;
-        const saved = await DataStore.get<string>(STORE_KEY);
-        if (!started || typeof saved !== "string") return;
-        try {
-            const parsed: { tagName: string; userIds: string[]; }[] = JSON.parse(saved);
-            tagsMap = Object.fromEntries(parsed.filter(tag => normalizeTag(tag.tagName) && Array.isArray(tag.userIds)).map(tag => [normalizeTag(tag.tagName), tag.userIds]));
-        } catch {}
+        const tags = await loadTags();
+        if (started) tagsMap = tags;
     },
 
     stop() {
