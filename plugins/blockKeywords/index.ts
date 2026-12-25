@@ -206,6 +206,10 @@ definePlugin({
         },
     },
 
+    renderMessageAccessory({ message }) {
+        if (handleMessageEvent(message) === false) return { type: "hide_message" };
+    },
+
     gatewayBefore: {
         MESSAGE_CREATE(data: Record<string, any>) {
             return handleMessageEvent(data);
