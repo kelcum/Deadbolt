@@ -807,6 +807,7 @@ declare namespace Equicord {
         openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
         openUserProfile?(userId: string): boolean;
         emojiForShortcode?(name: string): string | undefined;
+        shortcodeForEmoji?(emoji: string): string | undefined;
         nativePollCounts?(): boolean;
         setMutualServerDetails?(userId: string | null, details?: Record<string, string>): boolean;
         /** Opens your profile popout above `trigger`, your server profile when a guild is given. */
