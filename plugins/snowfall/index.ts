@@ -54,16 +54,17 @@ definePlugin({
         };
     },
     start() {
-        const flakes: { x: number; drift: number; size: number; opacity: number; progress: number }[] = [];
+        const flakes: { x: number; drift: number; size: number; opacity: number; progress: number; shape: number; angle: number }[] = [];
         let last = Date.now();
         let due = 0;
         setInterval(() => {
             const now = Date.now();
-            const elapsed = Math.min(now - last, 100);
+            const elapsed = Math.max(0, Math.min(now - last, 100));
             last = now;
             const view = viewport();
             if (!view) return;
             const { width, height } = view;
+            if (width <= 0 || height <= 0) return;
             const { typeOfSnow, maxSize, speed, flakesPerSecond } = settings.store;
             if (WindowStore.isFocused()) due += elapsed * flakesPerSecond / 1000;
             while (due >= 1 && flakes.length < 512) {
@@ -71,17 +72,21 @@ definePlugin({
                     x: Math.random(), drift: Math.random() * 200 - 100,
                     size: 10 + Math.random() * (maxSize - 10),
                     opacity: 0.5 + Math.random() / 2, progress: 0,
+                    shape: Math.floor(Math.random() * 3), angle: Math.random() * height * 0.8,
                 });
                 due--;
             }
             due %= 1;
             for (const flake of flakes) flake.progress += elapsed * speed / (500 * height);
             while (flakes[0]?.progress >= 1) flakes.shift();
-            draw(flakes.map(({ x, drift, size, opacity, progress }) => ({
+            draw(flakes.map(({ x, drift, size, opacity, progress, shape, angle }) => ({
                 x: x * (width - size) + drift * progress,
                 y: progress * (height + 2 * size) - 2 * size,
                 size, opacity: opacity * (1 - progress), round: true,
-                text: typeOfSnow === "solid" ? undefined : "❄",
+                text: typeOfSnow === "text" ? "❄" : undefined,
+                icon: typeOfSnow === "image"
+                    ? `equicord/snowfall/${shape}-${Math.floor(progress * angle * 12 / (shape === 1 ? 45 : 60)) % 12}.svg`
+                    : undefined,
             })));
         }, 33);
     },
