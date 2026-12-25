@@ -101,24 +101,32 @@ fn locate(image: &Image) -> Result<(usize, usize), String> {
             continue;
         };
         let mut style = None;
+        let mut halves = [false; 2];
         flow::walk::<()>(image, start, end, |insn, state| {
             if let Op::Store { src, mem, size, .. } = insn.op {
                 if mem.offset == color && size == 4 && state.operand(src) == Value::Constant(1) {
                     style = mem.base;
-                } else if mem.offset == color + 4
-                    && size == 16
-                    && style.is_some()
+                    halves = [false; 2];
+                } else if style.is_some()
                     && style == mem.base
-                    && matches!(
-                        state.operand(src),
-                        Value::Loaded {
-                            from: Holder::Argument(1),
-                            offset: 0,
-                            size: 16
-                        }
-                    )
+                    && let Value::Loaded {
+                        from: Holder::Argument(1),
+                        offset,
+                        size: read,
+                    } = state.operand(src)
+                    && size == read
+                    && mem.offset == color + 4 + offset
                 {
-                    sites.push((site, setter));
+                    match (offset, size) {
+                        (0, 16) => halves = [true; 2],
+                        (0, 8) => halves[0] = true,
+                        (8, 8) => halves[1] = true,
+                        _ => {}
+                    }
+                    if halves == [true; 2] {
+                        sites.push((site, setter));
+                        return ControlFlow::Break(());
+                    }
                 }
             }
             ControlFlow::Continue(())
@@ -131,7 +139,7 @@ fn locate(image: &Image) -> Result<(usize, usize), String> {
     Ok(target)
 }
 
-pub(crate) fn member_color(user: u64) -> Option<[f32; 4]> {
+pub(crate) fn member_color(user: u64, plain: bool) -> Option<[f32; 4]> {
     if user == 0 {
         return None;
     }
@@ -139,7 +147,7 @@ pub(crate) fn member_color(user: u64) -> Option<[f32; 4]> {
         .read()
         .unwrap_or_else(|err| err.into_inner())
         .as_ref()
-        .is_some_and(|palette| palette.members && !palette.dms_only && !palette.keep_roles)
+        .is_some_and(|palette| palette.members && !palette.dms_only && (!palette.keep_roles || plain))
     {
         return resolve_color(&user.to_string(), true, 0.0);
     }
@@ -371,15 +379,19 @@ fn edit_user_color_respects_override_role_color_and_does_not_overwrite_custom_us
         members: true,
         me: String::new(),
     });
-    assert_eq!(member_color(848339671629299742), Some(cuc_blue));
-    assert_eq!(member_color(100), Some([350.0 / 360.0, 1.0, 0.7, 1.0]));
+    assert_eq!(member_color(848339671629299742, false), Some(cuc_blue));
+    assert_eq!(member_color(100, false), Some([350.0 / 360.0, 1.0, 0.7, 1.0]));
+    IRC.write().unwrap().as_mut().unwrap().keep_roles = true;
+    assert_eq!(member_color(100, false), None);
+    assert_eq!(member_color(100, true), Some([350.0 / 360.0, 1.0, 0.7, 1.0]));
+    assert_eq!(member_color(848339671629299742, false), Some(cuc_blue));
     IRC.write().unwrap().as_mut().unwrap().members = false;
-    assert_eq!(member_color(100), None);
-    assert_eq!(member_color(848339671629299742), Some(cuc_blue));
+    assert_eq!(member_color(100, true), None);
+    assert_eq!(member_color(848339671629299742, false), Some(cuc_blue));
     *IRC.write().unwrap() = None;
-    assert_eq!(member_color(848339671629299742), Some(cuc_blue));
+    assert_eq!(member_color(848339671629299742, false), Some(cuc_blue));
     crate::api::settings_model::set("plugins.CustomUserColors.colorInServers", false);
-    assert_eq!(member_color(848339671629299742), None);
+    assert_eq!(member_color(848339671629299742, false), None);
     crate::api::settings_model::set("plugins.CustomUserColors.colorInServers", true);
 
     COLORS.write().unwrap_or_else(|e| e.into_inner()).clear();
