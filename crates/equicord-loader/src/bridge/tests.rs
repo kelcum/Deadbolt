@@ -4502,6 +4502,25 @@ fn i_love_spam_preserves_high_flags_and_scrubs_cached_replies() {
     state::reset();
     rig.builtin("ILoveSpam");
     let flags = (1u64 << 36) | 8;
+    let entry = json!({"user":{"id":"200","flags":flags | (1 << 20)}});
+    let merged = json!({"merged_members":[[entry]], "merged_presences":{"friends":[entry],"guilds":[[entry]]}});
+    for event in ["READY", "READY_SUPPLEMENTAL"] {
+        let Some(Verdict::Replace(out)) = rig.before(event, &merged.to_string()) else {
+            panic!("expected merged users in {event}");
+        };
+        let data: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(data["merged_members"][0][0]["user"]["flags"], flags);
+        assert_eq!(data["merged_presences"]["friends"][0]["user"]["flags"], flags);
+        assert_eq!(data["merged_presences"]["guilds"][0][0]["user"]["flags"], flags);
+        assert!(matches!(rig.before(event, &out), Some(Verdict::Pass)));
+    }
+    let guild = json!({"members":[entry], "presences":[entry], "voice_states":[{"member":entry}]});
+    let Some(Verdict::Replace(out)) = rig.before("GUILD_CREATE", &guild.to_string()) else {
+        panic!("expected guild users");
+    };
+    let data: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(data["presences"][0]["user"]["flags"], flags);
+    assert_eq!(data["voice_states"][0]["member"]["user"]["flags"], flags);
     for id in ["11", "12"] {
         state::ingest(
             "MESSAGE_CREATE",
