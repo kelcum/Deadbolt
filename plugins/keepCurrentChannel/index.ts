@@ -44,6 +44,12 @@ definePlugin({
         GUILD_CREATE({ id }) {
             if (pending?.guildId === id) restore();
         },
+        CHANNEL_CREATE({ id }) {
+            if (pending?.channelId === id) restore();
+        },
+        THREAD_CREATE({ id }) {
+            if (pending?.channelId === id) restore();
+        },
     },
 
     async start() {
