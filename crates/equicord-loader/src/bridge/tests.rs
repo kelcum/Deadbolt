@@ -11883,6 +11883,34 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
     let wire: Value = serde_json::from_str(&sent[0]).unwrap();
     assert_eq!(wire["op"], 4);
     assert_eq!(wire["d"]["channel_id"], "vc-dest");
+    let leave = "plugins.FollowVoiceUser.leaveWhenUserLeaves";
+    settings_model::set(leave, true);
+    let friend = "200000000000000000";
+    for channel in [json!("vc-dest"), Value::Null, json!("vc-me")] {
+        rig.after(
+            "VOICE_STATE_UPDATE",
+            &json!({"user_id":friend,"channel_id":channel}).to_string(),
+        );
+    }
+    assert!(crate::api::gateway::drain_queued_sends().is_empty());
+    for _ in 0..2 {
+        rig.after(
+            "VOICE_STATE_UPDATE",
+            &json!({"user_id":friend,"channel_id":null}).to_string(),
+        );
+    }
+    let sent = crate::api::gateway::drain_queued_sends();
+    assert_eq!(sent.len(), 1);
+    let wire: Value = serde_json::from_str(&sent[0]).unwrap();
+    assert_eq!(wire["d"]["guild_id"], "g1");
+    assert!(wire["d"]["channel_id"].is_null());
+    rig.after("RELATIONSHIP_UPDATE", &json!({"id":friend,"type":2}).to_string());
+    rig.after(
+        "VOICE_STATE_UPDATE",
+        &json!({"user_id":friend,"channel_id":"vc-other"}).to_string(),
+    );
+    assert!(crate::api::gateway::drain_queued_sends().is_empty());
+    settings_model::remove(leave);
     rig.disable("FollowVoiceUser");
 
     // 3. WaitForSlot: queues op 4 when a user leaves a full voice channel
