@@ -10138,6 +10138,60 @@ fn batch9_gateway_and_rest_plugins_watching_typing_unreads_friends_connections_a
 }
 
 #[test]
+fn mutual_group_collection_lists_and_opens_each_shared_channel() {
+    use crate::api::state;
+    use crate::plugin_api::profile_sections::test_sections;
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "READY",
+        r#"{"user":{"id":"100"},"users":[{"id":"848339671629299742","username":"Alice"}],"guilds":[],"private_channels":[{"id":"77","type":3,"name":"Old","icon":"abc","recipient_ids":["848339671629299742","201"],"last_message_id":"111"},{"id":"78","type":3,"name":"New","recipient_ids":["848339671629299742"],"last_message_id":"222"},{"id":"79","type":3,"recipient_ids":["201"]}]}"#,
+    );
+    let plugin = "MutualGroupDMs";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name MutualGroupDMs\n"))
+        .unwrap();
+    settings_model::set("plugins.MutualGroupDMs.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+    })({...equicord,native:{...equicord.native,openChannel: id=>equicord.storage.set("opened",id)},
+        ui:{...equicord.ui,modals:{...equicord.ui.modals,open(options){
+            equicord.storage.set("rows",options.body.children);
+            Promise.resolve().then(()=>{options.onAction("79");options.onAction("77");});
+            return {close:options.onClose};
+        }}}});
+    "#,
+        ]
+        .concat(),
+    );
+    test_sections(848339671629299742, false);
+    rig.pump();
+    let entries = test_sections(848339671629299742, false);
+    let (_, _, node, collection) = entries.iter().find(|(owner, _, _, _)| owner == plugin).unwrap();
+    assert!(*collection);
+    assert_eq!(node["count"], 2);
+    assert_eq!(
+        node["previews"][1]["src"],
+        "https://cdn.discordapp.com/channel-icons/77/abc.png?size=64"
+    );
+    rig.after(
+        "equicord:extension-click",
+        r#"{"slot":"profile_collection","owner":"MutualGroupDMs","action":"848339671629299742"}"#,
+    );
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_eq!(data["rows"][0]["action"], "78");
+    assert_eq!(data["opened"], "77");
+    rig.disable(plugin);
+    state::reset();
+}
+
+#[test]
 fn music_controls_copy_full_track_details_and_adjust_tidal_volume() {
     let mut rig = Rig::new();
     let plugin = "MusicControls";
