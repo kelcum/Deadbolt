@@ -1873,6 +1873,55 @@ fn silenced_users_lose_their_mentions() {
 }
 
 #[test]
+fn ignoring_one_call_only_stops_the_current_local_ring() {
+    use crate::api::{gateway, state};
+
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest("CHANNEL_CREATE", r#"{"id":"12","type":3}"#);
+    rig.builtin("IgnoreCalls");
+    rig.after("READY", r#"{"user":{"id":"5"}}"#);
+    let call =
+        json!({"channel_id":"12","message_id":"1","region":"us-east","ringing":["5","6"],"ongoing_rings":["5","7"]});
+    assert!(matches!(
+        rig.before("CALL_CREATE", &call.to_string()),
+        Some(Verdict::Pass)
+    ));
+    let menu = json!({"navId":"gdm-context","navIds":["gdm-context"],"channelId":"12","children":[]}).to_string();
+    assert!(
+        matches!(rig.before("equicord:context-menu-patch", &menu),Some(Verdict::Replace(rows)) if rows.contains("vc-ignore-current-call"))
+    );
+    gateway::enable_local();
+    rig.click(
+        "context_menu",
+        "IgnoreCalls",
+        "vc-ignore-current-call",
+        json!({"target":"gdm-context","channelId":"12"}),
+    );
+    let frame = gateway::next_local_frame();
+    gateway::disable_local();
+    let event: Value = serde_json::from_slice(&frame.unwrap().bytes).unwrap();
+    assert_eq!(event["t"], "CALL_UPDATE");
+    assert_eq!(
+        event["d"],
+        json!({"channel_id":"12","message_id":"1","region":"us-east","ringing":["6"],"ongoing_rings":["7"]})
+    );
+    assert!(matches!(
+        rig.before("CALL_UPDATE", &call.to_string()),
+        Some(Verdict::Replace(_))
+    ));
+    assert!(matches!(
+        rig.before("CALL_CREATE", r#"{"channel_id":"12","message_id":"2","ringing":["5"]}"#),
+        Some(Verdict::Pass)
+    ));
+    rig.after("CALL_DELETE", r#"{"channel_id":"12"}"#);
+    assert!(
+        matches!(rig.before("equicord:context-menu-patch", &menu),Some(Verdict::Replace(rows)) if !rows.contains("vc-ignore-current-call"))
+    );
+    state::reset();
+}
+
+#[test]
 fn ignored_calls_do_not_ring() {
     let mut rig = Rig::new();
     rig.builtin("IgnoreCalls");
