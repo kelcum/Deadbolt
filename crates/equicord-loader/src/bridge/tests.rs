@@ -16162,6 +16162,66 @@ fn composer_edits_pass_a_string_to_their_natives() {
 }
 
 #[test]
+fn server_info_opens_profiles_and_lists_shared_guild_icons() {
+    let mut rig = Rig::new();
+    let plugin = "ServerInfo";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ServerInfo\n"))
+        .unwrap();
+    settings_model::set("plugins.ServerInfo.enabled", true);
+    rig.load(plugin,&["((equicord)=>{\n",code,r#"
+        })({...equicord,
+            stores:{...equicord.stores,guilds:()=>Array.from({length:4},(_,i)=>({
+                id:String(i+1),name:"Guild "+i,icon:i===0?"a_one":null,members:[{user_id:"42"}]
+            })),guild:()=>({id:"1",members:[{user_id:"42"}]})},
+            native:{...equicord.native,openUserProfile:id=>equicord.storage.set("user",id)},
+            RestAPI:{...equicord.RestAPI,get:async()=>({body:{id:"1",name:"Guild",icon:"a_one",banner:"two",owner_id:"42"}})},
+            ui:{...equicord.ui,modals:{...equicord.ui.modals,open(opts) {
+                if(opts.body.type==="image") {
+                    equicord.storage.set("large"+opts.body.height,opts.body.src);
+                    return {};
+                }
+                Promise.resolve().then(()=>{
+                    opts.onAction("icon");
+                    opts.onAction("banner");
+                    opts.onAction("tab:mutual");
+                });
+                return {update({body}) {
+                    const row=body.children.at(-1).children[0];
+                    equicord.storage.set("row",row);
+                    opts.onAction(row.action);
+                }};
+            }}}
+        });
+    "#].concat());
+    let menu = json!({"navId":"guild-header-popout","navIds":["guild-header-popout"],"guildId":"1","children":[[{"id":"privacy","native":true}]]});
+    let Some(Verdict::Replace(out)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+        panic!("missing menu")
+    };
+    assert!(out.contains("CircleInformation.svg"), "{out}");
+    rig.click(
+        "context_menu",
+        plugin,
+        "vc-server-info",
+        json!({"target":"guild-header-popout","guildId":"1"}),
+    );
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_eq!(
+        data["large512"],
+        "https://cdn.discordapp.com/icons/1/a_one.gif?size=2048"
+    );
+    assert_eq!(
+        data["large384"],
+        "https://cdn.discordapp.com/banners/1/two.webp?size=2048"
+    );
+    assert_eq!(data["user"], "42");
+    assert_eq!(data["row"]["children"][2]["name"], "Guild 0");
+    assert_eq!(data["row"]["children"][5]["text"], "+1");
+}
+
+#[test]
 fn modal_plugins_open_code_image_and_markdown_nodes() {
     fn nodes<'a>(node: &'a Value, kind: &str, found: &mut Vec<&'a Value>) {
         if node["type"] == kind {
