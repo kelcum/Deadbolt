@@ -250,6 +250,7 @@ fn surface_target_json(target: crate::plugin_api::surface_classes::PointerTarget
             "surface": target.surface,
             "bounds": target.bounds,
             "nativeId": target.native_id,
+            "nativeKey": target.native_key.map(|key| key.to_string()),
         })
     };
     let mut snapshot = element(&target);

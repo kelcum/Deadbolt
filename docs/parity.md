@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 97 are at parity, 193 are partial, 69 are stubs and 3 have no upstream.
+Of 362 plugins, 97 are at parity, 194 are partial, 68 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -101,6 +101,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | discordDevBanner | Shows the configured banner in the header. Uses the Phoenix binary ID for {buildHash}. The client version and build number are available on Windows. |
 | downloadAllAttachments | attachments over the 32 MiB plugin fetch limit fail, and large ones can exceed the 256 MiB plugin heap long before upstream's 1 GiB cap |
 | draftNavigator | Lists saved drafts and opens from settings, the toolbox and the chat bar. On arm64, unsaved changes are missing until Phoenix writes drafts to disk. |
+| dragify | Drag a member, channel or server into chat to insert a mention, link or invite. Only keyed native rows are supported. Mouse release events are missing on arm64. |
 | editUsers | avatar URL, banner URL, username colour and override role colour are saved but never applied; profile effect, nameplate and profile frame never applied; no local image upload or image backup export/import; no cosmetics from shop link or copy from another user; keepServerAvatar/keepServerBanner unused; overrides only hit live gateway payloads, not REST-loaded history or profiles |
 | equicordHelper | plugin cards are a switch and settings button in a card, not Equicord plugin cards (accessories cannot render plugin_card), no tooltips on required or missing plugin cards; buttons and cards shown for any author in the guild, not only helpers (no member roles store); VC support warning fires on send instead of channel select (no channel select event) |
 | equiTweaks | autoCorrect toggle shows but is never applied to the editor; account standing button shows an alert instead of opening the account standing settings panel; not implemented: noMirroredCamera, removeActivitySection, showYourOwnActivityButtons, forceRoleIcon, restoreFileDownloadButton, noModalAnimation, disableAdoptTagPrompt, disableHolidayNotifications, jsonGateway, hideVoiceIndicatorForMutedChannels, removeChannelSuggestions, showAllBadges, gifPickerTyping; /refresh-commands only reports a count and refreshes nothing |
@@ -244,7 +245,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | Plugin | Missing |
 | --- | --- |
 | dragFavoriteEmotes | metadata only, favorite emotes cannot be reordered by dragging |
-| dragify | settings only, dragging users, channels or servers into chat does nothing: no mention, link or invite insertion |
 | f8break | metadata only, F8 does not pause the client |
 | fakeProfileThemes | settings only: no decoding of 3y3 colors from bios into profile themes, no profile editor color pickers or copy-3y3 button, nitroFirst never read |
 | fileUpload | only re-hosts remote URLs via Catbox, Litterbox or ShareX; Zipline, Nest, EzHost, encrypting host, S3, 0x0, Gofile, PixelVault, PixelDrain, WebDAV not implemented; no local file upload (Choose File) and no Upload to Host submenu of draft attachments since composer uploads and a file picker are not exposed; no upload interception of attachments, paste auto-upload, Discord size limit bypass (setting only toggled), progress bar, autoSend/autoFormat, APNG to GIF |

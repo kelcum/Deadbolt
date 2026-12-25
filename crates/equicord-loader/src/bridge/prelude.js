@@ -1440,10 +1440,10 @@
         "onMouseEnterCapture", "onMouseLeaveCapture",
     ];
 
-    const surfaceElement = (id, surface, bounds, nativeId, ancestors) => {
+    const surfaceElement = (id, surface, bounds, nativeId, ancestors, nativeKey) => {
         const instance = { bounds, ancestors, value: null };
         instance.value = Object.freeze({
-            id, surface, nativeId,
+            id, surface, nativeId, nativeKey: nativeKey ?? undefined,
             contains(node) {
                 return node === instance.value || surfaceRecords.get(node)?.ancestors.includes(id) === true;
             },
@@ -1456,7 +1456,7 @@
         return instance;
     };
 
-    const eventSurfaceElement = ({ id, surface, bounds, nativeId }, ancestors) => {
+    const eventSurfaceElement = ({ id, surface, bounds, nativeId, nativeKey }, ancestors) => {
         const mounted = surfaceElements.get(id);
         if (mounted) return mounted.value;
         const existing = surfaceTargets.get(id)?.deref();
@@ -1465,7 +1465,7 @@
             existing.ancestors = ancestors;
             return existing.value;
         }
-        const instance = surfaceElement(id, surface, bounds, nativeId, ancestors);
+        const instance = surfaceElement(id, surface, bounds, nativeId, ancestors, nativeKey);
         surfaceTargets.set(id, new WeakRef(instance));
         releaseSurfaceTarget.register(instance, id);
         return instance.value;

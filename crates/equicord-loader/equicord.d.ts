@@ -594,6 +594,7 @@ declare namespace Equicord {
         readonly id: string;
         readonly surface: SurfaceId;
         readonly nativeId?: string;
+        readonly nativeKey?: string;
         contains(node: unknown): boolean;
         getBoundingClientRect(): Readonly<{
             x: number; y: number; width: number; height: number;
