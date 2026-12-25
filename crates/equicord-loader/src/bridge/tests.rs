@@ -10759,6 +10759,21 @@ fn markdown_tables_render_and_toggle_independently() {
     render(5001);
     rig.pump();
     assert_eq!(render(5001).unwrap()["children"][0]["type"], "card");
+    let formatted = rig.message_accessory(
+        plugin,
+        42,
+        5007,
+        json!({"content":"Item | Time\n--- | ---\n**First** | <t:1798000000:R>\nNext | Later"}),
+    );
+    let card = &formatted["children"][0];
+    let cells = &card["children"][2]["children"];
+    assert_eq!(cells[0]["children"][0]["text"], "First");
+    assert_eq!(cells[0]["children"][0]["weight"], 600);
+    assert_eq!(cells[1]["children"][0]["type"], "markdown");
+    assert_eq!(
+        card["scrollWidth"].as_u64().unwrap(),
+        cells[0]["width"].as_u64().unwrap() + cells[1]["width"].as_u64().unwrap() + 28
+    );
     for (id, text) in [
         (5002, "~~~md\na|b\n---|---\n1|2\n~~~"),
         (5003, "    a|b\n    ---|---\n    1|2"),

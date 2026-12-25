@@ -1595,7 +1595,7 @@ pub(crate) fn render_extension_node_at(
             }
             container
         }
-        "avatar" | "badge" | "dot" => crate::components::plugin_modal::render_node(g, node, depth),
+        "avatar" | "badge" | "dot" | "markdown" => crate::components::plugin_modal::render_node(g, node, depth),
         "image" if slot == "message_accessory" => {
             let src = node["src"].as_str().unwrap_or_default();
             if !src.starts_with("https://cdn.discordapp.com/attachments/")
@@ -1633,6 +1633,21 @@ pub(crate) fn render_extension_node_at(
                     container,
                     render_extension_node_at(g, next, slot, owner, id, child, context.child(None)),
                 );
+            }
+            if slot == "message_accessory"
+                && let Some(width) = node["scrollWidth"].as_f64().filter(|&w| w > 0.0)
+                && let Some(place) = next()
+            {
+                let track = g.style(container, |style| {
+                    style.px::<1>(style.layout.size, width.min(32768.0) as f32);
+                    style.flex_shrink(0.0);
+                });
+                let viewport = g.scroll_box(place, None, None, None, false, g.child(g.div(), track));
+                return g.style(viewport, |style| {
+                    style.width(1.0);
+                    style.px::<1>(style.layout.min_size, 0.0);
+                    style.put(style.layout.overflow, [3u8, 2u8]);
+                });
             }
             container
         }
