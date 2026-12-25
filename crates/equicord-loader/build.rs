@@ -74,10 +74,27 @@ fn main() {
         println!("cargo:rustc-env=STARDUST_WORKER={}", worker.display());
     }
 
-    let git = Path::new(&root).join("../../.git");
+    let git_dir = std::process::Command::new("git")
+        .args(["rev-parse", "--git-dir"])
+        .current_dir(&root)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let path = Path::new(&raw);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                Path::new(&root).join(path)
+            }
+        })
+        .unwrap_or_else(|| Path::new(&root).join("../../.git"));
     for path in ["HEAD", "refs/heads", "packed-refs"] {
-        println!("cargo:rerun-if-changed={}", git.join(path).display());
+        println!("cargo:rerun-if-changed={}", git_dir.join(path).display());
     }
+    println!("cargo:rerun-if-env-changed=EQUICORD_GIT_HASH");
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     let hash = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(&root)
@@ -85,6 +102,9 @@ fn main() {
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or_else(|| env::var("EQUICORD_GIT_HASH").ok().filter(|value| !value.is_empty()))
+        .or_else(|| env::var("GITHUB_SHA").ok().filter(|value| !value.is_empty()))
         .unwrap_or_default();
     println!("cargo:rustc-env=EQUICORD_GIT_HASH={hash}");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");

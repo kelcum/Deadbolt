@@ -1,5 +1,6 @@
 // Native Equicord settings section, prepended to the sidebar's section table.
 
+mod footer;
 pub mod tabs;
 
 use core::arch::global_asm;
@@ -1182,6 +1183,7 @@ pub fn install(image: &Image) -> Result<Installed, String> {
         Err(err) => crate::log(&format!("settings: outer scroll locator: {err}")),
     }
 
+    footer::install(image);
     Ok(Installed { status })
 }
 
