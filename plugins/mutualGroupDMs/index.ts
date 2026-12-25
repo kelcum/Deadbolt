@@ -43,6 +43,10 @@ function getGroupDMName(channel: Record<string, any>): string {
         .join(", ");
 }
 
+function groupCountLabel(count: number) {
+    return `${count || "No"} Mutual Group${count === 1 ? "" : "s"}`;
+}
+
 function groupIcon(channel: Record<string, any>) {
     return channel.icon ? `https://cdn.discordapp.com/channel-icons/${channel.id}/${channel.icon}.png?size=64` : undefined;
 }
@@ -77,10 +81,10 @@ definePlugin({
         render({ user }) {
             if (user.bot || user.id === UserStore.getCurrentUser()?.id) return null;
             const groups = findMutualGroupDMs(user.id);
-            if (!groups.length) return { type: "text", text: "You don't have any group chats in common.", color: "muted" };
-            const rows = groupRows(groups.slice(0, 8));
+            const rows = groupRows(groups.length > 64 ? groups.slice(0, 63) : groups);
+            if (!rows.length) rows.push({ type: "text", text: "You don't have any group chats in common.", color: "muted" });
             if (groups.length > rows.length) rows.push({ type: "button", id: "all", label: "View All Groups", action: "all" });
-            return rows;
+            return { label: groupCountLabel(groups.length), content: rows };
         },
     },
 
@@ -91,7 +95,7 @@ definePlugin({
             const count = groups.length;
             return {
                 type: "profile_collection",
-                label: `${count || "No"} Mutual Group${count === 1 ? "" : "s"}`,
+                label: groupCountLabel(count),
                 count, action: user.id,
                 previews: groups.slice(0, count === 4 ? 4 : 3).map(channel => ({
                     src: groupIcon(channel),

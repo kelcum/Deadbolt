@@ -12915,11 +12915,14 @@ fn mutual_group_collection_lists_and_opens_each_shared_channel() {
     let data = rig.storage(plugin);
     assert_eq!(data["rows"][0]["action"], "78");
     assert_eq!(data["opened"], "77");
-    use crate::plugin_api::profile_sections::test_tabs;
-    test_tabs(848339671629299742);
+    use crate::plugin_api::profile_sections::{test_age_tabs, test_tabs};
+    let user = 848339671629299742;
+    test_tabs(user);
+    test_tabs(user + 1);
     rig.pump();
-    let tabs = test_tabs(848339671629299742).0;
-    assert_eq!(tabs[0].0, "Mutual Groups");
+    let tabs = test_tabs(user).0;
+    assert_eq!(tabs[0].0, "2 Mutual Groups");
+    assert_eq!(test_tabs(user + 1).0[0].0, "No Mutual Groups");
     assert_eq!(tabs[0].1["children"][0]["action"], "78");
     for (channel, expected) in [("79", "77"), ("78", "78")] {
         rig.after(
@@ -12927,6 +12930,26 @@ fn mutual_group_collection_lists_and_opens_each_shared_channel() {
             &json!({"slot":"profile_tab","owner":plugin,"userId":"848339671629299742","action":channel}).to_string(),
         );
         assert_eq!(rig.storage(plugin)["opened"], expected);
+    }
+    for n in 1..=65 {
+        state::ingest(
+            "CHANNEL_CREATE",
+            &json!({"id":(1000+n).to_string(),"type":3,"recipient_ids":[(user+1).to_string()]}).to_string(),
+        );
+        if matches!(n, 1 | 64 | 65) {
+            test_age_tabs(user + 1);
+            test_tabs(user + 1);
+            rig.pump();
+            let tabs = test_tabs(user + 1).0;
+            let rows = tabs[0].1["children"].as_array().unwrap();
+            assert_eq!(rows.len(), n.min(64));
+            if n == 1 {
+                assert_eq!(tabs[0].0, "1 Mutual Group");
+            } else {
+                assert_eq!(tabs[0].0, format!("{n} Mutual Groups"));
+                assert_eq!(rows[63]["action"] == "all", n > 64);
+            }
+        }
     }
     rig.disable(plugin);
     state::reset();
