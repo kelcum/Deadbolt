@@ -283,12 +283,17 @@ fn gif_maker_offers_supported_images_and_respects_the_selected_attachment() {
     let mut rig = Rig::new();
     crate::api::state::reset();
     rig.builtin("GifMaker");
-    for (id, filename) in [("1", "test.png"), ("2", "test.txt")] {
+    for (id, filename, mime, offered) in [
+        ("1", "test.png", "", true),
+        ("2", "test.txt", "", false),
+        ("5", "no-extension", "image/gif", true),
+        ("6", "test.png", "text/plain", false),
+    ] {
         crate::api::state::ingest(
             "MESSAGE_CREATE",
             &json!({
                 "id": id, "channel_id": "3", "author": { "id": "1", "username": "nobody" },
-                "attachments": [{ "filename": filename, "url": "https://example.invalid/test.png" }]
+                "attachments": [{ "filename": filename, "content_type": mime, "url": "https://example.invalid/test.png" }]
             })
             .to_string(),
         );
@@ -299,7 +304,7 @@ fn gif_maker_offers_supported_images_and_respects_the_selected_attachment() {
         let verdict = rig.before(crate::plugin_api::context_menu::PATCH_EVENT, &menu.to_string());
         assert_eq!(
             matches!(verdict, Some(Verdict::Replace(json)) if json.contains("Make GIF")),
-            id == "1"
+            offered
         );
     }
     crate::api::state::ingest(
@@ -310,6 +315,22 @@ fn gif_maker_offers_supported_images_and_respects_the_selected_attachment() {
         json!({"navId":"image-context","navIds":["image-context"],"channelId":"3","messageId":"4","children":[]});
     let event = crate::plugin_api::context_menu::PATCH_EVENT;
     assert!(matches!(rig.before(event, &menu.to_string()), Some(Verdict::Replace(json)) if json.contains("Make GIF")));
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"7","channel_id":"3","content":"look <https://example.invalid/clip.gif?size=2>"}"#,
+    );
+    menu["messageId"] = json!("7");
+    assert!(matches!(rig.before(event, &menu.to_string()), Some(Verdict::Replace(json)) if json.contains("Make GIF")));
+    menu["emojiId"] = json!("88");
+    assert!(!matches!(rig.before(event, &menu.to_string()), Some(Verdict::Replace(json)) if json.contains("Make GIF")));
+    menu.as_object_mut().unwrap().remove("emojiId");
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"8","channel_id":"3","content":"https://example.invalid/clip.gif.txt"}"#,
+    );
+    menu["messageId"] = json!("8");
+    assert!(!matches!(rig.before(event, &menu.to_string()), Some(Verdict::Replace(json)) if json.contains("Make GIF")));
+    menu["messageId"] = json!("4");
     menu["attachmentId"] = json!("999");
     assert!(!matches!(rig.before(event, &menu.to_string()), Some(Verdict::Replace(json)) if json.contains("Make GIF")));
     crate::api::state::reset();
