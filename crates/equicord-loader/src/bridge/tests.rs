@@ -5810,6 +5810,44 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
 }
 
 #[test]
+fn show_me_your_name_formats_history_once_and_respects_changed_nicknames() {
+    use crate::api::state;
+    let mut rig = Rig::new();
+    state::reset();
+    rig.builtin("ShowMeYourName");
+    let alice = json!({"id":"11","username":"ali","global_name":"Alice"});
+    let msg = json!({"id":"444","channel_id":"22","author":alice,"member":{"nick":"Al"},"content":"untouched",
+        "mentions":[{"id":"12","username":"bob","global_name":"Robert"}],"referenced_message":{"author":alice}});
+    state::ingest("MESSAGE_CREATE", &msg.to_string());
+    let mut live = msg.clone();
+    live["id"] = json!("445");
+    let Some(Verdict::Replace(live)) = rig.before("MESSAGE_CREATE", &live.to_string()) else {
+        panic!("unformatted message")
+    };
+    state::ingest("MESSAGE_CREATE", &live);
+    for _ in 0..2 {
+        rig.after("equicord:messages-loaded", r#"{"channelId":"22"}"#);
+    }
+    for id in ["444", "445"] {
+        let result = state::query("message", "22", id);
+        assert_eq!(result["member"]["nick"], "Al [Alice] (@ali)");
+        assert_eq!(result["mentions"][0]["global_name"], "Robert (@bob)");
+        assert_eq!(result["referenced_message"]["author"]["global_name"], "Alice (@ali)");
+        assert_eq!(result["content"], "untouched");
+    }
+    state::ingest(
+        "MESSAGE_UPDATE",
+        r#"{"id":"444","channel_id":"22","member":{"nick":"A"}}"#,
+    );
+    rig.after("equicord:messages-loaded", r#"{"channelId":"22"}"#);
+    assert_eq!(
+        state::query("message", "22", "444")["member"]["nick"],
+        "A [Alice] (@ali)"
+    );
+    state::reset();
+}
+
+#[test]
 fn message_translate_switches_display_modes_without_rewriting_history() {
     use crate::api::{gateway, rest, state};
     use crate::plugin_api::{extensions, message_accessories};
