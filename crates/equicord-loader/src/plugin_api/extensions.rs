@@ -245,6 +245,9 @@ pub fn register(owner: &str, slot: &str, target: &str, id: &str, meta: Value) ->
         redraw_accessories(accessory_factory || row_factory);
     }
     if redraw {
+        if slot == "header_bar" {
+            super::header_bar::redraw_toolbar();
+        }
         crate::components::gpui::redraw_workspace();
     }
     Ok(())

@@ -250,6 +250,8 @@ fn header_fields_are_parsed_and_bad_names_rejected() {
     let source = parse(code, false).unwrap();
     assert_eq!(source.name, "TestHeader");
     assert_eq!(source.manifest["description"], "Does it.");
+    let restart = parse("// @name TestRestart\n// @requiresRestart true", false).unwrap();
+    assert_eq!(restart.manifest["requiresRestart"], true);
     assert_eq!((source.authors[0].name, source.authors[0].id), ("some one", 123));
     assert_eq!((source.authors[1].name, source.authors[1].id), ("anon", 0));
     assert!(source.enabled && source.vencord && source.modified);
@@ -8673,6 +8675,28 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
     rig.pump();
 
     settings_model::set("plugins.SpotifyCrack.keepSpotifyActivityOnIdle", false);
+    crate::api::state::reset();
+}
+
+#[test]
+fn channel_tabs_keep_bookmarks_without_a_second_tab_bar() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest("READY", r#"{"user":{"id":"100"}}"#);
+    settings_model::put(
+        "plugins.ChannelTabs.bookmarks",
+        json!({"100": [{"channelId":"123","name":"general"}]}),
+    );
+    plugins::natives::register("hasNativeChannelTabs", |_| Ok(Value::Bool(true)));
+    rig.builtin("ChannelTabs");
+    plugins::natives::register("hasNativeChannelTabs", |_| Ok(Value::Bool(false)));
+    rig.pump();
+    rig.after("equicord:render-header-bar", "{}");
+    let entries = crate::plugin_api::extensions::all_entries();
+    assert!(!entries.iter().any(|entry| entry.id == "channel-tabs"));
+    let bar = entries.iter().find(|entry| entry.id == "channel-bookmarks").unwrap();
+    assert!(bar.meta["node"].to_string().contains("visitbm:123"));
+    rig.disable("ChannelTabs");
     crate::api::state::reset();
 }
 

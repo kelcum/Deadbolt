@@ -24,6 +24,8 @@ pub mod better_upload_button;
 pub mod block_krisp;
 pub mod blur_nsfw;
 pub mod bypass_pin_prompt;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_os = "macos")))]
+pub mod channel_tabs;
 pub mod cleaner_channel_groups;
 pub mod clickable_roles;
 pub mod color_sighted;

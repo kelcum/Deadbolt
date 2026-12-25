@@ -62,6 +62,7 @@ const bundles = result.outputFiles.map(file => {
         ...plugin.tags?.length ? [["tags", sanitizeHeader(plugin.tags.join(", "))]] : [],
         ["enabled", plugin.enabledByDefault ?? false],
         ...plugin.required ? [["required", true]] : [],
+        ...plugin.requiresRestart ? [["requiresRestart", true]] : [],
         ...plugin.isVencord ? [["vencord", true]] : [],
         ...plugin.isModified ? [["modified", true]] : [],
         ...(plugin.patches ?? []).map(patch => ["patch", JSON.stringify(patch)]),

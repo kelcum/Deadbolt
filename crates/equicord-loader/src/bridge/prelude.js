@@ -2759,6 +2759,7 @@
                         if (!headerBarRendering) {
                             headerBarRendering = true;
                             listen("after")("equicord:render-header-bar", renderButtons);
+                            listen("after")("equicord:channel-select", renderButtons);
                         }
                         renderButtons();
                         return () => headerBarFactories.get(id)?.render === render && remove(id);

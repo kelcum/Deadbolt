@@ -12,7 +12,7 @@ pub mod title_bar;
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,13 @@ static FACTORIES_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
 const FACTORY_GAP: Duration = Duration::from_secs(1);
 static TOOLBAR: OnceLock<Toolbar> = OnceLock::new();
 static APP: AtomicUsize = AtomicUsize::new(0);
+static TOOLBAR_VIEW: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn redraw_toolbar() {
+    let _ = crate::plugin_api::notifications::on_app(|app| {
+        Gpui::notify_view(app, TOOLBAR_VIEW.load(Ordering::Relaxed));
+    });
+}
 const POPOUT_WIDTH: f32 = 320.0;
 const POPOUT_GAP: f32 = 8.0;
 
@@ -568,8 +575,11 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64, cx
     if out.is_null() || !gpui::is_ready() {
         return;
     }
-    // SAFETY: the renderer's last argument is its `&mut Context`, which starts with the `&mut App`.
-    APP.store(unsafe { cx.read() }, Ordering::Relaxed);
+    // SAFETY: the header Context starts with the App pointer and its EntityId.
+    unsafe {
+        APP.store(cx.read(), Ordering::Relaxed);
+        TOOLBAR_VIEW.store(cx.add(1).read() as u64, Ordering::Relaxed);
+    }
     // SAFETY: `out` holds the initialized 32-byte `AnyElement` written by the original renderer.
     let orig = unsafe { *out };
     if orig[0] == 0 {

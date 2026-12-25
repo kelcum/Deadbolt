@@ -1171,6 +1171,7 @@ fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: O
     if ctx.guild_id != 0 {
         payload["guildId"] = Value::String(ctx.guild_id.to_string());
     }
+    bridge::dispatch_event("equicord:extension-action", payload.clone());
     bridge::dispatch_event("equicord:extension-click", payload);
 }
 

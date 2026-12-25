@@ -1683,7 +1683,7 @@ impl Engine {
             description: leak(source.manifest["description"].as_str().unwrap_or("")),
             authors: source.authors,
             tags: source.tags,
-            restart_needed: false,
+            restart_needed: source.manifest["requiresRestart"] == true,
             required: source.required,
             vencord: source.vencord,
             modified: source.modified,
