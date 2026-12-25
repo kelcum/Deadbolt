@@ -261,7 +261,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | universalMention | Offers up to three cached matches in the composer after two characters and resolves typed names on send. Missing native autocomplete integration. |
 | unreadBadgeCount | Toolbar badges for three channels or threads in the current server. Tracks live messages only, up to 1,000 per channel across 256 channels. Missing initial counts and channel list placement. |
 | urlHighlighter | Live and cached messages show colored domain labels and bold or underlined links. Colors are below the message, not on the link itself. Cached embeds get labels only. |
-| userMessagesPronouns | pronouns only added to live gateway messages, not fetched history; falls back to PronounDB lookups instead of the Discord profile pronouns (unclear) |
+| userMessagesPronouns | Chat decorations use cached Discord profiles for live and historical messages, preferring server pronouns. Missing profiles stay blank. Placement follows the native decoration slot in both layouts. |
 | userVoiceShow | no indicator in the friends list; profile indicator is a button under Member Since instead of an icon by the nickname; tooltip only names the channel, no list of users in the channel; click opens a dialog instead of open channel and double click join |
 | validReply | only replies in live gateway messages are hydrated, replies in fetched history still show could not be loaded; deleted referenced messages are not marked deleted in the reply |
 | validUser | only mentions in live gateway messages are hydrated, not fetched history; no fetch on hover; fetched users get no profile fill-in (badges, banner, accent color, premium) |

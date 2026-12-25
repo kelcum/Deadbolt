@@ -1117,6 +1117,7 @@
             host.frecencyOp("merge", settings);
         },
         profile: (userId, guildId) => queryStore("profile", String(userId), guildId ? String(guildId) : ""),
+        profilePronouns: () => queryStore("profilePronouns") ?? {},
     });
 
     const generateId = () => host.generateId();

@@ -1353,6 +1353,7 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
                     },
                 )
         }
+        "profilePronouns" => profile_pronouns(phoenix_cache(phoenix_profiles).unwrap_or_default()).to_string(),
         "profileBanners" => profile_banners(|id| phoenix_profiles(&crate::sqlite::Db::cache(id)?)).to_string(),
         _ => "null".to_owned(),
     }
@@ -1367,6 +1368,33 @@ fn strip_profile_theme(profile: &mut Value, user: &str, me: Option<&str>) {
             fields.remove("theme_colors");
         }
     }
+}
+
+fn profile_pronouns(mut profiles: Vec<Value>) -> Value {
+    profiles.sort_by_key(|entry| entry["fetched_at_ms"].as_u64());
+    let mut names = Map::new();
+    for entry in profiles {
+        let Some(user) = entry["key"][0].as_str() else { continue };
+        for (key, field) in [
+            (Some(user.to_owned()), "user_profile"),
+            (
+                entry["key"][1].as_str().map(|guild| format!("{guild}:{user}")),
+                "guild_member_profile",
+            ),
+        ] {
+            let Some(key) = key else { continue };
+            let profile = &entry["value"][field];
+            if !profile.is_object() {
+                continue;
+            }
+            if let Some(value) = profile["pronouns"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                names.insert(key, Value::from(value));
+            } else {
+                names.remove(&key);
+            }
+        }
+    }
+    Value::Object(names)
 }
 
 fn profile_banners(read: impl Fn(u64) -> Option<Vec<Value>>) -> Value {
@@ -2638,6 +2666,16 @@ mod tests {
                 "guild_member_profile": { "bio": "about" }
             })
         );
+    }
+
+    #[test]
+    fn cached_pronouns_keep_guild_overrides_and_respect_cleared_profiles() {
+        let profiles = vec![
+            json!({"key":["1","10"],"fetched_at_ms":30,"value":{"user_profile":{"pronouns":" they "},"guild_member_profile":{"pronouns":null}}}),
+            json!({"key":["1","10"],"fetched_at_ms":10,"value":{"user_profile":{"pronouns":"old"},"guild_member_profile":{"pronouns":"old"}}}),
+            json!({"key":["1","11"],"fetched_at_ms":20,"value":{"guild_member_profile":{"pronouns":"she"}}}),
+        ];
+        assert_eq!(profile_pronouns(profiles), json!({"1":"they", "11:1":"she"}));
     }
 
     #[test]
