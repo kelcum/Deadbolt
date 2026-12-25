@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 101 are at parity, 221 are partial, 39 are stubs and 3 have no upstream.
+Of 364 plugins, 101 are at parity, 222 are partial, 38 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -209,6 +209,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | relationshipNotifier | friend and request cards open profiles. Role loss alerts need a previous member snapshot. Startup checks use REST and can miss changes before the snapshot loads |
 | remix | edit a local file or selected image attachment, preview crops, rotation, mirroring and captions, then save a PNG. Missing freehand tools, stickers, layers and attaching the result to a draft |
 | replaceGoogleSearch | selected text replaces the native search row in bridge tests. Only Google and Reddit have native engine icons. Live menu placement unverified |
+| replyTimestamp | shows the original timestamp beside the reply author when the reference is loaded. Same-day times use 24-hour format. Missing placement inside the quoted preview |
 | reverseImageSearch | resolves clicked attachment IDs in messages and cached channel images. Multiple images need an attachment ID, standalone URLs need message context. Only Google has a native engine icon |
 | reviewDB | authorization, profile previews, pagination, editing, votes, moderation, unblock and appeals are wired. Confirmation is inline, emoji choices are limited and badge links are missing. API flows need live verification |
 | richMagnetLinks | clickable message accessories preserve exact topics and decode display names. Missing inline markdown placement and link nesting checks. Opening an installed handler needs a live check |
@@ -288,7 +289,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | profileSets | only lists stored presets in an alert from a profile button; no settings tab, cannot save, load, update, rename, delete, reorder, export or import presets, no server section picker, no toolbox action |
 | quoter | no implementation, no quote image creation from a message, settings not read |
 | reactErrorDecoder | no implementation; Phoenix has no React so there are no minified React errors to decode |
-| replyTimestamp | only registers a CSS rule, no timestamp is added to reply previews |
 | revealAllSpoilers | no implementation, no ctrl-click or ctrl+shift-click spoiler reveal |
 | roleColorEverywhere | settings only, nothing reads them; no role colors in mentions, member list headers, voice users, reactors, poll results or message text |
 | searchFix | search is a GET request whose URL cannot be rewritten, so offsets over 5000 are blocked with a toast instead of flipping sort order; the body rewrite path never applies to GET; magnifying glass error is avoided but results past 5000 are not reachable |
