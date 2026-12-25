@@ -9629,6 +9629,41 @@ fn ask_off_thread(rig: &mut Rig, name: &'static str, volume: f64) -> Option<crat
 }
 
 #[test]
+fn better_audio_analyzes_only_the_selected_attachment_and_stops_on_disable() {
+    use crate::plugin_api::audio_player::{Op, take_ops};
+    let mut rig = Rig::new();
+    rig.builtin("BetterAudioPlayer");
+    take_ops();
+    let row = rig.message_accessory(
+        "BetterAudioPlayer",
+        100,
+        200,
+        json!({
+            "attachments": [
+                {"id": "201", "filename": "image.png", "url": "https://example.com/image.png"},
+                {"id": "202", "filename": "clip.wav", "url": "https://example.com/clip.wav"}
+            ]
+        }),
+    );
+    assert_eq!(row["children"].as_array().unwrap().len(), 1);
+    assert!(take_ops().is_empty());
+    let action = &row["children"][0]["action"];
+    rig.after(
+        "equicord:extension-action",
+        &json!({"slot":"message_accessory", "owner":"BetterAudioPlayer", "id":"BetterAudioPlayer", "action":action})
+            .to_string(),
+    );
+    rig.pump();
+    let ops = take_ops();
+    assert!(
+        matches!(ops.as_slice(), [(_, _, Op::Analyze(sound)), (_, _, Op::Play { .. })] if sound.audio == "https://example.com/clip.wav"),
+        "{ops:?}, action {action}"
+    );
+    rig.disable("BetterAudioPlayer");
+    assert!(take_ops().iter().any(|(_, _, op)| *op == Op::Clear));
+}
+
+#[test]
 fn audio_processors_of_every_plugin_see_a_sound_and_its_events_reach_the_player() {
     use crate::plugin_api::audio_player::Op;
     let mut rig = Rig::new();

@@ -3107,7 +3107,7 @@
                             else log.warn(`could not play ${original.audio.slice(0, 100)}: ${message}`);
                         },
                     });
-                    send("load", p.id, original);
+                    send(options?.analyze ? "analyze" : "load", p.id, original);
                 };
                 const destroy = () => {
                     if (!p.id) return;
@@ -3152,6 +3152,7 @@
                     get type() { return p.current.type; },
                     get duration() { return read("duration"); },
                     get time() { return read("time"); },
+                    get samples() { return read("samples"); },
                     set time(value) { player.seek(value); },
                     get paused() { return read("paused"); },
                     set paused(value) { value ? player.pause() : player.play(); },

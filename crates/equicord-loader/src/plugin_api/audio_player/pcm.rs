@@ -5,6 +5,74 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
+pub(super) struct Samples {
+    rate: f64,
+    data: Vec<i16>,
+}
+
+impl Samples {
+    pub(super) fn open(audio: &str) -> Option<Self> {
+        use std::process::{Command, Stdio};
+
+        let path = super::fetch(audio).ok()?;
+        let file = std::fs::File::open(&path).ok()?;
+        if path.extension()? == "wav"
+            && file.metadata().ok()?.len() <= 16 << 20
+            && let Some((rate, data)) = decode(&std::fs::read(&path).ok()?)
+        {
+            return Some(Self { rate, data });
+        }
+        let mut command = Command::new(crate::utils::find_ffmpeg()?);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let output = command
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "pipe",
+                "-i",
+                "pipe:0",
+                "-map",
+                "0:a:0",
+                "-t",
+                "600",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ])
+            .stdin(Stdio::from(file))
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() || output.stdout.is_empty() {
+            return None;
+        }
+        let data = output
+            .stdout
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(i16::from_le_bytes)
+            .collect();
+        Some(Self { rate: 16000.0, data })
+    }
+
+    pub(super) fn at(&self, time: f64) -> Option<&[i16]> {
+        let start = (time * self.rate) as usize;
+        self.data.get(start..)?.get(..128)
+    }
+}
+
 pub(super) struct Mix(PathBuf);
 
 impl Drop for Mix {
@@ -182,6 +250,17 @@ mod tests {
         assert_eq!(rate, 72000.0);
         assert_eq!(samples.len(), 48);
         assert_eq!(samples[..9], [0, 256, 0, 512, 1024, 1536, 1536, 1792, 0]);
+    }
+
+    #[test]
+    fn visualizer_reads_a_window_at_the_playback_position() {
+        let samples = Samples {
+            rate: 8000.0,
+            data: (0..4128).collect(),
+        };
+        assert_eq!(samples.at(0.5), Some(&samples.data[4000..4128]));
+        assert!(samples.at(0.51).is_none());
+        assert!(samples.at(f64::INFINITY).is_none());
     }
 
     #[test]
