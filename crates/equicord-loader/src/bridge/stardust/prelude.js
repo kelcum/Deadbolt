@@ -60,7 +60,7 @@ declareMethods("ui.expressionPicker", "add list openMenu remove update");
 declareMethods("ui.gifPicker", "add list openMenu remove update");
 declareMethods("ui.headerBar", "addChannelToolbarButton addHeaderBarButton list openMenu remove update");
 declareMethods("ui.memberList", "add list openMenu remove update");
-declareMethods("ui.messageAccessories", "add addMessageAccessory list openMenu remove removeMessageAccessory update");
+declareMethods("ui.messageAccessories", "add addMessageAccessory list openMenu refresh remove removeMessageAccessory update");
 declareMethods("ui.messageDecorations", "list openMenu update addMessageDecoration refresh removeMessageDecoration");
 declareMethods("ui.messagePopover", "add list openMenu remove update addMessagePopoverButton removeMessagePopoverButton");
 declareMethods("ui.modals", "alert confirm open");
@@ -628,6 +628,7 @@ if (typeof host !== "undefined" && host.extension) {
         return host.extension("removeProfileSection", { id });
     };
     const accessories = equicord.ui.messageAccessories;
+    accessories.refresh = function (messageId) { return host.extension("refreshMessageAccessories", { messageId: messageId ?? null }); };
     const factories = new Map();
     accessories.addMessageAccessory = function (id, render, position, onAction) {
         id = String(id);

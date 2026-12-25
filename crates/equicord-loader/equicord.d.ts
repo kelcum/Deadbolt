@@ -1192,6 +1192,7 @@ declare namespace Equicord {
     type MessageAccessoryFactory = (props: MessageAccessoryProps, show: (node: MessageAccessoryResult) => void) => MessageAccessoryResult | Promise<MessageAccessoryResult>;
 
     interface MessageAccessoryRegistry extends UiSlotRegistry {
+        refresh(messageId?: string): void;
         addMessageAccessory(id: string, render: MessageAccessoryFactory, position?: number, onAction?: UiSlotMeta["onAction"]): void;
         removeMessageAccessory(id: string): void;
     }

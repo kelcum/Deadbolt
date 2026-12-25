@@ -2244,6 +2244,9 @@
             }
             const messageAccessories = Object.freeze({
                 ...accessorySlot,
+                refresh(messageId) {
+                    host.extensionOp("refreshMessageAccessories", JSON.stringify({ messageId }));
+                },
                 addMessageAccessory(id, render, position, onAction) {
                     if (typeof render !== "function") throw new TypeError("expected a message accessory renderer");
                     const key = String(id);

@@ -6884,6 +6884,69 @@ fn incoming_message_updates_replace_the_matching_local_visual_fields() {
 }
 
 #[test]
+fn markdown_tables_render_and_toggle_independently() {
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    let plugin = "MarkdownTables";
+    settings_model::set("plugins.MarkdownTables.hideToggle", false);
+    rig.builtin(plugin);
+    let content = "before\r\n| Name | Type | Count |\r\n| :--- | :---: | ---: |\r\n| A\\|B | Letter | 4 |\r\nshort | row\r\n\r\nAfter\r\n\r\n| x | y | z |\r\n| a | b | c |";
+    let view = rig.message_accessory(plugin, 42, 5001, json!({"content":content}));
+    rig.message_accessory(plugin, 42, 5006, json!({"content":content}));
+    assert_valid_ui_node(&view, plugin);
+    let nodes = &view["children"];
+    assert_eq!(nodes.as_array().unwrap().len(), 4);
+    assert_eq!(nodes[0]["label"], "Raw");
+    let rows = &nodes[1]["children"];
+    assert_eq!(rows[0]["children"][0]["children"][0]["weight"], 600);
+    let cells = &rows[2]["children"];
+    assert_eq!(cells[0]["children"][0]["text"], "A|B");
+    assert_eq!(cells[1]["justify"], "center");
+    assert_eq!(cells[2]["justify"], "end");
+    assert_eq!(rows[4]["children"][2]["children"][0]["text"], "");
+    assert_eq!(nodes[3]["children"][0]["children"][0]["children"][0]["weight"], 400);
+    let render = |id| {
+        let entries = extensions::visible_for_slot("message_accessory");
+        message_accessories::resolve(42, id, entries, || None)
+            .into_iter()
+            .filter_map(|child| child.entry)
+            .find(|entry| entry.owner == plugin)
+            .map(|entry| entry.meta["node"].clone())
+    };
+    let action = json!({"slot":"message_accessory","owner":plugin,"id":plugin,"messageId":"5001","channelId":"42","action":nodes[0]["action"]});
+    for expected in ["Table", "Raw"] {
+        rig.after("equicord:extension-action", &action.to_string());
+        let entries = extensions::visible_for_slot("message_accessory");
+        message_accessories::resolve(42, 5006, entries, || panic!("unrelated table refreshed"));
+        render(5001);
+        rig.pump();
+        let result = render(5001).unwrap();
+        assert_eq!(result["children"][0]["label"], expected);
+        assert_eq!(result["children"].as_array().unwrap().last().unwrap(), &nodes[3]);
+    }
+    let key = "plugins.MarkdownTables.hideToggle";
+    settings_model::set(key, true);
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    render(5001);
+    rig.pump();
+    assert_eq!(render(5001).unwrap()["children"][0]["type"], "card");
+    for (id, text) in [
+        (5002, "~~~md\na|b\n---|---\n1|2\n~~~"),
+        (5003, "    a|b\n    ---|---\n    1|2"),
+        (5004, "a|b\n---|---\n||secret|| | x"),
+        (5005, "a|b\n---|---"),
+    ] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({"id":id.to_string(),"channel_id":"42","content":text}).to_string(),
+        );
+        render(id);
+        rig.pump();
+        assert!(render(id).is_none());
+    }
+}
+
+#[test]
 fn replacing_a_message_accessory_keeps_its_registration_order() {
     let mut rig = Rig::new();
     rig.load(
