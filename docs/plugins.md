@@ -229,6 +229,8 @@ For square cover art, return an `image` node with an HTTPS `src`. The default si
 
 The tab body scrolls as one list. A `scroll` node inside a tab keeps its children, gap and padding. Its own scroll ID and height limits have no effect.
 
+Default and muted text, headings and icons follow the profile theme. Rows and stacks with a solid background use that background to choose the foreground. Explicit hex colors stay unchanged.
+
 Only the selected tab can send control events. Actions fire `equicord:extension-action` and then `equicord:extension-click` with slot `profile_tab`, the plugin owner, tab ID, profile user ID and action. The selected tab renders again after the click handler, so update its state before awaiting other work. Cache network results since renders can repeat.
 
 Call `refreshProfileTab(userId, id)` from `@api/ProfileTabs` when an asynchronous update finishes. Omit `id` for the manifest tab. Only your selected tab on that profile renders again. Refreshing does not send a click event.

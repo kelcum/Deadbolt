@@ -696,8 +696,16 @@ pub fn on_closed() {
     emit_modal_close(closed);
 }
 
-pub(super) fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> Div {
+pub(super) fn box_background(node: &Value) -> Option<[f32; 4]> {
+    if node["active"] == true {
+        return Some(parse_color(node["activeBackground"].as_str(), ACTIVE_PILL));
+    }
+    node["background"].as_str().map(|bg| parse_color(Some(bg), TRANSPARENT))
+}
+
+pub(super) fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> (Div, Option<[f32; 4]>) {
     let active = node["active"].as_bool() == Some(true);
+    let background = box_background(node);
     let hover = node["hover"].as_bool() == Some(true) || node["action"].as_str().is_some();
 
     div = g.style(div, |style| {
@@ -742,10 +750,8 @@ pub(super) fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> Div {
         if let Some(r) = node["radius"].as_f64() {
             style.px::<4>(style.layout.corner_radii, r as f32);
         }
-        if active {
-            style.background(parse_color(node["activeBackground"].as_str(), ACTIVE_PILL));
-        } else if let Some(bg) = node["background"].as_str() {
-            style.background(parse_color(Some(bg), TRANSPARENT));
+        if let Some(bg) = background {
+            style.background(bg);
         }
         let border_all = node["border"].as_bool() == Some(true);
         let border_top = node["borderTop"].as_bool() == Some(true);
@@ -783,11 +789,11 @@ pub(super) fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> Div {
     if hover && !active {
         div = g.hover_background(div, HOVER_PILL);
     }
-    div
+    (div, background)
 }
 
 fn modal_box(g: &Gpui, div: Div, node: &Value) -> Div {
-    let mut div = apply_box_style(g, div, node);
+    let (mut div, _) = apply_box_style(g, div, node);
     if let Some(action) = node["action"].as_str().filter(|s| !s.is_empty()) {
         div = g.attach_left_click_owned(div, action, on_modal_click);
     }

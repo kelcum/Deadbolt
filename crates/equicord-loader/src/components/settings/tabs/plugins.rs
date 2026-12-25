@@ -1340,7 +1340,15 @@ fn picked(place: &str) -> Option<SelectPick> {
 /// (`profile_sections`, `member_list`, `message_row`, `user_area`, `header_bar`, `server_list`, `chat_bar`).
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(crate) fn render_extension_node(g: &Gpui, slot: &'static str, owner: &str, id: &str, node: &Value) -> Div {
-    render_extension_node_at(g, &entry_places(slot, owner, id), slot, owner, id, node, 0)
+    render_extension_node_at(
+        g,
+        &entry_places(slot, owner, id),
+        slot,
+        owner,
+        id,
+        node,
+        Default::default(),
+    )
 }
 
 /// Render an extension node shown once per message: its controls take their ids from `next`, which hands out the
@@ -1354,7 +1362,7 @@ pub(crate) fn render_placed_extension_node(
     node: &Value,
     next: NextPlace,
 ) -> Div {
-    render_extension_node_at(g, next, slot, owner, id, node, 0)
+    render_extension_node_at(g, next, slot, owner, id, node, Default::default())
 }
 
 pub(crate) fn render_message_accessory_node(
@@ -1403,16 +1411,51 @@ fn square_image<'a>(slot: &str, node: &'a Value) -> Option<(&'a str, f32, f32)> 
     Some((src, size as f32, radius.clamp(0.0, size / 2.0) as f32))
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct NodeContext {
+    pub depth: usize,
+    pub light: bool,
+}
+
+impl NodeContext {
+    fn child(self, background: Option<[f32; 4]>) -> Self {
+        let light = match background {
+            Some([h, s, l, a]) if a >= 0.5 => {
+                let rgba = crate::components::theme_engine::hsl_to_rgba_u32(h * 360.0, s, l, 255);
+                let [r, g, b, _] = rgba.to_be_bytes().map(u32::from);
+                299 * r + 587 * g + 114 * b >= 127500
+            }
+            _ => self.light,
+        };
+        Self {
+            depth: self.depth + 1,
+            light,
+        }
+    }
+
+    fn foreground(self, color: Option<&str>) -> Option<[f32; 4]> {
+        if !self.light {
+            return None;
+        }
+        match color.map(str::trim) {
+            None | Some("" | "text" | "default" | "primary") => Some([0.0, 0.0, 0.05, 1.0]),
+            Some("muted" | "secondary") => Some([0.0, 0.0, 0.05, 0.7]),
+            _ => None,
+        }
+    }
+}
+
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-fn render_extension_node_at(
+pub(crate) fn render_extension_node_at(
     g: &Gpui,
     next: NextPlace,
     slot: &'static str,
     owner: &str,
     id: &str,
     node: &Value,
-    depth: usize,
+    context: NodeContext,
 ) -> Div {
+    let depth = context.depth;
     if depth >= MAX_UI_NODE_DEPTH {
         return g.div();
     }
@@ -1500,8 +1543,9 @@ fn render_extension_node_at(
                 };
                 row(g, gap, justify)
             };
+            let mut background = None;
             if slot == "profile_tab" {
-                container = crate::components::plugin_modal::apply_box_style(g, container, node);
+                (container, background) = crate::components::plugin_modal::apply_box_style(g, container, node);
             } else if kind == "row"
                 && let Some(width) = node["width"].as_f64()
             {
@@ -1514,10 +1558,11 @@ fn render_extension_node_at(
             if kind == "row" && node["wrap"] == true {
                 container = g.style(container, |style| style.put(style.layout.flex_wrap, 1u8));
             }
+            let child_context = context.child(background);
             for child in node["children"].as_array().into_iter().flatten() {
                 container = g.child(
                     container,
-                    render_extension_node_at(g, next, slot, owner, id, child, depth + 1),
+                    render_extension_node_at(g, next, slot, owner, id, child, child_context),
                 );
             }
             let primary = box_action(next, slot, owner, id, node);
@@ -1586,7 +1631,7 @@ fn render_extension_node_at(
             for child in node["children"].as_array().into_iter().flatten() {
                 container = g.child(
                     container,
-                    render_extension_node_at(g, next, slot, owner, id, child, depth + 1),
+                    render_extension_node_at(g, next, slot, owner, id, child, context.child(None)),
                 );
             }
             container
@@ -1595,7 +1640,10 @@ fn render_extension_node_at(
         "icon" => {
             if let Some(icon_path) = g.valid_icon(node) {
                 let size = node["size"].as_f64().unwrap_or(16.0) as f32;
-                let (color, hover, _) = Gpui::slot_icon_colors(node);
+                let (color, hover, _) = match context.foreground(node["color"].as_str()) {
+                    Some(color) => (color, context.foreground(None).unwrap_or(color), None),
+                    None => Gpui::slot_icon_colors(node),
+                };
                 let icon = g.hover_icon(icon_path, size, color, hover);
                 let icon = if let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty())
                     && let Some(place) = next()
@@ -1650,9 +1698,11 @@ fn render_extension_node_at(
         }
         "heading" => {
             let title = node["title"].as_str().unwrap_or_default();
-            let mut box_div = g.child(g.stack(2.0), g.text(title, 13.0, 700.0, TEXT));
+            let title_color = context.foreground(None).unwrap_or(TEXT);
+            let mut box_div = g.child(g.stack(2.0), g.text(title, 13.0, 700.0, title_color));
             if let Some(desc) = node["description"].as_str().filter(|s| !s.is_empty()) {
-                box_div = g.child(box_div, g.text(desc, 12.0, 0.0, MUTED));
+                let color = context.foreground(Some("muted")).unwrap_or(MUTED);
+                box_div = g.child(box_div, g.text(desc, 12.0, 0.0, color));
             }
             box_div
         }
@@ -1660,7 +1710,10 @@ fn render_extension_node_at(
             let text = node["text"].as_str().unwrap_or_default();
             let size = node["size"].as_f64().unwrap_or(12.0) as f32;
             let weight = node["weight"].as_f64().unwrap_or(0.0) as f32;
-            let color = crate::components::plugin_modal::parse_color(node["color"].as_str(), TEXT);
+            let raw = node["color"].as_str();
+            let color = context
+                .foreground(raw)
+                .unwrap_or_else(|| crate::components::plugin_modal::parse_color(raw, TEXT));
             let label = g.text(text, size, weight, color);
             if let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty())
                 && let Some(place) = next()
@@ -2775,6 +2828,35 @@ pub fn render(g: &Gpui) -> Div {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_tab_text_follows_the_profile_and_nested_backgrounds() {
+        use super::NodeContext;
+        use crate::components::plugin_modal::box_background;
+        use serde_json::json;
+
+        let light = NodeContext { depth: 0, light: true };
+        let row = light.child(box_background(&json!({"active":true})));
+        let primary = Some([0.0, 0.0, 0.05, 1.0]);
+        let muted = Some([0.0, 0.0, 0.05, 0.7]);
+        assert_eq!(row.foreground(None), primary);
+        assert_eq!(row.foreground(Some("text")), primary);
+        assert_eq!(row.foreground(Some("secondary")), muted);
+        assert_eq!(row.foreground(Some("muted")), muted);
+        assert_eq!(row.foreground(Some("#dd5511")), None);
+        assert_eq!(row.foreground(Some("danger")), None);
+        let card = row.child(box_background(&json!({"background":"surface"})));
+        assert_eq!(card.foreground(None), None);
+        assert_eq!(card.child(None).foreground(Some("muted")), None);
+        assert_eq!(
+            row.child(box_background(&json!({"background":"#0000ff"})))
+                .foreground(None),
+            None
+        );
+        let badge = card.child(box_background(&json!({"background":"#ffff00"})));
+        assert_eq!(badge.foreground(None), primary);
+        assert_eq!(NodeContext::default().foreground(None), None);
+    }
+
     #[test]
     fn profile_tab_images_keep_the_cover_size_and_radius() {
         use serde_json::json;
