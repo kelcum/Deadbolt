@@ -2,6 +2,7 @@ import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccesso
 import { RestAPI } from "@api/RestAPI";
 import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import { openUserProfile } from "@utils/native";
 import definePlugin from "@utils/types";
 
@@ -10,6 +11,10 @@ const MAX_CACHE = 500;
 
 interface InviteInfo {
     guildName: string;
+    description?: string;
+    members?: number;
+    online?: number;
+    channel?: string;
     inviterId?: string;
     inviterName?: string;
     expiresAt?: string;
@@ -22,6 +27,10 @@ function parseInviteBody(d: any): InviteInfo | null {
     if (!d || typeof d.code !== "string") return null;
     return {
         guildName: typeof d.guild?.name === "string" ? d.guild.name : "Unknown Server",
+        description: typeof d.guild?.description === "string" ? d.guild.description : undefined,
+        members: typeof d.approximate_member_count === "number" ? d.approximate_member_count : undefined,
+        online: typeof d.approximate_presence_count === "number" ? d.approximate_presence_count : undefined,
+        channel: typeof d.channel?.name === "string" ? d.channel.name : undefined,
         inviterId: typeof d.inviter?.id === "string" ? d.inviter.id : undefined,
         inviterName: d.inviter ? String(d.inviter.global_name || d.inviter.username || "") || undefined : undefined,
         expiresAt: typeof d.expires_at === "string" ? d.expires_at : undefined,
@@ -85,7 +94,7 @@ definePlugin({
             if (!codes.length) return null;
             const invites = await Promise.all(codes.map(code => inviteCache.has(code) ? inviteCache.get(code) : fetchInvite(code)));
             const nodes: Equicord.UiNode[] = [];
-            for (const info of invites) {
+            for (const [i, info] of invites.entries()) {
                 if (!info) continue;
                 if (info.inviterId) {
                     const isSelf = UserStore.getCurrentUser()?.id === info.inviterId;
@@ -107,10 +116,28 @@ definePlugin({
                         nodes.push({ type: "text", text: `Expires ${expires.toLocaleString()}`, color: "muted", size: 12 });
                     }
                 }
+                if (info.description || info.channel || info.members !== undefined) nodes.push({
+                    type: "button", id: "preview-" + i, label: "Preview " + info.guildName,
+                    action: "preview:" + codes[i], size: "small", variant: "secondary",
+                });
             }
             return nodes.length ? nodes : null;
-        }, undefined, event => {
-            if (event.action) openUserProfile?.(event.action);
+        }, undefined, ({ action }) => {
+            if (!action) return;
+            if (!action.startsWith("preview:")) {
+                openUserProfile?.(action);
+                return;
+            }
+            const info = inviteCache.get(action.slice(8));
+            if (!info) return;
+            const children: Equicord.UiNode[] = [];
+            if (info.description) children.push({ type: "text", text: info.description });
+            if (info.members !== undefined) {
+                const online = info.online === undefined ? "" : ` · ${info.online} online`;
+                children.push({ type: "text", text: `${info.members} members${online}`, color: "muted" });
+            }
+            if (info.channel) children.push({ type: "text", text: "#" + info.channel });
+            openModal({ title: info.guildName, body: { type: "stack", gap: 6, children } });
         });
     },
 
