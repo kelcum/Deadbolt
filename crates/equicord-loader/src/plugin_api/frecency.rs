@@ -75,11 +75,31 @@ pub fn set(proto: &str) {
     }
 }
 
+pub fn emoji_order(ids: &[String]) -> String {
+    use super::user_settings::proto::put_len;
+
+    let mut items = Vec::new();
+    for id in ids {
+        put_len(&mut items, 1, id.as_bytes());
+    }
+    let mut patch = Vec::new();
+    put_len(&mut patch, 5, &items);
+    crate::api::local_net::base64_encode(&patch)
+}
+
 pub fn current() -> String {
     let Some(proto) = PROTO.read().ok().and_then(|g| g.clone()) else {
         return "null".to_owned();
     };
-    let favorites: Vec<_> = records(&proto)
+    let fields = records(&proto);
+    let emojis: Vec<_> = fields
+        .iter()
+        .filter(|r| r.0 == 5)
+        .flat_map(|r| records(r.1))
+        .filter(|r| r.0 == 1)
+        .filter_map(|r| std::str::from_utf8(r.1).ok())
+        .collect();
+    let favorites: Vec<_> = fields
         .into_iter()
         .filter(|r| r.0 == 2)
         .flat_map(|r| records(r.1))
@@ -112,8 +132,9 @@ pub fn current() -> String {
     }
     let gifs: Vec<String> = gifs.iter().map(|(url, gif)| format!("{}:{gif}", json!(url))).collect();
     format!(
-        r#"{{"favoriteGifs":{{"gifs":{{{}}},"hideTooltip":{hide_tooltip}}}}}"#,
-        gifs.join(",")
+        r#"{{"favoriteGifs":{{"gifs":{{{}}},"hideTooltip":{hide_tooltip}}},"favoriteEmojis":{{"emojis":{}}}}}"#,
+        gifs.join(","),
+        json!(emojis)
     )
 }
 
@@ -185,6 +206,22 @@ mod tests {
         ingest("READY", &json!({}));
         assert_eq!(current(), "null");
         set("");
-        assert_eq!(current(), r#"{"favoriteGifs":{"gifs":{},"hideTooltip":false}}"#);
+        let emojis = len(5, &[len(1, b"wave"), len(1, b"123456789012345678")].concat());
+        assert_eq!(
+            emoji_order(&["wave".into(), "123456789012345678".into()]),
+            base64_encode(&emojis)
+        );
+        ingest(
+            "USER_SETTINGS_PROTO_UPDATE",
+            &json!({
+                "settings": { "type": 2, "proto": base64_encode(&emojis) }, "partial": true
+            }),
+        );
+        let current: Value = serde_json::from_str(&current()).unwrap();
+        assert_eq!(current["favoriteGifs"], json!({"gifs":{},"hideTooltip":false}));
+        assert_eq!(
+            current["favoriteEmojis"]["emojis"],
+            json!(["wave", "123456789012345678"])
+        );
     }
 }

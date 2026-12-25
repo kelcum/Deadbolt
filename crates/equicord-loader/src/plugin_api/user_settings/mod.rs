@@ -1,7 +1,7 @@
 // Cached Discord user settings populated from Gateway READY / USER_SETTINGS_UPDATE
 // / USER_SETTINGS_PROTO_UPDATE, mirroring original Equicord's @api/UserSettings.
 
-mod proto;
+pub(super) mod proto;
 
 use std::sync::RwLock;
 

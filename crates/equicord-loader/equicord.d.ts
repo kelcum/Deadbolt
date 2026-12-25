@@ -18,6 +18,7 @@ declare namespace Equicord {
     };
 
     type FrecencySettings = {
+        favoriteEmojis: { emojis: string[]; };
         favoriteGifs: {
             gifs: Record<string, { format: number; src: string; width: number; height: number; order: number; }>;
             hideTooltip: boolean;
@@ -1607,6 +1608,7 @@ declare const equicord: {
         frecency(): Equicord.FrecencySettings | undefined;
         /** Fetches the frecency settings proto unless it is already loaded. */
         loadFrecency(): Promise<Equicord.FrecencySettings>;
+        reorderFavoriteEmojis(order: string[]): Promise<void>;
         /** The `/users/{id}/profile` response Phoenix last fetched and cached, for the guild when one is given. */
         profile(userId: string, guildId?: string): Record<string, any> | undefined;
     };
