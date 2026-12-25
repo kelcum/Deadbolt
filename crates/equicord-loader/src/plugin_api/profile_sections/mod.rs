@@ -126,6 +126,23 @@ struct Registry {
     next_request: u64,
 }
 
+impl Registry {
+    fn invalidate(&mut self, matches: impl Fn(&Key) -> bool) {
+        self.profiles.retain(|&(_, view), profile| {
+            if view != View::Tabs {
+                return false;
+            }
+            profile.nodes.retain(|key, _| !matches(key));
+            profile.pending.retain(|key, _| !matches(key));
+            if profile.selected.as_ref().is_some_and(&matches) {
+                profile.selected = None;
+            }
+            profile.requested_at = Instant::now() - REFRESH_INTERVAL;
+            !profile.nodes.is_empty() || !profile.pending.is_empty()
+        });
+    }
+}
+
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
     Mutex::new(Registry {
         factories: Vec::new(),
@@ -146,32 +163,32 @@ pub fn register(owner: &str, id: &str, priority: f64, kind: Kind, modal: bool, l
         modal,
         label: label.to_owned(),
     };
+    registry.invalidate(|key| key == &factory.key);
     if let Some(existing) = registry.factories.iter_mut().find(|entry| entry.key == factory.key) {
         *existing = factory;
     } else {
         registry.factories.push(factory);
     }
-    registry.profiles.clear();
     drop(registry);
     gpui::redraw_workspace();
 }
 
 pub fn remove(owner: &str, id: &str, kind: Kind) -> bool {
-    remove_where(|factory| factory.key.owner == owner && factory.key.id == id && factory.key.kind == kind)
+    remove_where(|key| key.owner == owner && key.id == id && key.kind == kind)
 }
 
 pub fn clear_owner(owner: &str) {
-    remove_where(|factory| factory.key.owner == owner);
+    remove_where(|key| key.owner == owner);
 }
 
-fn remove_where(matches: impl Fn(&Factory) -> bool) -> bool {
+fn remove_where(matches: impl Fn(&Key) -> bool) -> bool {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     let before = registry.factories.len();
-    registry.factories.retain(|factory| !matches(factory));
+    registry.factories.retain(|factory| !matches(&factory.key));
     if registry.factories.len() == before {
         return false;
     }
-    registry.profiles.clear();
+    registry.invalidate(matches);
     drop(registry);
     gpui::redraw_workspace();
     true

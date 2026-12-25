@@ -18377,10 +18377,13 @@ fn profile_tabs_are_modal_only_and_keep_each_users_selection() {
     assert_eq!(selected, None);
     assert_eq!(tabs.len(), 2);
     assert_eq!(tabs[1].1["text"], "third body");
+    select_tab(user, Some(("TestTabs", "TestTabs")));
+    assert_eq!(test_tabs(user).1, Some(0));
     rig.disable("OtherTabs");
-    test_tabs(user);
+    assert_eq!(test_tabs(user).1, Some(0));
     rig.pump();
     assert_eq!(test_tabs(user).0.len(), 1);
+    assert_eq!(test_tabs(user).1, Some(0));
     rig.disable("TestTabs");
     assert!(test_tabs(user).0.is_empty());
 }
