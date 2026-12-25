@@ -46,7 +46,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | Plugin | Missing |
 | --- | --- |
 | bannersEverywhere | member row playback and multi-account refresh need live verification |
-| betterActivities | Playback time updates when the tooltip renders. Icons without art have text tooltips. hideTooltip covers role popouts. Extra cards lack native actions. Outside Windows x64 the first activity stays above the carousel. |
+| betterActivities | Timed activities have a playback bar and clock on artwork tooltips and extra profile cards. Progress updates on render. Icons without art have text tooltips. hideTooltip covers role popouts. Extra cards lack native actions. Outside Windows x64 the first activity stays above the carousel. |
 | betterAudioPlayer | Play with Visualizer opens a separate player with pause and resume. Compressed files need FFmpeg. Its analysis covers the first ten minutes. The inline Phoenix player is unchanged. |
 | betterBackreading | Saved modes use their unread or latest fallback. Opening positions need cached message IDs. Saved scroll history, preload distance, message buffer and count, and earlier Jump to Present are missing. |
 | betterBanReasons | Copy a preset or custom text from the user menu and paste it into Other. Saved deletion durations apply to matching reasons. No direct native selection or default text mode in Phoenix. |
