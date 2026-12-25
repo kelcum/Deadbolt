@@ -12923,6 +12923,49 @@ fn batch6_message_mutator_and_decoder_plugins() {
 }
 
 #[test]
+fn last_active_skips_search_context_and_stays_in_the_selected_dm() {
+    use crate::api::{rest, state};
+
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest("CHANNEL_CREATE", r#"{"id":"30","type":3,"recipient_ids":["5"]}"#);
+    static JUMP: Mutex<Value> = Mutex::new(Value::Null);
+    plugins::natives::register("openChannel", |args| {
+        *JUMP.lock().unwrap() = args.clone();
+        Ok(json!(true))
+    });
+    rest::set_test_mock(Some(|request: &Value| {
+        let path = request["path"].as_str().unwrap();
+        assert!(path.starts_with("/channels/30/messages/search"), "{path}");
+        assert!(path.contains("sort_order=desc"), "{path}");
+        let text = json!({"messages":[[
+            {"id":"1","author":{"id":"5"},"hit":false},
+            {"id":"2","author":{"id":"5"},"channel_id":"31","hit":true},
+            {"id":"3","author":{"id":"5"},"channel_id":"30"},
+            {"id":"4","author":{"id":"5"},"channel_id":"30","hit":true}
+        ]]})
+        .to_string();
+        Ok(rest::Response {
+            status: 200,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    rig.builtin("LastActive");
+    rig.click(
+        "context_menu",
+        "LastActive",
+        "vc-last-active-user",
+        json!({"channelId":"30","guildId":"80","userId":"5"}),
+    );
+    rig.pump();
+    assert_eq!(*JUMP.lock().unwrap(), json!(["30", null, "4"]));
+    rest::clear_test_mock();
+    state::reset();
+}
+
+#[test]
 fn batch6_rest_action_plugins_repeat_embeds_and_last_active() {
     let mut rig = Rig::new();
     crate::api::state::reset();
