@@ -31,7 +31,7 @@ let draftUrl = "";
 const tracks = new Map<string, Promise<TrackInfo>>();
 let activePlayer: Equicord.AudioPlayer | null = null;
 let playingUrl: string | null = null;
-const remoteCache = new Map<string, { urls: string[]; at: number; lastModified?: string }>();
+const remoteCache = new Map<string, { urls: string[]; at: number; lastModified?: string; failed: boolean }>();
 
 function getSavedSongs(): string[] {
     const raw = Storage.get<string[]>(SONGS_KEY, []);
@@ -150,6 +150,7 @@ async function fetchRemoteSongs(userId: string): Promise<string[]> {
     if (cached && Date.now() - cached.at < 60_000) return cached.urls;
     let urls = cached?.urls ?? [];
     let lastModified = cached?.lastModified;
+    let failed = true;
     try {
         const headers: Record<string, string> = {};
         if (cached?.lastModified) headers["If-Modified-Since"] = cached.lastModified;
@@ -160,6 +161,7 @@ async function fetchRemoteSongs(userId: string): Promise<string[]> {
         }
         const data = res.ok && await res.json();
         if (Array.isArray(data)) {
+            failed = false;
             urls = data.slice(0, SONG_LIMIT)
                 .map(entry => typeof entry === "string" ? entry : apiSongToUrl(entry))
                 .filter((x): x is string => Boolean(x && isValidSongUrl(x)));
@@ -168,7 +170,7 @@ async function fetchRemoteSongs(userId: string): Promise<string[]> {
     } catch {}
     if (running) {
         if (remoteCache.size >= 128) remoteCache.delete(remoteCache.keys().next().value!);
-        remoteCache.set(userId, { urls, at: Date.now(), lastModified });
+        remoteCache.set(userId, { urls, at: Date.now(), lastModified, failed });
     }
     return urls;
 }
@@ -478,10 +480,22 @@ definePlugin({
 
     renderProfileTab: {
         label: "Song Spotlight",
+        isVisible: ({ user }) => !user.bot,
         async render({ user }) {
-            if (user.bot) return null;
-            const songs = user.id === UserStore.getCurrentUser()?.id ? getSavedSongs() : await fetchRemoteSongs(user.id);
-            if (!running || !songs.length) return null;
+            const own = user.id === UserStore.getCurrentUser()?.id;
+            const songs = own ? getSavedSongs() : await fetchRemoteSongs(user.id);
+            if (!running) return null;
+            if (!songs.length) {
+                if (own) return [
+                    { type: "text", text: "No spotlight songs saved yet.", color: "muted" },
+                    { type: "button", id: "edit", label: "Edit songs", action: "edit" },
+                ];
+                if (remoteCache.get(user.id)?.failed) return [
+                    { type: "text", text: "Could not load Song Spotlight.", color: "muted" },
+                    { type: "button", id: "retry", label: "Retry", action: "retry" },
+                ];
+                return { type: "text", text: "No spotlight songs.", color: "muted" };
+            }
             const children = await songCards(songs.slice(0, SONG_LIMIT));
             return running && children.length ? { type: "stack", gap: 6, children } : null;
         },
@@ -537,9 +551,16 @@ definePlugin({
     },
 
     gateway: {
-        async "equicord:extension-click"({ slot, owner, action }: Equicord.UiClickEvent) {
+        async "equicord:extension-click"({ slot, owner, action, userId }: Equicord.UiClickEvent) {
             if (owner !== "SongSpotlight" || !action || !["profile_collection", "profile_section", "profile_tab"].includes(slot)) return;
             if (action.includes(":")) return songAction(action);
+            if (slot === "profile_tab") {
+                if (action === "edit" && userId && userId === UserStore.getCurrentUser()?.id) {
+                    openModal({ title: "Song Spotlight", size: "lg", body: { type: "plugin_settings", name: "SongSpotlight" } });
+                }
+                if (action === "retry" && userId && remoteCache.get(userId)?.failed) remoteCache.delete(userId);
+                return;
+            }
             const user = UserStore.getUser(action);
             const own = action === UserStore.getCurrentUser()?.id;
             const songs = own ? getSavedSongs() : await fetchRemoteSongs(action);
