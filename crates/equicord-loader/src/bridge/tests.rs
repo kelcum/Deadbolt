@@ -18636,6 +18636,24 @@ fn member_count_follows_the_selected_channel_without_overwriting_guild_counts() 
         r#"{"guild_id":"123","channel_id":"789","groups":[{"id":"unknown","count":4}]}"#,
     );
     assert_eq!(label(), "44 online · 100 members");
+    rig.after(
+        "THREAD_MEMBER_LIST_UPDATE",
+        r#"{"guild_id":"123","thread_id":"789","members":[
+            {"user_id":"1","presence":{"status":"idle"}},
+            {"user_id":"2","presence":{"status":"offline"}},
+            {"user_id":"3","presence":{"status":"dnd"}}
+        ]}"#,
+    );
+    assert_eq!(label(), "2 online · 100 members");
+    rig.after("PRESENCE_UPDATE", r#"{"user":{"id":"2"},"status":"online"}"#);
+    assert_eq!(label(), "3 online · 100 members");
+    rig.after(
+        "THREAD_MEMBERS_UPDATE",
+        r#"{"id":"789","removed_member_ids":["1","2"],"added_members":[{"user_id":"4","presence":null}]}"#,
+    );
+    assert_eq!(label(), "1 online · 100 members");
+    rig.after("THREAD_DELETE", r#"{"id":"789","guild_id":"123"}"#);
+    assert_eq!(label(), "44 online · 100 members");
     rig.after("equicord:channel-select", r#"{"guildId":"123","channelId":"456"}"#);
     assert_eq!(label(), "5 online · 100 members");
 }
