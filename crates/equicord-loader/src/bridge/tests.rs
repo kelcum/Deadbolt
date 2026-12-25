@@ -12924,6 +12924,8 @@ fn mutual_group_collection_lists_and_opens_each_shared_channel() {
     assert_eq!(tabs[0].0, "2 Mutual Groups");
     assert_eq!(test_tabs(user + 1).0[0].0, "No Mutual Groups");
     assert_eq!(tabs[0].1["children"][0]["action"], "78");
+    assert_eq!(tabs[0].1["children"][0]["padding"], 6);
+    assert_eq!(tabs[0].1["children"][0]["hover"], true);
     for (channel, expected) in [("79", "77"), ("78", "78")] {
         rig.after(
             "equicord:extension-click",

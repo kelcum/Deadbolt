@@ -696,7 +696,7 @@ pub fn on_closed() {
     emit_modal_close(closed);
 }
 
-fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> Div {
+pub(super) fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> Div {
     let active = node["active"].as_bool() == Some(true);
     let hover = node["hover"].as_bool() == Some(true) || node["action"].as_str().is_some();
 
@@ -783,6 +783,11 @@ fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> Div {
     if hover && !active {
         div = g.hover_background(div, HOVER_PILL);
     }
+    div
+}
+
+fn modal_box(g: &Gpui, div: Div, node: &Value) -> Div {
+    let mut div = apply_box_style(g, div, node);
     if let Some(action) = node["action"].as_str().filter(|s| !s.is_empty()) {
         div = g.attach_left_click_owned(div, action, on_modal_click);
     }
@@ -863,7 +868,7 @@ pub(super) fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                 };
                 stack = g.style(stack, |style| style.put(style.layout.justify_content, code));
             }
-            stack = apply_box_style(g, stack, node);
+            stack = modal_box(g, stack, node);
             for child in node["children"].as_array().into_iter().flatten() {
                 stack = g.child(stack, render_node(g, child, depth + 1));
             }
@@ -893,7 +898,7 @@ pub(super) fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                     style.put(style.layout.flex_wrap, 1u8);
                 }
             });
-            container = apply_box_style(g, container, node);
+            container = modal_box(g, container, node);
             for child in node["children"].as_array().into_iter().flatten() {
                 container = g.child(container, render_node(g, child, depth + 1));
             }
@@ -976,7 +981,7 @@ pub(super) fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
             let padding = node["padding"].as_f64().unwrap_or(12.0) as f32;
             let bordered = node["bordered"].as_bool().unwrap_or(true);
             let mut container = g.card(gap, padding, SURFACE, bordered);
-            container = apply_box_style(g, container, node);
+            container = modal_box(g, container, node);
             for child in node["children"].as_array().into_iter().flatten() {
                 container = g.child(container, render_node(g, child, depth + 1));
             }

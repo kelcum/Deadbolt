@@ -223,6 +223,8 @@ For expensive content, supply `isVisible({ user })` alongside `render`. The tab 
 
 For multiple tabs use `addProfileTab(id, label, render, priority, isVisible)` and `removeProfileTab(id)` from `@api/ProfileTabs`. Higher priorities appear first. IDs belong to the plugin. Manifest tabs use the plugin name as their ID.
 
+Rows and stacks share the modal layout options for padding, size, borders, backgrounds and hover. Set `action` to make the whole row or stack clickable.
+
 For square cover art, return an `image` node with an HTTPS `src`. The default size is 48 pixels with an 8 pixel corner radius. Set `size` from 1 to 128 and `radius` up to half the size.
 
 Only the selected tab can send control events. Actions fire `equicord:extension-action` and then `equicord:extension-click` with slot `profile_tab`, the plugin owner, tab ID, profile user ID and action. The selected tab renders again after the click handler, so update its state before awaiting other work. Cache network results since renders can repeat.
