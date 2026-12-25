@@ -8,12 +8,12 @@ function addDownload(children: Equicord.ContextMenuChildren, context: Equicord.C
     const { channelId, messageId, attachmentId } = context;
     if (!channelId || !messageId) return;
     const message = MessageStore.getMessage(channelId, messageId);
-    const files = message?.attachments?.filter((file: Record<string, string>) =>
+    const files: Record<string, string>[] = message?.attachments?.filter((file: Record<string, string>) =>
         (!attachmentId || file.id === attachmentId) && /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\//i.test(file.url)
     ) ?? [];
     if (!files.length) return;
 
-    const rows = files.map((file: Record<string, string>) => ({
+    const rows = files.map(file => ({
         id: `download-file-${file.id}`,
         label: files.length === 1 ? "Download File" : file.filename,
         async onClick() {
@@ -26,18 +26,25 @@ function addDownload(children: Equicord.ContextMenuChildren, context: Equicord.C
             }
         },
     }));
-    if (rows.length > 1) {
-        children.push([{ id: "download-files", label: "Download File", children: rows }]);
-        return;
-    }
+    const pending = new Map(files.map((file, i) => [`save-attachment-${file.id}`, rows[i]]));
     for (const group of children) {
         if (!Array.isArray(group)) continue;
-        const index = group.findIndex(item => item.id === "download" || item.id === `save-attachment-${files[0].id}`);
-        if (index < 0) continue;
-        group[index] = rows[0];
-        return;
+        for (const [index, item] of group.entries()) {
+            const target = item.id === "download" && rows.length === 1 ? `save-attachment-${files[0].id}` : item.id;
+            if (!target) continue;
+            const row = pending.get(target);
+            if (!row) continue;
+            group[index] = { ...row, label: item.label || row.label };
+            pending.delete(target);
+        }
     }
-    children.push(rows);
+    if (!pending.size) return;
+    const remaining = [...pending.values()];
+    if (rows.length > 1) {
+        children.push([{ id: "download-files", label: "Download File", children: remaining }]);
+    } else {
+        children.push(remaining);
+    }
 }
 
 definePlugin({
