@@ -11249,6 +11249,63 @@ fn questify_filters_new_excluded_quests_and_plays_the_selected_alert_once() {
 }
 
 #[test]
+fn random_voice_menu_pages_servers_and_updates_filters_without_joining() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let _ = crate::api::gateway::drain_queued_sends();
+    let guilds: Vec<_> = (1..=9)
+        .map(|i| json!({"id":i.to_string(),"name":format!("Lab {i}")}))
+        .collect();
+    crate::api::state::ingest("READY", &json!({"user":{"id":"100"},"guilds":guilds}).to_string());
+    rig.builtin("RandomVoice");
+    let mut event = json!({"slot":"user_area","owner":"RandomVoice","id":"random-voice","open":true});
+    rig.after("equicord:extension-context", &event.to_string());
+    for item in [
+        "servers",
+        "none",
+        "next",
+        "server-9",
+        "main",
+        "states",
+        "video",
+        "avoidStates",
+        "main",
+        "join",
+        "avoidAfk",
+        "main",
+        "spacesLeft",
+        "more",
+        "==",
+    ] {
+        let entry = crate::plugin_api::extensions::visible_for_slot("user_area")
+            .into_iter()
+            .find(|e| e.owner == "RandomVoice")
+            .unwrap();
+        let menu = entry.meta["menu"].as_array().unwrap();
+        assert!(
+            menu.iter().any(|row| row["id"] == item && row["disabled"] != true),
+            "{item}: {menu:?}"
+        );
+        event["item"] = json!(item);
+        rig.after("equicord:extension-menu", &event.to_string());
+    }
+    for (key, expected) in [
+        ("Servers", json!("/9")),
+        ("video", json!(true)),
+        ("avoidStates", json!(true)),
+        ("avoidAfk", json!(true)),
+        ("spacesLeft", json!(4)),
+        ("spacesLeftOperation", json!("==")),
+    ] {
+        let path = format!("plugins.RandomVoice.{key}");
+        assert_eq!(settings_model::value(&path), Some(expected), "{key}");
+        settings_model::remove(&path);
+    }
+    assert!(crate::api::gateway::drain_queued_sends().is_empty());
+    crate::api::state::reset();
+}
+
+#[test]
 fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
