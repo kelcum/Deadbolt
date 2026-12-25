@@ -102,15 +102,12 @@ async function toggleMedia(channelId: string, messageId: string): Promise<void> 
     if (pending.has(messageId)) return;
     pending.add(messageId);
     try {
-        const message = await getContextMessage({ channelId, messageId });
-        if (!active || !message) return;
-
         if (hiddenIds.has(messageId)) {
             const saved = snapshots.get(messageId);
             const original = saved?.media ?? await getRestMessage(channelId, messageId);
-            if (!active) return;
+            if (!active || !original) return;
             updateMessage(channelId, messageId, {
-                ...(original ? mediaFields(original) : {}),
+                ...mediaFields(original),
                 __equicordHideMedia: false,
             });
             hiddenIds.delete(messageId);
@@ -120,7 +117,8 @@ async function toggleMedia(channelId: string, messageId: string): Promise<void> 
             return;
         }
 
-        if (!hasAnyMedia(message)) return;
+        const message = await getContextMessage({ channelId, messageId });
+        if (!active || !message || !hasAnyMedia(message)) return;
 
         rememberMedia(channelId, messageId, message);
         hiddenIds.add(messageId);

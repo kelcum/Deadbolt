@@ -12496,6 +12496,47 @@ fn hide_media_restores_saved_choices_on_history_pages() {
 }
 
 #[test]
+fn hide_media_uses_saved_media_after_cache_eviction() {
+    use crate::api::state;
+
+    let mut rig = Rig::new();
+    state::reset();
+    crate::api::datastore::set(None, "HideMedia_HiddenIds".into(), json!(["55"])).unwrap();
+    rig.builtin("HideMedia");
+    rig.pump();
+    let message = r#"{"channel_id":"11","id":"55","attachments":[{"id":"original"}]}"#;
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", message),
+        Some(Verdict::Replace(_))
+    ));
+    let rest = rig.record_rest();
+    state::reset();
+    rig.click(
+        "message_accessory",
+        "HideMedia",
+        "hide-media-55",
+        json!({"channelId":"11","messageId":"55"}),
+    );
+    assert!(rest.lock().unwrap().is_empty());
+    assert!(!matches!(
+        rig.before(
+            "MESSAGE_CREATE",
+            r#"{"channel_id":"11","id":"55","attachments":[{"id":"new"}]}"#
+        ),
+        Some(Verdict::Replace(_))
+    ));
+    state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"channel_id":"11","id":"55","attachments":[{"id":"new"}]}"#,
+    );
+    rig.after("equicord:messages-loaded", r#"{"channelId":"11"}"#);
+    rig.pump();
+    rig.disable("HideMedia");
+    assert_eq!(state::query("message", "11", "55")["attachments"][0]["id"], "new");
+    state::reset();
+}
+
+#[test]
 fn batch6_message_mutator_and_decoder_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
