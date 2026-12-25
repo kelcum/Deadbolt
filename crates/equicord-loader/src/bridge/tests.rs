@@ -390,6 +390,7 @@ fn more_stickers_pages_packs_and_preserves_drafts() {
 fn quick_reactions_use_session_counts_favorites_and_grid_limits() {
     let mut rig = Rig::new();
     let plugin = "MoreQuickReactions";
+    settings_model::set("plugins.SuperReactionTweaks.enabled", false);
     let (_, code) = BUILTIN
         .iter()
         .find(|(_, code)| code.starts_with("// @name MoreQuickReactions\n"))
@@ -413,7 +414,7 @@ fn quick_reactions_use_session_counts_favorites_and_grid_limits() {
             r#"
         })({
             ...equicord,
-            stores: {...equicord.stores,me: () => ({id:"100"}),channel: () => ({type:1}),
+            stores: {...equicord.stores,me: () => ({id:"100", premium_type:1}),channel: () => ({type:1}),
                 message: () => ({reactions:[{me:true,emoji:{name:"⭐"}}]}),
                 loadFrecency: async () => ({favoriteEmojis:{emojis:["🍏"]}})
             },
@@ -423,7 +424,10 @@ fn quick_reactions_use_session_counts_favorites_and_grid_limits() {
             },
             ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
                 equicord.storage.set("grid",options.body);
-                Promise.resolve().then(() => options.onAction("pick-0"));
+                Promise.resolve().then(() => {
+                    if (equicord.storage.get("added")?.includes("?type=1")) options.onAction("burst","false");
+                    options.onAction("pick-0");
+                });
                 return {close: () => {}};
             }}}
         });
@@ -455,6 +459,23 @@ fn quick_reactions_use_session_counts_favorites_and_grid_limits() {
     assert_eq!(data["grid"]["type"], "stack");
     assert_eq!(data["grid"]["children"].as_array().unwrap().len(), 1);
     assert_eq!(data["added"], "/channels/11/messages/22/reactions/🍏/@me");
+    settings_model::set("plugins.SuperReactionTweaks.superReactByDefault", true);
+    rig.builtin("SuperReactionTweaks");
+    rig.after("equicord:context-menu-click", click);
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_valid_ui_node(&data["grid"], plugin);
+    assert_eq!(data["grid"]["children"][0]["value"], true);
+    assert_eq!(data["added"], "/channels/11/messages/22/reactions/🍏/@me?type=1");
+    rig.after("equicord:context-menu-click", click);
+    rig.pump();
+    assert_eq!(
+        rig.storage(plugin)["added"],
+        "/channels/11/messages/22/reactions/🍏/@me"
+    );
+    rig.disable("SuperReactionTweaks");
+    settings_model::remove("plugins.SuperReactionTweaks.superReactByDefault");
+    settings_model::remove("plugins.SuperReactionTweaks.enabled");
     rig.disable(plugin);
     for key in [
         "enabled",
@@ -467,6 +488,23 @@ fn quick_reactions_use_session_counts_favorites_and_grid_limits() {
     ] {
         settings_model::remove(&format!("plugins.{plugin}.{key}"));
     }
+}
+
+#[test]
+fn super_reaction_limit_keeps_burst_counts_intact() {
+    let mut rig = Rig::new();
+    let limit = "plugins.SuperReactionTweaks.superReactionPlayingLimit";
+    settings_model::put(limit, json!(0));
+    rig.builtin("SuperReactionTweaks");
+    let event = r##"{"type":1,"burst":true,"burst_colors":["#ffffff"],"user_id":"100"}"##;
+    let Some(Verdict::Replace(value)) = rig.before("MESSAGE_REACTION_ADD", event) else {
+        panic!("expected filtered colors");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&value).unwrap(),
+        json!({"type":1,"burst":true,"user_id":"100"})
+    );
+    settings_model::remove(limit);
 }
 
 #[test]
