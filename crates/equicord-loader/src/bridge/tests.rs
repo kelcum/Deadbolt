@@ -7294,10 +7294,17 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
     rig.ui_action("HideServers", "resetHidden", "reset", None);
     plugins::unregister("HideServers");
 
-    // WhitelistedEmojis (UI add/reset + MESSAGE_CREATE filtering)
     rig.builtin("WhitelistedEmojis");
     rig.ui_action("WhitelistedEmojis", "whiteListedEmojis", "draft", Some("111"));
     rig.ui_action("WhitelistedEmojis", "whiteListedEmojis", "add", None);
+    let owner = "WhitelistedEmojis";
+    let list = "whiteListedEmojis";
+    let expanded = rig.render_ui(owner, list).unwrap().to_string();
+    assert!(expanded.contains("Default (1)") && expanded.contains("/emojis/111.webp"));
+    rig.ui_action(owner, list, "toggle:default", None);
+    assert!(!rig.render_ui(owner, list).unwrap().to_string().contains("we-del-111"));
+    rig.ui_action(owner, list, "toggle:default", None);
+    assert_eq!(rig.render_ui(owner, list).unwrap().to_string(), expanded);
     assert_valid_ui_node(
         &rig.render_ui("WhitelistedEmojis", "whiteListedEmojis").unwrap(),
         "WhitelistedEmojis.list",
