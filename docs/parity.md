@@ -100,7 +100,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | disableCallIdle | The native CallIdleManager hook skips the 180-second disconnect timer. The separate AFK channel move is unverified. |
 | disableCameras | Hides other users' video in guild and DM call snapshots and voice updates. Uses gateway states instead of the RTC identify patch. Manually reopening a camera is unverified. |
 | discordDevBanner | Shows the configured banner in the header. Uses the Phoenix binary ID for {buildHash} and text symbols for icons. The client version and build number come from Windows product metadata or the macOS bundle. |
-| downloadAllAttachments | attachments over the 32 MiB plugin fetch limit fail, and large ones can exceed the 256 MiB plugin heap long before upstream's 1 GiB cap |
+| downloadAllAttachments | Streams Discord CDN and media proxy files to temporary storage with a 1 GiB combined limit. Saves a single success directly or multiple files as a ZIP. Downloads run sequentially, one batch at a time. |
 | draftNavigator | Lists saved drafts and opens from settings, the toolbox and the chat bar. On arm64, unsaved changes are missing until Phoenix writes drafts to disk. |
 | dragFavoriteEmotes | Select an emote in the editor and drag its position slider to reorder favorites. Direct dragging in the native picker is missing. |
 | dragify | Drag a member, channel or server into chat to insert a mention, link or invite. Only keyed native rows are supported. Mouse release events are missing on arm64. |
