@@ -15495,6 +15495,43 @@ fn disabling_a_plugin_clears_only_its_overlay() {
 }
 
 #[test]
+fn pin_icon_tracks_uncached_rows_until_history_arrives() {
+    use crate::api::state;
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
+
+    const CHANNEL: u64 = 234567890123456789;
+    const MESSAGE: u64 = 123456789012345678;
+    let mut rig = Rig::new();
+    state::reset();
+    rig.builtin("PinIcon");
+    crate::plugin_api::message_decorations::remember_rendered(CHANNEL, MESSAGE);
+    let icons = || resolve_nodes(DECORATION, CHANNEL, MESSAGE, visible_for_slot(DECORATION));
+    icons();
+    rig.pump();
+    assert!(icons().is_empty());
+    for (event, pinned) in [
+        ("MESSAGE_UPDATE", true),
+        ("MESSAGE_UPDATE", false),
+        ("MESSAGE_UPDATE", true),
+        ("MESSAGE_CREATE", false),
+        ("MESSAGE_UPDATE", true),
+    ] {
+        let data = json!({"channel_id":CHANNEL.to_string(),"id":MESSAGE.to_string(),"pinned":pinned}).to_string();
+        state::ingest(event, &data);
+        rig.after(event, &data);
+        icons();
+        rig.pump();
+        let rows = icons();
+        assert_eq!(rows.len(), usize::from(pinned), "{event} pinned={pinned}");
+        if pinned {
+            assert_eq!(rows[0].meta["node"]["icon"], "icons/Pin.svg");
+        }
+    }
+    state::reset();
+}
+
+#[test]
 fn platform_indicators_appear_in_chat_once_the_presence_arrives() {
     use crate::plugin_api::extensions::visible_for_slot;
     use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
