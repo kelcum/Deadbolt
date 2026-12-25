@@ -112,6 +112,7 @@ struct ClientState {
     me: Option<Box<str>>,
     me_id: Option<String>,
     ready_accounts: Vec<u64>,
+    server_trace: Vec<String>,
     status: String,
     self_activities: Box<str>,
     users: HashMap<String, Box<str>>,
@@ -178,6 +179,7 @@ impl Default for ClientState {
             me: None,
             me_id: None,
             ready_accounts: Vec::new(),
+            server_trace: Vec::new(),
             status: "online".to_owned(),
             self_activities: "[]".into(),
             users: HashMap::new(),
@@ -753,6 +755,17 @@ pub fn ingest(event: &str, data_json: &str) {
     }
     with_state_mut(|state| match event {
         "READY" => {
+            let trace = &data["_trace"];
+            let entries = trace.as_array().map_or(std::slice::from_ref(trace), Vec::as_slice);
+            state.server_trace = entries
+                .iter()
+                .take(128)
+                .filter_map(Value::as_str)
+                .flat_map(str::lines)
+                .filter(|line| !line.trim().is_empty())
+                .take(128)
+                .map(|line| line.chars().take(512).collect())
+                .collect();
             state.read_states.ready(&data);
             state.users.clear();
             state.user_order.clear();
@@ -2263,6 +2276,10 @@ fn apply_rendered_message_patch(mid: u64, patch: &Value, native: bool, historica
         cache.remove(mid);
     }
     touched
+}
+
+pub fn server_trace() -> Vec<String> {
+    with_state(|state| state.server_trace.clone()).unwrap_or_default()
 }
 
 pub fn activities(user_id: u64) -> Vec<Value> {

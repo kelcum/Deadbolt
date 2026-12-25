@@ -239,7 +239,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | sortFriendRequests | Settings list pending requests newest first. Dates also appear on pending users' profiles. Native Friends rows lack dates and may reorder the sorted READY entries. |
 | splitLargeMessages | Phoenix may reject or convert long text before the send hook. Failed follow-up parts return to an empty active composer or go to the clipboard if the channel changed or a draft exists. |
 | spotifyCrack | Idle activity uses session and presence data and respects track expiry. Listen Along is unchanged. Automatic pause filtering requires the request to reach the Discord REST hook. |
-| startupTimings | no Server Trace section (READY _trace) |
+| startupTimings | Server Trace displays and copies up to 128 lines of 512 characters from READY when available. Client timings use the Phoenix startup log. |
 | statusPresets | presets can only be created and applied from the plugin settings page; no presets submenu on Set/Edit Custom Status in the status menu, no Keep button in the custom status modal |
 | stickerBlocker | only scrubs stickers from live gateway messages, stickers in fetched message history still show; expression picker item cannot see the hovered sticker so it depends on a sticker id value (unclear) |
 | stickerPaste | sticker is not inserted into the chat box, it is staged invisibly and attached to the next sent message |

@@ -62,19 +62,25 @@ fn copy_timings() {
         return;
     };
     let (summary, rows) = &*report;
-    if rows.is_empty() {
+    let server = crate::api::state::server_trace();
+    if rows.is_empty() && server.is_empty() {
         notifications::show("No startup timings available to copy.");
         return;
     }
     let mut out = String::new();
-    let _ = writeln!(out, "Equicord Startup Timings — {summary}");
-    let _ = writeln!(out, "{:<10} {:<11} {:<9} Event", "Start", "Interval", "Delta");
+    let _ = writeln!(out, "Equicord Startup Timings - {summary}");
+    if !rows.is_empty() {
+        let _ = writeln!(out, "{:<10} {:<11} {:<9} Event", "Start", "Interval", "Delta");
+    }
     for row in rows {
         let _ = writeln!(
             out,
             "{:<10} {:<11} {:<9} {}",
             row.start, row.interval, row.delta, row.name
         );
+    }
+    if !server.is_empty() {
+        let _ = writeln!(out, "\nServer Trace\n{}", server.join("\n"));
     }
     std::thread::spawn(move || {
         let ok = plugins::natives::call("copyToClipboard", &serde_json::json!([out]))
@@ -363,6 +369,7 @@ pub fn render(g: &Gpui) -> Div {
         Arc::clone(report)
     };
     let (summary, rows) = &*report;
+    let server = crate::api::state::server_trace();
     let heading = g.heading(SharedString::new("Startup Timings"), SharedString::owned(summary));
     let mut actions = g.style(g.flex(g.div()), |style| {
         style.px::<2>(style.layout.gap, 8.0);
@@ -376,12 +383,23 @@ pub fn render(g: &Gpui) -> Div {
         SMALL,
         false,
         None,
-        rows.is_empty(),
+        rows.is_empty() && server.is_empty(),
         copy_timings,
     );
     let mut page = g.child(g.child(g.stack(12.0), heading), actions);
+    let with_server_trace = |mut page| {
+        if !server.is_empty() {
+            let mut card = g.card(5.0, 12.0, SURFACE, true);
+            card = g.child(card, g.text("Server Trace", 16.0, 700.0, TEXT));
+            for line in &server {
+                card = g.child(card, g.text(line, 13.0, 400.0, MUTED));
+            }
+            page = g.child(page, card);
+        }
+        g.center(page)
+    };
     if rows.is_empty() {
-        return g.center(page);
+        return with_server_trace(page);
     }
 
     let cell = |text: &str, width: f32, bold: bool, color: [f32; 4]| {
@@ -455,7 +473,7 @@ pub fn render(g: &Gpui) -> Div {
         );
     }
     page = g.child(page, table);
-    g.center(page)
+    with_server_trace(page)
 }
 
 #[cfg(test)]
@@ -477,6 +495,27 @@ mod tests {
         r#"{"target":"startup","message":"startup milestone","fields":{"uptime_ms":225,"milestone":"fully_loaded","delta_ms":7,"utc":"2026-11-29T00:00:01Z"}}"#,
         "\n",
     );
+
+    #[test]
+    fn server_trace_belongs_to_the_current_ready_and_is_bounded() {
+        use crate::api::{settings_model::tests::LOCK, state};
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        state::reset();
+        state::ingest("READY", r#"{"_trace":["one\ntwo",false,"three"]}"#);
+        assert_eq!(state::server_trace(), ["one", "two", "three"]);
+        state::ingest(
+            "READY",
+            &serde_json::json!({"_trace":vec!["⚡".repeat(550);130]}).to_string(),
+        );
+        let lines = state::server_trace();
+        assert_eq!(lines.len(), 128);
+        assert_eq!(lines[0].chars().count(), 512);
+        state::ingest("READY", r#"{"_trace":"another launch"}"#);
+        assert_eq!(state::server_trace(), ["another launch"]);
+        state::ingest("READY", "{}");
+        assert!(state::server_trace().is_empty());
+        state::reset();
+    }
 
     #[test]
     fn only_the_latest_session_is_loaded() {
