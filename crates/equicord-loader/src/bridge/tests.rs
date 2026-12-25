@@ -6362,6 +6362,55 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
 }
 
 #[test]
+fn status_presets_can_keep_apply_and_remove_a_status_in_the_account_menu() {
+    let mut rig = Rig::new();
+    let plugin = "StatusPresets";
+    let key = "plugins.StatusPresets.StatusPresets";
+    settings_model::put(key, json!({}));
+    settings_model::set("plugins.StatusPresets.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name StatusPresets\n"))
+        .unwrap();
+    rig.load(
+        plugin,
+        &[
+            "((equicord)=>{\n",
+            code,
+            r#"
+        })({...equicord,userSettings:{...equicord.userSettings,
+            getSetting:()=>({text:"Focus",emojiId:"0",emojiName:"📚",createdAtMs:"5000",expiresAtMs:"65000"}),
+            updateSetting:async(group,key,value)=>equicord.storage.set("applied",value)
+        }});
+    "#,
+        ]
+        .concat(),
+    );
+    let menu=json!({"navId":"account","navIds":["account"],"children":[[{"id":"edit","label":"Edit Custom Status","native":0}]]}).to_string();
+    for action in [
+        "status-presets-keep",
+        "status-presets-apply-0",
+        "status-presets-delete-0",
+    ] {
+        let Some(Verdict::Replace(rows)) = rig.before("equicord:context-menu-patch", &menu) else {
+            panic!("missing preset menu")
+        };
+        assert!(rows.contains(action), "{rows}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&rows).unwrap()["children"][0][0]["native"],
+            0
+        );
+        rig.click("context_menu", plugin, action, json!({"target":"account"}));
+        if action == "status-presets-keep" {
+            assert_eq!(settings_model::value(key).unwrap()["Focus"]["clearAfter"], 60000);
+        }
+    }
+    assert_eq!(rig.storage(plugin)["applied"]["emojiName"], "📚");
+    assert_eq!(rig.storage(plugin)["applied"]["text"], "Focus");
+    assert_eq!(settings_model::value(key), Some(json!({})));
+}
+
+#[test]
 fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_pause_invites_and_export() {
     let mut rig = Rig::new();
     let rest = rig.record_rest();

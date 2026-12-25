@@ -240,7 +240,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | splitLargeMessages | Phoenix may reject or convert long text before the send hook. Failed follow-up parts return to an empty active composer or go to the clipboard if the channel changed or a draft exists. |
 | spotifyCrack | Idle activity uses session and presence data and respects track expiry. Listen Along is unchanged. Automatic pause filtering requires the request to reach the Discord REST hook. |
 | startupTimings | Server Trace displays and copies up to 128 lines of 512 characters from READY when available. Client timings use the Phoenix startup log. |
-| statusPresets | presets can only be created and applied from the plugin settings page; no presets submenu on Set/Edit Custom Status in the status menu, no Keep button in the custom status modal |
+| statusPresets | The account menu can keep the current text status and apply or delete presets beside Set/Edit Custom Status. No Keep button inside the editor. Saved timed statuses reuse the original duration. |
 | stickerBlocker | only scrubs stickers from live gateway messages, stickers in fetched message history still show; expression picker item cannot see the hovered sticker so it depends on a sticker id value (unclear) |
 | stickerPaste | sticker is not inserted into the chat box, it is staged invisibly and attached to the next sent message |
 | streaks | streak badge in messages has no day streak tooltip (row and icon nodes take none) |
