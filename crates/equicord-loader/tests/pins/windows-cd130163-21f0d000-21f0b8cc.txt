@@ -536,6 +536,7 @@ profile_tabs.append = 0x9428c71
 profile_tabs.body_call = 0x11cc349
 profile_tabs.leyline_append = 0x8dd7090
 profile_tabs.leyline_body_call = 0x8ef1f5b
+profile_tabs.leyline_drop_slow = 0xa72d0c0
 relative_time.round = 0x1377eef0
 relative_time.select = 0xf7a3cf5
 relative_time.sites.0 = 0xf7a3d6d

@@ -1,8 +1,91 @@
 use super::*;
 use crate::utils::arguments;
 use crate::utils::image::Callees;
+use std::sync::OnceLock;
 
-pub(super) fn body_call(image: &Image) -> Result<(usize, usize), String> {
+struct Targets {
+    append: extern "C-unwind" fn(usize, usize) -> usize,
+    drop_slow: usize,
+}
+
+static TARGETS: OnceLock<Targets> = OnceLock::new();
+
+pub(crate) fn install(image: &Image) -> Result<(), String> {
+    if !crate::plugin_api::message_decorations::hosts_views() {
+        return Err("hosted views unavailable".into());
+    }
+    let (site, append, drop_slow) = body_call(image)?;
+    crate::utils::hook::replace_direct_call(image, site, append, append_body as *const () as usize, || {
+        // SAFETY: body_call checks that the builder takes two boxes and returns the parent.
+        let append = unsafe { core::mem::transmute::<usize, extern "C-unwind" fn(usize, usize) -> usize>(append) };
+        TARGETS
+            .set(Targets { append, drop_slow })
+            .map_err(|_| "profile tabs already installed")
+    })
+}
+
+enum Content {
+    Strip(usize),
+    Panel(usize),
+}
+
+extern "C-unwind" fn append_body(column: usize, body: usize) -> usize {
+    let targets = TARGETS.get().unwrap();
+    let content = std::panic::catch_unwind(|| {
+        let user = crate::plugin_api::badges::full_profile::rendered_user()?;
+        let panel = tabs::Panel::new(user)?;
+        let selected = panel.selected.is_some();
+        let node = crate::plugin_api::message_decorations::profile_tabs_box(panel)?;
+        Some(if selected {
+            Content::Panel(node)
+        } else {
+            Content::Strip(node)
+        })
+    })
+    .unwrap_or_default();
+    join(column, body, content, targets.append, |native| {
+        // SAFETY: append transferred both native boxes into this owned Leyline tree.
+        unsafe { crate::patches::leyline::drop_node(targets.drop_slow, native) };
+    })
+}
+
+fn join(
+    column: usize,
+    body: usize,
+    content: Option<Content>,
+    append: extern "C-unwind" fn(usize, usize) -> usize,
+    release: impl FnOnce(usize),
+) -> usize {
+    match content {
+        None => append(column, body),
+        Some(Content::Strip(strip)) => append(append(column, strip), body),
+        Some(Content::Panel(panel)) => {
+            release(append(column, body));
+            panel
+        }
+    }
+}
+
+#[test]
+fn profile_tabs_release_only_the_replaced_native_tree() {
+    extern "C-unwind" fn append(parent: usize, child: usize) -> usize {
+        parent * 10 + child
+    }
+    let mut released = Vec::new();
+    assert_eq!(join(1, 3, None, append, |node| released.push(node)), 13);
+    assert_eq!(
+        join(1, 3, Some(Content::Strip(2)), append, |node| released.push(node)),
+        123
+    );
+    assert!(released.is_empty());
+    assert_eq!(
+        join(1, 3, Some(Content::Panel(4)), append, |node| released.push(node)),
+        4
+    );
+    assert_eq!(released, [13]);
+}
+
+pub(super) fn body_call(image: &Image) -> Result<(usize, usize, usize), String> {
     let card = function_using(image, b"fp-card-column")?;
     let panel = function_using(image, b"fp-tabs-bar")?;
     if !image.callees(card, Callees::CODE_CALLS).contains(&panel) {
@@ -45,7 +128,7 @@ pub(super) fn body_call(image: &Image) -> Result<(usize, usize), String> {
     let (start, end) = image
         .function_bounds(append)
         .ok_or("missing profile child builder bounds")?;
-    let [(_, make_mut), (push, _), ..] = image.branches(start, end, Callees::CODE_CALLS)[..] else {
+    let [(make, make_mut), (push, _), ..] = image.branches(start, end, Callees::CODE_CALLS)[..] else {
         return Err("missing profile child append".into());
     };
     let entry = match image.calls_in(make_mut, make_mut + 5)[..] {
@@ -59,17 +142,33 @@ pub(super) fn body_call(image: &Image) -> Result<(usize, usize), String> {
     {
         return Err("profile child builder does not use the Leyline box pool".into());
     }
+    let mut parent = None;
+    let mut appended = false;
     flow::walk(image, start, end, |insn, state| {
+        if insn.at == make && state.pointee(state.argument(0)) == Value::Argument(0) {
+            parent = Some(state.argument(0));
+        }
         if insn.at == push
             && state.argument(0) == Value::Returned(Some(make_mut))
             && let Value::Stack(child) = state.argument(1)
             && state.pointee(Value::Stack(child)) == Value::Constant(0)
             && state.pointee(Value::Stack(child + 8)) == Value::Argument(1)
         {
+            appended = true;
+        }
+        if appended
+            && let Op::Load {
+                dst: Reg(0),
+                mem,
+                size: 8,
+                ..
+            } = insn.op
+            && Some(state.address(mem, 0)) == parent
+        {
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
     })
-    .ok_or("profile builder does not append its second argument as a box")?;
-    Ok((site, append))
+    .ok_or("profile builder does not return the parent after appending a box")?;
+    Ok((site, append, crate::patches::leyline::locate_drop_slow(image, entry)?))
 }

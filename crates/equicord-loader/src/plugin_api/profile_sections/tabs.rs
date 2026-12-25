@@ -17,21 +17,42 @@ pub(crate) fn install(image: &Image) -> Result<(), String> {
 
 type Append = extern "C-unwind" fn(*mut Div, *mut Div, *mut u8) -> *mut Div;
 
-extern "C-unwind" fn append_body(out: *mut Div, header: *mut Div, body: *mut u8) -> *mut Div {
-    // SAFETY: body_call verifies the three arguments and the Div return before installing this call.
-    let original: Append = unsafe { core::mem::transmute(APPEND.load(Ordering::Acquire)) };
-    let user = crate::plugin_api::nickname_icons::RENDERING_USER.get();
-    if !gpui::is_ready() || !crate::plugin_api::extensions::is_snowflake(user) {
-        return original(out, header, body);
-    }
-    let g = Gpui;
-    let prepared = std::panic::catch_unwind(|| {
-        let Resolved { tabs, selected, .. } = resolve(user, View::Tabs);
-        if tabs.is_empty() {
+pub(crate) struct Panel {
+    user: u64,
+    tabs: Vec<Tab>,
+    pub(super) selected: Option<usize>,
+}
+
+struct Widgets {
+    column: Div,
+    row: Div,
+    buttons: Vec<Div>,
+    content: Option<Div>,
+}
+
+impl Panel {
+    pub(super) fn new(user: u64) -> Option<Self> {
+        if !gpui::is_ready() || !crate::plugin_api::extensions::is_snowflake(user) {
             return None;
         }
+        let Resolved { tabs, selected, .. } = resolve(user, View::Tabs);
+        (!tabs.is_empty()).then_some(Self { user, tabs, selected })
+    }
+
+    fn widgets(&self, show_return: bool) -> Widgets {
+        let g = Gpui;
+        let Self {
+            user,
+            ref tabs,
+            selected,
+        } = *self;
         let light = light_profile(user, crate::plugin_api::extensions::live_context().guild_id);
-        let mut buttons = Vec::with_capacity(tabs.len());
+        let mut buttons = Vec::with_capacity(tabs.len() + usize::from(show_return && selected.is_some()));
+        if show_return && selected.is_some() {
+            let button = g.style(g.div(), |style| style.px::<4>(style.layout.padding, 6.0));
+            let label = g.text("Profile", 13.0, 600.0, [0.0, 0.0, if light { 0.1 } else { 1.0 }, 0.75]);
+            buttons.push(self.native_button(g.child(button, label)));
+        }
         for (index, tab) in tabs.iter().enumerate() {
             let active = selected == Some(index);
             let button = g.style(g.div(), |style| {
@@ -70,33 +91,65 @@ extern "C-unwind" fn append_body(out: *mut Div, header: *mut Div, body: *mut u8)
             style.put(style.layout.flex_wrap, 1u8);
             style.flex_shrink(0.0);
         });
-        let native = g.style(g.div(), |style| {
-            style.flex_grow(1.0);
-            style.flex_shrink(1.0);
-            style.px::<1>(style.layout.min_size, 0.0);
-        });
-        let native = g.attach_left_click_owned(native, &user.to_string(), |user, _| {
-            if let Ok(user) = user.parse() {
-                select_tab(user, None);
-            }
-        });
         let column = g.style(g.flex_col(g.flex(g.div())), |style| {
             style.width(1.0);
             style.flex_grow(1.0);
             style.px::<1>(style.layout.min_size + 8, 0.0);
         });
-        Some((column, row, native, buttons, content))
+        Widgets {
+            column,
+            row,
+            buttons,
+            content,
+        }
+    }
+
+    pub(crate) fn render(&self) -> Div {
+        let (parent, content) = self.widgets(true).layout();
+        match content {
+            Some(content) => Gpui.child(parent, content),
+            None => parent,
+        }
+    }
+
+    fn native_button(&self, button: Div) -> Div {
+        Gpui.attach_left_click_owned(button, &self.user.to_string(), |user, _| {
+            if let Ok(user) = user.parse() {
+                select_tab(user, None);
+            }
+        })
+    }
+}
+
+impl Widgets {
+    fn layout(mut self) -> (Div, Option<Div>) {
+        for button in self.buttons {
+            self.row = Gpui.child(self.row, button);
+        }
+        (Gpui.child(self.column, self.row), self.content)
+    }
+}
+
+extern "C-unwind" fn append_body(out: *mut Div, header: *mut Div, body: *mut u8) -> *mut Div {
+    // SAFETY: body_call verifies the three arguments and the Div return before installing this call.
+    let original: Append = unsafe { core::mem::transmute(APPEND.load(Ordering::Acquire)) };
+    let g = Gpui;
+    let prepared = std::panic::catch_unwind(|| {
+        let panel = Panel::new(crate::plugin_api::nickname_icons::RENDERING_USER.get())?;
+        let native = g.style(g.div(), |style| {
+            style.flex_grow(1.0);
+            style.flex_shrink(1.0);
+            style.px::<1>(style.layout.min_size, 0.0);
+        });
+        Some((panel.widgets(false), panel.native_button(native)))
     });
-    let Ok(Some((column, row, native, buttons, content))) = prepared else {
+    let Ok(Some((mut widgets, native))) = prepared else {
         return original(out, header, body);
     };
     // SAFETY: the first append returned the complete header Div consumed by this second append.
     let native = g.child(native, unsafe { header.read() });
-    let mut row = g.child(row, native);
-    for button in buttons {
-        row = g.child(row, button);
-    }
-    let mut parent = g.child(column, row);
+    widgets.row = g.child(widgets.row, native);
+    let (mut parent, content) = widgets.layout();
     let Some(content) = content else {
         return original(out, &mut parent, body);
     };
@@ -196,8 +249,9 @@ fn locates_the_profile_tab_body_append() {
         let mut pins = Pins::open(&image, "profile_tabs");
         pins.pin("body_call", Address(site - image.base));
         pins.pin("append", Address(append - image.base));
-        let (site, append) = leyline::body_call(&image).unwrap();
+        let (site, append, drop_slow) = leyline::body_call(&image).unwrap();
         pins.pin("leyline_body_call", Address(site - image.base));
         pins.pin("leyline_append", Address(append - image.base));
+        pins.pin("leyline_drop_slow", Address(drop_slow - image.base));
     }
 }

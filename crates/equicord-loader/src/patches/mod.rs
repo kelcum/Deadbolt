@@ -48,6 +48,7 @@ pub mod gif_paste;
 pub mod global_shortcuts;
 #[cfg(windows)]
 pub mod krisp;
+pub(crate) mod leyline;
 pub mod limitless_screenshare;
 pub mod loading_quotes;
 pub(crate) mod locate;

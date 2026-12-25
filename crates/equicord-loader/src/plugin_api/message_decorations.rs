@@ -46,6 +46,8 @@ pub(crate) use native_accessories::runtime::append_icon;
 pub(crate) use native_accessories::runtime::append_nickname_icons;
 #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
 pub(crate) use native_accessories::runtime::hosts_views;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub(crate) use native_accessories::runtime::profile_tabs_box;
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
