@@ -121,6 +121,7 @@ enum HostedContent {
     #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
     ProfileTabs(crate::plugin_api::profile_sections::tabs::Panel),
     Decorations(HeaderDecorations),
+    TypingBar(Vec<crate::plugin_api::typing_tweaks::TypingSegment>),
     Icon(&'static str, f32, [f32; 4]),
     #[cfg(any(
         all(target_arch = "x86_64", any(windows, target_os = "linux")),
@@ -242,6 +243,10 @@ unsafe extern "C-unwind" fn eq_accessory_render(
         }
         HostedContent::Decorations(decorations) => {
             g.into_any(render_header_decorations(&g, decorations), out.cast());
+            return out;
+        }
+        HostedContent::TypingBar(segments) => {
+            g.into_any(crate::plugin_api::typing_tweaks::render(&g, segments), out.cast());
             return out;
         }
     };
@@ -379,6 +384,11 @@ pub(crate) fn decorations_box(decorations: HeaderDecorations, fill: impl FnOnce(
     // SAFETY: the native constructor creates an owned Leyline box.
     let node = fill(unsafe { (targets.empty_box)() });
     Some(view.append_to(node, targets))
+}
+
+pub(crate) fn typing_bar_box(segments: Vec<crate::plugin_api::typing_tweaks::TypingSegment>) -> Option<usize> {
+    let (view, targets) = prepare_view(HostedContent::TypingBar(segments))?;
+    Some(view.into_node(targets))
 }
 
 extern "C-unwind" fn collect(registry: *mut c_void, capture: *const u8) {

@@ -258,7 +258,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | toneIndicators | Live and historical rows show hoverable indicators below the message. Missing inline tooltips on the original text. |
 | translate | The message menu translates the selection when Phoenix supplies it. The hover button translates the full message. Native selection coverage needs live verification. |
 | typingIndicator | The channel toolbar shows active channels and threads in this server with avatars, dots and name tooltips. Missing sidebar placement and dot animation. |
-| typingTweaks | Composer row shows avatars, role colors and grouped names. Self display depends on a typing event from the gateway. Missing native row replacement and clickable profiles. |
+| typingTweaks | Native typing bar renders avatars, role colors, alternative multi-user formatting and preserves custom typing suffixes. Self display depends on a typing event from the gateway, and clickable profiles remain open. |
 | unindent | Trims code blocks on send, edit and display of cached messages. Up to 32 incoming rows can be replaced at once. Other plugins replacing the same text may override it. |
 | universalMention | Offers up to three cached matches in the composer after two characters and resolves typed names on send. Missing native autocomplete integration. |
 | unreadBadgeCount | Toolbar badges for three channels or threads in the current server. Tracks live messages only, up to 1,000 per channel across 256 channels. Missing initial counts and channel list placement. |

@@ -625,6 +625,11 @@ fn set_dev_banner(args: &Value) -> Result<Value, String> {
     Ok(Value::Bool(true))
 }
 
+fn set_typing_tweaks(args: &Value) -> Result<Value, String> {
+    crate::plugin_api::typing_tweaks::set_state(&args[0]);
+    Ok(Value::Bool(true))
+}
+
 fn set_music_lyrics(args: &Value) -> Result<Value, String> {
     crate::plugin_api::user_area::set_music_lyrics(&args[0]);
     Ok(Value::Bool(true))
@@ -721,6 +726,7 @@ try {
     register("getSpotifyState", get_spotify_state);
     register("setLocalActivity", crate::plugin_api::local_activity::set);
     register("setDevBanner", set_dev_banner);
+    register("setTypingTweaks", set_typing_tweaks);
     register("setMusicLyrics", set_music_lyrics);
     register("setExternalMusicState", set_external_music_state);
     #[cfg(any(windows, target_os = "macos"))]

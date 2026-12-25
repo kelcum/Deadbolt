@@ -3,6 +3,8 @@ import { ChannelStore, RelationshipStore, SelectedChannelStore, UserStore } from
 interface Typist {
     id: string;
     name: string;
+    avatar?: string | null;
+    memberAvatar?: string | null;
     roles: string[];
     timer: ReturnType<typeof setTimeout>;
 }
@@ -54,6 +56,8 @@ export function trackTyping(refresh: () => void) {
                 users.set(user_id, {
                     id: user_id,
                     name: member?.nick || RelationshipStore.getRelationship(user_id)?.nickname || user?.global_name || user?.username || prior?.name || "Someone",
+                    avatar: user?.avatar ?? prior?.avatar ?? null,
+                    memberAvatar: member?.avatar ?? prior?.memberAvatar ?? null,
                     roles: member?.roles ?? prior?.roles ?? [],
                     timer: setTimeout(() => remove(channel_id, user_id), 10000),
                 });

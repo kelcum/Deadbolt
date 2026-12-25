@@ -2257,7 +2257,8 @@ fn typing_indicator_filters_channels_and_expires_each_user() {
 #[test]
 fn typing_tweaks_group_names_and_follow_the_active_composer() {
     use crate::api::state;
-    use crate::plugin_api::extensions;
+    use crate::plugin_api::{extensions, typing_tweaks};
+    plugins::natives::register_os();
     let mut rig = Rig::new();
     state::reset();
     state::ingest(
@@ -2265,34 +2266,39 @@ fn typing_tweaks_group_names_and_follow_the_active_composer() {
         r#"{"user":{"id":"100"},"guilds":[{"id":"10","roles":[{"id":"2","position":1,"color":1},{"id":"3","position":2,"colors":{"primary_color":255}}],"channels":[{"id":"11","guild_id":"10","type":0}]}]}"#,
     );
     rig.builtin("TypingTweaks");
-    let row = || {
-        extensions::visible_for_slot("chat_button")
-            .into_iter()
-            .find(|e| e.owner == "TypingTweaks")
-            .map(|e| e.meta["node"].clone())
-    };
     rig.after("equicord:channel-select", r#"{"channelId":"11"}"#);
     for user in ["100", "101", "102", "103", "104"] {
         rig.after(
             "TYPING_START",
-            &json!({"user_id":user,"channel_id":"11","member":{"nick":user,"roles":["2","3"]}}).to_string(),
+            &json!({"user_id":user,"channel_id":"11","member":{"nick":user,"avatar":"hash","roles":["2","3"]}})
+                .to_string(),
         );
     }
-    let node = row().unwrap();
-    assert_valid_ui_node(&node, "TypingTweaks");
-    assert_eq!(node["children"][0]["userId"], "101");
-    assert_eq!(node["children"][1]["color"], "#0000ff");
-    assert!(node.to_string().contains("and 2 others are typing"));
+    assert!(
+        !extensions::visible_for_slot("chat_button")
+            .into_iter()
+            .any(|e| e.owner == "TypingTweaks")
+    );
+    let current = typing_tweaks::current_state();
+    assert_eq!(current.users.len(), 4);
+    assert_eq!(current.users[0].id, 101);
+    assert_eq!(current.users[0].role_color.as_deref(), Some("#0000ff"));
+    assert!(
+        current.users[0]
+            .avatar_url
+            .as_deref()
+            .is_some_and(|url| url.contains("/guilds/10/users/101/avatars/hash.png"))
+    );
     let key = "plugins.TypingTweaks.amITyping";
     settings_model::set(key, true);
     rig.engine.handle(Task::Setting(key.into()));
-    assert_eq!(row().unwrap()["children"][0]["userId"], "100");
+    assert_eq!(typing_tweaks::current_state().users[0].id, 100);
     rig.after("equicord:channel-select", r#"{"channelId":"12"}"#);
-    assert!(row().is_none());
+    assert!(typing_tweaks::current_state().users.is_empty());
     rig.after("equicord:channel-select", r#"{"channelId":"11"}"#);
-    assert!(row().is_some());
+    assert!(!typing_tweaks::current_state().users.is_empty());
     rig.disable("TypingTweaks");
-    assert!(row().is_none());
+    assert!(typing_tweaks::current_state().users.is_empty());
     settings_model::remove(key);
     state::reset();
 }

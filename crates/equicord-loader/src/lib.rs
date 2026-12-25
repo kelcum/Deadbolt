@@ -235,6 +235,10 @@ fn on_attach() {
         crate::plugin_api::message_decorations::install,
     ));
     status.push(host.as_ref().map_or_else(
+        || "TypingTweaks: host image not found".to_owned(),
+        crate::plugin_api::typing_tweaks::install,
+    ));
+    status.push(host.as_ref().map_or_else(
         || "theme_engine: host image not found".to_owned(),
         components::theme_engine::install,
     ));
