@@ -374,7 +374,13 @@ fn resolve(user: u64, view: View) -> Resolved {
     result
 }
 
-pub(crate) fn dispatch_tab_action(owner: &str, token: &str, action: &str, value: Option<&str>) {
+pub(crate) fn dispatch_tab_action(
+    owner: &str,
+    token: &str,
+    action: &str,
+    value: Option<&str>,
+    pointer: Option<[f32; 2]>,
+) {
     let Ok((user, id)) = serde_json::from_str::<(u64, String)>(token) else {
         return;
     };
@@ -383,6 +389,9 @@ pub(crate) fn dispatch_tab_action(owner: &str, token: &str, action: &str, value:
     });
     if let Some(value) = value {
         payload["value"] = Json::String(value.to_owned());
+    }
+    if let Some([x, y]) = pointer {
+        payload["pointer"] = json!({"clientX": x, "clientY": y});
     }
     refresh_tab(user, owner, &id, Some(payload));
 }

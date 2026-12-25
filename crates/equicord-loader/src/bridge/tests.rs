@@ -18924,7 +18924,7 @@ fn profile_tab_refresh_targets_only_the_selected_plugin_and_user() {
 #[test]
 fn profile_tab_actions_require_the_selected_tab() {
     use crate::components::settings::tabs::plugins::dispatch_ext_action;
-    use crate::plugin_api::profile_sections::{select_tab, test_tabs};
+    use crate::plugin_api::profile_sections::{dispatch_tab_action, select_tab, test_tabs};
 
     let mut rig = Rig::new();
     let plugin = "TabControls";
@@ -18932,10 +18932,13 @@ fn profile_tab_actions_require_the_selected_tab() {
         plugin,
         r#"
         equicord.definePlugin({
-            renderProfileTab: { label:"Controls", render:()=>({type:"button",label:"Open",action:"open"}) },
+            renderProfileTab: { label:"Controls", render:()=>({type:"row",action:"open",contextAction:"menu",children:[]}) },
             gateway: {
                 "equicord:extension-action"({action}) { equicord.storage.set("action", action); },
-                "equicord:extension-click"({action}) { equicord.storage.set("click", action); }
+                "equicord:extension-click"({action,pointer}) {
+                    equicord.storage.set("click", action);
+                    equicord.storage.set("point", pointer ?? null);
+                }
             }
         });
         "#,
@@ -18945,9 +18948,17 @@ fn profile_tab_actions_require_the_selected_tab() {
     test_tabs(user);
     rig.pump();
     select_tab(user, Some((plugin, plugin)));
+    rig.pump();
+    assert_eq!(test_tabs(user).0[0].1["contextAction"], "menu");
+    dispatch_tab_action(plugin, &id, "menu", None, Some([12.5, 25.5]));
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["click"], "menu");
+    assert_eq!(rig.storage(plugin)["point"], json!({"clientX":12.5,"clientY":25.5}));
     dispatch_ext_action("profile_tab", plugin, &id, "open", None);
     rig.pump();
+    assert!(rig.storage(plugin)["point"].is_null());
     select_tab(user, None);
+    dispatch_tab_action(plugin, &id, "menu", None, Some([40.0, 20.0]));
     dispatch_ext_action("profile_tab", plugin, &id, "stale", None);
     rig.pump();
     assert_eq!(rig.storage(plugin)["click"], "open");

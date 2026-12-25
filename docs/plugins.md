@@ -223,7 +223,7 @@ For expensive content, supply `isVisible({ user })` alongside `render`. The tab 
 
 For multiple tabs use `addProfileTab(id, label, render, priority, isVisible)` and `removeProfileTab(id)` from `@api/ProfileTabs`. Higher priorities appear first. IDs belong to the plugin. Manifest tabs use the plugin name as their ID.
 
-Rows and stacks share the modal layout options for padding, size, borders, backgrounds and hover. Set `action` to make the whole row or stack clickable. These actions do not count toward the 64 control IDs available for buttons, switches and other controls in each tab.
+Rows and stacks share the modal layout options for padding, size, borders, backgrounds and hover. Set `action` for a left click and `contextAction` for a right click. Right clicks include the pointer position in `event.pointer` when available. These actions do not count toward the 64 control IDs available for buttons, switches and other controls in each tab.
 
 For square cover art, return an `image` node with an HTTPS `src`. The default size is 48 pixels with an 8 pixel corner radius. Set `size` from 1 to 128 and `radius` up to half the size.
 
