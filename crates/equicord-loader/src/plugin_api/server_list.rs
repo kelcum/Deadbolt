@@ -664,7 +664,15 @@ fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> usize {
         return 0;
     }
     let mut entries = placed(position);
-    if entries.is_empty() {
+    let home = if position == Position::Above {
+        let [overlays] = crate::plugin_api::extensions::visible_matching([SLOT], |entry| {
+            entry.meta["position"] == "home" && entry.meta["node"].is_object()
+        });
+        overlays.into_iter().next()
+    } else {
+        None
+    };
+    if entries.is_empty() && home.is_none() {
         return 0;
     }
     let priority =
@@ -673,7 +681,30 @@ fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> usize {
 
     let g = Gpui;
     let mut col = g.gap(g.flex_col(g.flex(g.div())), 8.0);
-    if position != Position::Below {
+    if let Some(entry) = home {
+        let node = crate::components::settings::tabs::plugins::render_extension_node(
+            &g,
+            SLOT,
+            &entry.owner,
+            &entry.id,
+            &entry.meta["node"],
+        );
+        let plate = g.style(g.flex(g.div()), |style| {
+            style.px::<2>(style.layout.size, 40.0);
+            style.px::<4>(style.layout.corner_radii, 12.0);
+            style.put(style.layout.align_items, 4u8);
+            style.put(style.layout.justify_content, 4u8);
+            style.background([0.65, 0.86, 0.65, 1.0]);
+        });
+        let overlay = g.style(g.flex(g.div()), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<4>(style.layout.inset, 0.0);
+            style.put(style.layout.align_items, 4u8);
+            style.put(style.layout.justify_content, 4u8);
+        });
+        let home = g.push_any(g.div(), orig);
+        col = g.child(col, g.child(home, g.child(overlay, g.child(plate, node))));
+    } else if position != Position::Below {
         col = g.push_any(col, orig);
     }
 
