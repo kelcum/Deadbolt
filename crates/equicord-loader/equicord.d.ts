@@ -895,8 +895,7 @@ declare namespace Equicord {
         setCustomUserColors?(colors: Record<string, string>): boolean;
         setIrcColors?(settings: { seed: string; saturation: number; lightness: number; dmsOnly: boolean; keepRoles: boolean; members: boolean; me?: string } | null): boolean;
         setEditUserColors?(colors: Record<string, { color: string; overrideRoleColor?: boolean }> | null): boolean;
-        /** Takes the answer of USRBG's `/users` as text. Its banners win over `setMemberBanners` while USRBG is on. */
-        setUsrbgBanners?(list: string): boolean;
+        setUsrbgBanners?(list: string | null): boolean;
         /** The banner hashes of the profiles the current account has cached, keyed by user id. */
         profileBanners?(): Record<string, { banner: string; fetchedAt: number; }>;
         listPluginSettings?(): Record<string, string[]>;

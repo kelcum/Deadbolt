@@ -283,14 +283,16 @@ fn banner(user: u64) -> Option<String> {
     if !on("enabled") {
         return None;
     }
+    let banners = BANNERS.read().unwrap_or_else(|err| err.into_inner());
+    let native = banners.as_ref().and_then(|map| map.get(&user));
     if settings_model::get_or("plugins.USRBG.enabled", false)
+        && (native.is_none() || !settings_model::get_or("plugins.USRBG.nitroFirst", true))
         && let Some(usrbg) = &*USRBG.read().unwrap_or_else(|err| err.into_inner())
         && let Some(etag) = usrbg.etags.get(&user)
     {
         return Some(format!("{}{user}?{etag}", usrbg.base));
     }
-    let banners = BANNERS.read().unwrap_or_else(|err| err.into_inner());
-    let url = banners.as_ref()?.get(&user)?;
+    let url = native?;
     Some(if on("animate") {
         url.clone()
     } else {
@@ -432,6 +434,11 @@ pub fn install(image: &Image) -> String {
         Ok(Value::Bool(true))
     });
     natives::register("setUsrbgBanners", |args| {
+        if args[0].is_null() {
+            *USRBG.write().unwrap_or_else(|err| err.into_inner()) = None;
+            crate::components::gpui::redraw_workspace();
+            return Ok(Value::Bool(true));
+        }
         let list = args[0]
             .as_str()
             .ok_or("setUsrbgBanners expects the list as JSON text")?;
