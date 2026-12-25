@@ -304,7 +304,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | themeAttributes | no per element attributes: no data-tab-id on tabs, no data-author-id, data-author-username or data-is-self on messages, no per avatar --avatar-url vars; only sets root CSS vars for your own user id, name and avatar |
 | vcPanelSettings | settings only, no volume sliders or device and camera selectors in the voice panel |
 | voiceMessageTranscriber | Displays and copies full cached transcripts in live and historical rows. No Whisper inference, language selection or model downloads. GPU and quantization settings have no runtime effect. |
-| whitelistedEmojis | emoji autocomplete is not filtered; instead non whitelisted emojis are stripped from incoming live message text, which upstream does not do; emoji menu item cannot see the right-clicked emoji (menu context has no emoji) |
+| whitelistedEmojis | Picker and guild menus manage a saved list with collapsible groups, previews and group removal. Incoming messages are unchanged. Native emoji autocomplete is still unfiltered. |
 | whoReacted | settings only, no reactor avatars on reactions, clickableAvatars unused |
 | whosWatching | settings only, no spectator list on the screenshare icon or under the stream panel |
 | wigglyText | only registers web CSS keyframes, no markdown rule, <~ ~>, ^~ ~^ and )~ ~( text never wiggles; no example in settings |
