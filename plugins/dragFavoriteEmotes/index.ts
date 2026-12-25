@@ -23,6 +23,7 @@ async function editFavorites() {
     }
     let saving = false;
     let selected = order[0];
+    let dragged: string | undefined;
     const positions = order.map((_, i) => i + 1);
     function body(): Equicord.UiNode {
         return {
@@ -33,17 +34,31 @@ async function editFavorites() {
                 { type: "slider", id: "position", value: order.indexOf(selected) + 1, markers: positions, stickToMarkers: true, action: "move" },
                 {
                     type: "scroll",
-                    height: Math.min(360, order.length * 40),
+                    height: Math.min(360, order.length * 46),
                     gap: 6,
                     children: order.map((id, i) => ({
-                        type: "button",
-                        id: `favorite-${i}`,
-                        label: /^\d+$/.test(id) ? String(i + 1) : `${i + 1}   :${id}:`,
-                        image: /^\d+$/.test(id) ? `https://cdn.discordapp.com/emojis/${id}.webp?size=48` : undefined,
-                        imageSize: 24,
+                        type: "row",
+                        align: "center",
+                        gap: 10,
+                        paddingX: 8,
+                        height: 40,
+                        radius: 6,
                         active: selected === id,
-                        variant: selected === id ? "primary" : "secondary",
-                        action: `pick-${i}`,
+                        pressAction: `drag-${i}`,
+                        action: `drop-${i}`,
+                        children: [
+                            { type: "text", text: `≡   ${i + 1}`, color: "muted" },
+                            {
+                                type: "button",
+                                id: `favorite-${i}`,
+                                label: /^\d+$/.test(id) ? id : equicord.native.emojiForShortcode?.(id) || `:${id}:`,
+                                image: /^\d+$/.test(id) ? `https://cdn.discordapp.com/emojis/${id}.webp?size=48` : undefined,
+                                imageSize: 24,
+                                active: selected === id,
+                                variant: selected === id ? "primary" : "secondary",
+                                action: `pick-${i}`,
+                            },
+                        ],
                     })),
                 },
             ],
@@ -55,6 +70,12 @@ async function editFavorites() {
         footer: [{ label: "Save", action: "save", variant: "primary" }],
         async onAction(action, value) {
             if (saving) return;
+            if (action.startsWith("drag-")) {
+                dragged = order[Number(action.slice(5))];
+                return;
+            }
+            const source = dragged;
+            dragged = undefined;
             if (action === "save") {
                 saving = true;
                 try {
@@ -66,7 +87,15 @@ async function editFavorites() {
                 }
                 return;
             }
-            if (action === "move") {
+            if (action.startsWith("drop-")) {
+                const target = order[Number(action.slice(5))];
+                if (!source || !target) return;
+                selected = source;
+                if (source !== target) {
+                    order.splice(order.indexOf(source), 1);
+                    order.splice(order.indexOf(target), 0, source);
+                }
+            } else if (action === "move") {
                 const index = Number(value) - 1;
                 if (!order[index]) return;
                 order.splice(order.indexOf(selected), 1);

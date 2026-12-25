@@ -1423,15 +1423,20 @@ impl Gpui {
         super::is_ready() && pointer_vectors().is_some()
     }
 
+    pub fn attach_left_press_owned(&self, div: Div, arg: &str, handler: fn(&str, *mut c_void)) -> Div {
+        let Some([down, ..]) = pointer_vectors() else {
+            return div;
+        };
+        let [arg, len] = leaked_text::leak(arg);
+        self.attach_listener(div, down, [handler as usize, arg, len], &OWNED_LEFT_CLICK_CALLBACK)
+    }
+
     pub fn attach_left_click_owned(&self, div: Div, arg: &str, handler: fn(&str, *mut c_void)) -> Div {
-        self.attach_mouse_up(
-            div,
-            || {
-                let [arg, len] = leaked_text::leak(arg);
-                [handler as usize, arg, len]
-            },
-            &OWNED_LEFT_CLICK_CALLBACK,
-        )
+        let Some([_, up, ..]) = pointer_vectors() else {
+            return div;
+        };
+        let [arg, len] = leaked_text::leak(arg);
+        self.attach_listener(div, up, [handler as usize, arg, len], &OWNED_LEFT_CLICK_CALLBACK)
     }
 
     pub fn attach_message_click(&self, div: Div, ids: [u64; 2]) -> Div {
