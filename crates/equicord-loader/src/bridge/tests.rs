@@ -12915,6 +12915,19 @@ fn mutual_group_collection_lists_and_opens_each_shared_channel() {
     let data = rig.storage(plugin);
     assert_eq!(data["rows"][0]["action"], "78");
     assert_eq!(data["opened"], "77");
+    use crate::plugin_api::profile_sections::test_tabs;
+    test_tabs(848339671629299742);
+    rig.pump();
+    let tabs = test_tabs(848339671629299742).0;
+    assert_eq!(tabs[0].0, "Mutual Groups");
+    assert_eq!(tabs[0].1["children"][0]["action"], "78");
+    for (channel, expected) in [("79", "77"), ("78", "78")] {
+        rig.after(
+            "equicord:extension-click",
+            &json!({"slot":"profile_tab","owner":plugin,"userId":"848339671629299742","action":channel}).to_string(),
+        );
+        assert_eq!(rig.storage(plugin)["opened"], expected);
+    }
     rig.disable(plugin);
     state::reset();
 }
