@@ -3263,6 +3263,65 @@ fn muted_server_badges_follow_voice_and_mute_changes() {
 }
 
 #[test]
+fn new_guild_settings_applies_once_per_joined_folder_member() {
+    use crate::api::state;
+    use crate::plugin_api::user_settings;
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    state::reset();
+    let ready = json!({
+        "user":{"id":"123"},
+        "guilds":[{"id":"9001","features":["COMMUNITY"]},{"id":"9002"},{"id":"9003"}],
+        "user_guild_settings":[{"guild_id":"9001","flags":8224}],
+        "user_settings":{"guild_folders":[{"id":42,"guild_ids":["9001","9002","9001","9004"]},{"guild_ids":["9003"]}]}
+    });
+    user_settings::ingest("READY", &ready);
+    state::ingest("READY", &ready.to_string());
+    let name = "NewGuildSettings";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name NewGuildSettings\n"))
+        .unwrap();
+    settings_model::set("plugins.NewGuildSettings.enabled", true);
+    rig.load(
+        name,
+        &[
+            "((setTimeout) => {\n",
+            code,
+            r#"
+        })((fn, delay) => { equicord.storage.set("delay", delay); fn(); });
+    "#,
+        ]
+        .concat(),
+    );
+    let action = "vc-newguildsettings-apply-folder";
+    for guild in ["9003", "9001"] {
+        let menu = json!({"navId":"guild-context","navIds":["guild-context"],"guildId":guild,"children":[[]]});
+        let result = rig.before("equicord:context-menu-patch", &menu.to_string());
+        assert_eq!(
+            matches!(result, Some(Verdict::Replace(ref rows)) if rows.contains(action)),
+            guild == "9001"
+        );
+    }
+    rig.click(
+        "context_menu",
+        name,
+        action,
+        json!({"target":"guild-context","guildId":"9001"}),
+    );
+    rig.pump();
+    let calls = rest.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["path"], "/users/@me/guilds/9001/settings");
+    assert_eq!(calls[0]["body"]["flags"], 16416);
+    assert_eq!(calls[1]["path"], "/users/@me/guilds/9002/settings");
+    assert_eq!(rig.storage(name)["delay"], 250);
+    rig.disable(name);
+    user_settings::ingest("READY", &json!({}));
+    state::reset();
+}
+
+#[test]
 fn new_guild_settings_ignores_existing_guilds_and_handles_new_join() {
     let mut rig = Rig::new();
     let rest = rig.record_rest();

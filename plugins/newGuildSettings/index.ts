@@ -2,6 +2,7 @@ import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/Co
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { GuildStore, UserStore } from "@api/Stores";
+import { getLegacyUserSetting, getUserSettingLazy } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -63,6 +64,7 @@ const settings = definePluginSettings({
 
 const knownGuilds = new Set<string>();
 const guildFlags = new Map<string, number>();
+let folderTimer: ReturnType<typeof setTimeout> | undefined;
 let readyReceived = false;
 let selfId: string | null = null;
 
@@ -113,7 +115,38 @@ const guildContextMenuPatch: NavContextMenuPatchCallback = (children, { guildId 
         label: "Apply NewGuildSettings",
         onClick: () => applyDefaultSettings(guildId),
     });
+
+    const proto = getUserSettingLazy<Folder[]>("guildFolders", "folders").getSetting();
+    const folders = proto?.length ? proto : getLegacyUserSetting<Folder[]>("guild_folders", []);
+    if (!Array.isArray(folders)) return;
+    for (const folder of folders) {
+        const id = typeof folder?.id === "object" ? folder.id?.value : folder?.id;
+        const members = folder?.guildIds ?? folder?.guild_ids;
+        if (!id || id === "0" || !Array.isArray(members) || !members.includes(guildId)) continue;
+        children.push({
+            id: "vc-newguildsettings-apply-folder",
+            label: "Apply NewGuildSettings to Folder",
+            onClick() {
+                if (folderTimer !== undefined) return;
+                const queue = [...new Set(members)].filter(member => knownGuilds.has(member));
+                function applyNext() {
+                    folderTimer = undefined;
+                    const next = queue.shift();
+                    if (next && knownGuilds.has(next)) applyDefaultSettings(next);
+                    if (queue.length) folderTimer = setTimeout(applyNext, 250);
+                }
+                applyNext();
+            },
+        });
+        break;
+    }
 };
+
+interface Folder {
+    id?: { value: string } | string | number;
+    guildIds?: string[];
+    guild_ids?: string[];
+}
 
 definePlugin({
     name: "NewGuildSettings",
@@ -132,6 +165,7 @@ definePlugin({
     start() {
         knownGuilds.clear();
         guildFlags.clear();
+        GuildStore.getGuildSettings().forEach(recordGuildFlags);
         const me = UserStore.getCurrentUser();
         const existingGuilds = GuildStore.getGuilds();
         if (me?.id || existingGuilds.length > 0) {
@@ -147,6 +181,8 @@ definePlugin({
     },
 
     stop() {
+        clearTimeout(folderTimer);
+        folderTimer = undefined;
         knownGuilds.clear();
         guildFlags.clear();
         readyReceived = false;
@@ -155,6 +191,8 @@ definePlugin({
 
     gateway: {
         READY(data: { user?: { id?: string }; guilds?: { id?: string }[]; user_guild_settings?: any }) {
+            clearTimeout(folderTimer);
+            folderTimer = undefined;
             readyReceived = true;
             knownGuilds.clear();
             guildFlags.clear();
