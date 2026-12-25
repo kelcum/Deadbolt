@@ -175,7 +175,7 @@ declare namespace Equicord {
         | { type: "perm_icon"; state: "allowed" | "denied"; }
         | { type: "info_icon"; id?: string; tooltip?: string; }
         /** `width` and `height` fit the image inside that box, `height` alone fills the width and crops. */
-        | { type: "image"; src: string; size?: number; width?: number; height?: number; radius?: number; }
+        | { type: "image"; src: string; size?: number; width?: number; height?: number; radius?: number; tooltip?: string; }
         /** Monospace lines on a code background. */
         | { type: "code"; text: string; size?: number; language?: "json"; }
         /** Text with Discord's `<t:seconds:style>` timestamp tags shown as the client shows them. */

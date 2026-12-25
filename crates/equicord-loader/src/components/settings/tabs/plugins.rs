@@ -1496,6 +1496,20 @@ fn render_extension_node_at(
             container
         }
         "avatar" | "badge" | "dot" => crate::components::plugin_modal::render_node(g, node, depth),
+        "image" if slot == "message_decoration" => {
+            let Some(src) = node["src"].as_str().filter(|url| url.starts_with("https://")) else {
+                return g.div();
+            };
+            let size = node["size"].as_f64().unwrap_or(20.0).clamp(1.0, 128.0) as f32;
+            let image = g.raster_image(src, size, 0.0);
+            if let Some(tooltip) = node["tooltip"].as_str().filter(|s| !s.is_empty())
+                && let Some(place) = next()
+            {
+                g.slot_glyph_button_owned(place, "", tooltip, image, size, 0.0, None, |_| {})
+            } else {
+                image
+            }
+        }
         "image" if slot == "message_accessory" => {
             let src = node["src"].as_str().unwrap_or_default();
             if !src.starts_with("https://cdn.discordapp.com/attachments/")
