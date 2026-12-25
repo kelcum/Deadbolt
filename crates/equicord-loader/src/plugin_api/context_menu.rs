@@ -858,6 +858,7 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
         || has("Sound Volume")
         || has("Send Sound")
         || has("Copy Sound")
+        || has("Copy Sound ID")
     {
         return Some("sound-button-context");
     }
@@ -1977,6 +1978,7 @@ fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -
     };
     let typed = match target {
         "expression-picker" => &[("emoji", "emojiId"), ("sticker", "stickerId")][..],
+        "sound-button-context" => &[("sound", "soundId")][..],
         "image-context" | "message" => &[
             ("attachment", "attachmentId"),
             ("attachment-link-context", "attachmentId"),
@@ -2010,6 +2012,7 @@ fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -
                 ("dev-context", Some("Copy Role ID")) => "roleId",
                 ("expression-picker", Some("Copy Emoji ID")) => "emojiId",
                 ("expression-picker", Some("Copy Sticker ID")) => "stickerId",
+                ("sound-button-context", Some("Copy Sound ID")) => "soundId",
                 ("image-context" | "message", Some("Copy Attachment ID")) => "attachmentId",
                 _ => continue,
             };
@@ -4398,6 +4401,7 @@ mod tests {
         for (target, key, field) in [
             ("expression-picker", "open-emoji-444444444444444444", "emojiId"),
             ("expression-picker", "sticker-444444444444444444", "stickerId"),
+            ("sound-button-context", "play-sound-444444444444444444", "soundId"),
             ("image-context", "save-attachment-444444444444444444", "attachmentId"),
             (
                 "activity-context",
@@ -4435,6 +4439,12 @@ mod tests {
         );
         assert_eq!(menu_subject("expression-picker", &[picker], &[456]), None);
         let emoji = action("Copy Emoji ID", "devmode-copy-id-111111111111111111");
+        let sound = action("Copy Sound ID", "devmode-copy-id-444444444444444444");
+        assert_eq!(
+            menu_subject("sound-button-context", &[sound], &[]),
+            Some(("soundId", 444444444444444444))
+        );
+        assert_eq!(menu_subject("sound-button-context", &[emoji], &[]), None);
         let sticker = action("Copy Sticker ID", "devmode-copy-id-222222222222222222");
         let image = action("Copy Attachment ID", "devmode-copy-id-333333333333333333");
         assert_eq!(

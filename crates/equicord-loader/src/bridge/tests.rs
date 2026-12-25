@@ -4183,6 +4183,26 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
     played();
     let rest = rig.record_rest();
     rig.builtin("ExitSounds");
+    let menu = json!({
+        "navId":"sound-button-context","navIds":["sound-button-context"],
+        "soundId":"444444444444444444","guildId":"777777777777777777","children":[]
+    });
+    rig.before("equicord:context-menu-patch", &menu.to_string());
+    rig.click(
+        "context_menu",
+        "ExitSounds",
+        "set-global-exit-sound",
+        json!({"target":"sound-button-context"}),
+    );
+    rig.pump();
+    assert_eq!(
+        settings_model::value("plugins.ExitSounds.soundId"),
+        Some(json!("444444444444444444"))
+    );
+    assert_eq!(
+        settings_model::value("plugins.ExitSounds.soundGuildId"),
+        Some(json!("777777777777777777"))
+    );
     rig.ui_action("ExitSounds", "soundGuildId", "setGuild", Some("g1"));
     rig.ui_action("ExitSounds", "soundId", "setSound", Some("55555"));
     assert_valid_ui_node(

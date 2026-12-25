@@ -237,6 +237,7 @@ declare namespace Equicord {
         applicationId?: string;
         roleId?: string;
         emojiId?: string;
+        soundId?: string;
         stickerId?: string;
         attachmentId?: string;
         messageId?: string;
