@@ -18584,6 +18584,34 @@ fn channel_badges_read_the_current_thread_state() {
 }
 
 #[test]
+fn character_counter_keeps_selection_on_refresh_and_clears_it_on_switch() {
+    use crate::plugin_api::extensions;
+    let mut rig = Rig::new();
+    plugins::natives::register("getDraft", |_| Ok(json!("a🔥")));
+    extensions::record_active_channel(300000000000000001);
+    rig.builtin("CharacterCounter");
+    let text = || {
+        extensions::visible_for_slot("chat_button")
+            .into_iter()
+            .find(|entry| entry.owner == "CharacterCounter")
+            .unwrap()
+            .meta["node"]["text"]
+            .clone()
+    };
+    rig.after(
+        "equicord:draft-selection",
+        r#"{"channelId":"300000000000000001","length":3,"selected":2}"#,
+    );
+    assert_eq!(text(), "2/3/2000");
+    rig.after("USER_UPDATE", "{}");
+    assert_eq!(text(), "2/3/2000");
+    rig.after("equicord:channel-select", r#"{"channelId":"456"}"#);
+    assert_eq!(text(), "3/2000");
+    rig.disable("CharacterCounter");
+    extensions::clear_active_channel();
+}
+
+#[test]
 fn preview_message_shows_its_button_only_while_the_draft_has_text() {
     let mut rig = Rig::new();
     plugins::natives::register("getDraft", |args| Ok(json!(if args[0] == "3" { "saved" } else { "" })));
