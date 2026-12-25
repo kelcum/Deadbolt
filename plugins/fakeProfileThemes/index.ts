@@ -9,7 +9,7 @@ import definePlugin, { OptionType } from "@utils/types";
 type ThemeColors = [primary: number, accent: number];
 
 const DECODE_RE = /\[#([a-fA-F0-9]{1,6}),#([a-fA-F0-9]{1,6})\]/;
-const profileCache = new Map<string, { bio: string; themeColors: ThemeColors | null; nitroColors: number[] | null; }>();
+const profileCache = new Map<string, ReturnType<typeof profileTheme>>();
 
 function encode([primary, accent]: ThemeColors): string {
     const message = `[#${primary.toString(16).padStart(6, "0")},#${accent.toString(16).padStart(6, "0")}]`;
@@ -45,30 +45,19 @@ function parseHex(value: string): number | null {
     return parseInt(hex, 16);
 }
 
-function extractBioAndNitro(profile: Record<string, any> | undefined): { bio: string; nitroColors: number[] | null; } {
-    const guildBio = typeof profile?.guild_member_profile?.bio === "string" ? profile.guild_member_profile.bio : "";
-    const userBio = typeof profile?.user_profile?.bio === "string" ? profile.user_profile.bio : "";
-    const bio = decode(guildBio) ? guildBio : userBio || guildBio;
-    const guildColors = Array.isArray(profile?.guild_member_profile?.theme_colors) ? profile.guild_member_profile.theme_colors : null;
-    const userColors = Array.isArray(profile?.user_profile?.theme_colors) ? profile.user_profile.theme_colors : null;
-    const nitroColors = guildColors?.length ? guildColors : userColors?.length ? userColors : null;
-    return { bio, nitroColors };
+function profileTheme(profile: Record<string, any>, guildId?: string) {
+    const member = guildId ? profile.guild_member_profile : null;
+    const user = profile.user_profile;
+    const themeColors = decode(member?.bio) ?? decode(user?.bio);
+    const hasNitroColors = [member, user].some(p => Array.isArray(p?.theme_colors) && p.theme_colors.length >= 2);
+    return { themeColors, hasNitroColors };
 }
 
-function resolveCachedProfile(userId: string, guildId?: string): { bio: string; themeColors: ThemeColors | null; nitroColors: number[] | null; } | undefined {
-    const nativeProfile = equicord.stores.profile(userId, guildId);
-    if (nativeProfile) {
-        const { bio, nitroColors } = extractBioAndNitro(nativeProfile);
-        const cached = profileCache.get(userId);
-        if (cached && cached.bio === bio) {
-            cached.nitroColors = nitroColors;
-            return cached;
-        }
-        const entry = { bio, themeColors: decode(bio), nitroColors };
-        profileCache.set(userId, entry);
-        return entry;
-    }
-    return profileCache.get(userId);
+function resolveCachedProfile(userId: string, guildId?: string) {
+    const key = guildId ? `${userId}:${guildId}` : userId;
+    const profile = equicord.stores.profile(userId, guildId);
+    if (profile) profileCache.set(key, profileTheme(profile, guildId));
+    return profileCache.get(key);
 }
 
 function applyDecodedToUser(user: Record<string, any> | undefined): boolean {
@@ -94,7 +83,6 @@ const settings = definePluginSettings({
 let primaryColor = 0x5865f2;
 let accentColor = 0xeb459e;
 let loadedSelf = false;
-const renderedCopyMap = new Map<string, ThemeColors>();
 
 function loadSelfColorsFromCache(): void {
     if (loadedSelf) return;
@@ -182,9 +170,10 @@ definePlugin({
             const me = UserStore.getCurrentUser();
             if (!me?.id) return;
             void RestAPI.get<Record<string, any>>({ url: `/users/${me.id}/profile` }).then(res => {
-                const { bio, nitroColors } = extractBioAndNitro(res.body);
-                const decoded = decode(bio);
-                profileCache.set(me.id, { bio, themeColors: decoded, nitroColors });
+                if (UserStore.getCurrentUser()?.id !== me.id) return;
+                const entry = profileTheme(res.body);
+                profileCache.set(me.id, entry);
+                const decoded = entry.themeColors;
                 if (!decoded) {
                     showToast?.("No 3y3 theme colors found in your bio.", "info");
                     return;
@@ -208,17 +197,15 @@ definePlugin({
                         url: `/users/${userId}/profile`,
                         query: guildId ? { guild_id: guildId } : undefined,
                     });
-                    const { bio, nitroColors } = extractBioAndNitro(res.body);
-                    entry = { bio, themeColors: decode(bio), nitroColors };
-                    profileCache.set(userId, entry);
+                    entry = profileTheme(res.body, guildId);
+                    profileCache.set(guildId ? `${userId}:${guildId}` : userId, entry);
                 } catch {
                     return null;
                 }
             }
             if (!entry.themeColors) return null;
-            if (settings.store.nitroFirst && entry.nitroColors?.length) return null;
+            if (settings.store.nitroFirst && entry.hasNitroColors) return null;
             const [primary, accent] = entry.themeColors;
-            renderedCopyMap.set(userId, entry.themeColors);
             return {
                 type: "card",
                 gap: 6,
@@ -236,7 +223,7 @@ definePlugin({
                             { type: "text", text: toHex(primary), size: 12 },
                             { type: "dot", color: toHex(accent), size: 12 },
                             { type: "text", text: toHex(accent), size: 12 },
-                            { type: "button", id: `fpt-copy-${userId}`, label: "Copy 3y3", variant: "secondary", size: "small", action: `copy:${userId}` },
+                            { type: "button", id: `fpt-copy-${userId}`, label: "Copy 3y3", variant: "secondary", size: "small", action: `copy:${toHex(primary)}:${toHex(accent)}` },
                         ],
                     },
                 ],
@@ -247,9 +234,10 @@ definePlugin({
     gateway: {
         "equicord:extension-click"({ owner, slot, action }: Equicord.UiClickEvent) {
             if (owner !== "FakeProfileThemes" || slot !== "profile_section" || !action?.startsWith("copy:")) return;
-            const userId = action.slice(5);
-            const colors = renderedCopyMap.get(userId);
-            if (colors && copyToClipboard?.(encode(colors))) {
+            const [, primary, accent] = action.split(":");
+            const first = parseHex(primary ?? "");
+            const second = parseHex(accent ?? "");
+            if (first !== null && second !== null && copyToClipboard?.(encode([first, second]))) {
                 showToast?.("Copied 3y3 to clipboard!", "success");
             }
         },
@@ -257,6 +245,10 @@ definePlugin({
 
     gatewayBefore: {
         READY(data: Record<string, any>) {
+            profileCache.clear();
+            loadedSelf = false;
+            primaryColor = 0x5865f2;
+            accentColor = 0xeb459e;
             let changed = applyDecodedToUser(data?.user);
             if (Array.isArray(data?.users)) {
                 for (const u of data.users) {
@@ -272,7 +264,6 @@ definePlugin({
 
     stop() {
         profileCache.clear();
-        renderedCopyMap.clear();
         loadedSelf = false;
     },
 });
