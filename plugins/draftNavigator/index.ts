@@ -18,6 +18,7 @@ interface DraftEntry {
 let removeBtn: (() => void) | undefined;
 let modal: Equicord.CustomModalHandle | undefined;
 let search = "";
+let account: string | undefined;
 
 function getChannelDetails(channel: any, channelId: string) {
     if (!channel) {
@@ -42,6 +43,7 @@ function getChannelDetails(channel: any, channelId: string) {
 }
 
 function getDrafts(): DraftEntry[] {
+    if (!UserStore.getCurrentUser()?.id) return [];
     const drafts: DraftEntry[] = [];
     for (const { channelId, draft, timestamp } of DraftStore.getDrafts()) {
         if (!draft.trim()) continue;
@@ -103,8 +105,18 @@ function buildBody(): Equicord.UiNode {
     };
 }
 
+function refreshDrafts() {
+    if (!modal) return;
+    if (account !== UserStore.getCurrentUser()?.id) {
+        modal.close();
+        return;
+    }
+    modal.update({ body: buildBody() });
+}
+
 function openDraftNavigator() {
     modal?.close();
+    account = UserStore.getCurrentUser()?.id;
     search = "";
     modal = openModal({
         title: "Draft Navigator",
@@ -164,8 +176,18 @@ definePlugin({
     },
 
     gateway: {
-        "equicord:draft-change"() {
-            modal?.update({ body: buildBody() });
-        },
+        "equicord:draft-change": refreshDrafts,
+        READY: refreshDrafts,
+        READY_SUPPLEMENTAL: refreshDrafts,
+        USER_UPDATE: refreshDrafts,
+        GUILD_CREATE: refreshDrafts,
+        GUILD_UPDATE: refreshDrafts,
+        GUILD_DELETE: refreshDrafts,
+        CHANNEL_CREATE: refreshDrafts,
+        CHANNEL_UPDATE: refreshDrafts,
+        CHANNEL_DELETE: refreshDrafts,
+        THREAD_CREATE: refreshDrafts,
+        THREAD_UPDATE: refreshDrafts,
+        THREAD_DELETE: refreshDrafts,
     },
 });
