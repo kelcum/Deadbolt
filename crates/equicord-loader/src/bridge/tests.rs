@@ -14797,6 +14797,70 @@ fn random_voice_menu_pages_servers_and_updates_filters_without_joining() {
 }
 
 #[test]
+fn decor_previews_the_selected_frame_on_the_avatar_without_applying_it() {
+    let mut rig = Rig::new();
+    let plugin = "Decor";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name Decor\n"))
+        .unwrap();
+    settings_model::set("plugins.Decor.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            r#"
+            let modal;
+            equicord.gateway.on("test:try", data => modal.onAction("try:" + data.hash));
+            ((equicord, fetch) => {
+            "#,
+            code,
+            r#"
+            })({...equicord,
+                native: {...equicord.native, setMemberDecorations() {}, openExternal() {}},
+                stores: {...equicord.stores, me: () => ({id:"42",username:"Test",avatar:"face"})},
+                dataStore: {...equicord.dataStore, get: async () => ({state:{tokens:{"42":"fixture"}}})},
+                ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                    modal = options;
+                    return {update: data => equicord.storage.set("preview", data.body)};
+                }}}
+            }, async (url, options) => {
+                if (options?.method && options.method !== "GET") equicord.storage.set("write", true);
+                return {ok:true, json:async () => {
+                    if (url.endsWith("/config")) return {CDN_URL:"https://example.org/assets/"};
+                    if (url.endsWith("/presets")) return [{id:"1",name:"Nature",decorations:[
+                        {hash:"leaves",animated:true,reviewed:true}, {hash:"pending",reviewed:false}
+                    ]}];
+                    return url.endsWith("/decorations") ? [] : null;
+                }};
+            });
+            "#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    rig.ui_action(plugin, "changeDecoration", "change", None);
+    rig.pump();
+    for hash in ["leaves", "pending", "none"] {
+        rig.after("test:try", &json!({"hash":hash}).to_string());
+        rig.pump();
+        let data = rig.storage(plugin);
+        let frame = &data["preview"]["children"][1]["children"][0]["children"];
+        assert_eq!(frame.as_array().unwrap().len(), 1);
+        assert_eq!(frame[0]["type"], "avatar");
+        assert_eq!(
+            frame[0]["src"],
+            "https://cdn.discordapp.com/avatars/42/face.png?size=256"
+        );
+        if hash == "none" {
+            assert!(frame[0]["decorationSrc"].is_null());
+        } else {
+            assert_eq!(frame[0]["decorationSrc"], "https://example.org/assets/a_leaves.png");
+        }
+        assert!(data["write"].is_null());
+    }
+}
+
+#[test]
 fn declutter_updates_boost_and_account_rows_independently() {
     let mut rig = Rig::new();
     let badges = "plugins.Declutter.removeAccountPopoutBadges";

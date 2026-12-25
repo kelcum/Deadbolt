@@ -28,7 +28,7 @@ function defaultAvatarIndex(userId: string): number {
     }
 }
 
-function avatarUrlFor(userId: string, mentionObj?: Record<string, any>, guildId?: string): { name: string; url: string } {
+export function avatarUrlFor(userId: string, mentionObj?: Record<string, any>, guildId?: string): { name: string; url: string } {
     const cached = UserStore.getUser(userId);
     const nativeUser = getCachedUser(userId);
     const name = String(

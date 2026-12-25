@@ -4,6 +4,7 @@ import { UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { avatarUrlFor } from "@utils/mentionAccessory";
 import { confirmAction, openModal } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -236,7 +237,8 @@ function openChangeDecorationModal(): void {
         const own = ownDecorations.filter(d => !presetHashes.has(d.hash));
         const activePreset = presets.find(p => p.id === current?.presetId);
         const author = current?.authorId ? UserStore.getUser(current.authorId) : undefined;
-        const meId = UserStore.getCurrentUser()?.id;
+        const me = UserStore.getCurrentUser();
+        const avatar = me?.id ? avatarUrlFor(me.id, me) : undefined;
 
         const sections: Equicord.UiNode[] = [
             { type: "heading", title: "Your Decorations" },
@@ -282,12 +284,14 @@ function openChangeDecorationModal(): void {
                     width: 200,
                     children: [
                         {
-                            type: "stack",
+                            type: "row",
+                            height: 96,
                             align: "center",
-                            children: [
-                                { type: "avatar", userId: meId, size: 80 },
-                                ...(current ? [{ type: "image" as const, src: decorateUrl(decorationToAsset(current)), size: 96 }] : []),
-                            ],
+                            justify: "center",
+                            children: [{
+                                type: "avatar", userId: me?.id, name: avatar?.name, src: avatar?.url, size: 80,
+                                decorationSrc: current ? decorateUrl(decorationToAsset(current)) : undefined,
+                            }],
                         },
                         ...(activePreset ? [{ type: "heading" as const, title: `Part of the ${activePreset.name} Preset` }] : []),
                         ...(current?.alt ? [{ type: "text" as const, text: current.alt, weight: 600 }] : []),

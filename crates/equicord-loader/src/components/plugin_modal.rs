@@ -1123,9 +1123,28 @@ pub(super) fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                 .filter(|url| url.starts_with("https://"))
                 .and_then(crate::plugin_api::notifications::loaded_image)
             {
-                return g.style(g.rounded_image_with_radius(asset, px, px * 0.5), |style| {
+                let avatar = g.style(g.rounded_image_with_radius(asset, px, px * 0.5), |style| {
                     style.flex_shrink(0.0)
                 });
+                let Some((decoration, _)) = node["decorationSrc"]
+                    .as_str()
+                    .filter(|url| url.starts_with("https://"))
+                    .and_then(crate::plugin_api::notifications::loaded_image)
+                else {
+                    return avatar;
+                };
+                let size = px * 1.2;
+                let frame = g.style(g.flex(g.div()), |style| {
+                    style.px::<2>(style.layout.size, size);
+                    style.put(style.layout.align_items, CENTER);
+                    style.put(style.layout.justify_content, CENTER);
+                    style.flex_shrink(0.0);
+                });
+                let overlay = g.style(g.image(decoration, size), |style| {
+                    style.put(style.layout.position, 1u8);
+                    style.px::<4>(style.layout.inset, 0.0);
+                });
+                return g.child(g.child(frame, avatar), overlay);
             }
             let mana_size: u8 = if px <= 18.0 {
                 0

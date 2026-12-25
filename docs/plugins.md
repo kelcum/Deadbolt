@@ -178,6 +178,8 @@ Call `migrateSettingFromStorage(key, storageKey, accepts)` from `@api/Settings` 
 
 ## Modals
 
+An `avatar` with an HTTPS `src` accepts an optional HTTPS `decorationSrc`. The decoration is centered over the avatar at 120% of its size.
+
 `openModal({ title, size, body, footer, onAction, onClose })` from `@utils/modal` shows Phoenix's modal and returns a handle with `update(next)` and `close()`. `body` is a tree of parts like a `COMPONENT` setting returns, `footer` is a list of buttons, and clicks and input in either go to `onAction(action, value)`. `size` is `sm`, `md`, `lg` or `xl`.
 
 `{ type: "user_mention", userId, name }` shows a custom GPUI @mention that opens the full profile. Pass the ID as a string. The name defaults to the ID. If profile opening is unavailable, the name appears as plain text.

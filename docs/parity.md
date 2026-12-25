@@ -95,7 +95,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | customUserColors | Colors cached chat authors and server member names independently of IrcColors. Member and DM lists have clickable color markers. Reply names still use native colors. |
 | dearrow | Replaces titles and thumbnails in live messages and history. Restoring a video keeps later edits and thumbnail metadata. Each toggle appears below the message, outside the native embed. |
 | declutter | Filters profile cosmetics, DM shortcuts, billing, the gift button and account controls. Styles cover the boost goal and both account layouts. The emoji and profile hooks require Windows x64. Tooltip removal covers plugin user-area buttons. |
-| decor | Draws Decor assets over member list avatars. Other avatar surfaces, uploads and the in-app authorization flow are missing. |
+| decor | Draws Decor assets over member list avatars and previews selections on your avatar in the picker. Other avatar surfaces, uploads and the in-app authorization flow are missing. |
 | directFileDownload | Downloads selected Discord attachments from the message and attachment menus. The inline download button still uses Phoenix's handler. Files over the fetch limit fall back to the browser. |
 | disableCallIdle | The native CallIdleManager hook skips the 180-second disconnect timer. The separate AFK channel move is unverified. |
 | disableCameras | unclear match: upstream forces self_video false in the RTC connection identify, port rewrites other users gateway voice states to self_video false, so their cameras may be hidden entirely instead of off by default and cannot be opened |

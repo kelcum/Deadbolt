@@ -172,7 +172,7 @@ declare namespace Equicord {
         | { type: "dot"; color?: string; size?: number; }
         | { type: "badge"; text: string; color?: string; bg?: string; }
         | { type: "user_mention"; userId: string; name?: string; }
-        | { type: "avatar"; userId?: string; name?: string; src?: string; size?: number; fallbackColor?: string; }
+        | { type: "avatar"; userId?: string; name?: string; src?: string; decorationSrc?: string; size?: number; fallbackColor?: string; }
         | { type: "perm_icon"; state: "allowed" | "denied"; }
         | { type: "info_icon"; id?: string; tooltip?: string; }
         /** `width` and `height` fit the image inside that box, `height` alone fills the width and crops. */
