@@ -6114,6 +6114,70 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
 }
 
 #[test]
+fn voice_channel_log_updates_open_pages_and_uses_soundboard_settings() {
+    let mut rig = Rig::new();
+    let plugin = "VoiceChannelLog";
+    settings_model::set("plugins.VoiceChannelLog.enabled", true);
+    settings_model::put("plugins.VoiceChannelLog.soundboardVolume", json!(0.3));
+    settings_model::put("plugins.VoiceChannelLog.soundboardFileType", json!(".wav"));
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name VoiceChannelLog\n"))
+        .unwrap();
+    rig.load(
+        plugin,
+        &[
+            "((equicord)=>{\n",
+            code,
+            r#"
+    })({...equicord,stores:{...equicord.stores,me:()=>({id:"100"}),voiceState:()=>({channel_id:"22"})},
+        audio:{...equicord.audio,playAudio:(url,opts)=>equicord.storage.set("volume",opts.volume)},
+        native:{...equicord.native,downloadToDownloads:(url,name)=>equicord.storage.set("save",name)},
+        ui:{...equicord.ui,modals:{...equicord.ui.modals,open(opts){
+            let page = 0;
+            return {native:true,close:opts.onClose,update(view){
+                const row = view.body.children.find(item=>item.type==="row");
+                equicord.storage.set("entry",row);
+                if (page===0 && view.footer.some(b=>b.action==="older")) {
+                    page++;
+                    opts.onAction("older");
+                    opts.onAction("play:1");
+                    opts.onAction("save:1");
+                }
+            }};
+        }}}});
+    "#,
+        ]
+        .concat(),
+    );
+    for id in 1..=80 {
+        rig.after(
+            "VOICE_CHANNEL_EFFECT_SEND",
+            &json!({"user_id":"101","channel_id":"22","sound_id":id.to_string(),"emoji":{"id":"888"}}).to_string(),
+        );
+    }
+    assert_eq!(rig.storage(plugin)["entries"].as_array().unwrap().len(), 80);
+    rig.after("equicord:render-header-bar", "{}");
+    rig.click("header_bar", plugin, plugin, json!({}));
+    rig.after(
+        "VOICE_CHANNEL_EFFECT_SEND",
+        r#"{"user_id":"101","channel_id":"22","sound_id":"81"}"#,
+    );
+    let data = rig.storage(plugin);
+    assert_eq!(data["volume"], 30);
+    assert_eq!(data["save"], "1.wav");
+    let row = &data["entry"];
+    assert_valid_ui_node(row, plugin);
+    assert_eq!(
+        row["children"][2]["src"],
+        "https://cdn.discordapp.com/emojis/888.png?size=32"
+    );
+    assert_eq!(row["children"][3]["action"], "play:1");
+    settings_model::remove("plugins.VoiceChannelLog.soundboardVolume");
+    settings_model::remove("plugins.VoiceChannelLog.soundboardFileType");
+}
+
+#[test]
 fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
     let mut rig = Rig::new();
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
