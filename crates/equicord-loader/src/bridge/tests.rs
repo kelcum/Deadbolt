@@ -4456,6 +4456,48 @@ fn i_love_spam_preserves_high_flags_and_scrubs_cached_replies() {
 }
 
 #[test]
+fn disable_cameras_keeps_our_video_and_screen_shares_in_call_snapshots() {
+    let mut rig = Rig::new();
+    rig.builtin("DisableCameras");
+    let call = json!({
+        "channel_id":"10",
+        "voice_states":[
+            {"user_id":"1","self_video":true},
+            {"user_id":"2","self_video":true,"self_stream":true},
+            {"self_video":true}
+        ]
+    });
+    let mut expected = call.clone();
+    expected["voice_states"][1]["self_video"] = json!(false);
+    for (event, data, result) in [
+        (
+            "READY",
+            json!({"user":{"id":"1"},"guilds":[call]}),
+            json!({"user":{"id":"1"},"guilds":[expected]}),
+        ),
+        (
+            "READY_SUPPLEMENTAL",
+            json!({"calls":[call]}),
+            json!({"calls":[expected]}),
+        ),
+        ("CALL_CREATE", call.clone(), expected.clone()),
+        ("CALL_UPDATE", call.clone(), expected.clone()),
+        ("GUILD_CREATE", call, expected),
+    ] {
+        let Some(Verdict::Replace(out)) = rig.before(event, &data.to_string()) else {
+            panic!("missing camera rewrite for {event}");
+        };
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), result, "{event}");
+    }
+    for data in [
+        r#"{"user_id":"1","self_video":true}"#,
+        r#"{"user_id":"2","self_video":false}"#,
+    ] {
+        assert!(matches!(rig.before("VOICE_STATE_UPDATE", data), Some(Verdict::Pass)));
+    }
+}
+
+#[test]
 fn gateway_rewriters_ilovespam_disable_cameras_show_song_name_and_no_nitro_upsell() {
     let mut rig = Rig::new();
     rig.builtin("ILoveSpam");
