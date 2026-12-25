@@ -279,7 +279,7 @@ fn a_source_follows_its_header_and_stored_switch() {
 }
 
 #[test]
-fn gif_maker_offers_export_only_for_supported_image_attachments() {
+fn gif_maker_offers_supported_images_and_respects_the_selected_attachment() {
     let mut rig = Rig::new();
     crate::api::state::reset();
     rig.builtin("GifMaker");
@@ -302,6 +302,80 @@ fn gif_maker_offers_export_only_for_supported_image_attachments() {
             id == "1"
         );
     }
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"4","channel_id":"3","embeds":[{"image":{"url":"https://example.invalid/cover.png"}}]}"#,
+    );
+    let mut menu =
+        json!({"navId":"image-context","navIds":["image-context"],"channelId":"3","messageId":"4","children":[]});
+    let event = crate::plugin_api::context_menu::PATCH_EVENT;
+    assert!(matches!(rig.before(event, &menu.to_string()), Some(Verdict::Replace(json)) if json.contains("Make GIF")));
+    menu["attachmentId"] = json!("999");
+    assert!(!matches!(rig.before(event, &menu.to_string()), Some(Verdict::Replace(json)) if json.contains("Make GIF")));
+    crate::api::state::reset();
+}
+
+#[test]
+fn gif_maker_previews_the_bubble_and_preserves_frame_delays() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name GifMaker\n"))
+        .unwrap();
+    settings_model::set("plugins.GifMaker.enabled", true);
+    rig.load(
+        "GifMaker",
+        &[
+            "((equicord, fetch) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            images: {
+                decode: async () => [40,70].map(delay => ({width:100,height:100,delay})),
+                canvas: async (width,height,layers) => {
+                    const mask = layers[1]?.image.data;
+                    if (mask) equicord.storage.set("alpha", [mask[3],mask[4*(100*20+24)+3],mask[mask.length-1]]);
+                    return {width,height};
+                },
+                encodePng: async () => new Uint8Array([1]),
+                encodeGif: async frames => new Uint8Array(frames.map(f => f.delay))
+            },
+            files: {...equicord.files, saveBytes: (_, bytes) => equicord.storage.set("delays",[...bytes])},
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                if (options.title === "First Frame") equicord.storage.set("preview",options.body.src);
+                else Promise.resolve().then(async () => {
+                    await options.onAction("mode","speechbubble");
+                    await options.onAction("preview");
+                    await options.onAction("export");
+                });
+                return { update() {}, close() {} };
+            }}}
+        }, async () => ({ok:true,bytes:()=>new Uint8Array()}));"#,
+        ]
+        .concat(),
+    );
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"1","channel_id":"2","embeds":[{"image":{"url":"https://example.invalid/a.png"}}]}"#,
+    );
+    rig.before(
+        crate::plugin_api::context_menu::PATCH_EVENT,
+        r#"{"navId":"message","navIds":["message"],"channelId":"2","messageId":"1","children":[]}"#,
+    );
+    rig.click(
+        "context_menu",
+        "GifMaker",
+        "vc-gifmaker",
+        json!({"target":"message","channelId":"2","messageId":"1"}),
+    );
+    let saved = rig.storage("GifMaker");
+    assert_eq!(saved["alpha"], json!([255, 255, 0]));
+    assert_eq!(saved["preview"], "data:image/png;base64,AQ==");
+    assert_eq!(saved["delays"], json!([40, 70]));
+    rig.disable("GifMaker");
+    crate::api::state::reset();
 }
 
 #[test]
