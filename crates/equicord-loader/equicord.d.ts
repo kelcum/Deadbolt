@@ -867,6 +867,12 @@ declare namespace Equicord {
             repeating?: boolean;
         } | null;
         setDevBanner?(text: string | null): boolean;
+        setTypingTweaks?(data: {
+            showAvatars: boolean;
+            showRoleColors: boolean;
+            alternativeFormatting: boolean;
+            users: Array<{ id: string; name: string; avatarUrl?: string; color?: string }>;
+        } | null): boolean;
         setMusicLyrics?(data: { trackId: string; line: string } | null): boolean;
         setExternalMusicState?(data: {
             service: string;

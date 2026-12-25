@@ -1,7 +1,7 @@
-import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { setTypingTweaks } from "@utils/native";
 import { trackTyping } from "@utils/typing";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -33,7 +33,24 @@ const settings = definePluginSettings({
 });
 
 const typing = trackTyping(refresh);
-let remove: (() => void) | undefined;
+
+function avatarUrlFor(userId: string, guildId: string | undefined, memberAvatar: string | null | undefined, userAvatar: string | null | undefined): string {
+    if (guildId && memberAvatar) {
+        const ext = memberAvatar.startsWith("a_") ? "gif" : "png";
+        return `https://cdn.discordapp.com/guilds/${guildId}/users/${userId}/avatars/${memberAvatar}.${ext}?size=32`;
+    }
+    const avatar = userAvatar ?? UserStore.getUser(userId)?.avatar;
+    if (avatar) {
+        const ext = avatar.startsWith("a_") ? "gif" : "png";
+        return `https://cdn.discordapp.com/avatars/${userId}/${avatar}.${ext}?size=32`;
+    }
+    try {
+        const index = Number((BigInt(userId) >> 22n) % 6n);
+        return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
+    } catch {
+        return "https://cdn.discordapp.com/embed/avatars/0.png";
+    }
+}
 
 function refresh() {
     const current = typing.current;
@@ -45,19 +62,14 @@ function refresh() {
         return rel?.type !== 2 && !rel?.user_ignored;
     }) : [];
     if (!current || !users.length) {
-        remove?.();
-        remove = undefined;
+        setTypingTweaks?.(null);
         return;
     }
 
     const { showRoleColors, showAvatars, alternativeFormatting } = settings.store;
     const guild = ChannelStore.getChannel(current)?.guild_id;
     const roles = guild && showRoleColors ? GuildStore.getGuild(guild)?.roles ?? [] : [];
-    const children: Equicord.UiNode[] = [];
-    const count = users.length > 3 ? (alternativeFormatting ? 2 : 0) : users.length;
-    for (const [index, user] of users.slice(0, count).entries()) {
-        if (index) children.push({ type: "text", text: index === users.length - 1 ? "and" : ",", size: 12, color: "muted" });
-        if (showAvatars) children.push({ type: "avatar", userId: user.id, name: user.name, size: 18 });
+    const payload = users.map(user => {
         let color: string | undefined;
         let highest = -1;
         for (const role of roles) {
@@ -66,15 +78,19 @@ function refresh() {
             color = "#" + value.toString(16).padStart(6, "0");
             highest = role.position;
         }
-        children.push({ type: "text", text: user.name, color, weight: 600, size: 12 });
-    }
-    const suffix = !count ? "Several people are typing..." : users.length > count
-        ? `and ${users.length - count} others are typing...`
-        : users.length === 1 ? "is typing..." : "are typing...";
-    children.push({ type: "text", text: suffix, color: "muted", size: 12 });
-    const node: Equicord.UiNode = { type: "row", gap: 4, children };
-    if (remove) updateChatBarButton("typing-users", { node });
-    else remove = addChatBarButton("typing-users", { chat: "main", node });
+        return {
+            id: user.id,
+            name: user.name,
+            avatarUrl: showAvatars ? avatarUrlFor(user.id, guild, user.memberAvatar, user.avatar) : undefined,
+            color,
+        };
+    });
+    setTypingTweaks?.({
+        showAvatars,
+        showRoleColors,
+        alternativeFormatting,
+        users: payload,
+    });
 }
 
 definePlugin({
@@ -86,5 +102,9 @@ definePlugin({
     isModified: true,
     settings,
     gateway: typing.gateway,
-    stop: typing.clear,
+    start: refresh,
+    stop() {
+        typing.clear();
+        setTypingTweaks?.(null);
+    },
 });

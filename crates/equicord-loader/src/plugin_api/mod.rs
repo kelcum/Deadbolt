@@ -31,5 +31,6 @@ pub mod settings_sync;
 pub mod speaking;
 pub mod streamer_mode;
 pub(crate) mod surface_classes;
+pub mod typing_tweaks;
 pub mod user_area;
 pub mod user_settings;
