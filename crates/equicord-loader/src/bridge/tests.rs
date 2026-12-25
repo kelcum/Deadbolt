@@ -6441,27 +6441,33 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
     settings_model::put("plugins.HopOn.url", json!("https://example.com/launch"));
     rig.builtin("HopOn");
     rig.after("READY", r#"{"user":{"id":"100"}}"#);
-    rig.after("CHANNEL_SELECT", r#"{"channel_id":"c1"}"#);
+    crate::plugin_api::extensions::record_active_channel(300000000000000001);
     rig.after(
         "MESSAGE_CREATE",
         r#"{"channel_id":"other","author":{"id":"200"},"content":"yo hop on fn!"}"#,
     );
     rig.after(
         "MESSAGE_CREATE",
-        r#"{"channel_id":"c1","author":{"id":"100"},"content":"hop on fn","optimistic":true}"#,
+        r#"{"channel_id":"300000000000000001","author":{"id":"100"},"content":"hop on fn","optimistic":true}"#,
     );
     rig.after(
         "MESSAGE_CREATE",
-        r#"{"channel_id":"c1","author":{"id":"100"},"content":"hop on fn","state":"SENDING"}"#,
+        r#"{"channel_id":"300000000000000001","author":{"id":"100"},"content":"hop on fn","state":"SENDING"}"#,
     );
     assert!(OPENED.lock().unwrap().is_empty());
     rig.after(
         "MESSAGE_CREATE",
-        r#"{"channel_id":"c1","author":{"id":"100"},"content":"hop on fn"}"#,
+        r#"{"channel_id":"300000000000000001","author":{"id":"100"},"content":"hop on fn"}"#,
     );
     rig.after(
         "MESSAGE_CREATE",
-        r#"{"channel_id":"c1","author":{"id":"200"},"content":"yo hop on fn!"}"#,
+        r#"{"channel_id":"300000000000000001","author":{"id":"200"},"content":"yo hop on fn!"}"#,
+    );
+    crate::plugin_api::extensions::clear_active_channel();
+    rig.after("CHANNEL_SELECT", r#"{"channel_id":"300000000000000001"}"#);
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"channel_id":"300000000000000001","author":{"id":"200"},"content":"hop on fn"}"#,
     );
     assert_eq!(
         OPENED.lock().unwrap().as_slice(),
