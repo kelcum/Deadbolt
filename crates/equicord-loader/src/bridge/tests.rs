@@ -11183,6 +11183,72 @@ fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
 }
 
 #[test]
+fn questify_filters_new_excluded_quests_and_plays_the_selected_alert_once() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name Questify\n"))
+        .unwrap();
+    settings_model::set("plugins.Questify.enabled", true);
+    settings_model::put("plugins.Questify.notifyOnNewExcludedQuests", json!(true));
+    settings_model::put("plugins.Questify.preventNotificationTerms", json!("muted"));
+    rig.load(
+        "Questify",
+        &[
+            r#"
+        let poll = 0;
+        const ids = ["123456789012345678","223456789012345678","323456789012345678"];
+        const reads = [], alerts = [], sounds = [];
+        ((equicord) => {
+    "#,
+            code,
+            r#"
+        })({
+            ...equicord,
+            RestAPI: {async get(url) {
+                if (url === "/quests/@me") {
+                    return {body: {quests: [], excluded_quests: ids.slice(0, ++poll).map(id => ({id}))}};
+                }
+                reads.push(url);
+                equicord.storage.set("reads", reads);
+                return {body:{messages:{quest_name: url.endsWith(ids[1]) ? "Muted Quest" : "Sample Quest"}}};
+            }},
+            notifications: {...equicord.notifications, show(item) {
+                alerts.push(item.body);
+                equicord.storage.set("alerts", alerts);
+            }},
+            audio: {...equicord.audio, defaultAudioNames: () => ["ping"], playAudio(name, options) {
+                sounds.push([name,options.volume]);
+                equicord.storage.set("sounds", sounds);
+            }},
+        });"#,
+        ]
+        .concat(),
+    );
+    rig.ui_action("Questify", "questNotifications", "excluded-sound", Some("ping"));
+    rig.ui_action("Questify", "questNotifications", "excluded-volume", Some("35"));
+    for _ in 0..4 {
+        rig.after("QUESTS_USER_STATUS_UPDATE", "{}");
+        rig.pump();
+    }
+    let saved = rig.storage("Questify");
+    assert_eq!(
+        saved["reads"],
+        json!(["/quests/223456789012345678", "/quests/323456789012345678"])
+    );
+    assert_eq!(saved["alerts"], json!(["Sample"]));
+    assert_eq!(saved["sounds"], json!([["ping", 35]]));
+    for key in [
+        "notifyOnNewExcludedQuests",
+        "preventNotificationTerms",
+        "newExcludedQuestAlertSound",
+        "newExcludedQuestAlertVolume",
+    ] {
+        settings_model::remove(&format!("plugins.Questify.{key}"));
+    }
+}
+
+#[test]
 fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
