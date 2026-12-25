@@ -1488,6 +1488,20 @@ fn render_extension_node_at(
             container
         }
         "avatar" | "badge" | "dot" => crate::components::plugin_modal::render_node(g, node, depth),
+        "image" if slot == "message_accessory" => {
+            let src = node["src"].as_str().unwrap_or_default();
+            if !src.starts_with("https://cdn.discordapp.com/attachments/")
+                && !src.starts_with("https://media.discordapp.net/")
+            {
+                return g.div();
+            }
+            let Some((asset, ratio)) = crate::plugin_api::notifications::loaded_image(src) else {
+                return g.div();
+            };
+            let width = node["width"].as_f64().unwrap_or(240.0).clamp(1.0, 480.0) as f32;
+            let width = width.min(240.0 / ratio);
+            g.wide_image(asset, width, width * ratio)
+        }
         "card" => {
             let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
             let padding = node["padding"].as_f64().unwrap_or(8.0) as f32;
