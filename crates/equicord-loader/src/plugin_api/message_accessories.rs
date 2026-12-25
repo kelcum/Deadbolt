@@ -99,6 +99,18 @@ pub(crate) struct AccessoryChild {
     pub entry: Option<ExtensionEntry>,
 }
 
+pub(crate) fn custom_timestamp(channel: u64, message: u64) -> Option<String> {
+    let cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let row = cache.as_ref()?.rows.get(&(DECORATION, channel, message))?;
+    let (_, node) = row.nodes.iter().find(|((owner, _), _)| owner == "CustomTimestamps")?;
+    node["children"]
+        .as_array()?
+        .iter()
+        .find(|child| child["id"] == "custom-time")?["text"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 pub(crate) fn hides_message(channel: u64, message: u64) -> bool {
     let cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
     cache

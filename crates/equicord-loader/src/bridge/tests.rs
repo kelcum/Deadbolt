@@ -8417,6 +8417,30 @@ fn batch9_gateway_and_rest_plugins_watching_typing_unreads_friends_connections_a
 }
 
 #[test]
+fn custom_timestamps_refresh_the_label_when_layout_changes() {
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    settings_model::put(
+        "plugins.CustomTimestamps.formats",
+        json!({"cozyFormat":"[Wide]", "compactFormat":"[Short]"}),
+    );
+    rig.builtin("CustomTimestamps");
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"321","channel_id":"123","timestamp":"2026-01-02T03:04:05Z"}"#,
+    );
+    for (compact, label) in [(false, "Wide"), (true, "Short")] {
+        let slot = "message_decoration";
+        let entries = extensions::visible_for_slot(slot);
+        message_accessories::resolve_nodes_with(slot, 123, 321, entries, &json!({ "compact": compact }));
+        rig.pump();
+        assert_eq!(message_accessories::custom_timestamp(123, 321).as_deref(), Some(label));
+    }
+    rig.disable("CustomTimestamps");
+    assert!(message_accessories::custom_timestamp(123, 321).is_none());
+}
+
+#[test]
 fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();

@@ -2,6 +2,7 @@ use std::ops::ControlFlow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::api::SharedString;
 use crate::components::gpui;
 use crate::plugin_api::extensions;
 use crate::utils::flow::{self, Holder, Value};
@@ -182,6 +183,108 @@ pub fn locate(image: &Image) -> Result<HeaderTarget, String> {
     })
 }
 
+static TIME_BUILDER: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static REPLACED_TIME: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+extern "C-unwind" fn time_entry() {
+    core::arch::naked_asm!(
+        "mov x4, x3", "mov x3, x2", "mov x2, x1", "mov x1, x0", "mov x0, x8",
+        "b {build}", build = sym build_time,
+    );
+}
+
+extern "C-unwind" fn build_time(out: usize, id: usize, len: usize, attrs: usize, text: *const SharedString) -> usize {
+    let target = TIME_BUILDER.load(Ordering::Acquire);
+    let (channel, message) = RENDERING_ROW.get();
+    let replacement = (message != 0
+        && gpui::is_ready()
+        && crate::api::settings_model::get_or("plugins.CustomTimestamps.enabled", false))
+    .then(|| crate::plugin_api::message_accessories::custom_timestamp(channel, message))
+    .flatten()
+    .and_then(|value| SharedString::try_owned(&value));
+    let label = replacement.as_ref().map_or(text, std::ptr::from_ref);
+    // SAFETY: the builder borrows its final SharedString and writes the result through the caller's output pointer.
+    let result = unsafe {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let build: extern "C-unwind" fn(usize, usize, usize, usize, *const SharedString) -> usize =
+                std::mem::transmute(target);
+            build(out, id, len, attrs, label)
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            crate::utils::arm64::call_sret(target, out as *mut u8, [id, len, attrs, label as usize, 0, 0, 0, 0]);
+            out
+        }
+    };
+    if let Some(value) = replacement {
+        REPLACED_TIME.set(message);
+        // SAFETY: the builder took its own copy and this is our last use of the temporary owner.
+        unsafe { SharedString::release(std::mem::transmute::<SharedString, [usize; 3]>(value)) };
+    }
+    result
+}
+
+fn timestamp_calls(image: &Image) -> Result<([usize; 2], usize), String> {
+    let key = b"message-time-text";
+    let first = usize::from(!image.arm64);
+    let mut calls = Vec::new();
+    for header in crate::patches::locate::functions_referencing(image, key) {
+        let Some((start, end)) = image.function_bounds(header) else {
+            continue;
+        };
+        flow::walk::<()>(image, start, end, |ins, state| {
+            if let Op::Call(target) = ins.op
+                && let Value::Address(id) = state.argument(first)
+                && image.read(id, key.len()) == Some(key)
+                && state.argument(first + 1) == Value::Constant(key.len() as u64)
+                && matches!(state.argument(first + 2), Value::Stack(_))
+                && matches!(state.argument(first + 3), Value::Stack(_))
+                && let Some(target) = called(image, target)
+            {
+                calls.push((ins.at, target));
+            }
+            ControlFlow::Continue(())
+        });
+    }
+    calls.sort_unstable();
+    calls.dedup();
+    let [(a, target), (b, other)] = calls[..] else {
+        return Err(format!("expected two timestamp calls, found {}", calls.len()));
+    };
+    if target != other {
+        return Err("message time builders differ".to_owned());
+    }
+    crate::utils::arguments::forwards(image, target, first + 4).map_err(|e| e.describe("message time"))?;
+    let (_, end) = image
+        .function_bounds(target)
+        .ok_or("message time builder bounds missing")?;
+    let borrowed = flow::walk_with_output(image, target, end, |ins, state| {
+        if let Op::Branch(_) = ins.op
+            && let Some(test) = state.test(ins)
+            && matches!(
+                test.lhs,
+                Value::Loaded {
+                    from: Holder::Argument(3),
+                    offset: 0,
+                    size: 1
+                }
+            )
+            && test.rhs == Value::Constant(u64::from(crate::api::ARC_TAG))
+        {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    borrowed.ok_or("message time text tag not found")?;
+    Ok(([a, b], target))
+}
+
 pub fn locate_layouts(image: &Image) -> Result<[usize; 2], String> {
     let referencing = |needle: &[u8]| crate::patches::locate::functions_referencing(image, needle);
     let headers = referencing(b"message-time-text");
@@ -301,9 +404,19 @@ unsafe fn decorate(target: &HeaderTarget, parts: *mut u8) {
 }
 
 unsafe fn place(target: &HeaderTarget, slot: *mut usize, channel: u64, message: u64, compact: bool) {
-    let Some(decorations) = header_decorations(channel, message, compact) else {
+    let replaced = REPLACED_TIME.take() == message;
+    let Some(mut decorations) = header_decorations(channel, message, compact) else {
         return;
     };
+    if replaced
+        && let Some(entry) = decorations
+            .entries
+            .iter_mut()
+            .find(|entry| entry.owner == "CustomTimestamps")
+        && let Some(children) = entry.meta["node"]["children"].as_array_mut()
+    {
+        children.retain(|child| child["id"] != "custom-time");
+    }
     // SAFETY: the slot is an `Option<Node>` the native caller consumes. Its old node moves into the box
     // and the box takes its place, so the native side still owns exactly one node there.
     unsafe {
@@ -351,6 +464,19 @@ pub(super) fn install(image: &Image) -> Result<(), String> {
     };
     std::mem::forget(hooks);
     HEADER_DECORATIONS.store(true, Ordering::Release);
+    #[cfg(target_arch = "x86_64")]
+    let time_entry = build_time;
+    if let Err(error) = timestamp_calls(image).and_then(|(sites, builder)| {
+        for site in sites {
+            crate::utils::hook::replace_direct_call(image, site, builder, time_entry as *const () as usize, || {
+                TIME_BUILDER.store(builder, Ordering::Release);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }) {
+        crate::log(&format!("CustomTimestamps: {error}"));
+    }
     Ok(())
 }
 
@@ -372,6 +498,9 @@ fn locates_the_message_header_slots() {
                 .unwrap_or_else(|refusal| panic!("{fixture}: {}", refusal.describe("message header")));
         }
         let mut pins = Pins::open(&image, "message_header");
+        let (sites, builder) = timestamp_calls(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+        pins.list("time_calls", sites.map(|site| Address(site - image.base)));
+        pins.address("time_builder", builder);
         pins.pin("assembler", Address(found.assembler - image.base));
         pins.pin("cozy_layout", Address(cozy - image.base));
         pins.pin("compact_layout", Address(compact - image.base));
