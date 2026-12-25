@@ -630,6 +630,53 @@ fn icon_viewer_previews_and_copies_the_selected_icon() {
 }
 
 #[test]
+fn implicit_relationships_exclude_known_relationships_and_sort_by_rank() {
+    use crate::api::{rest, state};
+    use crate::components::settings::tab_title;
+
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "READY",
+        r#"{"user":{"id":"1"},"users":[{"id":"2","username":"amy"},{"id":"3","username":"zoe"}],"relationships":[{"id":"4","type":1},{"id":"5","type":2},{"id":"6","type":3}]}"#,
+    );
+    rest::set_test_mock(Some(|req: &Value| {
+        assert_eq!(req["path"], "/users/@me/affinities/users");
+        let text = json!({"user_affinities":[
+            {"user_id":"1"},{"user_id":"2","communication_rank":5},{"otherUserId":"3","communicationRank":2},
+            {"user_id":"4"},{"user_id":"5"},{"user_id":"6"}
+        ]})
+        .to_string();
+        Ok(rest::Response {
+            status: 200,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    let plugin = "ImplicitRelationships";
+    rig.builtin(plugin);
+    assert_eq!(tab_title(plugin), Some("Implicit Relationships"));
+    rig.render_ui(plugin, "$tab").unwrap();
+    rig.pump();
+    let list = rig.render_ui(plugin, "$tab").unwrap();
+    assert_eq!(list["children"].as_array().unwrap().len(), 4, "{list}");
+    assert_eq!(list["children"][2]["children"][1]["text"], "zoe");
+    settings_model::set("plugins.ImplicitRelationships.sortByAffinity", false);
+    let list = rig.render_ui(plugin, "$tab").unwrap();
+    assert_eq!(list["children"][2]["children"][1]["text"], "amy");
+    rig.ui_action(plugin, "$tab", "search", Some("Zo"));
+    let list = rig.render_ui(plugin, "$tab").unwrap();
+    assert_eq!(list["children"].as_array().unwrap().len(), 3);
+    assert_eq!(list["children"][2]["children"][0]["userId"], "3");
+    rig.disable(plugin);
+    assert_eq!(tab_title(plugin), None);
+    settings_model::set("plugins.ImplicitRelationships.sortByAffinity", true);
+    rest::clear_test_mock();
+    state::reset();
+}
+
+#[test]
 fn settings_tabs_follow_plugin_lifetimes_and_route_actions() {
     use crate::components::settings::tab_title;
 

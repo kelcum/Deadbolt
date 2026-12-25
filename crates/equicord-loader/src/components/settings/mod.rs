@@ -134,7 +134,7 @@ pub fn apply_section_location() {
 const EQ_ID: &str = "DESKTOP_EQUICORD_SECTION";
 const EQ_NAME: &str = "Equicord Settings";
 const FIRST_PAGE: u8 = 31;
-const PAGE_LABELS: [(&str, &str, &str); 10] = [
+const PAGE_LABELS: [(&str, &str, &str); 11] = [
     ("Equicord", "DESKTOP_EQUICORD", "icons/Settings.svg"),
     ("Plugins", "DESKTOP_EQUICORD_PLUGINS", "icons/PuzzlePiece.svg"),
     ("Themes", "DESKTOP_EQUICORD_THEMES", "icons/PaintPalette.svg"),
@@ -157,10 +157,15 @@ const PAGE_LABELS: [(&str, &str, &str); 10] = [
         "DESKTOP_EQUICORD_THEME_LIBRARY",
         "icons/PaintPalette.svg",
     ),
+    (
+        "Implicit Relationships",
+        "DESKTOP_EQUICORD_IMPLICIT_RELATIONSHIPS",
+        "icons/Friends.svg",
+    ),
 ];
 const END_PAGE: u8 = FIRST_PAGE + PAGE_LABELS.len() as u8;
 
-const TAB_OWNERS: [&str; 3] = ["StartupTimings", "IconViewer", "ThemeLibrary"];
+const TAB_OWNERS: [&str; 4] = ["StartupTimings", "IconViewer", "ThemeLibrary", "ImplicitRelationships"];
 const CORE_PAGES: usize = PAGE_LABELS.len() - TAB_OWNERS.len();
 static ACTIVE_TABS: AtomicUsize = AtomicUsize::new(0);
 static PAGE_IDS: [[u8; PAGE_LABELS.len()]; 1 << TAB_OWNERS.len()] = {
@@ -1201,9 +1206,10 @@ mod tests {
 
     #[test]
     fn hiding_a_tab_preserves_the_other_page_ids() {
-        assert_eq!(PAGE_IDS[0], [31, 32, 33, 34, 35, 36, 37, 0, 0, 0]);
-        assert_eq!(PAGE_IDS[5], [31, 32, 33, 34, 35, 36, 37, 38, 40, 0]);
-        assert_eq!(PAGE_IDS[7], [31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+        assert_eq!(PAGE_IDS[0], [31, 32, 33, 34, 35, 36, 37, 0, 0, 0, 0]);
+        assert_eq!(PAGE_IDS[5], [31, 32, 33, 34, 35, 36, 37, 38, 40, 0, 0]);
+        assert_eq!(PAGE_IDS[8], [31, 32, 33, 34, 35, 36, 37, 41, 0, 0, 0]);
+        assert_eq!(PAGE_IDS[15], [31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
     }
 
     #[test]
