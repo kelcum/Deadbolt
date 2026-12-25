@@ -1162,6 +1162,13 @@ extern "C-unwind" fn add_detour(
 #[repr(C)]
 struct GuildTile([u64; 4]);
 
+pub(crate) fn guild_entry(id: u64) -> Option<super::extensions::ExtensionEntry> {
+    let [entries] = super::extensions::visible_matching([SLOT], |entry| {
+        entry.meta["position"] == "guild" && entry.target.parse::<u64>() == Ok(id)
+    });
+    entries.into_iter().min_by_key(|entry| entry.meta["hideGuild"] != true)
+}
+
 #[allow(clippy::too_many_arguments)]
 extern "C-unwind" fn guild_detour(
     rail: usize,
@@ -1176,7 +1183,7 @@ extern "C-unwind" fn guild_detour(
     #[cfg(all(windows, target_arch = "x86_64"))] i: usize,
 ) -> GuildTile {
     use crate::plugin_api::extensions;
-    let badge = if gpui::is_ready() && extensions::has_visible_slot(SLOT) {
+    let entry = if gpui::is_ready() && extensions::has_visible_slot(SLOT) {
         // SAFETY: the tile looks up this borrowed guild by the same field in the rail's Arc list.
         let id = unsafe {
             guild
@@ -1184,10 +1191,7 @@ extern "C-unwind" fn guild_detour(
                 .cast::<u64>()
                 .read_unaligned()
         };
-        let [entries] = extensions::visible_matching([SLOT], |entry| {
-            entry.meta["position"] == "guild" && entry.target.parse::<u64>() == Ok(id)
-        });
-        entries.into_iter().next()
+        guild_entry(id)
     } else {
         None
     };
@@ -1219,14 +1223,20 @@ extern "C-unwind" fn guild_detour(
             i,
         )
     };
-    let Some(entry) = badge else { return tile };
-    let g = Gpui;
-    let Some(icon) = g.valid_icon(&entry.meta) else {
-        return tile;
-    };
+    let Some(entry) = entry else { return tile };
     if tile.0[0] == 0 {
         return tile;
     }
+    let g = Gpui;
+    if entry.meta["hideGuild"] == true {
+        let hidden = g.style(g.div(), |style| style.put(style.layout.display, 3u8));
+        let row = g.push_any(hidden, tile.0);
+        g.into_any(row, tile.0.as_mut_ptr().cast());
+        return tile;
+    }
+    let Some(icon) = g.valid_icon(&entry.meta) else {
+        return tile;
+    };
     let color = parse_color(entry.meta["badgeTextColor"].as_str(), [0.0, 0.0, 1.0, 1.0]);
     let face = g.hover_icon(icon, 12.0, color, color);
     let badge = g.style(g.flex(g.div()), |style| {

@@ -7874,13 +7874,22 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
     settings_model::put("plugins.ClientSideBlock.usersToBlock", json!(""));
     plugins::unregister("ClientSideBlock");
 
+    use crate::plugin_api::{extensions, server_list::guild_entry};
+    extensions::register(
+        "Badge",
+        "server_list",
+        "234",
+        "voice",
+        json!({"position":"guild","icon":"voice"}),
+    )
+    .unwrap();
     rig.builtin("HideServers");
     let _ = rig.before(
         "equicord:context-menu-patch",
         &json!({
             "navId": "guild-context",
             "navIds": ["guild-context"],
-            "guildId": "g_hide",
+            "guildId": "234",
             "children": [[{ "id": "privacy", "native": true }]],
         })
         .to_string(),
@@ -7889,7 +7898,7 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
         "context_menu",
         "HideServers",
         "vc-hide-server",
-        json!({ "target": "guild-context", "guildId": "g_hide" }),
+        json!({ "target": "guild-context", "guildId": "234" }),
     );
     assert_valid_ui_node(
         &rig.render_ui("HideServers", "guildsList").unwrap(),
@@ -7899,25 +7908,30 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
         &rig.render_ui("HideServers", "resetHidden").unwrap(),
         "HideServers.resetHidden",
     );
-    let ready =
-        json!({ "guilds": [{ "id": "g_keep", "name": "Keep" }, { "id": "g_hide", "name": "Hide" }] }).to_string();
-    let Some(Verdict::Replace(out)) = rig.before("READY", &ready) else {
-        panic!("expected HideServers READY filter");
-    };
-    assert_eq!(
-        serde_json::from_str::<Value>(&out).unwrap()["guilds"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+    assert_eq!(guild_entry(234).unwrap().meta["hideGuild"], true);
+    assert!(guild_entry(235).is_none());
+    for (event, payload) in [
+        ("READY", r#"{"guilds":[{"id":"235"},{"id":"234"}]}"#),
+        ("GUILD_CREATE", r#"{"id":"234","name":"Hide"}"#),
+    ] {
+        assert!(!matches!(
+            rig.before(event, payload),
+            Some(Verdict::Drop | Verdict::Replace(_))
+        ));
+    }
+    rig.ui_action("HideServers", "guildsList", "unhide:234", None);
+    assert_eq!(guild_entry(234).unwrap().owner, "Badge");
+    extensions::unregister("Badge", "server_list", "234", "voice");
+    rig.click(
+        "context_menu",
+        "HideServers",
+        "vc-hide-server",
+        json!({ "target": "guild-context", "guildId": "234" }),
     );
-    assert!(matches!(
-        rig.before("GUILD_CREATE", r#"{"id":"g_hide","name":"Hide"}"#),
-        Some(Verdict::Drop)
-    ));
+    assert_eq!(guild_entry(234).unwrap().owner, "HideServers");
     rig.ui_action("HideServers", "resetHidden", "reset", None);
+    assert!(guild_entry(234).is_none());
     plugins::unregister("HideServers");
-
     rig.builtin("WhitelistedEmojis");
     rig.ui_action("WhitelistedEmojis", "whiteListedEmojis", "draft", Some("111"));
     rig.ui_action("WhitelistedEmojis", "whiteListedEmojis", "add", None);
