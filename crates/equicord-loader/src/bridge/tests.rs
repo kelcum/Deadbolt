@@ -11149,6 +11149,76 @@ fn ignore_activities_imports_the_selected_custom_rpc_profile() {
 }
 
 #[test]
+fn custom_rpc_ignores_disabled_edits_and_late_assets_for_another_profile() {
+    let mut rig = Rig::new();
+    let plugin = "CustomRPC";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name CustomRPC\n"))
+        .unwrap();
+    let enabled = "plugins.CustomRPC.enablePresence";
+    settings_model::set("plugins.CustomRPC.enabled", true);
+    settings_model::set(enabled, false);
+    settings_model::put(
+        "plugins.CustomRPC.profiles",
+        json!([
+            {"id":"a","appID":"100000000000000000","appName":"Alpha","imageBig":"logo"},
+            {"id":"b","appID":"200000000000000000","appName":"Beta","imageSmall":"logo"}
+        ]),
+    );
+    rig.load(
+        plugin,
+        &[
+            r#"
+            const requests = [], frames = [];
+            equicord.gateway.on("test:asset", ({id}) => requests.shift()({body:[{name:"logo",id}]}));
+            ((equicord) => {
+            "#,
+            code,
+            r#"
+            })({...equicord,
+                gateway: {...equicord.gateway, send(op, data) {
+                    frames.push(data.activities);
+                    equicord.storage.set("frames", frames);
+                }},
+                RestAPI: {get: () => new Promise(resolve => requests.push(resolve))}
+            });
+            "#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    rig.ui_action(plugin, "config", "select-profile", Some("a"));
+    rig.ui_action(plugin, "config", "field:details", Some("Offline"));
+    assert!(rig.storage(plugin)["frames"].is_null());
+    settings_model::set(enabled, true);
+    rig.engine.handle(Task::Setting(enabled.to_owned()));
+    rig.ui_action(plugin, "config", "select-profile", Some("b"));
+    rig.after("test:asset", r#"{"id":"111"}"#);
+    rig.pump();
+    let saved = rig.storage(plugin);
+    assert_eq!(saved["frames"][0][0]["details"], "Offline");
+    assert_eq!(saved["frames"][1][0]["name"], "Beta");
+    assert_eq!(saved["frames"].as_array().unwrap().len(), 2);
+    rig.after("test:asset", r#"{"id":"222"}"#);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["frames"][2][0]["assets"]["small_image"], "222");
+    settings_model::set(enabled, false);
+    rig.engine.handle(Task::Setting(enabled.to_owned()));
+    rig.ui_action(plugin, "config", "select-profile", Some("add"));
+    let saved = rig.storage(plugin);
+    assert_eq!(saved["frames"][3], json!([]));
+    assert_eq!(saved["frames"].as_array().unwrap().len(), 4);
+    for key in [
+        enabled,
+        "plugins.CustomRPC.profiles",
+        "plugins.CustomRPC.selectedProfileId",
+    ] {
+        settings_model::remove(key);
+    }
+}
+
+#[test]
 fn custom_idle_disabled_preserves_manual_status_and_phone_notifications() {
     let mut rig = Rig::new();
     settings_model::put("plugins.CustomIdle.idleTimeout", json!(0));

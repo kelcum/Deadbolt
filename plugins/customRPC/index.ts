@@ -174,7 +174,10 @@ async function resolveExternalAsset(appId: string, rawKey: string): Promise<void
         }
         if (!active || !id) return;
         resolvedAssetCache.set(cacheKey, id);
-        pushPresence();
+        const profile = getActiveProfile();
+        if (profile?.appID === appId && (profile.imageBig === rawKey || profile.imageSmall === rawKey)) {
+            pushPresence();
+        }
     } catch (e) {
         log.error("Failed to resolve asset", e);
     }
@@ -198,6 +201,7 @@ function stopTimestampLoop(): void {
 
 function startTimestampLoop(): void {
     stopTimestampLoop();
+    if (!settings.store.enablePresence) return;
     const prof = getActiveProfile();
     if (!prof || prof.timestampMode !== TimestampMode.CUSTOM || !prof.startTime || !prof.endTime) return;
     const duration = prof.endTime - prof.startTime;
@@ -305,9 +309,10 @@ function isPreviousCustomActivity(a: any): boolean {
 }
 
 function pushPresence(disable = !settings.store.enablePresence): void {
+    const act = disable ? null : buildActivity(getActiveProfile());
+    if (!act && !lastInjectedSignature) return;
     const st = PresenceStore.getStatus();
     const existing = Array.isArray(st?.activities) ? st.activities.filter(a => !isPreviousCustomActivity(a)) : [];
-    const act = disable ? null : buildActivity(getActiveProfile());
     lastInjectedSignature = act
         ? { name: act.name, appId: String(act.application_id ?? "0"), type: act.type }
         : null;
