@@ -3,7 +3,7 @@ import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard"
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { ChannelStore, GuildStore, MediaEngineStore, PermissionStore, RelationshipStore, UserStore, VoiceActions, VoiceStateStore } from "@api/Stores";
-import { addUserAreaButton } from "@api/UserArea";
+import { addUserAreaButton, openUserAreaButtonMenu } from "@api/UserArea";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -361,8 +361,77 @@ definePlugin({
             tooltip: "Random Voice",
             label: "Random Voice",
             color: "default",
-            onClick() {
-                joinRandomVoice();
+            onClick: joinRandomVoice,
+            onContextMenu() {
+                let page = "main";
+                let offset = 0;
+                const guilds = GuildStore.getGuilds().filter(g => g?.id).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+                const all = guilds.map(g => String(g.id));
+                const parameters = [
+                    ["UserAmount", "User Amount", "UserAmountOperation"],
+                    ["spacesLeft", "Spaces Left", "spacesLeftOperation"],
+                    ["vcLimit", "Voice Limit", "vcLimitOperation"],
+                ] as const;
+                function navigate(id: string, label: string): Equicord.UiMenuItem {
+                    return { id, label, dontCloseOnAction: true, action() { page = id; } };
+                }
+                type Store = typeof settings.store;
+                type Toggle = { [K in keyof Store]: Store[K] extends boolean ? K : never }[keyof Store];
+                function toggle(id: Toggle, label: string, disabled = false): Equicord.UiMenuItem {
+                    return { id, label, checked: settings.store[id], disabled, action() { settings.store[id] = !settings.store[id]; } };
+                }
+                openUserAreaButtonMenu("random-voice", () => {
+                    const back = navigate("main", "Back");
+                    if (page === "servers") {
+                        const selected = parseAllowedServers(settings.store.Servers) ?? new Set(all);
+                        return [
+                            back,
+                            { id: "all", label: "Select All", checked: all.every(id => selected.has(id)), action() { settings.store.Servers = `/${all.join("/")}`; } },
+                            { id: "none", label: "Reset", checked: !selected.size, action() { settings.store.Servers = NO_SERVERS; } },
+                            ...guilds.slice(offset, offset + 8).map(g => {
+                                const id = String(g.id);
+                                return {
+                                    id: `server-${id}`, label: g.name || id, checked: selected.has(id),
+                                    action() {
+                                        if (!selected.delete(id)) selected.add(id);
+                                        settings.store.Servers = selected.size ? `/${[...selected].join("/")}` : NO_SERVERS;
+                                    },
+                                };
+                            }),
+                            ...(offset ? [{ id: "prev", label: "Previous", dontCloseOnAction: true, action() { offset -= 8; } }] : []),
+                            ...(offset + 8 < all.length ? [{ id: "next", label: "Next", dontCloseOnAction: true, action() { offset += 8; } }] : []),
+                        ];
+                    }
+                    if (page === "states") return [
+                        back, toggle("mute", "Muted"), toggle("deafen", "Deafened"), toggle("video", "Camera"), toggle("stream", "Streaming"),
+                        toggle("includeStates", "Include Filters", settings.store.avoidStates || !hasStateFilters() && !settings.store.includeStates),
+                        toggle("avoidStates", "Avoid Filters", settings.store.includeStates || !hasStateFilters() && !settings.store.avoidStates),
+                    ];
+                    if (page === "join") return [
+                        back, toggle("selfMute", "Auto Mute"), toggle("selfDeafen", "Auto Deafen"), toggle("autoCamera", "Auto Camera"),
+                        toggle("leaveEmpty", "Leave when Empty"), toggle("autoNavigate", "Auto Navigate"), toggle("prioritizeFriends", "Prioritize Friends"),
+                        toggle("avoidStages", "Avoid Stage"), toggle("avoidAfk", "Avoid AFK"),
+                    ];
+                    for (const [key, label, op] of parameters) {
+                        if (page !== key) continue;
+                        const value = settings.store[key];
+                        return [
+                            back,
+                            { id: "value", label: `${label}: ${value}`, disabled: true },
+                            { id: "less", label: "Decrease", disabled: value <= (key === "vcLimit" ? 1 : 0), dontCloseOnAction: true, action() { settings.store[key]--; } },
+                            { id: "more", label: "Increase", disabled: value >= 15, dontCloseOnAction: true, action() { settings.store[key]++; } },
+                            ...settings.def[op].options.map(option => ({
+                                id: option.value, label: option.label, checked: settings.store[op] === option.value,
+                                action() { settings.store[op] = option.value; },
+                            })),
+                        ];
+                    }
+                    return [
+                        navigate("servers", "Servers"), navigate("states", "State Filters"),
+                        ...parameters.map(([key, label]) => navigate(key, `${label}: ${settings.store[key]}`)),
+                        navigate("join", "Join Settings"),
+                    ];
+                });
             },
         });
         addKeyListener("keydown", onKeyDown);

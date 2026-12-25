@@ -201,7 +201,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | platformIndicators | message and profile icon tooltips need live verification. colorMobileIndicator does not change the native avatar status mask |
 | previewMessage | follows the selected channel's saved and live drafts. Missing attachment previews, independent buttons for simultaneous composers and arm64 draft tracking |
 | questify | alerts for newly excluded Quests support filtering, sound and volume. Missing native Quests page changes, mobile video compatibility, pause prevention, interrupted Quest resumption, autoCompleteQuestCombinations and hideNonAutoCompletableQuests |
-| randomVoice | autoStream not read (no screen share on join), no right-click menu on the button (servers, state filters, join settings, parameters), autoCamera only sets self_video in the gateway payload so camera start is unclear, keybinds require Windows or Linux x64 and unmodified binds require known text focus state |
+| randomVoice | right-click menu uses pages and step controls for servers, filters, join settings and parameters. No screen share on join, autoCamera only sets self_video in the gateway payload, keybinds require Windows or Linux x64 and unmodified binds require known text focus state |
 | recentDMSwitcher | no Alt+Tab style overlay (default visualStyle), overlayMode, overlayRowLength, overlayShowAvatars and toastDurationMs not read |
 | relationshipNotifier | roles setting and lost-role notifications missing, clicking a friend notification does not open the user profile |
 | replaceGoogleSearch | no engine favicons, replacing the native Google row with the selection needs a live check |
