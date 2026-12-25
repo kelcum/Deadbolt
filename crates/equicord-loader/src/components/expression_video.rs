@@ -4,7 +4,6 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     io::Write,
-    path::PathBuf,
     process::{Command, Stdio},
     sync::{
         Mutex, OnceLock,
@@ -58,7 +57,7 @@ fn enqueue(url: &str, video: bool) -> Option<&'static str> {
         return None;
     }
     let worker = WORKER.get_or_init(|| {
-        let converter = find_converter();
+        let converter = crate::utils::find_ffmpeg();
         let (tx, rx) = mpsc::sync_channel::<String>(MAX_PREVIEWS);
         std::thread::Builder::new()
             .name("equicord-expression-previews".to_owned())
@@ -99,14 +98,6 @@ fn allowed(url: &str) -> bool {
     )
 }
 
-fn find_converter() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|path| path.is_absolute())
-        .map(|path| path.join(name))
-        .find(|path| path.is_file())
-}
-
 fn load_emoji(url: &str) -> Option<&'static str> {
     let data = download(url, MAX_EMOJI_BYTES)?;
     if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -124,7 +115,7 @@ fn download(url: &str, max_bytes: usize) -> Option<Vec<u8>> {
 
     // This worker only receives the allowlisted media URLs above. Using the system
     // client keeps preview downloads independent of Discord's internal request ABI.
-    let curl = PathBuf::from(std::env::var_os("SystemRoot")?)
+    let curl = std::path::PathBuf::from(std::env::var_os("SystemRoot")?)
         .join("System32")
         .join("curl.exe");
     let limit = max_bytes.to_string();

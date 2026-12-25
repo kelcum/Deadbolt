@@ -2461,6 +2461,7 @@ impl Engine {
             };
             let op = match op {
                 audio_player::Op::Load(sound) => audio_player::Op::Load(processed(sound)),
+                audio_player::Op::Analyze(sound) => audio_player::Op::Analyze(processed(sound)),
                 audio_player::Op::Set(sound) => audio_player::Op::Set(processed(sound)),
                 op => op,
             };

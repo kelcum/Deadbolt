@@ -714,6 +714,7 @@ declare namespace Equicord {
     type AudioProcessor = (data: PreprocessAudioData) => void;
 
     interface AudioPlayerOptions {
+        analyze?: boolean;
         /** 0 to 100, 100 by default. */
         volume?: number;
         /** 0.0625 to 16, 1 by default. */
@@ -731,6 +732,7 @@ declare namespace Equicord {
         readonly type: AudioType;
         /** Null when nothing is loaded. */
         readonly duration: Promise<number> | null;
+        readonly samples: Promise<number[] | null> | null;
         time: Promise<number> | null;
         paused: Promise<boolean> | null;
         muted: Promise<boolean> | null;
