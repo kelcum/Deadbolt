@@ -321,6 +321,12 @@ extern "C-unwind" fn paste_detour(state: *mut c_void, item: *const [usize; 3], c
         .unwrap_or_else(|err| err.into_inner())
         // SAFETY: the second word of a GPUI Context is the id of the entity it updates.
         .of_editor(unsafe { (*cx)[1] });
+    if settings_model::get_or("plugins.NoMaskedUrlPaste.enabled", false)
+        // SAFETY: the original paste handler lends these arguments for this call.
+        && unsafe { crate::plugin_api::composer::paste_link(state.cast(), item, cx, edit.is_some()) }
+    {
+        return;
+    }
     if let Some((_, edit)) = edit
         && settings_model::get_or("plugins.AddAttachments.enabled", false)
     {
@@ -507,6 +513,15 @@ fn pastes_entries(image: &Image, (start, end): (usize, usize), entry: i64) -> Re
     }
 }
 
+pub(crate) fn paste_handler(image: &Image, entry: usize) -> Result<usize, String> {
+    let paste = image
+        .choose_in_file(&[b"components/rich_text/state.rs"], 55, Survivors::One, |bounds| {
+            pastes_entries(image, bounds, entry as i64)
+        })
+        .named("editor paste")?;
+    x86_entry(image, paste, 3)
+}
+
 fn locate(image: &Image, entry: usize) -> Result<Found, String> {
     let begin = image
         .choose_in_file(&[b"src/chat/pane_edit.rs"], 75, Survivors::One, |(start, _)| Ok(start))
@@ -524,11 +539,6 @@ fn locate(image: &Image, entry: usize) -> Result<Found, String> {
             |bounds| edit_field(image, bounds),
         )
         .named("edit field")?;
-    let paste = image
-        .choose_in_file(&[b"components/rich_text/state.rs"], 55, Survivors::One, |bounds| {
-            pastes_entries(image, bounds, entry as i64)
-        })
-        .named("editor paste")?;
     Ok(Found {
         begin: x86_entry(image, begin, 4)?,
         state,
@@ -536,7 +546,7 @@ fn locate(image: &Image, entry: usize) -> Result<Found, String> {
             render: x86_entry(image, field.render, 4)?,
             ..field
         },
-        paste: x86_entry(image, paste, 3)?,
+        paste: paste_handler(image, entry)?,
     })
 }
 
