@@ -9574,6 +9574,63 @@ fn message_accessory_factories_render_per_message_and_refresh_on_updater_calls()
 }
 
 #[test]
+fn user_pfp_prefers_local_avatars_and_respects_nitro_and_server_settings() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
+    use crate::plugin_api::profile_sections::test_sections;
+    let mut rig = Rig::new();
+    let key = "plugins.UserPFP.overrideServerAvatars";
+    settings_model::put(key, json!(false));
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name UserPFP\n"))
+        .unwrap();
+    rig.load(
+        "UserPFP",
+        &[
+            "((equicord,fetch)=>{\n",
+            code,
+            r#"
+    })({...equicord,dataStore:{...equicord.dataStore,get:async()=>({"200":"https://example.org/local.png"})}},
+       async()=>({ok:true,json:async()=>({avatars:{
+          "200":"https://raw.githubusercontent.com/UserPFP/img/main/200.png",
+          "201000000000000000":"https://raw.githubusercontent.com/UserPFP/img/main/201.gif",
+          "202":"https://example.org/untrusted.png"
+       }})}));
+    "#,
+        ]
+        .concat(),
+    );
+    let render = |id| resolve_nodes(DECORATION, 721, id, visible_for_slot(DECORATION));
+    for (id, user, avatar, member) in [
+        (722, "200", None, None),
+        (723, "201000000000000000", None, None),
+        (724, "202", None, None),
+        (725, "200", Some("a_nitro"), None),
+        (726, "201000000000000000", None, Some("server")),
+    ] {
+        crate::api::state::ingest("MESSAGE_CREATE", &json!({"id":id.to_string(),"channel_id":"721","author":{"id":user,"avatar":avatar},"member":{"avatar":member}}).to_string());
+        render(id);
+    }
+    test_sections(201000000000000000, false);
+    rig.pump();
+    assert_eq!(render(722)[0].meta["node"]["src"], "https://example.org/local.png");
+    assert_eq!(
+        render(723)[0].meta["node"]["src"],
+        "https://raw.githubusercontent.com/UserPFP/img/main/201.gif"
+    );
+    assert_eq!(
+        test_sections(201000000000000000, false)[0].2["src"],
+        render(723)[0].meta["node"]["src"]
+    );
+    for id in 724..=726 {
+        assert!(render(id).is_empty());
+    }
+    settings_model::remove(key);
+    crate::api::state::reset();
+}
+
+#[test]
 fn pronouns_use_cached_guild_profiles_for_history_and_skip_bots_and_self() {
     use crate::plugin_api::extensions::visible_for_slot;
     use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
