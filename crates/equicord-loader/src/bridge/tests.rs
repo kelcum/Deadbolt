@@ -549,6 +549,79 @@ fn more_commands_resizes_gifs_and_builds_an_avatar_cloud() {
 }
 
 #[test]
+fn remix_opens_the_selected_attachment_and_exports_the_rotated_crop() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name RemixRevived\n"))
+        .unwrap();
+    settings_model::set("plugins.RemixRevived.enabled", true);
+    rig.load(
+        "RemixRevived",
+        &[
+            "((equicord,fetch) => {\n",
+            code,
+            r#"
+        })({...equicord,
+            stores:{...equicord.stores,message:() => ({attachments:["a","b"].map(id => ({
+                id,filename:id+".png",url:"https://cdn.discordapp.com/"+id+".png"
+            }))})},
+            images:{
+                decode:async () => [{width:800,height:600}],
+                text:async (width,caption) => ({width,height:60,caption}),
+                canvas:async (width,height,layers) => ({width,height,layers}),
+                encodePng:async frame => {
+                    if (frame.width===600) equicord.storage.set("result",frame);
+                    return new Uint8Array([1]);
+                }
+            },
+            files:{...equicord.files,saveBytes:async name => equicord.storage.set("filename",name)},
+            ui:{...equicord.ui,modals:{...equicord.ui.modals,open(opts) {
+                return {update({body}) {
+                    equicord.storage.set("preview",body.children[0]);
+                    Promise.resolve().then(async () => {
+                        await opts.onAction("rotate");
+                        await opts.onAction("zoom","150");
+                        await opts.onAction("mirror");
+                        await opts.onAction("caption","Example");
+                        await opts.onAction("save");
+                        opts.onClose();
+                    });
+                }};
+            }}}
+        },async url => {
+            equicord.storage.set("url",url);
+            return {ok:true,bytes:async () => new Uint8Array([1])};
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    rig.before(
+        "equicord:context-menu-patch",
+        r#"{"navId":"message","navIds":["message"],"channelId":"2","messageId":"1","attachmentId":"b","children":[]}"#,
+    );
+    rig.click(
+        "context_menu",
+        "RemixRevived",
+        "vc-remix",
+        json!({"target":"message","channelId":"2","messageId":"1"}),
+    );
+    rig.pump();
+    let saved = rig.storage("RemixRevived");
+    assert_eq!(saved["url"], "https://cdn.discordapp.com/b.png");
+    assert_eq!(saved["preview"]["height"], 240);
+    assert_eq!(saved["filename"], "remix.png");
+    let result = &saved["result"];
+    assert_eq!(result["height"], 800);
+    let image = &result["layers"][0];
+    assert_eq!(image["rotate"], 90);
+    assert_eq!(image["flipX"], true);
+    assert_eq!(image["x"], -150);
+    assert_eq!(result["layers"][1]["image"]["caption"], "Example");
+}
+
+#[test]
 fn gif_maker_previews_the_bubble_and_preserves_frame_delays() {
     let mut rig = Rig::new();
     crate::api::state::reset();
