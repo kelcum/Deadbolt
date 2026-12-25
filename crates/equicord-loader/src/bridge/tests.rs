@@ -5638,8 +5638,17 @@ fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
         }
         _ => panic!("a real rename must go through"),
     }
-    let kept = json!({ "id": "keep-ch", "name": "🔥│ɢᴇɴᴇʀᴀʟ", "type": 0 }).to_string();
+    settings_model::put("plugins.CleanChannelName.ignoredChannels", json!("keep-ch,222"));
+    let kept = json!({ "id": "222", "name": "🔥│ɢᴇɴᴇʀᴀʟ", "type": 0 }).to_string();
     assert!(matches!(rig.before("CHANNEL_CREATE", &kept), Some(Verdict::Pass)));
+    let rename = json!({ "method": "PATCH", "url": "/channels/222", "body": { "name": "general" } });
+    match rig.before("equicord:rest-before", &rename.to_string()) {
+        Some(Verdict::Pass) => {}
+        Some(Verdict::Replace(out)) => {
+            assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["body"]["name"], "general")
+        }
+        _ => panic!("an ignored channel must allow renames to the cleaned name"),
+    }
     crate::api::gateway::enable_local();
     let mut set_ignored = |ids: &str| -> Vec<Value> {
         let key = "plugins.CleanChannelName.ignoredChannels";

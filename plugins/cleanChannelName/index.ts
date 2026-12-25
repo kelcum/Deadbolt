@@ -134,7 +134,8 @@ definePlugin({
     onBeforeRestRequest(req) {
         if (req.method !== "PATCH" || !req.body || typeof req.body !== "object") return;
         const id = /^\/channels\/(\d+)(?:\?|$)/.exec(req.url)?.[1];
-        const channel = id && lastDecoratedPayloads.get(id);
+        if (!id || getIgnored().has(id)) return;
+        const channel = lastDecoratedPayloads.get(id);
         if (channel && req.body.name === channel.cleaned) req.body.name = channel.payload.name;
     },
 
