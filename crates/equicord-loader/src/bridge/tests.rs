@@ -11677,6 +11677,44 @@ fn better_role_dot_follows_the_highest_colored_role_in_the_current_guild() {
 }
 
 #[test]
+fn member_count_follows_the_selected_channel_without_overwriting_guild_counts() {
+    let mut rig = Rig::new();
+    rig.builtin("MemberCount");
+    let label = || {
+        crate::plugin_api::extensions::visible_for_slot("member_list")
+            .into_iter()
+            .find(|item| item.id == "member-count-123")
+            .unwrap()
+            .meta["tooltip"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    rig.after(
+        "GUILD_CREATE",
+        r#"{"id":"123","member_count":100,"approximate_presence_count":42}"#,
+    );
+    rig.after("equicord:channel-select", r#"{"guildId":"123","channelId":"456"}"#);
+    rig.after("GUILD_MEMBER_LIST_UPDATE",r#"{"guild_id":"123","channel_id":"456","groups":[{"id":"online","count":3},{"id":"staff","count":2},{"id":"offline","count":5}],"member_count":10}"#);
+    assert_eq!(label(), "5 online · 100 members");
+    rig.after("ONLINE_GUILD_MEMBER_COUNT_UPDATE", r#"{"guildId":"123","count":44}"#);
+    rig.after(
+        "GUILD_MEMBER_LIST_UPDATE",
+        r#"{"guildId":"123","channelId":"789","groups":[{"id":"offline","count":4}]}"#,
+    );
+    assert_eq!(label(), "5 online · 100 members");
+    rig.after("equicord:channel-select", r#"{"guildId":"123","channelId":"789"}"#);
+    assert_eq!(label(), "0 online · 100 members");
+    rig.after(
+        "GUILD_MEMBER_LIST_UPDATE",
+        r#"{"guild_id":"123","channel_id":"789","groups":[{"id":"unknown","count":4}]}"#,
+    );
+    assert_eq!(label(), "44 online · 100 members");
+    rig.after("equicord:channel-select", r#"{"guildId":"123","channelId":"456"}"#);
+    assert_eq!(label(), "5 online · 100 members");
+}
+
+#[test]
 fn a_member_list_decorator_shows_in_the_lists_it_is_for_and_gets_its_clicks() {
     use crate::plugin_api::member_list_decorators::{Row, clicked, for_row};
     let mut rig = Rig::new();
