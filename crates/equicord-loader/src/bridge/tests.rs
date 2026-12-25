@@ -16561,7 +16561,7 @@ fn zip_preview_opens_a_deflated_text_entry() {
                 }
             }, async () => ({
                 ok: true,
-                bytes: () => equicord.files.zipSync({ "a.txt": new Uint8Array([104, 105]) })
+                bytes: () => equicord.files.zipSync({ "/notes/a.txt": new Uint8Array([104, 105]) })
             }));
             "#,
         ]
@@ -16571,7 +16571,7 @@ fn zip_preview_opens_a_deflated_text_entry() {
         "attachments": [{ "filename": "test.zip", "url": "https://cdn.discordapp.com/attachments/1/2/test.zip" }]
     });
     rig.message_accessory("ZipPreview", 1, 2, message);
-    for action in ["1:2:0:toggle", "1:2:0:file:0"] {
+    for action in ["1:2:0:toggle", "1:2:0:nav:notes", "1:2:0:file:0"] {
         rig.after(
             "equicord:extension-action",
             &json!({ "owner": "ZipPreview", "slot": "message_accessory", "id": "ZipPreview", "action": action })

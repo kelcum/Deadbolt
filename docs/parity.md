@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 102 are at parity, 234 are partial, 25 are stubs and 3 have no upstream.
+Of 364 plugins, 102 are at parity, 235 are partial, 24 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -279,6 +279,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | waitForSlot | Intercepts outbound joins to full channels and offers a queue. Rechecks capacity on notice clicks. An open slot can queue gateway op 4, but Phoenix audio connection remains unverified. |
 | whoReacted | Shows up to five clickable profiles per reaction below the message with separate burst counts and channel and reaction limits. Missing inline placement on native reaction pills and blocked-user filtering. |
 | whosWatching | Shows spectators from stream events in a toolbar tooltip and an optional panel with profile links. Missing placement on the native screenshare icon and stream panel. |
+| zipPreview | Confirms attachment fetches, browses folders, previews text and images, copies text and saves individual files. Uses a message accessory instead of the attachment widget. |
 
 ### Stubs
 
@@ -308,7 +309,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | voiceMessageTranscriber | Displays and copies full cached transcripts in live and historical rows. No Whisper inference, language selection or model downloads. GPU and quantization settings have no runtime effect. |
 | whitelistedEmojis | Picker and guild menus manage a saved list with collapsible groups, previews and group removal. Incoming messages are unchanged. Native emoji autocomplete is still unfiltered. |
 | wigglyText | Settings include copyable examples for all three directions. Web CSS keyframes do not animate Phoenix text. Missing native markdown parsing and per-character animation. |
-| zipPreview | ZIP contents are never read or listed, no folder browsing, no file previews or downloads; only shows filename and size and opens the link externally |
 
 ### No upstream
 
