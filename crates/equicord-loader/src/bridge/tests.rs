@@ -3331,7 +3331,11 @@ fn reply_ping_control_follows_always_whitelist_and_blacklist() {
 
 #[test]
 fn text_replace_applies_string_regex_scopes_and_exempt_channels() {
+    use crate::api::{gateway, state};
+    use crate::plugin_api::{extensions, message_accessories};
     let mut rig = Rig::new();
+    state::reset();
+    gateway::enable_local();
     let string_rules = json!([
         { "id": "r1", "find": " brb ", "replace": " be right back ", "onlyIfIncludes": "", "onlyIfNotIncludes": "", "scope": "myMessages" },
         { "id": "r2", "find": "secret", "replace": "redacted", "onlyIfIncludes": "allow", "onlyIfNotIncludes": "skip", "scope": "myMessages" },
@@ -3361,18 +3365,41 @@ fn text_replace_applies_string_regex_scopes_and_exempt_channels() {
     };
     assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["content"], "brb 5k");
 
-    // Incoming othersMessages + allMessages apply to other users, not self.
-    let other_msg = json!({ "author": { "id": "200" }, "content": "hi nl" }).to_string();
-    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &other_msg) else {
-        panic!("incoming replace expected");
+    let channel = 100000000000000010u64;
+    let id = 111111111111111123u64;
+    let render = |rig: &mut Rig, id: u64| {
+        let entries = extensions::visible_for_slot("message_accessory");
+        message_accessories::resolve(channel, id, entries, || None);
+        rig.pump();
     };
-    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["content"], "hello a\nb");
-
-    let own_msg = json!({ "author": { "id": "100" }, "content": "hi nl" }).to_string();
-    assert!(matches!(
-        rig.before("MESSAGE_CREATE", &own_msg),
-        None | Some(Verdict::Pass)
-    ));
+    let content = || {
+        let frame = gateway::next_local_frame().unwrap();
+        let event: Value = serde_json::from_slice(&frame.bytes).unwrap();
+        assert_eq!(event["t"], "MESSAGE_UPDATE");
+        assert_eq!(event["d"]["id"], id.to_string());
+        event["d"]["content"].clone()
+    };
+    for (mid, author) in [(id, "200"), (id + 1, "100")] {
+        state::ingest(
+            "MESSAGE_CREATE",
+            &json!({"id":mid.to_string(), "channel_id":channel.to_string(),"author":{"id":author},"content":"hi nl"})
+                .to_string(),
+        );
+        render(&mut rig, mid);
+    }
+    assert_eq!(content(), "hello a\nb");
+    assert_eq!(
+        state::query("message", &channel.to_string(), &id.to_string())["content"],
+        "hi nl"
+    );
+    render(&mut rig, id);
+    assert!(!gateway::has_local_frames());
+    state::ingest(
+        "MESSAGE_UPDATE",
+        &json!({"id":id.to_string(),"channel_id":channel.to_string(),"content":"hi again"}).to_string(),
+    );
+    render(&mut rig, id);
+    assert_eq!(content(), "hello again");
 
     // OptionType.COMPONENT renders UI tree and handles interactive actions (Rule Tester + Add Rule + Edit).
     let (reply, rx) = std::sync::mpsc::sync_channel(1);
@@ -3398,6 +3425,10 @@ fn text_replace_applies_string_regex_scopes_and_exempt_channels() {
     assert!(tree_json.contains("Regex Replacements"));
     assert!(tree_json.contains("Export JSON"));
 
+    rig.disable("TextReplace");
+    assert_eq!(content(), "hi again");
+    gateway::disable_local();
+    state::reset();
     settings_model::put("plugins.TextReplace.stringRules", json!([]));
     settings_model::put("plugins.TextReplace.regexRules", json!([]));
     plugins::unregister("TextReplace");

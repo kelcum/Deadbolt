@@ -1,7 +1,8 @@
 import { pickJson, saveJson } from "@api/Files";
-import { RestAPI } from "@api/RestAPI";
+import { refreshMessageAccessories } from "@api/MessageAccessories";
+import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
-import { MessageStore, UserStore } from "@api/Stores";
+import { UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { showToast } from "@utils/native";
@@ -108,8 +109,7 @@ function validateRegex(find: string): string | null {
     }
 }
 
-// Transient UI state for the TextReplace settings component.
-let active = false;
+const displayed = new Map<string, { channelId: string; original: string; text: string; }>();
 let selfId: string | null = null;
 let testInput = "";
 const searchQueries: Record<RuleKind, string> = { stringRules: "", regexRules: "" };
@@ -528,25 +528,22 @@ const settings = definePluginSettings({
     stringRules: {
         type: OptionType.CUSTOM,
         default: [makeEmptyRule()] as Rule[],
+        onChange: refreshMessageAccessories,
         description: "Rules for replacing text using string matching.",
     },
     regexRules: {
         type: OptionType.CUSTOM,
         default: [makeEmptyRule()] as Rule[],
+        onChange: refreshMessageAccessories,
         description: "Rules for replacing text using regular expressions.",
     },
 });
 
-function modifyIncoming(message: { id?: string; channel_id?: string; content?: string; author?: { id?: string; }; [key: string]: unknown; }) {
-    const currentUserId = selfId ?? UserStore.getCurrentUser()?.id;
-    const authorId = message.author?.id ?? (
-        message.channel_id && message.id
-            ? MessageStore.getMessage(String(message.channel_id), String(message.id))?.author?.id
-            : undefined
-    );
-    if (!message.content || !currentUserId || !authorId || authorId === currentUserId) return;
-    const next = applyRules(message.content, "othersMessages");
-    if (next !== message.content) return { ...message, content: next };
+function restore(messageId: string) {
+    const item = displayed.get(messageId);
+    if (!item) return;
+    updateMessage(item.channelId, messageId, { __equicordDisplayContent: { original: item.original, text: item.original } });
+    displayed.delete(messageId);
 }
 
 definePlugin({
@@ -558,24 +555,13 @@ definePlugin({
     tags: ["Chat", "Customisation", "Utility"],
     settings,
 
-    async start() {
-        active = true;
-        // Ensure persisted rules have stable ids and normalized fields.
+    start() {
         writeRules("stringRules", readRules("stringRules"));
         writeRules("regexRules", readRules("regexRules"));
-        if (selfId || !RestAPI) return;
-        try {
-            const res = await RestAPI.get<{ id?: string; }>("/users/@me");
-            if (!active) return;
-            if (res.body?.id) selfId = res.body.id;
-        } catch (err) {
-            if (!active) return;
-            log.warn(`could not fetch current user: ${err instanceof Error ? err.message : String(err)}`);
-        }
     },
 
     stop() {
-        active = false;
+        for (const id of displayed.keys()) restore(id);
         selfId = null;
         testInput = "";
         searchQueries.stringRules = "";
@@ -585,13 +571,31 @@ definePlugin({
 
     gateway: {
         READY(data: { user?: { id?: string; }; }) {
-            if (data.user?.id) selfId = data.user.id;
+            displayed.clear();
+            selfId = data.user?.id ?? null;
+        },
+        MESSAGE_DELETE({ id }) {
+            displayed.delete(id);
         },
     },
 
-    gatewayBefore: {
-        MESSAGE_CREATE: modifyIncoming,
-        MESSAGE_UPDATE: modifyIncoming,
+    renderMessageAccessory({ message, channelId, messageId }) {
+        const me = selfId ?? UserStore.getCurrentUser()?.id;
+        const original = message.content;
+        if (!me || !original || !message.author?.id || message.author.id === me) return null;
+        const previous = displayed.get(messageId);
+        if (previous && previous.original !== original) displayed.delete(messageId);
+        const text = applyRules(original, "othersMessages");
+        if (text === original) {
+            restore(messageId);
+            return null;
+        }
+        if (previous && previous.original === original && previous.text === text) return null;
+        if (!displayed.has(messageId) && displayed.size >= 32) restore(displayed.keys().next().value!);
+        if (updateMessage(channelId, messageId, { __equicordDisplayContent: { original, text } })) {
+            displayed.set(messageId, { channelId, original, text });
+        }
+        return null;
     },
 
     onBeforeMessageSend(channelId, msg) {
