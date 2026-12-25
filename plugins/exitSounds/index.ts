@@ -280,13 +280,13 @@ definePlugin({
     tags: ["Fun", "Voice"],
     settings,
     contextMenus: {
-        "sound-button-context": children => {
+        "sound-button-context": (children, context) => {
             children.splice(1, 0, [{
                 id: "set-global-exit-sound",
                 label: "Set as global exit sound",
                 onClick(event) {
-                    const soundId = (event.value || "").trim();
-                    const guildId = (event.guildId || "").trim();
+                    const soundId = (context.soundId || event.value || "").trim();
+                    const guildId = (context.guildId || event.guildId || "").trim();
                     if (!soundId) {
                         openExitSoundModal(guildId);
                         return;
