@@ -7287,6 +7287,35 @@ fn message_decoration_factories_get_author_props_and_stop_after_removal() {
 }
 
 #[test]
+fn invisible_chat_only_marks_messages_with_hidden_content() {
+    use crate::api::state;
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{POPOVER, resolve_nodes};
+
+    let mut rig = Rig::new();
+    state::reset();
+    rig.builtin("InvisibleChat");
+    let indicator = rig.message_accessory(
+        "InvisibleChat",
+        11,
+        21,
+        json!({"content":"hello\u{2060}\u{200c}\u{2061} world"}),
+    );
+    assert_eq!(indicator["children"][0]["icon"], "icons/Lock.svg");
+    state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"22","channel_id":"11","content":"plain text"}"#,
+    );
+    for (id, visible) in [(21, true), (22, false), (23, false)] {
+        resolve_nodes(POPOVER, 11, id, visible_for_slot(POPOVER));
+        rig.pump();
+        let buttons = resolve_nodes(POPOVER, 11, id, visible_for_slot(POPOVER));
+        assert_eq!(buttons.iter().any(|b| b.owner == "InvisibleChat"), visible);
+    }
+    state::reset();
+}
+
+#[test]
 fn image_filename_hover_uses_gif_links_and_optional_full_urls() {
     use crate::api::state;
     use crate::plugin_api::extensions::visible_for_slot;
