@@ -17,6 +17,8 @@ const settings = definePluginSettings({
     },
 });
 
+const recovering = new Set<string>();
+
 definePlugin({
     name: "CrashHandler",
     description: "Recover from failed plugin dialogs without restarting",
@@ -28,7 +30,9 @@ definePlugin({
 
     gateway: {
         "equicord:modal-failed"({ owner }: { owner: string; }) {
-            if (!settings.store.attemptToPreventCrashes) return;
+            if (!settings.store.attemptToPreventCrashes || recovering.has(owner)) return;
+            recovering.add(owner);
+            setTimeout(() => recovering.delete(owner), 1000);
             const home = settings.store.attemptToNavigateToHome && openExternal;
             showNotification({
                 title: owner,

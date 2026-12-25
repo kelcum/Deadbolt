@@ -5184,6 +5184,57 @@ fn crash_handler_reports_failed_dialogs_once_and_respects_opt_out() {
 }
 
 #[test]
+fn crash_handler_limits_repeated_notices_per_plugin_and_opens_home_on_click() {
+    let mut rig = Rig::new();
+    let plugin = "CrashHandler";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name CrashHandler\n"))
+        .unwrap();
+    settings_model::set("plugins.CrashHandler.enabled", true);
+    settings_model::set("plugins.CrashHandler.attemptToNavigateToHome", true);
+    rig.load(
+        plugin,
+        &[
+            r#"
+            const timers = [], notices = [];
+            equicord.gateway.on("test:expire", () => timers.shift()());
+            equicord.gateway.on("test:click", () => notices[0].onClick());
+            ((equicord, setTimeout) => {
+            "#,
+            code,
+            r#"
+            })({...equicord,
+                native: {...equicord.native, openExternal: url => equicord.storage.set("opened", url)},
+                notifications: {...equicord.notifications, show(data) {
+                    notices.push(data);
+                    equicord.storage.set("owners", notices.map(n => n.title));
+                }},
+            }, (fn, ms) => {
+                equicord.storage.set("delay", ms);
+                return timers.push(fn);
+            });
+            "#,
+        ]
+        .concat(),
+    );
+    for owner in ["A", "A", "B"] {
+        rig.after("equicord:modal-failed", &json!({ "owner": owner }).to_string());
+    }
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["owners"], json!(["A", "B"]));
+    assert_eq!(rig.storage(plugin)["delay"], 1000);
+    assert!(rig.storage(plugin)["opened"].is_null());
+    rig.after("test:click", "{}");
+    rig.after("test:expire", "{}");
+    rig.after("equicord:modal-failed", r#"{"owner":"A"}"#);
+    rig.after("equicord:modal-failed", r#"{"owner":"B"}"#);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["owners"], json!(["A", "B", "A"]));
+    assert_eq!(rig.storage(plugin)["opened"], "discord://-/channels/@me");
+}
+
+#[test]
 fn anonymise_file_names_and_fix_file_extensions_rewrite_uploads() {
     let mut rig = Rig::new();
 
