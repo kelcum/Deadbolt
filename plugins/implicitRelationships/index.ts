@@ -1,6 +1,8 @@
+import { sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { RelationshipStore, UserStore } from "@api/Stores";
+import { GuildStore, RelationshipStore, UserStore } from "@api/Stores";
+import { getCachedUser } from "@api/Users";
 import { Devs } from "@utils/constants";
 import { openUserProfile } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -26,8 +28,13 @@ let status = "";
 let search = "";
 let limit = 25;
 let generation = 0;
+let lookup: ReturnType<typeof setTimeout> | undefined;
+const missing = new Set<string>();
 
 function reset() {
+    clearTimeout(lookup);
+    lookup = undefined;
+    missing.clear();
     generation++;
     ranks = undefined;
     status = search = "";
@@ -46,6 +53,14 @@ definePlugin({
         READY: reset,
         RELATIONSHIP_ADD: () => equicord.refreshSettingsTab(),
         RELATIONSHIP_REMOVE: () => equicord.refreshSettingsTab(),
+        GUILD_MEMBERS_CHUNK({ members }) {
+            if (!Array.isArray(members) || !missing.size) return;
+            let changed = false;
+            for (const member of members) {
+                if (member?.user?.username && missing.delete(member.user.id)) changed = true;
+            }
+            if (changed) equicord.refreshSettingsTab();
+        },
     },
     toolboxActions: {
         "Implicit Relationships": () => equicord.openSettingsTab(),
@@ -70,8 +85,9 @@ definePlugin({
                     if (request === generation) equicord.refreshSettingsTab();
                 });
             }
+            const heading = { type: "heading" as const, title: "Implicit Relationships" };
             const children: Equicord.UiNode[] = [
-                { type: "heading", title: "Implicit Relationships" },
+                heading,
                 { type: "row", gap: 8, children: [
                     { type: "input", id: "search", value: search, placeholder: "Search users", action: "search" },
                     { type: "button", id: "refresh", label: "Refresh", action: "refresh" },
@@ -82,13 +98,23 @@ definePlugin({
                 const self = UserStore.getCurrentUser()?.id;
                 const query = search.trim().toLowerCase();
                 const users = [];
+                missing.clear();
                 for (const [id, rank] of ranks) {
                     if (id === self || RelationshipStore.getRelationship(id)?.type) continue;
                     const user = UserStore.getUser(id);
-                    const name = user?.global_name || user?.username || id;
-                    if (!`${name} ${user?.username ?? ""} ${id}`.toLowerCase().includes(query)) continue;
+                    const cached = user?.username ? undefined : getCachedUser(id);
+                    const username = user?.username || cached?.username;
+                    const name = user?.global_name || cached?.globalName || username || id;
+                    if (!username && name === id) missing.add(id);
+                    if (!`${name} ${username ?? ""} ${id}`.toLowerCase().includes(query)) continue;
                     users.push({ id, name, rank });
                 }
+                heading.title += ` (${users.length})`;
+                if (missing.size && status) children.push({ type: "text", text: status, color: "muted" });
+                if (missing.size) children.push({
+                    type: "button", id: "load-names", label: lookup === undefined ? "Load Names" : "Loading Names...",
+                    action: "load-names", disabled: lookup !== undefined,
+                });
                 const byRank = settings.store.sortByAffinity;
                 users.sort((a, b) => (byRank ? a.rank - b.rank : 0) || a.name.localeCompare(b.name));
                 for (const { id, name } of users.slice(0, limit)) {
@@ -107,7 +133,35 @@ definePlugin({
         },
         onAction(action, value) {
             if (action === "refresh") reset();
-            else if (action === "search") {
+            else if (action === "load-names" && lookup === undefined && missing.size) {
+                const guilds = GuildStore.getGuilds().map(g => g.id).filter(Boolean);
+                const ids = [...missing];
+                status = guilds.length ? "" : "No servers to search.";
+                let offset = 0;
+                function requestMembers() {
+                    lookup = undefined;
+                    while (guilds.length && missing.size) {
+                        const guild_id = guilds[guilds.length - 1];
+                        const user_ids = ids.slice(offset, offset + 100).filter(id => missing.has(id));
+                        offset += 100;
+                        if (offset >= ids.length) {
+                            guilds.pop();
+                            offset = 0;
+                        }
+                        if (!user_ids.length) continue;
+                        try {
+                            sendGatewayPayload(8, { guild_id, user_ids, presences: false });
+                        } catch {
+                            status = "Could not request members.";
+                            break;
+                        }
+                        lookup = setTimeout(requestMembers, 1000);
+                        break;
+                    }
+                    if (lookup === undefined) equicord.refreshSettingsTab();
+                }
+                requestMembers();
+            } else if (action === "search") {
                 search = value ?? "";
                 limit = 25;
             } else if (action === "more") limit += 25;
