@@ -1142,13 +1142,13 @@ fn implicit_relationships_exclude_known_relationships_and_sort_by_rank() {
     state::reset();
     state::ingest(
         "READY",
-        r#"{"user":{"id":"1"},"users":[{"id":"2","username":"amy"},{"id":"3","username":"zoe"}],"relationships":[{"id":"4","type":1},{"id":"5","type":2},{"id":"6","type":3}]}"#,
+        r#"{"user":{"id":"1"},"users":[{"id":"2","username":"amy"},{"id":"3","username":"zoe"}],"guilds":[{"id":"123","name":"Shared"}],"relationships":[{"id":"4","type":1},{"id":"5","type":2},{"id":"6","type":3}]}"#,
     );
     rest::set_test_mock(Some(|req: &Value| {
         assert_eq!(req["path"], "/users/@me/affinities/users");
         let text = json!({"user_affinities":[
             {"user_id":"1"},{"user_id":"2","communication_rank":5},{"otherUserId":"3","communicationRank":2},
-            {"user_id":"4"},{"user_id":"5"},{"user_id":"6"}
+            {"user_id":"4"},{"user_id":"5"},{"user_id":"6"},{"user_id":"7","communication_rank":7}
         ]})
         .to_string();
         Ok(rest::Response {
@@ -1164,7 +1164,23 @@ fn implicit_relationships_exclude_known_relationships_and_sort_by_rank() {
     rig.render_ui(plugin, "$tab").unwrap();
     rig.pump();
     let list = rig.render_ui(plugin, "$tab").unwrap();
-    assert_eq!(list["children"].as_array().unwrap().len(), 4, "{list}");
+    assert_eq!(list["children"][0]["title"], "Implicit Relationships (3)");
+    assert!(list.to_string().contains("load-names"));
+    crate::api::gateway::drain_queued_sends();
+    rig.ui_action(plugin, "$tab", "load-names", None);
+    rig.ui_action(plugin, "$tab", "load-names", None);
+    let frames = crate::api::gateway::drain_queued_sends();
+    assert_eq!(frames.len(), 1);
+    let request: Value = serde_json::from_str(&frames[0]).unwrap();
+    assert_eq!(request["op"], 8);
+    assert_eq!(request["d"]["guild_id"], "123");
+    assert_eq!(request["d"]["user_ids"], json!(["7"]));
+    let chunk = r#"{"guild_id":"123","members":[{"user":{"id":"7","username":"max"}}]}"#;
+    state::ingest("GUILD_MEMBERS_CHUNK", chunk);
+    rig.after("GUILD_MEMBERS_CHUNK", chunk);
+    let list = rig.render_ui(plugin, "$tab").unwrap();
+    assert!(!list.to_string().contains("load-names"));
+    assert_eq!(list["children"][4]["children"][1]["text"], "max");
     assert_eq!(list["children"][2]["children"][1]["text"], "zoe");
     settings_model::set("plugins.ImplicitRelationships.sortByAffinity", false);
     let list = rig.render_ui(plugin, "$tab").unwrap();
@@ -8406,7 +8422,10 @@ fn image_zoom_clips_the_selected_attachment_and_respects_session_settings() {
         "MESSAGE_CREATE",
         r#"{"id":"1","channel_id":"2","attachments":[{"id":"3","filename":"a.png","url":"https://example.invalid/a.png"},{"id":"4","filename":"b.png","url":"https://example.invalid/b.png","width":400,"height":200}]}"#,
     );
-    rig.before(crate::plugin_api::context_menu::PATCH_EVENT, r#"{"navId":"image-context","navIds":["image-context"],"channelId":"2","attachmentId":"4","children":[]}"#);
+    rig.before(
+        crate::plugin_api::context_menu::PATCH_EVENT,
+        r#"{"navId":"image-context","navIds":["image-context"],"channelId":"2","attachmentId":"4","children":[]}"#,
+    );
     rig.click(
         "context_menu",
         "ImageZoom",

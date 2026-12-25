@@ -145,7 +145,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | imageFilename | The image menu shows and copies the selected attachment's filename or URL. The message hover menu lists all images. Direct image hover tooltips are missing. |
 | imageLink | Keeps media links visible with a zero width space on live messages, edits with matching cached embeds and cached history. Search and older history need a native rendering change. |
 | imageZoom | Image menu opens a clipped preview with position buttons and sliders. Wheel zoom and Shift-wheel sizing use x64 input events while the preview is open. Preview size caps at 480px. Cursor tracking and nearest neighbour filtering are missing. Needs live verification. |
-| implicitRelationships | Searchable settings tab with affinity sorting. The Friends section and member lookup for uncached users are missing. |
+| implicitRelationships | Searchable settings tab with affinity sorting, native cached names and on-demand member lookup in shared servers. The Friends section is missing. |
 | inRole | The command and role menu open a cached members modal with user mentions. The role menu depends on Phoenix exposing the role ID and developer mode is left unchanged. |
 | invisibleChat | Shows a hidden message indicator and Decrypt only for recognized content. The local encoding remains incompatible with upstream StegCloak. |
 | inviteDefaults | Fills missing fields and replaces the standard seven day, unlimited, permanent membership combination on submission. Cannot distinguish an explicit choice of that combination. The dialog still shows Phoenix defaults. |
