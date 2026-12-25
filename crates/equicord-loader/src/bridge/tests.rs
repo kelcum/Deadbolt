@@ -17508,6 +17508,67 @@ fn expression_manager_only_offers_the_selected_image_or_emoji() {
 }
 
 #[test]
+fn full_search_context_uses_the_result_ids_and_preserves_native_rows() {
+    let mut rig = Rig::new();
+    let plugin = "FullSearchContext";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name FullSearchContext\n"))
+        .unwrap();
+    settings_model::set("plugins.FullSearchContext.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({...equicord,
+            stores:{...equicord.stores, message:()=>undefined},
+            RestAPI: {async get(req) {
+                equicord.storage.set("request",req);
+                return {body:[{id:"20",content:"wrong"},{id:"21",content:"found",author:{id:"31"}}]};
+            }},
+            native: {...equicord.native,
+                copyToClipboard: text => equicord.storage.set("copy",text),
+                openChannel: (...args) => equicord.storage.set("jump",args),
+                openUserProfile: id => equicord.storage.set("profile",id)
+            }
+        });"#,
+        ]
+        .concat(),
+    );
+    let mut menu = json!({
+        "navId":"message","navIds":["message","message-actions"],"channelId":"11","guildId":"10","messageId":"21",
+        "children":[[{"native":0,"label":"Copy Author ID"},{"native":1,"label":"Mark Unread"}]]
+    });
+    let event = "equicord:context-menu-patch";
+    if let Some(Verdict::Replace(out)) = rig.before(event, &menu.to_string()) {
+        assert!(!out.contains("vc-full-search"));
+    }
+    menu["isSearchResult"] = json!(true);
+    let Some(Verdict::Replace(out)) = rig.before(event, &menu.to_string()) else {
+        panic!("missing search menu")
+    };
+    assert!(out.contains("vc-full-search-jump"));
+    assert!(!out.contains("vc-full-search-copy-author-id"));
+    assert!(out.contains("Mark Unread"));
+    for action in ["jump", "copy-text", "profile"] {
+        rig.click(
+            "context_menu",
+            plugin,
+            &format!("vc-full-search-{action}"),
+            json!({"target":"message","messageId":"999"}),
+        );
+    }
+    let saved = rig.storage(plugin);
+    assert_eq!(saved["jump"], json!(["11", "10", "21"]));
+    assert_eq!(saved["request"]["query"]["around"], "21");
+    assert_eq!(saved["request"]["url"], "/channels/11/messages");
+    assert_eq!(saved["copy"], "found");
+    assert_eq!(saved["profile"], "31");
+}
+
+#[test]
 fn menu_rows_use_only_the_current_role_or_expression() {
     let mut rig = Rig::new();
     crate::api::state::reset();
