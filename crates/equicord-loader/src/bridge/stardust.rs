@@ -5,8 +5,11 @@ use crate::api::{
 };
 use crate::{home, log, plugins};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -32,9 +35,51 @@ const PRELUDE: &str = concat!(
 #[path = "stardust/trusted.rs"]
 mod trusted;
 
+static WORKER: &[u8] = include_bytes!(env!("STARDUST_WORKER"));
+
+fn executable() -> Result<PathBuf, String> {
+    static PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+    let dir = home().join("stardust");
+    let mut path = PATH.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(path) = path.as_ref().filter(|path| path.starts_with(&dir) && path.is_file()) {
+        return Ok(path.clone());
+    }
+    let installed =
+        install(&dir).map_err(|err| format!("could not install the Stardust worker in {}: {err}", dir.display()))?;
+    *path = Some(installed.clone());
+    Ok(installed)
+}
+
+fn install(dir: &Path) -> std::io::Result<PathBuf> {
+    let hash: String = Sha256::digest(WORKER)[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let path = dir.join(format!("stardust-worker-{hash}{}", std::env::consts::EXE_SUFFIX));
+    let installed = || fs::read(&path).is_ok_and(|bytes| bytes == WORKER);
+    if !installed() {
+        fs::create_dir_all(dir)?;
+        let staged = dir.join(format!("{}.new", std::process::id()));
+        fs::write(&staged, WORKER)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+        }
+        if let Err(err) = fs::rename(&staged, &path) {
+            let _ = fs::remove_file(&staged);
+            if !installed() {
+                return Err(err);
+            }
+        }
+    }
+    for entry in fs::read_dir(dir)?.flatten() {
+        if entry.path() != path {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(path)
+}
+
 pub(crate) fn fetch_public(request: Value) -> Result<crate::api::rest::Response, String> {
-    let executable = home().join(format!("stardust-worker{}", std::env::consts::EXE_SUFFIX));
-    trusted::fetch(&executable, request)
+    trusted::fetch(&executable()?, request)
 }
 
 #[derive(Debug)]
@@ -104,12 +149,8 @@ pub struct Engine {
 
 impl Engine {
     pub fn new() -> Result<Self, String> {
-        let executable = home().join(format!("stardust-worker{}", std::env::consts::EXE_SUFFIX));
-        if !executable.is_file() {
-            return Err(format!("missing {}", executable.display()));
-        }
         Ok(Self {
-            executable,
+            executable: executable()?,
             loaded: Vec::new(),
             owner: gateway::Owner::new(),
             subscriptions: Vec::new(),
@@ -650,17 +691,9 @@ impl Drop for Engine {
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a built worker and scratch profile"]
 fn startup_preserves_order_across_failed_and_disabled_plugins() {
-    assert!(home().starts_with(PathBuf::from(env!("STARDUST_DIR")).join("target")));
-    let mut engine = Engine {
-        executable: std::env::var_os("STARDUST_TEST_WORKER")
-            .expect("set STARDUST_TEST_WORKER")
-            .into(),
-        loaded: Vec::new(),
-        owner: gateway::Owner::new(),
-        subscriptions: Vec::new(),
-    };
+    let _home = crate::api::settings_model::tests::Home::new("stardust");
+    let mut engine = Engine::new().unwrap();
     let sources = (0..8).map(|i| {
         let mut source = super::parse(&format!("// @name Startup{i}\n// @enabled true\ndefinePlugin({{ gatewayBefore: {{ STARTUP(data) {{ data.order += '{i}'; return data; }} }} }});"), false).unwrap();
         if i == 1 {
@@ -686,13 +719,8 @@ fn startup_preserves_order_across_failed_and_disabled_plugins() {
 #[test]
 fn workers_handle_bundled_events_and_unsubscribe() {
     use serde_json::json;
-    let exe = std::env::var_os("STARDUST_TEST_WORKER").expect("set STARDUST_TEST_WORKER to the built worker");
-    let mut engine = Engine {
-        executable: exe.into(),
-        loaded: Vec::new(),
-        owner: gateway::Owner::new(),
-        subscriptions: Vec::new(),
-    };
+    let _home = crate::api::settings_model::tests::Home::new("stardust");
+    let mut engine = Engine::new().unwrap();
     for name in ["AlwaysAnimate", "Experiments"] {
         let mut source = super::builtin(name).unwrap();
         source.enabled = true;
@@ -836,12 +864,11 @@ fn workers_handle_bundled_events_and_unsubscribe() {
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a built worker and scratch profile"]
+#[ignore = "ClipUpload and ConsoleShortcuts use builtins Stardust does not have"]
 fn bundled_worker_lifecycles() {
     use serde_json::json;
-    let exe = PathBuf::from(std::env::var_os("STARDUST_TEST_WORKER").expect("set STARDUST_TEST_WORKER"));
-    let root = PathBuf::from(std::env::var_os("EQUICORD_HOME").expect("set EQUICORD_HOME"));
-    assert!(root.starts_with(PathBuf::from(env!("STARDUST_DIR")).join("target")));
+    let _home = crate::api::settings_model::tests::Home::new("stardust");
+    let exe = executable().unwrap();
     let mut failures = Vec::new();
     for &(label, code) in super::BUILTIN {
         let source = super::parse_static(code).unwrap();
@@ -878,14 +905,9 @@ fn bundled_worker_lifecycles() {
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a built worker and scratch profile"]
 fn plugin_writes_survive_restarts_and_respect_newer_edits() {
-    let mut engine = Engine {
-        executable: std::env::var_os("STARDUST_TEST_WORKER").unwrap().into(),
-        loaded: Vec::new(),
-        owner: gateway::Owner::new(),
-        subscriptions: Vec::new(),
-    };
+    let _home = crate::api::settings_model::tests::Home::new("stardust");
+    let mut engine = Engine::new().unwrap();
     let mut source = super::builtin("AlwaysAnimate").unwrap();
     source.name = "StardustWriteback".into();
     source.enabled = true;
@@ -941,12 +963,8 @@ fn plugin_writes_survive_restarts_and_respect_newer_edits() {
 #[test]
 fn settings_round_trip_through_worker() {
     use std::sync::mpsc::sync_channel;
-    let mut engine = Engine {
-        executable: std::env::var_os("STARDUST_TEST_WORKER").unwrap().into(),
-        loaded: Vec::new(),
-        owner: gateway::Owner::new(),
-        subscriptions: Vec::new(),
-    };
+    let _home = crate::api::settings_model::tests::Home::new("stardust");
+    let mut engine = Engine::new().unwrap();
     let mut source = super::builtin("AlwaysAnimate").unwrap();
     source.name = "StardustSettingsTest".into();
     source.enabled = true;
@@ -1032,13 +1050,11 @@ fn settings_round_trip_through_worker() {
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a built worker and scratch profile"]
 fn stardust_fetch_and_oauth() {
     use serde_json::json;
     use tiny_http::{Header, Response, Server};
-    let exe = PathBuf::from(std::env::var_os("STARDUST_TEST_WORKER").unwrap());
-    let home = PathBuf::from(std::env::var_os("EQUICORD_HOME").unwrap());
-    assert!(home.starts_with(PathBuf::from(env!("STARDUST_DIR")).join("target")));
+    let _home = crate::api::settings_model::tests::Home::new("stardust");
+    let exe = executable().unwrap();
     let server = Server::http("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", server.server_addr());
     let fixture = std::thread::spawn(move || {
@@ -1105,12 +1121,10 @@ fn stardust_fetch_and_oauth() {
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a built worker and scratch profile"]
 fn local_websocket_round_trip() {
     use serde_json::json;
     use std::io::{Read, Write};
-    let root = PathBuf::from(std::env::var_os("EQUICORD_HOME").unwrap());
-    assert!(root.starts_with(PathBuf::from(env!("STARDUST_DIR")).join("target")));
+    let _home = crate::api::settings_model::tests::Home::new("stardust");
     let owner = "StardustSocketTest";
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1123,7 +1137,7 @@ fn local_websocket_round_trip() {
     let (tx, rx) = std::sync::mpsc::channel();
     assert!(super::TASKS.lock().unwrap().replace(tx).is_none());
     let mut worker = Worker::start_with_host(
-        &PathBuf::from(std::env::var_os("STARDUST_TEST_WORKER").unwrap()),
+        &executable().unwrap(),
         r#"
         let ws, result;
         definePlugin({
@@ -1207,10 +1221,10 @@ fn local_websocket_round_trip() {
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a built worker"]
 fn image_worker_round_trip() {
     use serde_json::json;
-    let exe = PathBuf::from(std::env::var_os("STARDUST_TEST_WORKER").unwrap());
+    let _home = crate::api::settings_model::tests::Home::new("stardust");
+    let exe = executable().unwrap();
     let mut worker = Worker::start_with_host(
         &exe,
         r#"

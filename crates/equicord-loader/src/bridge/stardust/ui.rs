@@ -105,18 +105,12 @@ pub(super) mod surface {
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 #[test]
-#[ignore = "requires a built worker and scratch profile"]
 fn toolbox_and_surface_callbacks() {
     use super::super::{Task, toolbox_labels};
-    use crate::api::{gateway, settings_model};
+    use crate::api::settings_model;
     use crate::plugin_api::surface_classes::{FocusTarget, SurfaceEvent};
-    assert!(crate::home().starts_with(std::path::PathBuf::from(env!("STARDUST_DIR")).join("target")));
-    let mut engine = Engine {
-        executable: std::env::var_os("STARDUST_TEST_WORKER").unwrap().into(),
-        loaded: Vec::new(),
-        owner: gateway::Owner::new(),
-        subscriptions: Vec::new(),
-    };
+    let _home = crate::api::settings_model::tests::Home::new("stardust");
+    let mut engine = Engine::new().unwrap();
     let key = "stardust.grants.StarUiTest.host.surface";
     settings_model::write_quiet(key, Some(json!(true)));
     let source = super::super::parse(r#"// @name StarUiTest

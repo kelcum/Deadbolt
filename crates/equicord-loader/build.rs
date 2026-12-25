@@ -46,6 +46,25 @@ fn main() {
     )
     .unwrap();
 
+    if cfg!(not(feature = "quickjs")) {
+        println!("cargo:rerun-if-env-changed=STARDUST_DIR");
+        let dir = env::var("STARDUST_DIR").expect("set STARDUST_DIR to an unpacked Stardust release");
+        let name = if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+            "stardust-worker.exe"
+        } else {
+            "stardust-worker"
+        };
+        let worker = Path::new(&dir).join(name);
+        if !worker.is_file() {
+            panic!(
+                "{} is missing, set STARDUST_DIR to an unpacked Stardust release",
+                worker.display()
+            );
+        }
+        println!("cargo:rerun-if-changed={}", worker.display());
+        println!("cargo:rustc-env=STARDUST_WORKER={}", worker.display());
+    }
+
     let git = Path::new(&root).join("../../.git");
     for path in ["HEAD", "refs/heads", "packed-refs"] {
         println!("cargo:rerun-if-changed={}", git.join(path).display());
