@@ -18852,6 +18852,72 @@ fn profile_tabs_with_visibility_checks_wait_for_selection() {
 }
 
 #[test]
+fn profile_tab_refresh_targets_only_the_selected_plugin_and_user() {
+    use crate::plugin_api::profile_sections::{select_tab, test_tabs};
+    let mut rig = Rig::new();
+    rig.load(
+        "Refresh",
+        r#"
+        let text = "before";
+        equicord.definePlugin({
+            renderProfileTab: { label:"Main", render:()=>text },
+            start() {
+                equicord.ui.profileTabs.addProfileTab("extra", "Extra", () => text);
+            },
+            gateway: {
+                "test:update"({userId,id,value}) {
+                    text = value;
+                    equicord.ui.profileTabs.refresh(userId, id);
+                },
+                "equicord:extension-action"() { equicord.storage.set("action",true); },
+                "equicord:extension-click"() { equicord.storage.set("click",true); }
+            }
+        });
+        "#,
+    );
+    rig.load(
+        "Other",
+        r#"equicord.definePlugin({
+            gateway: { "test:other"({userId}) {
+                equicord.ui.profileTabs.refresh(userId, "Refresh");
+                equicord.storage.set("attempted", true);
+            }}
+        });"#,
+    );
+    let user = 848339671629299742;
+    for id in [user, user + 1] {
+        test_tabs(id);
+        rig.pump();
+        select_tab(id, Some(("Refresh", "Refresh")));
+        rig.pump();
+    }
+    rig.after(
+        "test:update",
+        r#"{"userId":"848339671629299742","id":"extra","value":"inactive"}"#,
+    );
+    rig.after("test:other", r#"{"userId":"848339671629299742"}"#);
+    rig.pump();
+    assert_eq!(rig.storage("Other")["attempted"], true);
+    let tabs = test_tabs(user).0;
+    assert_eq!(tabs[0].1["text"], "before");
+    assert_eq!(tabs[1].1["text"], "before");
+    rig.after("test:update", r#"{"userId":"848339671629299742","value":"after"}"#);
+    rig.pump();
+    assert_eq!(test_tabs(user).0[0].1["text"], "after");
+    assert_eq!(test_tabs(user + 1).0[0].1["text"], "before");
+    select_tab(user, Some(("Refresh", "extra")));
+    rig.pump();
+    rig.after(
+        "test:update",
+        r#"{"userId":"848339671629299742","id":"extra","value":"custom"}"#,
+    );
+    rig.pump();
+    assert_eq!(test_tabs(user).0[1].1["text"], "custom");
+    assert!(rig.storage("Refresh")["action"].is_null());
+    assert!(rig.storage("Refresh")["click"].is_null());
+}
+
+#[test]
 fn profile_tab_actions_require_the_selected_tab() {
     use crate::components::settings::tabs::plugins::dispatch_ext_action;
     use crate::plugin_api::profile_sections::{select_tab, test_tabs};

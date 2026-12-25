@@ -2081,6 +2081,9 @@
                 stopRenderingProfileSections = undefined;
             }
             const profileTabs = Object.freeze({
+                refresh(userId, id = manifest.name) {
+                    host.extensionOp("refreshProfileTab", JSON.stringify({ userId, id }));
+                },
                 addProfileTab(id, label, render, priority = 0, isVisible) {
                     if (typeof id !== "string" || !id.trim() || typeof label !== "string" || !label.trim() || typeof render !== "function") {
                         throw new TypeError("A profile tab needs an id, a label and a render function.");
