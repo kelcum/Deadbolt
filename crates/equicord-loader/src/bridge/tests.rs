@@ -4094,7 +4094,8 @@ fn no_reply_mention_and_invite_defaults_mutate_rest_requests() {
     rig.after(
         "READY",
         &json!({
-            "guilds": [{ "id": "g1", "members": [{ "user": { "id": "300" }, "roles": ["900"] }] }]
+            "guilds": [{ "id": "g1", "members": [{ "user": { "id": "300" }, "roles": ["900"] }] }],
+            "merged_members": [[{ "user_id": "500", "roles": ["900"] }]]
         })
         .to_string(),
     );
@@ -4126,6 +4127,30 @@ fn no_reply_mention_and_invite_defaults_mutate_rest_requests() {
     );
     assert_eq!(
         reply_to(&mut rig, "m3")["body"]["allowed_mentions"]["replied_user"],
+        false
+    );
+
+    rig.after("MESSAGE_CREATE", r#"{"id":"m4","guild_id":"g1","author":{"id":"500"}}"#);
+    assert_eq!(
+        reply_to(&mut rig, "m4")["body"]["allowed_mentions"]["replied_user"],
+        true
+    );
+    rig.after("MESSAGE_UPDATE", r#"{"id":"m4","member":{"roles":[]}}"#);
+    assert_eq!(
+        reply_to(&mut rig, "m4")["body"]["allowed_mentions"]["replied_user"],
+        false
+    );
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"channel_id":"10","id":"m5","guild_id":"g1","author":{"id":"600"},"member":{"roles":["900"]}}"#,
+    );
+    assert_eq!(
+        reply_to(&mut rig, "m5")["body"]["allowed_mentions"]["replied_user"],
+        true
+    );
+    rig.after("GUILD_MEMBER_REMOVE", r#"{"guild_id":"g1","user":{"id":"600"}}"#);
+    assert_eq!(
+        reply_to(&mut rig, "m5")["body"]["allowed_mentions"]["replied_user"],
         false
     );
 
