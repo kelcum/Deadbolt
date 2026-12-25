@@ -1147,6 +1147,79 @@ fn implicit_relationships_exclude_known_relationships_and_sort_by_rank() {
 }
 
 #[test]
+fn theme_library_filters_previews_and_toggles_only_the_selected_link() {
+    let mut rig = Rig::new();
+    let name = "ThemeLibrary";
+    settings_model::set("plugins.ThemeLibrary.enabled", true);
+    settings_model::set("plugins.ThemeLibrary.hideWarningCard", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ThemeLibrary\n"))
+        .unwrap();
+    rig.load(
+        name,
+        &[
+            r#"
+        const local = {themeLinks:["keep"],enabledThemeLinks:["keep"]};
+        equicord.gateway.on("test:links", () => equicord.storage.set("links",local));
+        const rows = Array.from({length:14},(_,i)=>({
+            id:String(i+1), name:"Theme " + i, description:"Description", release_date:"2024-01-01",
+            author:[{discord_name:"Creator " + i}], tags:[i === 13 ? "dark" : "light"], likes:i,
+            thumbnail_url:"https://example.invalid/thumb.png"
+        }));
+        ((equicord,fetch) => {
+        "#,
+            code,
+            r#"
+        })({...equicord,Settings:local,ui:{...equicord.ui,modals:{...equicord.ui.modals,
+            open(options) { equicord.storage.set("details",options.body.text); return {}; }
+        }}},async () => ({ok:true,json:async () => rows}));
+        "#,
+        ]
+        .concat(),
+    );
+    rig.render_ui(name, "$tab");
+    rig.pump();
+    let tree = rig.render_ui(name, "$tab").unwrap();
+    assert_valid_ui_node(&tree, name);
+    assert!(tree.to_string().contains("1 / 2"));
+    rig.ui_action(name, "$tab", "next", None);
+    assert!(rig.render_ui(name, "$tab").unwrap().to_string().contains("2 / 2"));
+    rig.ui_action(name, "$tab", "filter", Some("Most Liked"));
+    let tree = rig.render_ui(name, "$tab").unwrap();
+    assert_eq!(tree["children"][2]["children"][0]["title"], "Theme 13");
+    assert_eq!(tree["children"][2]["children"][1]["type"], "image");
+    rig.ui_action(name, "$tab", "filter", Some("Dark"));
+    rig.ui_action(name, "$tab", "search", Some("CREATOR 13"));
+    assert_eq!(
+        rig.render_ui(name, "$tab").unwrap()["children"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    rig.ui_action(name, "$tab", "info:13", None);
+    assert!(rig.storage(name)["details"].as_str().unwrap().contains("Creator 13"));
+    rig.ui_action(name, "$tab", "toggle:13", None);
+    rig.after("test:links", "{}");
+    assert_eq!(
+        rig.storage(name)["links"]["themeLinks"],
+        json!(["keep", "https://themes.equicord.org/api/14"])
+    );
+    rig.ui_action(name, "$tab", "filter", Some("Installed"));
+    assert!(
+        rig.render_ui(name, "$tab")
+            .unwrap()
+            .to_string()
+            .contains("Remove Theme")
+    );
+    rig.ui_action(name, "$tab", "toggle:13", None);
+    rig.after("test:links", "{}");
+    assert_eq!(rig.storage(name)["links"]["themeLinks"], json!(["keep"]));
+    settings_model::remove("plugins.ThemeLibrary.hideWarningCard");
+}
+
+#[test]
 fn settings_tabs_follow_plugin_lifetimes_and_route_actions() {
     use crate::components::settings::tab_title;
 
