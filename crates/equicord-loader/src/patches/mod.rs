@@ -67,6 +67,7 @@ pub mod no_role_headers;
 pub mod no_rpc;
 pub mod no_typing_animation;
 pub mod open_channel;
+pub mod picture_in_picture;
 pub mod plain_folder_icon;
 pub mod relaunch;
 pub mod repatch;
