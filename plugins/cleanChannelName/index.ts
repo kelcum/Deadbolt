@@ -1,6 +1,7 @@
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { dispatchGatewayEvent } from "@api/Gateway";
 import { definePluginSettings } from "@api/Settings";
+import { ChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import definePlugin, { OptionType } from "@utils/types";
@@ -38,8 +39,8 @@ function applyIgnored() {
     const ignored = getIgnored();
     for (const id of new Set([...ignored, ...applied])) {
         if (ignored.has(id) === applied.has(id)) continue;
-        const channel = lastDecoratedPayloads.get(id)?.payload;
-        if (!channel) continue;
+        const channel = lastDecoratedPayloads.get(id)?.payload ?? ChannelStore.getChannel(id);
+        if (!channel?.name) continue;
         try {
             dispatchGatewayEvent(THREAD_TYPES.has(channel.type) ? "THREAD_UPDATE" : "CHANNEL_UPDATE", channel);
         } catch (e) {
@@ -139,6 +140,7 @@ definePlugin({
 
     gatewayBefore: {
         READY(data: any) {
+            lastDecoratedPayloads.clear();
             const ignored = getIgnored();
             let changed = false;
             if (Array.isArray(data?.guilds)) {
