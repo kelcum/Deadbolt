@@ -3196,6 +3196,11 @@ fn gateway_rewriters_ilovespam_disable_cameras_show_song_name_and_no_nitro_upsel
 #[test]
 fn keyword_notify_matches_entries_injects_mention_and_manages_ui() {
     let mut rig = Rig::new();
+    static JUMP: Mutex<Value> = Mutex::new(Value::Null);
+    plugins::natives::register("openChannel", |args| {
+        *JUMP.lock().unwrap() = args.clone();
+        Ok(json!(true))
+    });
     rig.builtin("KeywordNotify");
     rig.after("READY", r#"{"user":{"id":"100"}}"#);
 
@@ -3221,6 +3226,8 @@ fn keyword_notify_matches_entries_injects_mention_and_manages_ui() {
     let tree = rig.render_ui("KeywordNotify", "keywords").expect("keywords UI");
     assert_valid_ui_node(&tree, "KeywordNotify.keywords");
     assert!(tree.to_string().contains("Recent Matches (1)"), "{tree}");
+    rig.ui_action("KeywordNotify", "keywords", "jumpLog:k1", None);
+    assert_eq!(*JUMP.lock().unwrap(), json!(["c1", null, "k1"]));
 
     rig.ui_action("KeywordNotify", "keywords", "clearLog", None);
     let cleared = rig.render_ui("KeywordNotify", "keywords").expect("cleared UI");
