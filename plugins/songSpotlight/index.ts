@@ -1,4 +1,5 @@
 import { playAudio } from "@api/AudioPlayer";
+import { refreshProfileTab } from "@api/ProfileTabs";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { PresenceStore, UserStore } from "@api/Stores";
@@ -40,6 +41,8 @@ function getSavedSongs(): string[] {
 
 function saveSongs(list: string[]) {
     Storage.set(SONGS_KEY, list.slice(0, SONG_LIMIT));
+    const userId = UserStore.getCurrentUser()?.id;
+    if (userId) refreshProfileTab(userId);
 }
 
 function isValidSongUrl(input: string): boolean {
@@ -110,7 +113,7 @@ function trackInfo(url: string): Promise<TrackInfo> {
     return info;
 }
 
-function togglePreview(url: string) {
+function togglePreview(url: string, profileId?: string) {
     if (playingUrl === url) {
         stopPreview();
         return;
@@ -130,6 +133,7 @@ function togglePreview(url: string) {
                 if (activePlayer !== player) return;
                 activePlayer = null;
                 playingUrl = null;
+                if (profileId) refreshProfileTab(profileId);
                 if (error) showToast?.("Failed to play song preview!", "critical");
             }
             const player = playAudio(previewUrl, {
@@ -140,7 +144,9 @@ function togglePreview(url: string) {
             activePlayer = player;
         })
         .catch(() => {
-            if (playingUrl === url) playingUrl = null;
+            if (playingUrl !== url) return;
+            playingUrl = null;
+            if (profileId) refreshProfileTab(profileId);
             showToast?.("Failed to play song preview!", "critical");
         });
 }
@@ -213,11 +219,11 @@ async function songCards(songs: string[]): Promise<Equicord.UiNode[]> {
     }));
 }
 
-function songAction(action: string) {
+function songAction(action: string, profileId?: string) {
     const url = action.slice(action.indexOf(":") + 1);
     if (!isValidSongUrl(url)) return;
     if (action.startsWith("open:")) openExternal?.(url);
-    else if (action.startsWith("preview:")) togglePreview(url);
+    else if (action.startsWith("preview:")) togglePreview(url, profileId);
 }
 
 const settings = definePluginSettings({
@@ -567,7 +573,7 @@ definePlugin({
     gateway: {
         async "equicord:extension-click"({ slot, owner, action, userId }: Equicord.UiClickEvent) {
             if (owner !== "SongSpotlight" || !action || !["profile_collection", "profile_section", "profile_tab"].includes(slot)) return;
-            if (action.includes(":")) return songAction(action);
+            if (action.includes(":")) return songAction(action, slot === "profile_tab" ? userId : undefined);
             if (slot === "profile_tab") {
                 if (action === "edit" && userId && userId === UserStore.getCurrentUser()?.id) {
                     openModal({ title: "Song Spotlight", size: "lg", body: { type: "plugin_settings", name: "SongSpotlight" } });
@@ -585,7 +591,7 @@ definePlugin({
             openModal({
                 title: "Song Spotlight - " + (user?.global_name || user?.username || "Profile"),
                 body: { type: "stack", gap: 8, children },
-                onAction: songAction,
+                onAction: action => songAction(action),
                 onClose: stopPreview,
             });
         },
