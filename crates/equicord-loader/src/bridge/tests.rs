@@ -6114,6 +6114,46 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
 }
 
 #[test]
+fn whos_watching_tracks_only_the_current_users_stream() {
+    use crate::api::state;
+    use crate::plugin_api::extensions::all_entries;
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "READY",
+        r#"{"user":{"id":"100","username":"me"},"users":[{"id":"200","username":"alice"}]}"#,
+    );
+    let plugin = "WhosWatching";
+    rig.builtin(plugin);
+    let panel = || {
+        all_entries()
+            .into_iter()
+            .find(|e| e.owner == plugin && e.slot == "header_bar")
+            .map(|e| e.meta)
+    };
+    rig.after(
+        "STREAM_CREATE",
+        r#"{"stream_key":"guild:g1:v:999","viewer_ids":["200"]}"#,
+    );
+    assert!(panel().is_none());
+    rig.after(
+        "STREAM_CREATE",
+        r#"{"stream_key":"guild:g1:v:100","viewer_ids":["200","300","100","200"]}"#,
+    );
+    assert_eq!(panel().unwrap()["tooltip"], "Spectators (2)\nalice\n+1");
+    rig.click("header_bar", plugin, plugin, json!({}));
+    let node = panel().unwrap()["popout"].clone();
+    assert_valid_ui_node(&node, plugin);
+    assert_eq!(node["children"][1]["action"], "200");
+    rig.after("STREAM_UPDATE", r#"{"stream_key":"guild:g1:v:100","viewer_ids":[]}"#);
+    assert_eq!(panel().unwrap()["tooltip"], "No spectators");
+    rig.after("STREAM_DELETE", r#"{"stream_key":"guild:g1:v:100"}"#);
+    assert!(panel().is_none());
+    rig.disable(plugin);
+    state::reset();
+}
+
+#[test]
 fn who_reacted_renders_profiles_and_caches_history() {
     let mut rig = Rig::new();
     crate::api::state::reset();
