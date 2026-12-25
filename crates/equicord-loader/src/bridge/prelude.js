@@ -2061,7 +2061,7 @@
                         try {
                             const props = isCollection || isTab ? { user: stores.user(userId) ?? { id: userId }, userId, isSideBar, isModal } : { userId, isSideBar, isModal };
                             if (isTab) props.isSelected = isSelected;
-                            let result = await render(props);
+                            let result = isTab ? await render(props, request) : await render(props);
                             if (isTab && result && typeof result === "object" && !result.type && "content" in result) {
                                 label = typeof result.label === "string" ? result.label.trim() : "";
                                 if (!label) throw new TypeError("A profile tab needs a nonempty label.");
@@ -2086,10 +2086,14 @@
                         throw new TypeError("A profile tab needs an id, a label and a render function.");
                     }
                     if (isVisible !== undefined && typeof isVisible !== "function") throw new TypeError("Profile tab visibility must be a function.");
-                    profileTabFactories.set(id, isVisible ? async props => {
+                    profileTabFactories.set(id, async (props, request) => {
+                        if (!isVisible) return render(props);
                         if (!await isVisible(props)) return null;
-                        return props.isSelected ? render(props) : { type: "text", text: "Loading...", color: "muted" };
-                    } : render);
+                        if (!props.isSelected) return { type: "text", text: "Loading...", color: "muted" };
+                        const selection = JSON.stringify({ id, request, userId: props.userId });
+                        if (!JSON.parse(host.extensionOp("profileTabSelected", selection)).ok) return null;
+                        return render(props);
+                    });
                     stopRenderingProfileSections ??= listen("after")("equicord:render-profile-sections", answerProfileSections);
                     const encodedPriority = Math.abs(priority) === Infinity ? String(priority) : priority;
                     host.extensionOp("addProfileSection", JSON.stringify({ id, label: label.trim(), priority: encodedPriority, isTab: true }));

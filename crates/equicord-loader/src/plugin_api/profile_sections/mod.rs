@@ -206,9 +206,30 @@ pub fn kind(payload: &Json) -> Kind {
     }
 }
 
+fn render_request(payload: &Json) -> Option<(u64, u64, &str)> {
+    Some((
+        payload["userId"].as_str()?.parse().ok()?,
+        payload["request"].as_str()?.parse().ok()?,
+        payload["id"].as_str()?,
+    ))
+}
+
+pub fn tab_selected(owner: &str, payload: &Json) -> bool {
+    let Some((user, request, id)) = render_request(payload) else {
+        return false;
+    };
+    let registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(profile) = registry.profiles.get(&(user, View::Tabs)) else {
+        return false;
+    };
+    profile
+        .selected
+        .as_ref()
+        .is_some_and(|key| key.owner == owner && key.id == id && profile.pending.get(key) == Some(&request))
+}
+
 pub fn accept(owner: &str, payload: &Json) -> bool {
-    let field = |key: &str| payload[key].as_str()?.parse::<u64>().ok();
-    let (Some(user), Some(request), Some(id)) = (field("userId"), field("request"), payload["id"].as_str()) else {
+    let Some((user, request, id)) = render_request(payload) else {
         return false;
     };
     let side_bar = payload["isSideBar"].as_bool() == Some(true);
