@@ -20,19 +20,16 @@ let disconnectTimer: number | null = null;
 function playConfiguredExitSound(channelId: string): Promise<void> {
     const soundId = settings.store.soundId.trim();
     const guildId = settings.store.soundGuildId.trim();
-    if (!soundId || selfDeaf) return Promise.resolve();
+    if (!guildId || !soundId || selfDeaf) return Promise.resolve();
 
     const now = Date.now();
     if (lastFiredChannel === channelId && now - lastFiredAt < 2000) return Promise.resolve();
     lastFiredChannel = channelId;
     lastFiredAt = now;
 
-    const body: Record<string, string> = { sound_id: soundId };
-    if (guildId) body.source_guild_id = guildId;
-
     return RestAPI.post({
         url: `/channels/${channelId}/send-soundboard-sound`,
-        body,
+        body: { sound_id: soundId, source_guild_id: guildId },
     }).then(
         () => undefined,
         () => {
@@ -292,7 +289,7 @@ definePlugin({
                         return;
                     }
                     settings.store.soundId = soundId;
-                    if (guildId) settings.store.soundGuildId = guildId;
+                    settings.store.soundGuildId = guildId;
                 },
             }]);
         },
@@ -325,17 +322,20 @@ definePlugin({
 
     gatewaySendBefore: {
         VOICE_STATE_UPDATE(data: Record<string, any>) {
-            if (typeof data?.self_deaf === "boolean") selfDeaf = data.self_deaf;
             const leaving = data && data.channel_id == null;
-            if (!leaving) return;
+            if (!leaving) {
+                if (typeof data?.self_deaf === "boolean") selfDeaf = data.self_deaf;
+                return;
+            }
             if (disconnectInFlight) return false;
             const soundId = settings.store.soundId.trim();
-            if (!soundId || !currentVoiceChannel || selfDeaf) {
+            if (!soundId || !settings.store.soundGuildId.trim() || !currentVoiceChannel || selfDeaf || data.self_deaf) {
                 return;
             }
             // Hold the op 4 disconnect until the soundboard POST completes (204) while still connected!
             disconnectInFlight = true;
             const leavingChannel = currentVoiceChannel;
+            const leavingUser = selfId;
             const deferredPayload = { ...data };
             void playConfiguredExitSound(leavingChannel).finally(() => {
                 if (!running) {
@@ -348,7 +348,7 @@ definePlugin({
                 disconnectTimer = setTimeout(() => {
                     disconnectTimer = null;
                     disconnectInFlight = false;
-                    if (!running) return;
+                    if (!running || currentVoiceChannel !== leavingChannel || selfId !== leavingUser) return;
                     try {
                         sendGatewayPayload(4, deferredPayload);
                     } catch {}
@@ -375,13 +375,11 @@ definePlugin({
             if (!selfId || vs?.user_id !== selfId) return;
             const prevChannel = currentVoiceChannel;
             const nextChannel = typeof vs.channel_id === "string" ? vs.channel_id : null;
-            selfDeaf = Boolean(vs.self_deaf || vs.deaf);
             currentVoiceChannel = nextChannel;
-            // Fallback for server-initiated disconnects / unit tests where outbound op 4 didn't fire first.
-            // `playConfiguredExitSound` deduplicates against the outbound pre-disconnect hook via `lastFiredChannel`/`lastFiredAt`.
-            if (prevChannel && !nextChannel && !disconnectInFlight) {
+            if (prevChannel && !nextChannel && !disconnectInFlight && !vs.self_deaf && !vs.deaf) {
                 void playConfiguredExitSound(prevChannel);
             }
+            selfDeaf = Boolean(vs.self_deaf || vs.deaf);
         },
     },
 });
