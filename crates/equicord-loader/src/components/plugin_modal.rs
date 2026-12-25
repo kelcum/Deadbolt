@@ -1336,7 +1336,15 @@ pub(super) fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                 _ => MEDIUM,
             };
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            if let Some((image, box_size)) = g.button_image(node, 28.0) {
+            let image = g.button_image(node, 28.0).or_else(|| {
+                let url = node["image"]
+                    .as_str()
+                    .filter(|url| !disabled && url.starts_with("https://"))?;
+                let size = node["imageSize"].as_f64().unwrap_or(28.0).clamp(12.0, 128.0) as f32;
+                let (asset, _) = crate::plugin_api::notifications::loaded_image(url)?;
+                Some((g.raster_image(asset, size, 4.0), size))
+            });
+            if let Some((image, box_size)) = image {
                 let tooltip = node["tooltip"].as_str().unwrap_or(label);
                 let (_, _, bg) = Gpui::slot_icon_colors(node);
                 return g.slot_glyph_button_owned(place, action, tooltip, image, box_size, 4.0, bg, on_modal_button);
