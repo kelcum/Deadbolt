@@ -98,7 +98,7 @@ stardustDefine({
     checkSetting: (key, json) => bridge.checkSetting(key, json),
     renderUi: key => bridge.renderUi(key),
     uiAction(key, action, value) { bridge.uiAction(key, action, value === null ? undefined : value); },
-    toolboxLabels: () => bridge.toolboxLabels(),
+    toolboxRows: () => bridge.toolboxRows(),
     toolboxClick(label) { bridge.toolboxClick(label); },
     refreshSurface(surface) { bridge.refreshSurface(surface); },
     surfaceFrame(window, elements) { bridge.surfaceFrame(window, elements); },

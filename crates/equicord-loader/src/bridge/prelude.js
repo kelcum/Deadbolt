@@ -3070,13 +3070,17 @@
     if (typeof Intl === "undefined") defineLazy("Intl", buildIntl);
 
     return {
-        toolboxLabels() {
+        toolboxRows() {
             const { toolboxActions: source } = plugin ?? {};
             toolboxActions.clear();
-            for (const [label, run] of Object.entries((typeof source === "function" ? source() : source) ?? {})) {
-                if (label.trim() && typeof run === "function") toolboxActions.set(label, run);
+            const rows = [];
+            for (const [label, item] of Object.entries((typeof source === "function" ? source() : source) ?? {})) {
+                const run = typeof item === "function" ? item : item?.action;
+                if (!label.trim() || typeof run !== "function") continue;
+                toolboxActions.set(label, run);
+                rows.push([label, typeof item.checked === "boolean" ? item.checked : null]);
             }
-            return [...toolboxActions.keys()];
+            return JSON.stringify(rows);
         },
         toolboxClick: (label) => toolboxActions.get(label)?.(),
         ready: () => plugin !== null,
