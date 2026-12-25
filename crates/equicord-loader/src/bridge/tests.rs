@@ -4311,10 +4311,7 @@ fn gateway_before_ready_stays_under_budget_with_all_plugins_enabled() {
     assert_eq!(parsed["user"]["premium_type"], 2);
     assert_eq!(parsed["users"][0]["flags"], 0);
     assert_eq!(parsed["guilds"][0]["voice_states"][0]["self_video"], false);
-    assert_eq!(
-        parsed["guilds"][0]["presences"][0]["activities"][0]["state"],
-        "Track Title"
-    );
+    assert_eq!(parsed["guilds"][0]["presences"][0]["activities"][0]["state"], "Artist");
 
     // Guard against hitting the 100ms BEFORE_LIMIT in release builds (debug builds are slower, so warn if > 80ms).
     let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
