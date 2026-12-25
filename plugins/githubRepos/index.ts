@@ -13,6 +13,7 @@ interface LoadedProfile {
     totalRepos: number;
     groups: RepoGroup[];
     fetchedAt: number;
+    failed?: boolean;
 }
 
 const CACHE_TTL_MS = 5 * 60_000;
@@ -34,14 +35,20 @@ const settings = definePluginSettings({
     },
 });
 
-async function profileRepos(userId: string) {
+function githubConnection(userId: string): GitHubConnection | undefined {
     const profile = equicord.stores.profile(userId);
-    const connection = profile?.connected_accounts?.find((account: GitHubConnection & { type: string }) => account.type === "github");
+    return profile?.connected_accounts?.find((account: GitHubConnection & { type: string }) => account.type === "github" && account.name);
+}
+
+async function profileRepos(userId: string) {
+    const connection = githubConnection(userId);
     if (!connection?.name) return null;
     const key = `${connection.id ?? ""}:${connection.name.toLowerCase()}`;
     let loaded = profileCache.get(key);
     if (!loaded || Date.now() - loaded.fetchedAt >= CACHE_TTL_MS) {
-        const request = pending.get(key) ?? loadProfileRepos(connection);
+        const request = pending.get(key) ?? loadProfileRepos(connection).catch(() => ({
+            username: connection.name, groups: [], totalRepos: 0, fetchedAt: Date.now(), failed: true,
+        }));
         pending.set(key, request);
         try {
             loaded = await request;
@@ -50,7 +57,7 @@ async function profileRepos(userId: string) {
             if (pending.get(key) === request) pending.delete(key);
         }
     }
-    return active && loaded.groups.length ? { key, loaded } : null;
+    return active ? { key, loaded } : null;
 }
 
 async function loadProfileRepos(conn: GitHubConnection): Promise<LoadedProfile> {
@@ -216,9 +223,15 @@ definePlugin({
     renderProfileTab: {
         label: "GitHub",
         priority: 1,
+        isVisible: ({ userId }) => !!githubConnection(userId),
         async render({ userId }) {
             const profile = await profileRepos(userId);
             if (!profile) return null;
+            if (profile.loaded.failed) return [
+                { type: "text", text: "Could not load GitHub repositories.", color: "muted" },
+                { type: "button", id: "retry", label: "Retry", action: `retry:${profile.key}` },
+            ];
+            if (!profile.loaded.groups.length) return { type: "text", text: "No public repositories.", color: "muted" };
             const view = tabViews.get(userId);
             const groups = sortGroups(profile.loaded.groups, view?.sort ?? "count");
             const group = groups.find(g => g.key === view?.group) ?? groups[0];
@@ -266,7 +279,7 @@ definePlugin({
         priority: 1,
         async render({ user }) {
             const profile = await profileRepos(user.id);
-            if (!profile) return null;
+            if (!profile?.loaded.groups.length) return null;
             const { key, loaded } = profile;
             const group = loaded.groups.find(group => group.key === PERSONAL_GROUP_KEY) ?? loaded.groups[0];
             const count = Math.max(loaded.totalRepos, group.repos.length);
@@ -296,6 +309,11 @@ definePlugin({
             }
             if (slot === "profile_tab") {
                 if (!userId) return;
+                if (action.startsWith("retry:")) {
+                    const key = action.slice(6);
+                    if (profileCache.get(key)?.failed) profileCache.delete(key);
+                    return;
+                }
                 const view = tabViews.get(userId) ?? { group: PERSONAL_GROUP_KEY, sort: "count" };
                 if (action === "sort") view.sort = view.sort === "count" ? "alpha" : "count";
                 else if (action.startsWith("group:")) view.group = action.slice(6);
