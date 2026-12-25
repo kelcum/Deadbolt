@@ -18104,6 +18104,10 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
     let full = test_tabs(user).0;
     assert_eq!(full[0].0, "Song Spotlight");
     assert_eq!(
+        full[0].1["children"][0]["children"][0],
+        json!({"type":"image","src":"https://example.org/art.png","size":40,"radius":5})
+    );
+    assert_eq!(
         full[0].1["children"][1]["children"][3]["action"],
         "open:https://music.apple.com/song/34"
     );
