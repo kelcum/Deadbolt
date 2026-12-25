@@ -1779,6 +1779,43 @@ fn message_events_classify_unavailable_restricted_and_external_emojis() {
 }
 
 #[test]
+fn message_colors_render_hex_rgb_and_hsl_in_all_three_modes() {
+    let mut rig = Rig::new();
+    let plugin = "MessageColors";
+    rig.builtin(plugin);
+    let message = json!({"content":"#39F #FAFAFA rgb(0, 100, 255) rgba(100 255 0 / .5) HSL(120° 100% 50%) rgb(400,5,2) https://example.org/#fff `#000` #ffffff0"});
+    let view = rig.message_accessory(plugin, 52, 501, message.clone());
+    let colors = view["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["color"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(colors, ["#3399ff", "#fafafa", "#0064ff", "#64ff0080", "#00ff00"]);
+    for (key, value) in [("renderType", json!(2)), ("enableShortHexCodes", json!(false))] {
+        let key = format!("plugins.MessageColors.{key}");
+        settings_model::put(&key, value);
+        rig.engine.handle(Task::Setting(key));
+    }
+    let view = rig.message_accessory(plugin, 52, 502, message.clone());
+    let nodes = view["children"].as_array().unwrap();
+    assert_eq!(nodes.len(), 4);
+    assert_eq!(nodes[0]["bg"], "#fafafa");
+    assert_eq!(nodes[0]["color"], "#000000");
+    assert_eq!(nodes[1]["color"], "#ffffff");
+    for (key, value) in [("renderType", 0), ("blockView", 2)] {
+        let key = format!("plugins.MessageColors.{key}");
+        settings_model::put(&key, json!(value));
+        rig.engine.handle(Task::Setting(key));
+    }
+    let view = rig.message_accessory(plugin, 52, 503, message);
+    let row = &view["children"][0]["children"];
+    assert_eq!(row[0]["color"], "#fafafa");
+    assert_eq!(row[1]["text"], "#FAFAFA");
+    assert_eq!(row[2], row[0]);
+}
+
+#[test]
 fn message_click_actions_choose_reactions_and_open_existing_threads() {
     let mut rig = Rig::new();
     static OPENED: Mutex<Value> = Mutex::new(Value::Null);
