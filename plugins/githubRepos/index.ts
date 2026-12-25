@@ -17,6 +17,7 @@ interface LoadedProfile {
 
 const CACHE_TTL_MS = 5 * 60_000;
 const profileCache = new Map<string, LoadedProfile>();
+const pending = new Map<string, Promise<LoadedProfile>>();
 
 let active = false;
 const settings = definePluginSettings({
@@ -32,12 +33,26 @@ const settings = definePluginSettings({
     },
 });
 
-async function loadProfileRepos(conn: GitHubConnection, cacheKey: string): Promise<LoadedProfile> {
-    const cached = profileCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-        return cached;
+async function profileRepos(userId: string) {
+    const profile = equicord.stores.profile(userId);
+    const connection = profile?.connected_accounts?.find((account: GitHubConnection & { type: string }) => account.type === "github");
+    if (!connection?.name) return null;
+    const key = `${connection.id ?? ""}:${connection.name.toLowerCase()}`;
+    let loaded = profileCache.get(key);
+    if (!loaded || Date.now() - loaded.fetchedAt >= CACHE_TTL_MS) {
+        const request = pending.get(key) ?? loadProfileRepos(connection);
+        pending.set(key, request);
+        try {
+            loaded = await request;
+            if (active && pending.get(key) === request) profileCache.set(key, loaded);
+        } finally {
+            if (pending.get(key) === request) pending.delete(key);
+        }
     }
+    return active && loaded.groups.length ? { key, loaded } : null;
+}
 
+async function loadProfileRepos(conn: GitHubConnection): Promise<LoadedProfile> {
     const userInfo = await fetchUserInfo(conn.name);
     const canonicalName = userInfo?.username || conn.name;
     // Match upstream: try numeric GitHub user ID first, then fall back to username
@@ -57,7 +72,6 @@ async function loadProfileRepos(conn: GitHubConnection, cacheKey: string): Promi
         groups,
         fetchedAt: Date.now(),
     };
-    if (active) profileCache.set(cacheKey, loaded);
     return loaded;
 }
 
@@ -198,16 +212,44 @@ definePlugin({
     authors: [EquicordDevs.talhakf, EquicordDevs.Panniku, EquicordDevs.benjii],
     settings,
 
+    renderProfileTab: {
+        label: "GitHub",
+        priority: 1,
+        async render({ userId }) {
+            const profile = await profileRepos(userId);
+            if (!profile) return null;
+            const { loaded, key } = profile;
+            const rows: Equicord.UiNode[] = [];
+            for (const group of loaded.groups) {
+                for (const repo of group.repos) {
+                    const meta = [
+                        settings.store.showLanguage && repo.language,
+                        settings.store.showStars && `★ ${repo.stargazers_count ?? 0}`,
+                    ].filter(Boolean).join("  ");
+                    rows.push({
+                        type: "row", gap: 8, action: `open:${repo.html_url}`,
+                        children: [
+                            { type: "dot", color: getLanguageColor(repo.language), size: 8 },
+                            { type: "text", text: `${group.label}/${repo.name}`, weight: 600 },
+                            ...(meta ? [{ type: "text" as const, text: meta, color: "muted" }] : []),
+                        ],
+                    });
+                    if (rows.length === 6) break;
+                }
+                if (rows.length === 6) break;
+            }
+            rows.push({ type: "button", id: "browse", label: "Browse Repositories", action: key });
+            return rows;
+        },
+    },
+
     renderProfileCollection: {
         priority: 1,
         async render({ user }) {
-            const profile = equicord.stores.profile(user.id);
-            const connection = profile?.connected_accounts?.find((account: GitHubConnection & { type: string }) => account.type === "github");
-            if (!connection?.name) return null;
-            const key = `${connection.id ?? ""}:${connection.name.toLowerCase()}`;
-            const loaded = await loadProfileRepos(connection, key);
+            const profile = await profileRepos(user.id);
+            if (!profile) return null;
+            const { key, loaded } = profile;
             const group = loaded.groups.find(group => group.key === PERSONAL_GROUP_KEY) ?? loaded.groups[0];
-            if (!active || !group?.repos.length) return null;
             const count = Math.max(loaded.totalRepos, group.repos.length);
             return {
                 type: "profile_collection",
@@ -228,7 +270,11 @@ definePlugin({
 
     gateway: {
         "equicord:extension-click"({ slot, owner, action }: Equicord.UiClickEvent) {
-            if (slot !== "profile_collection" || owner !== "GitHubRepos" || !action) return;
+            if ((slot !== "profile_collection" && slot !== "profile_tab") || owner !== "GitHubRepos" || !action) return;
+            if (action.startsWith("open:https://github.com/")) {
+                openExternal?.(action.slice(5));
+                return;
+            }
             const loaded = profileCache.get(action);
             if (loaded) openUserReposModal(loaded);
         },
@@ -241,5 +287,6 @@ definePlugin({
     stop() {
         active = false;
         profileCache.clear();
+        pending.clear();
     },
 });
