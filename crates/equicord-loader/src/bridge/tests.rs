@@ -4701,6 +4701,33 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
     settings_model::set("plugins.ClientSideBlock.hideBlockedMessages", true);
     settings_model::put("plugins.ClientSideBlock.blockedReplyDisplay", json!("hideReply"));
     rig.builtin("ClientSideBlock");
+    for dm in [
+        json!({"type":1,"recipient_ids":["555"]}),
+        json!({"type":1,"recipients":["555"]}),
+        json!({"type":1,"recipients":[{"id":"555"}]}),
+    ] {
+        assert!(matches!(
+            rig.before("CHANNEL_CREATE", &dm.to_string()),
+            Some(Verdict::Drop)
+        ));
+    }
+    let group = json!({"type":3,"recipient_ids":["555","200"]});
+    let ready = json!({"private_channels":[{"type":1,"recipient_ids":["555"]},group]});
+    let Some(Verdict::Replace(out)) = rig.before("READY", &ready.to_string()) else {
+        panic!("expected blocked DM to be removed");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["private_channels"],
+        json!([group])
+    );
+    let extra = json!({"merged_presences":{"friends":[{"user_id":"555"},{"user_id":"200"}]}});
+    let Some(Verdict::Replace(out)) = rig.before("READY_SUPPLEMENTAL", &extra.to_string()) else {
+        panic!("expected blocked presence to be removed");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["merged_presences"]["friends"],
+        json!([{"user_id":"200"}])
+    );
     assert!(matches!(
         rig.before("MESSAGE_CREATE", r#"{"author":{"id":"555"},"content":"annoying"}"#),
         Some(Verdict::Drop)
