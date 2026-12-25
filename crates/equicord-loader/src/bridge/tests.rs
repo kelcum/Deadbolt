@@ -6845,6 +6845,7 @@ fn show_hidden_things_displays_cached_details_without_changing_roles() {
     let mut rig = Rig::new();
     let plugin = "ShowHiddenThings";
     crate::api::state::reset();
+    settings_model::set("plugins.ShowTimeoutDuration.enabled", false);
     rig.builtin(plugin);
     let guild = json!({"id":"222","features":["INVITES_DISABLED"],"roles":[{"id":"333","position":1,"name":"Reader","permissions":"0"}],
         "members":[{"user":{"id":"111","username":"Test"},"roles":["333"],"communication_disabled_until":"2099-01-01T00:00:00Z"}]});
