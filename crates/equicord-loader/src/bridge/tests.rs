@@ -7135,6 +7135,37 @@ fn message_decoration_factories_get_author_props_and_stop_after_removal() {
 }
 
 #[test]
+fn image_filename_hover_uses_gif_links_and_optional_full_urls() {
+    use crate::api::state;
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{POPOVER, resolve_nodes};
+
+    let mut rig = Rig::new();
+    state::reset();
+    rig.builtin("ImageFilename");
+    let path = "https://cdn.example.org/images/view.PNG?size=256";
+    for (id, full) in [(501, false), (502, true)] {
+        settings_model::set("plugins.ImageFilename.showFullUrl", full);
+        state::ingest(
+            "MESSAGE_CREATE",
+            &json!({
+                "id":id.to_string(), "channel_id":"81",
+                "attachments":[{"url":path},{"url":"https://cdn.example.org/file.txt"}],
+                "embeds":[{"type":"gifv","url":"https://media.tenor.com/a"},{"url":"https://nottenor.com/a"}]
+            })
+            .to_string(),
+        );
+        resolve_nodes(POPOVER, 81, id, visible_for_slot(POPOVER));
+        rig.pump();
+        let shown = resolve_nodes(POPOVER, 81, id, visible_for_slot(POPOVER));
+        let name = if full { path } else { "view.PNG" };
+        assert_eq!(shown[0].meta["label"], format!("{name}\nhttps://media.tenor.com/a"));
+    }
+    settings_model::set("plugins.ImageFilename.showFullUrl", false);
+    state::reset();
+}
+
+#[test]
 fn message_popover_factories_click_the_latest_item_of_their_message_and_follow_the_ui_switch() {
     use crate::plugin_api::extensions::visible_for_slot;
     use crate::plugin_api::message_accessories::{POPOVER, invalidate_slot, resolve_nodes};
