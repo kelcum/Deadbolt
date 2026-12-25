@@ -1,4 +1,4 @@
-import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
+import { addMessageAccessory, refreshMessageAccessories, removeMessageAccessory } from "@api/MessageAccessories";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
@@ -10,8 +10,8 @@ const TEXT_MIME_RE = /^(?:text\/|application\/(?:json|xml|javascript|typescript|
 const TEXT_EXT_RE = /\.(?:txt|md|markdown|json|jsonc|js|mjs|cjs|ts|mts|cts|jsx|tsx|rs|py|log|csv|tsv|xml|ya?ml|toml|css|scss|less|html?|sh|bash|zsh|bat|cmd|ps1|c|h|cpp|cc|cxx|hpp|cs|java|kt|kts|go|rb|php|sql|ini|cfg|conf|env|diff|patch|vue|svelte|lua|zig|swift|gradle|properties|gitignore|dockerfile|makefile|lock)$/i;
 const MAX_COPY_BYTES = 5 * 1024 * 1024;
 
-let copiedId: string | undefined;
-let resetTimer: number | undefined;
+const copied = new Map<string, number>();
+const pending = new Set<string>();
 let active = false;
 
 function isTextAttachment(att: any): boolean {
@@ -43,6 +43,9 @@ function textAttachments(msg: Record<string, any> | undefined): Record<string, a
 async function copyAttachment(file: Record<string, any>, messageId?: string) {
     const url = resolveAttachmentUrl(file);
     if (!active || !url || file.size > MAX_COPY_BYTES) return;
+    const key = `${messageId}:${file.id}`;
+    if (pending.has(key) || copied.has(key)) return;
+    pending.add(key);
     try {
         const response = await fetch(url);
         if (!response.ok) throw new Error();
@@ -54,23 +57,17 @@ async function copyAttachment(file: Record<string, any>, messageId?: string) {
         }
         if (!copyToClipboard?.(new TextDecoder().decode(bytes))) throw new Error();
         showToast?.("Copied to clipboard!", "success");
-        flashCopiedFeedback(messageId);
+        if (!messageId) return;
+        copied.set(key, setTimeout(() => {
+            copied.delete(key);
+            refreshMessageAccessories(messageId);
+        }, 2000));
+        refreshMessageAccessories(messageId);
     } catch {
         if (active) showToast?.("Could not copy the file.", "danger");
+    } finally {
+        pending.delete(key);
     }
-}
-
-function flashCopiedFeedback(messageId: string | undefined): void {
-    if (!active) return;
-    if (resetTimer !== undefined) {
-        clearTimeout(resetTimer);
-        resetTimer = undefined;
-    }
-    copiedId = messageId;
-    resetTimer = setTimeout(() => {
-        resetTimer = undefined;
-        copiedId = undefined;
-    }, 2000);
 }
 
 definePlugin({
@@ -86,11 +83,11 @@ definePlugin({
             const files = textAttachments(message);
             if (message.author && !files.length) return null;
             const tooLarge = files.length > 0 && files.every(file => file.size > MAX_COPY_BYTES);
-            const copied = copiedId === message.id;
+            const recent = files.length === 1 && copied.has(`${message.id}:${files[0].id}`);
             return {
                 label: "Copy File Contents",
-                icon: copied ? "icons/CheckmarkSmall.svg" : "icons/Copy.svg",
-                tooltipText: copied ? "Copied!" : tooLarge ? "File too large to copy" : "Copy File Contents",
+                icon: recent ? "icons/CheckmarkSmall.svg" : "icons/Copy.svg",
+                tooltipText: recent ? "Copied!" : tooLarge ? "File too large to copy" : "Copy File Contents",
                 disabled: tooLarge,
                 async onClick(event) {
                     const msg = await getContextMessage(event);
@@ -125,11 +122,17 @@ definePlugin({
             if (!files.length) return null;
             return {
                 type: "row", wrap: true, gap: 4,
-                children: files.map((file, index) => ({
-                    type: "button", id: "copy-" + index, icon: "icons/Copy.svg",
-                    label: file.filename, size: "small", variant: "secondary",
-                    disabled: file.size > MAX_COPY_BYTES, action: `${channelId}:${messageId}:${file.id}`,
-                })),
+                children: files.map((file, index) => {
+                    const recent = copied.has(`${messageId}:${file.id}`);
+                    const tooLarge = file.size > MAX_COPY_BYTES;
+                    return {
+                        type: "button", id: "copy-" + index,
+                        icon: recent ? "icons/CheckmarkSmall.svg" : "icons/Copy.svg",
+                        tooltip: recent ? "Copied!" : tooLarge ? "File too large to copy" : "Copy File Contents",
+                        label: file.filename, size: "small", variant: "secondary",
+                        disabled: tooLarge, action: `${channelId}:${messageId}:${file.id}`,
+                    };
+                }),
             };
         }, undefined, async event => {
             const [channelId, messageId, id] = (event.action ?? "").split(":");
@@ -143,10 +146,8 @@ definePlugin({
     stop() {
         active = false;
         removeMessageAccessory("CopyFileContents");
-        if (resetTimer !== undefined) {
-            clearTimeout(resetTimer);
-            resetTimer = undefined;
-        }
-        copiedId = undefined;
+        for (const timer of copied.values()) clearTimeout(timer);
+        copied.clear();
+        pending.clear();
     },
 });

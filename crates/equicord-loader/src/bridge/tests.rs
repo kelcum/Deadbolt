@@ -8849,6 +8849,68 @@ fn show_hidden_channels_forgets_a_voice_channel_the_filter_skips_on_update() {
 }
 
 #[test]
+fn copy_file_contents_tracks_each_attachment_until_its_own_timer_expires() {
+    let mut rig = Rig::new();
+    let plugin = "CopyFileContents";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name CopyFileContents\n"))
+        .unwrap();
+    settings_model::set("plugins.CopyFileContents.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            r#"
+            const timers = [];
+            equicord.gateway.on("test:expire", () => timers.shift()());
+            ((equicord, fetch, setTimeout, clearTimeout) => {
+            "#,
+            code,
+            r#"
+            })({...equicord, native:{...equicord.native, showToast(){},
+                copyToClipboard(text) {
+                    equicord.storage.set("copies",(equicord.storage.get("copies") ?? "") + text);
+                    return true;
+                }
+            }}, async url => ({ok:true,bytes:()=>new Uint8Array([url.endsWith("a.txt") ? 65 : 66])}),
+            (callback, ms) => {
+                equicord.storage.set("delay",ms);
+                return timers.push(callback);
+            }, () => {});
+            "#,
+        ]
+        .concat(),
+    );
+    let message = json!({"attachments":[
+        {"id":"11","filename":"a.txt","url":"https://example.org/a.txt"},
+        {"id":"12","filename":"b.txt","url":"https://example.org/b.txt"},
+        {"id":"13","filename":"big.txt","url":"https://example.org/big.txt","size":6000000}
+    ]});
+    let row = rig.message_accessory(plugin, 1, 2, message.clone());
+    assert_eq!(row["children"][2]["disabled"], true);
+    for index in [0, 0, 1, 2] {
+        let action = &row["children"][index]["action"];
+        rig.after(
+            "equicord:extension-action",
+            &json!({"owner":plugin,"slot":"message_accessory","id":plugin,"action":action}).to_string(),
+        );
+        rig.pump();
+    }
+    assert_eq!(rig.storage(plugin)["copies"], "AB");
+    assert_eq!(rig.storage(plugin)["delay"], 2000);
+    let row = rig.message_accessory(plugin, 1, 2, message.clone());
+    assert_eq!(row["children"][0]["icon"], "icons/CheckmarkSmall.svg");
+    assert_eq!(row["children"][1]["tooltip"], "Copied!");
+    rig.after("test:expire", "{}");
+    rig.pump();
+    let row = rig.message_accessory(plugin, 1, 2, message);
+    assert_eq!(row["children"][0]["icon"], "icons/Copy.svg");
+    assert_eq!(row["children"][1]["icon"], "icons/CheckmarkSmall.svg");
+    rig.disable(plugin);
+    crate::api::state::reset();
+}
+
+#[test]
 fn copy_emoji_markdown_resolves_only_unambiguous_custom_selections() {
     let mut rig = Rig::new();
     let plugin = "CopyEmojiMarkdown";
