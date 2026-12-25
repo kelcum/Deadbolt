@@ -12003,6 +12003,60 @@ fn member_count_follows_the_selected_channel_without_overwriting_guild_counts() 
 }
 
 #[test]
+fn message_peek_shows_the_latest_dm_below_the_name_and_honors_mutes() {
+    use crate::plugin_api::member_list_decorators::{Row, for_row};
+    let mut rig = Rig::new();
+    let key = "plugins.MessagePeek.hideMuted";
+    settings_model::set(key, true);
+    rig.builtin("MessagePeek");
+    let ready = json!({
+        "user": {"id":"100","username":"me"},
+        "private_channels":[{"id":"77","type":1,"recipient_ids":["200"]}],
+        "guilds":[]
+    })
+    .to_string();
+    crate::api::state::ingest("READY", &ready);
+    rig.after("READY", &ready);
+    let row = Row::Dm { channel: 77 };
+    let render = |rig: &mut Rig| {
+        for_row(row);
+        rig.after(
+            "equicord:member-decorators",
+            r#"{"rows":[{"type":"dm","guildId":"","userId":"","channelId":"77","isOwner":false}]}"#,
+        );
+        for_row(row)
+    };
+    let text = r#"{"id":"111111111111111111","channel_id":"77","author":{"id":"100","username":"me"},"content":"hello\n||secret||"}"#;
+    crate::api::state::ingest("MESSAGE_CREATE", text);
+    rig.after("MESSAGE_CREATE", text);
+    let items = render(&mut rig);
+    assert_eq!(items.len(), 2);
+    assert!(!items[0].below_name);
+    assert!(items[1].below_name);
+    assert_eq!(items[1].text.as_deref(), Some("You: hello [spoiler]"));
+    let images = r#"{"id":"211111111111111111","channel_id":"77","author":{"id":"200","username":"alice"},"attachments":[{"content_type":"image/png"},{"content_type":"image/jpeg"}]}"#;
+    crate::api::state::ingest("MESSAGE_CREATE", images);
+    rig.after("MESSAGE_CREATE", images);
+    assert_eq!(render(&mut rig)[1].text.as_deref(), Some("alice: 2 images"));
+    rig.after(
+        "USER_GUILD_SETTINGS_UPDATE",
+        r#"{"channel_overrides":[{"channel_id":"77","muted":true}]}"#,
+    );
+    assert!(render(&mut rig).is_empty());
+    rig.after(
+        "USER_GUILD_SETTINGS_UPDATE",
+        r#"{"channel_overrides":[{"channel_id":"77","muted":true,"mute_config":{"end_time":"2000-01-01T00:00:00Z"}}]}"#,
+    );
+    assert_eq!(render(&mut rig).len(), 2);
+    let presence = r#"{"user":{"id":"200"},"status":"online","activities":[{"name":"Chess","type":0}]}"#;
+    crate::api::state::ingest("PRESENCE_UPDATE", presence);
+    assert_eq!(render(&mut rig)[1].text.as_deref(), Some("Chess"));
+    rig.disable("MessagePeek");
+    settings_model::remove(key);
+    crate::api::state::reset();
+}
+
+#[test]
 fn a_member_list_decorator_shows_in_the_lists_it_is_for_and_gets_its_clicks() {
     use crate::plugin_api::member_list_decorators::{Row, clicked, for_row};
     let mut rig = Rig::new();

@@ -68,6 +68,7 @@ pub enum Icon {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decoration {
+    pub below_name: bool,
     pub icon: Option<Icon>,
     pub text: Option<String>,
     pub tooltip: Option<String>,
@@ -96,6 +97,7 @@ impl Decoration {
             Gpui.has_icon(icon).then(|| Icon::Native(icon.to_owned()))
         });
         let decoration = Decoration {
+            below_name: value["belowName"] == true,
             icon,
             text: text("text"),
             tooltip: text("tooltip"),
