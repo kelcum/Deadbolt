@@ -63,7 +63,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterSearch | Translates ten filters in native guild and channel search parameters. Missing search bar suggestions and filter chips. The separate POST search path is unchanged. |
 | betterSessions | Shows a local timestamp in the Devices row when one is available. Notifications and View Devices open a separate dialog with custom names and NEW labels. Native rename controls, platform badges and the timestamp tooltip are missing. |
 | betterSettings | Groups recognized English settings rows with separators and moves Log Out last. Nested menus and fade controls are missing. Preloading reads user settings and themes only. |
-| betterTimeMention | no @time autocomplete rows to pick the timestamp format, text is rewritten on send with a fixed format instead |
+| betterTimeMention | The chat bar clock offers seven formats for the last duration or zoned time on clients with composer edits. Native autocomplete rows are missing. Send and edit still use default formats for unconverted expressions. |
 | betterUploadButton | right click does not open the attach menu (single and double click are swapped instead) |
 | betterYoutubeEmbeds | blockAds not read, fixBlockedEmbeds only rewrites embed URLs to youtube-nocookie and does not restore blocked players (unclear); description is a message accessory, not inside the embed |
 | blockKeywords | only live gateway messages are filtered, messages loaded from history are not; matches are replaced with placeholder text instead of being collapsed like a blocked user message |

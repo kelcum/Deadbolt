@@ -1,5 +1,8 @@
+import { addChatBarButton } from "@api/ChatButtons";
+import { DraftStore, DraftType, SelectedChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { resolveTimeZone } from "@utils/native";
+import { openModal } from "@utils/modal";
+import { replaceLastInDraft, resolveTimeZone } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const UNIT = String.raw`seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w`;
@@ -53,7 +56,13 @@ function offsetMinutes(zone: Record<string, string | undefined>, ms: number): nu
     return null;
 }
 
-function parseZonedTime(query: string, nowMs: number): { unix: number; style: string; } | null {
+interface Mention {
+    unix: number;
+    style: string;
+    today?: number;
+}
+
+function parseZonedTime(query: string, nowMs: number): Mention | null {
     let zone: Record<string, string | undefined> | undefined;
     for (const re of ZONED_RES) {
         const g = re.exec(query)?.groups;
@@ -95,10 +104,10 @@ function parseZonedTime(query: string, nowMs: number): { unix: number; style: st
     const next = today < nowMs ? at(1) : today;
     if (Math.abs(next) >= MAX_MS) return null;
 
-    return { unix: Math.round(next / 1000), style: "t" };
+    return { unix: Math.round(next / 1000), style: "t", today: Math.round(today / 1000) };
 }
 
-function parseTimeExpr(expr: string, nowMs = Date.now()): { unix: number; style: string; } | null {
+function parseTimeExpr(expr: string, nowMs = Date.now()): Mention | null {
     const trimmed = expr.trim();
     if (!trimmed || trimmed.length > 64) return null;
 
@@ -136,11 +145,87 @@ function replaceTimeMentions(content: string): string {
     });
 }
 
+let removeButton: (() => void) | undefined;
+
+function lastMention(draft: string) {
+    const match = Array.from(draft.matchAll(MENTION_RE)).at(-1);
+    if (!match) return;
+    const parsed = parseTimeExpr(match[1]);
+    if (parsed) return { ...parsed, text: match[0] };
+}
+
+function syncButton(channelId = SelectedChannelStore.getChannelId(), draft?: string) {
+    if (!replaceLastInDraft) return;
+    if (!channelId || !lastMention(draft ?? DraftStore.getDraft(channelId, DraftType.ChannelMessage))) {
+        removeButton?.();
+        removeButton = undefined;
+        return;
+    }
+    removeButton ??= addChatBarButton("time-format", {
+        chat: "main",
+        icon: "icons/Clock.svg",
+        tooltip: "Choose timestamp format",
+        onClick({ channelId }) {
+            if (!channelId || channelId !== SelectedChannelStore.getChannelId()) return;
+            const draft = DraftStore.getDraft(channelId, DraftType.ChannelMessage);
+            const mention = lastMention(draft);
+            if (!mention) return;
+
+            const { unix, today, text } = mention;
+            const formats = [
+                ["t", "Time"], ["T", "Time with seconds"], ["d", "Short date"], ["D", "Long date"],
+                ["f", "Date and time"], ["F", "Day, date and time"], ["R", "Relative time"],
+            ];
+            const times = today !== undefined && today !== unix ? [unix, today] : [unix];
+            const choices = new Set<string>();
+            const modal = openModal({
+                title: text,
+                body: {
+                    type: "scroll",
+                    maxHeight: 400,
+                    children: times.flatMap((time): Equicord.UiNode[] => [
+                        { type: "text", text: new Date(time * 1000).toLocaleString(), weight: 600 },
+                        ...formats.map(([style, label]): Equicord.UiNode => {
+                            const action = `<t:${time}:${style}>`;
+                            choices.add(action);
+                            return { type: "button", id: action, label, action };
+                        }),
+                    ]),
+                },
+                onAction(action) {
+                    if (choices.has(action) && SelectedChannelStore.getChannelId() === channelId) {
+                        replaceLastInDraft?.(action, channelId, draft, text);
+                    }
+                    modal.close();
+                },
+            });
+        },
+    });
+}
+
 definePlugin({
     name: "BetterTimeMention",
     description: "Lets @time take durations like 24m or 2 hours and zoned times like UTC 02:45, 0300 GMT+2 or Europe/Berlin 15:00.",
     authors: [Devs.creations],
     tags: ["Chat", "Utility"],
+
+    start() {
+        syncButton();
+    },
+
+    stop() {
+        removeButton?.();
+        removeButton = undefined;
+    },
+
+    gateway: {
+        "equicord:draft-change"({ channelId, draft }: { channelId: string; draft: string; }) {
+            if (channelId === SelectedChannelStore.getChannelId()) syncButton(channelId, draft);
+        },
+        "equicord:channel-select"({ channelId }: { channelId: string; }) {
+            syncButton(channelId);
+        },
+    },
 
     onBeforeMessageSend(_channelId, message) {
         if (typeof message.content === "string" && message.content.toLowerCase().includes("@time")) {

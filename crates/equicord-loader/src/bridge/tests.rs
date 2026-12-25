@@ -4597,6 +4597,52 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
 }
 
 #[test]
+fn better_time_mention_offers_formats_for_the_last_expression() {
+    use crate::plugin_api::extensions;
+
+    const CHANNEL: &str = "300000000000000001";
+    const DRAFT: &str = "📅 @time 3h and @time 24m later";
+    let mut rig = Rig::new();
+    extensions::record_active_channel(CHANNEL.parse().unwrap());
+    plugins::natives::register("getDraft", |_| Ok(json!(DRAFT)));
+    plugins::natives::register("replaceLastInDraft", |_| Ok(Value::Null));
+    rig.builtin("BetterTimeMention");
+    rig.pump();
+    rig.click(
+        "chat_button",
+        "BetterTimeMention",
+        "time-format",
+        json!({ "channelId": CHANNEL }),
+    );
+    rig.pump();
+    let body = crate::components::plugin_modal::OPENED
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    assert_valid_ui_node(&body, "time picker");
+    let rows = body["children"].as_array().unwrap();
+    assert_eq!(rows.len(), 8);
+    for (row, style) in rows[1..].iter().zip(["t", "T", "d", "D", "f", "F", "R"]) {
+        assert!(row["action"].as_str().unwrap().ends_with(&format!(":{style}>")));
+    }
+    rig.after(
+        "equicord:draft-change",
+        &json!({ "channelId": CHANNEL, "draft": "@time UTC 29:99" }).to_string(),
+    );
+    rig.pump();
+    assert!(
+        !extensions::list(Some("chat_button"), None)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["owner"] == "BetterTimeMention")
+    );
+    extensions::clear_active_channel();
+}
+
+#[test]
 fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url_cleaners() {
     let mut rig = Rig::new();
 

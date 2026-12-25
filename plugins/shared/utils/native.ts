@@ -13,6 +13,7 @@ export const downloadToDownloads = equicord.native.downloadToDownloads?.bind(equ
 export const showItemInFolder = equicord.native.showItemInFolder?.bind(equicord.native);
 export const toggleDevTools = equicord.native.toggleDevTools?.bind(equicord.native);
 export const resolveTimeZone = equicord.native.resolveTimeZone?.bind(equicord.native);
+export const replaceLastInDraft = equicord.native.replaceLastInDraft?.bind(equicord.native);
 export const getSpotifyState = equicord.native.getSpotifyState?.bind(equicord.native);
 export const setMusicLyrics = equicord.native.setMusicLyrics?.bind(equicord.native);
 export const setExternalMusicState = equicord.native.setExternalMusicState?.bind(equicord.native);
