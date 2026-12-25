@@ -11272,6 +11272,53 @@ fn quick_reply_navigates_eligible_messages_and_only_edits_our_own() {
 }
 
 #[test]
+fn quick_theme_switcher_refreshes_renamed_files_and_leaves_edit_keys_alone() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.QuickThemeSwitcher.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name QuickThemeSwitcher\n"))
+        .unwrap();
+    rig.load(
+        "QuickThemeSwitcher",
+        &[
+            r#"
+        let files = ["a.css","b.css","source.theme.css"];
+        const local = {
+            plugins: {QuickReply:{enabled:true}},
+            enabledThemes:["a.css"],enabledThemeLinks:[],themeLinks:[],themeNames:{}
+        };
+        equicord.gateway.on("test:rename",() => { files = ["a.css","c.css","source.theme.css"]; });
+        equicord.gateway.on("test:read",() => {
+            equicord.storage.set("enabled",local.enabledThemes);
+            local.plugins.QuickReply.enabled = false;
+        });
+        ((equicord) => {
+        "#,
+            code,
+            r#"
+        })({...equicord, Settings:local,styles:{...equicord.styles,listThemes:() => files},
+            native:{...equicord.native,getDebugInfo:() => ({os:"windows"}),showToast(){}}
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    rig.after("test:rename", "{}");
+    rig.engine.fire_all_timers();
+    let down = r#"{"key":"down","ctrl":true,"shift":true}"#;
+    assert!(!matches!(rig.before("equicord:keydown", down), Some(Verdict::Drop)));
+    rig.after("test:read", "{}");
+    assert_eq!(rig.storage("QuickThemeSwitcher")["enabled"], json!(["a.css"]));
+    assert!(matches!(rig.before("equicord:keydown", down), Some(Verdict::Drop)));
+    rig.after("test:read", "{}");
+    assert_eq!(rig.storage("QuickThemeSwitcher")["enabled"], json!([]));
+    rig.before("equicord:keydown", r#"{"key":"right","ctrl":true,"shift":true}"#);
+    rig.after("test:read", "{}");
+    assert_eq!(rig.storage("QuickThemeSwitcher")["enabled"], json!(["c.css"]));
+}
+
+#[test]
 fn rich_presence_migrates_legacy_options_without_mixing_accounts() {
     let mut rig = Rig::new();
     let inputs = [
