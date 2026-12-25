@@ -1,5 +1,6 @@
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
+import { GuildStore } from "@api/Stores";
 import { getLegacyUserSetting, getUserSettingLazy } from "@api/UserSettings";
 import { EquicordDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
@@ -197,10 +198,15 @@ definePlugin({
         "guild-context": notificationSettingsContext,
     },
 
+    start() {
+        GuildStore.getGuildSettings().forEach(ingestEntry);
+    },
+
     gateway: {
         READY(data: Record<string, any>) {
             guildSettings.clear();
-            const entries = data?.user_guild_settings?.entries;
+            const settings = data?.user_guild_settings;
+            const entries = Array.isArray(settings) ? settings : settings?.entries;
             if (Array.isArray(entries)) {
                 for (const entry of entries) ingestEntry(entry);
             }
