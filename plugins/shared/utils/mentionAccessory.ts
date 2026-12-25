@@ -76,10 +76,12 @@ export function addMentionAccessory(owner: "MentionAvatars" | "RoleColorEverywhe
             if (match.input[match.index - 1] === "\\" || seen.has(id)) continue;
             seen.add(id);
             const role = kind === "&";
-            const user = role ? undefined : users.find(user => user?.id === id);
+            const mention = role ? undefined : users.find(user => user?.id === id);
+            const member = role ? undefined : guild?.members?.find((m: any) => (m.user?.id ?? m.user_id) === id);
+            const user = member ? { ...member.user, ...mention, member: { ...member, ...mention?.member } } : mention;
             let top = role ? roles.find(r => r.id === id) : undefined;
             if (!role && colors) {
-                const ids = user?.member?.roles ?? guild?.members?.find((m: any) => (m.user?.id ?? m.user_id) === id)?.roles;
+                const ids = user?.member?.roles;
                 if (Array.isArray(ids)) {
                     for (const r of roles) {
                         if (r.id !== guildId && ids.includes(r.id) && roleColor(r) && (!top || r.position > top.position)) top = r;

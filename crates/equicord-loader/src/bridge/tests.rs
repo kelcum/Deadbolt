@@ -10679,7 +10679,8 @@ fn mention_avatars_show_guild_profiles_and_skip_escaped_mentions() {
     let plugin = "MentionAvatars";
     crate::api::state::ingest(
         "GUILD_CREATE",
-        r#"{"id":"300","roles":[{"id":"102","name":"Admin","icon":"shield"}]}"#,
+        r#"{"id":"300","roles":[{"id":"102","name":"Admin","icon":"shield"}],
+            "members":[{"user":{"id":"101","username":"A"},"nick":"Server name","avatar":"guild_avatar"}]}"#,
     );
     rig.builtin(plugin);
     let message = json!({
@@ -10710,6 +10711,17 @@ fn mention_avatars_show_guild_profiles_and_skip_escaped_mentions() {
     let view = rig.message_accessory(plugin, 31, 442, message);
     assert_eq!(view["children"][0]["children"][1]["text"], "Alice");
     assert_eq!(view["children"][1]["children"][1]["text"], "@Admin");
+    let view = rig.message_accessory(
+        plugin,
+        31,
+        443,
+        json!({"guild_id":"300","content":"<@101>","mentions":[{"id":"101","username":"A","avatar":"global"}]}),
+    );
+    assert_eq!(view["children"][0]["children"][1]["text"], "Server name");
+    assert_eq!(
+        view["children"][0]["children"][0]["src"],
+        "https://cdn.discordapp.com/guilds/300/users/101/avatars/guild_avatar.png?size=256"
+    );
 }
 
 #[test]
