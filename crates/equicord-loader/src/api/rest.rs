@@ -122,7 +122,10 @@ fn fetch(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
     #[cfg(not(test))]
     {
         let request = request.clone();
-        super::fetch::dispatch(move || super::fetch::send(&request, body, super::fetch::Mode::External), done);
+        super::fetch::dispatch(
+            move || super::fetch::send(&request, body, super::fetch::Mode::External),
+            done,
+        );
     }
 }
 
