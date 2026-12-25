@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 100 are at parity, 216 are partial, 45 are stubs and 3 have no upstream.
+Of 364 plugins, 100 are at parity, 217 are partial, 44 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -176,6 +176,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | moreStickers | A chat bar picker browses imported packs and recents. Uploads PNG or decoded GIF frames. Drafts use links. Missing the native picker tab, APNG animation, pending replies and dynamic pack refresh. |
 | moreUserTags | Uses custom badges, saved tag labels and message roles when guild membership is uncached. APP hiding and BOT replacement target message headers only. Native visibility still needs a live check. |
 | musicControls | Right-click the track for metadata, link copying, cached artwork and Tidal volume. Spotify playback controls require macOS. Missing Spotify volume, artist and album links and lyrics menus. |
+| mutedServersActivityBadge | Adds a voice icon to muted guild tiles with connected users. Uses cached voice states. Native rendering and stream-specific badges still need checking. |
 | mutualGroupDMs | A profile collection shows the count and group icons. Every mutual group opens from a scrollable dialog. Missing the dedicated profile tab. |
 | newGuildSettings | voiceChannels (hide names in voice channels) not read, no Apply NewGuildSettings to Folder menu item (menu context has no folder) |
 | newPluginsManager | detects new plugins and setting keys even when disabled. Cards lock required plugins but lack upstream's required group and tooltips. Continue does not restart the client after changes that need it. |
@@ -272,7 +273,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
 | instantScreenshare | Uses native mute and deafen controls. Only requests stream creation. Desktop capture, source selection, keybind, audio and preview integration are still missing. |
-| mutedServersActivityBadge | no implementation, activity badge still hidden for muted servers |
 | noDevtoolsWarning | no implementation; unclear whether Phoenix has a devtools warning or token hiding to disable |
 | noOnboardingDelay | only web class CSS that zeroes animations, unclear it has any effect on Phoenix; the onboarding delay itself is not skipped |
 | noProfileThemes | only strips theme fields from gateway payloads; profile themes come from the profile REST response, which is not filtered, so themes likely still show (unclear) |

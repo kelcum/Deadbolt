@@ -1122,7 +1122,7 @@ declare namespace Equicord {
         contextMenu?: boolean;
         auxClick?: boolean;
         /** serverList: under Home ("above", the default), at the top of the servers ("in") or over Add a Server ("below"). */
-        position?: "above" | "in" | "below" | "home";
+        position?: "above" | "in" | "below" | "home" | "guild";
         /** serverList: higher comes first. */
         priority?: number;
         /** serverList: defaults to 20. */
@@ -1594,6 +1594,7 @@ declare const equicord: {
         user(id: string): Record<string, any> | undefined;
         guild(id: string): Record<string, any> | undefined;
         guilds(): Record<string, any>[];
+        guildSettings(): Record<string, any>[];
         channel(id: string): Record<string, any> | undefined;
         channels(guildId?: string): Record<string, any>[];
         cachedDmSummaries(): { channel_id: string; id: string; authorId: string; hasQuestion: boolean; isBot: boolean; group: boolean; }[];
@@ -1607,6 +1608,7 @@ declare const equicord: {
         blocked(): Record<string, any>[];
         voiceState(userId: string): Record<string, any> | undefined;
         voiceChannelUsers(channelId: string): Record<string, any>[];
+        voiceStates(): Record<string, any>[];
         presence(userId: string): Record<string, any> | undefined;
         messages(channelId: string, limit?: number): Record<string, any>[];
         message(channelId: string, messageId: string): Record<string, any> | undefined;
