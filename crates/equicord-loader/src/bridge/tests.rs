@@ -18088,9 +18088,7 @@ fn profile_collections_hide_empty_songs_and_system_only_reviews() {
 #[test]
 fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
     use crate::components::settings::tabs::plugins::dispatch_ext_action;
-    use crate::plugin_api::profile_sections::{
-        select_tab, test_age_tabs, test_modal_sections, test_sections, test_tabs,
-    };
+    use crate::plugin_api::profile_sections::{select_tab, test_modal_sections, test_sections, test_tabs};
     let mut rig = Rig::new();
     let plugin = "SongSpotlight";
     settings_model::set("plugins.SongSpotlight.enabled", true);
@@ -18154,8 +18152,6 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
     }
     for (index, icon) in [(0, "icons/Stop.svg"), (1, "icons/Play.svg")] {
         rig.after("test:end", &json!({"index":index}).to_string());
-        test_age_tabs(user);
-        test_tabs(user);
         rig.pump();
         assert_eq!(test_tabs(user).0[0].1["children"][1]["children"][2]["icon"], icon);
     }
@@ -18166,8 +18162,6 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
         assert_eq!(test_tabs(user).0[0].1["children"][0]["children"][2]["tooltip"], tooltip);
     }
     rig.after("test:error", "{}");
-    test_age_tabs(user);
-    test_tabs(user);
     rig.pump();
     assert_eq!(
         test_tabs(user).0[0].1["children"][0]["children"][2]["icon"],
@@ -18197,6 +18191,7 @@ fn song_spotlight_defers_tab_requests_and_offers_editing_only_on_our_profile() {
             r#"
         })({
             ...equicord,
+            native: { ...equicord.native, showToast() {} },
             stores: { ...equicord.stores, me: () => ({id:"848339671629299742"}) }
         }, async () => {
             if (!equicord.storage.get("attempted")) {
@@ -18235,6 +18230,15 @@ fn song_spotlight_defers_tab_requests_and_offers_editing_only_on_our_profile() {
         OPENED.lock().unwrap().pop(),
         Some(json!({"type":"plugin_settings","name":plugin}))
     );
+    rig.ui_action(plugin, "manager", "add-song", Some("https://example.org/preview.ogg"));
+    rig.pump();
+    assert_eq!(
+        test_tabs(me).0[0].1["children"][0]["children"][1]["action"],
+        "preview:https://example.org/preview.ogg"
+    );
+    rig.ui_action(plugin, "manager", "clear", None);
+    rig.pump();
+    assert_eq!(test_tabs(me).0[0].1["children"][1]["action"], "edit");
     rig.disable(plugin);
 }
 
