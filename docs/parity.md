@@ -219,7 +219,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | rpcEditor | edits matching activities on initial gateway presence and subsequent presence updates. Does not patch the local activity store |
 | scheduledMessages | local phantom messages show scheduled times and store reactions. Missing attachment scheduling. Native display and reaction refresh need live verification |
 | searchFix | flips sort order and resets offsets above 5000 in the native search builder. Falls back to blocking oversized GETs if the hook misses. Live pagination needs verification |
-| sedEnhanced | does not edit the replied-to own message when replying, always targets the last own message |
+| sedEnhanced | targets the author's own reply target and rejects foreign or incomplete references. Without a reply or cached target it checks only the last 50 loaded messages |
 | sendTimestamps | plain text date input instead of a date picker |
 | serverInfo | no click to view the server icon or banner full size, user rows do not open profiles, mutual users tab shows no mutual server icons, owner avatar not clickable; no info icon on the server header menu row |
 | showAllMessageButtons | only forces the delete button and hides quick reacts, the rest of the shift-expanded hover bar is not forced (unclear), pin is a plugin popover button rather than the native pin button and shows without checking pin permission |
