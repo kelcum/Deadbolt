@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use serde_json::Value;
@@ -1521,10 +1521,26 @@ fn render_extension_node_at(
                 let size = node["size"].as_f64().unwrap_or(16.0) as f32;
                 let (color, hover, _) = Gpui::slot_icon_colors(node);
                 let icon = g.hover_icon(icon_path, size, color, hover);
-                if let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty())
+                let icon = if let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty())
                     && let Some(place) = next()
                 {
                     g.child(icon, g.cover_button_owned(place, "", tooltip, 0, |_| {}))
+                } else {
+                    icon
+                };
+                if slot == "message_accessory"
+                    && owner == "MessageLinkTooltip"
+                    && let Some(target) = node["hoverMessageId"].as_str().and_then(|id| id.parse().ok())
+                {
+                    static HOVERED: AtomicU64 = AtomicU64::new(0);
+                    g.attach_hover_id(icon, target, &HOVERED, |message, entered, _| {
+                        if entered {
+                            bridge::dispatch_event(
+                                "equicord:message-link-hover",
+                                serde_json::json!({"messageId": message.to_string()}),
+                            );
+                        }
+                    })
                 } else {
                     icon
                 }
