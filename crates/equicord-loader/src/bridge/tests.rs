@@ -22169,6 +22169,52 @@ fn the_edit_box_button_is_only_for_your_own_messages() {
 }
 
 #[test]
+fn friend_codes_retries_on_refresh_and_marks_only_the_copied_link() {
+    let mut rig = Rig::new();
+    let plugin = "FriendCodes";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name FriendCodes\n"))
+        .unwrap();
+    settings_model::set("plugins.FriendCodes.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "let calls = 0; ((equicord) => {\n",
+            code,
+            r#"
+        })({...equicord,
+            RestAPI: {async get() {
+                equicord.storage.set("calls", ++calls);
+                if (calls === 1) throw new Error("offline");
+                return {body:[{code:"alpha"},{code:"beta"}]};
+            }},
+            native: {...equicord.native, copyToClipboard(text) {
+                equicord.storage.set("copied",text);
+                return true;
+            }}
+        });"#,
+        ]
+        .concat(),
+    );
+    rig.render_ui(plugin, "");
+    rig.pump();
+    let error = rig.render_ui(plugin, "").unwrap();
+    assert!(error.to_string().contains("Failed to load friend codes"));
+    assert_eq!(rig.storage(plugin)["calls"], 1);
+    rig.ui_action(plugin, "", "refresh", None);
+    rig.pump();
+    rig.ui_action(plugin, "", "copy:beta", None);
+    assert_eq!(rig.storage(plugin)["copied"], "https://discord.gg/beta");
+    let panel = rig.render_ui(plugin, "").unwrap();
+    assert_eq!(panel["children"][1]["children"][0]["children"][1]["label"], "Copy");
+    assert_eq!(panel["children"][2]["children"][0]["children"][1]["label"], "Copied!");
+    rig.ui_action(plugin, "", "copy:missing", None);
+    assert_eq!(rig.storage(plugin)["copied"], "https://discord.gg/beta");
+    rig.disable(plugin);
+}
+
+#[test]
 fn parity_e_and_f_plugins_run_their_core_paths() {
     let mut rig = Rig::new();
     let rest = rig.record_rest();

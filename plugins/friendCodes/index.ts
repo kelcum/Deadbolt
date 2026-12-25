@@ -16,6 +16,14 @@ let invites: FriendInvite[] = [];
 let loading = false;
 let loadedOnce = false;
 let errorText = "";
+let copied = "";
+let copyTimer: number | undefined;
+const panels = new Set<() => void>();
+
+function refreshPanels(): void {
+    for (const refresh of panels) refresh();
+    equicord.refreshSettingsTab();
+}
 
 function formatExpiry(expiresAt?: string): string {
     const ms = expiresAt ? Date.parse(expiresAt) : NaN;
@@ -82,9 +90,9 @@ function buildPanelBody(): Equicord.UiNode {
                             {
                                 type: "button",
                                 id: `fc-copy-${invite.code}`,
-                                label: "Copy",
+                                label: copied === invite.code ? "Copied!" : "Copy",
                                 icon: "icons/Copy.svg",
-                                variant: "primary",
+                                variant: copied === invite.code ? "positive" : "primary",
                                 size: "small",
                                 action: `copy:${invite.code}`,
                             },
@@ -98,49 +106,50 @@ function buildPanelBody(): Equicord.UiNode {
     return { type: "stack", gap: 10, children };
 }
 
-async function loadInvites(onUpdate?: () => void): Promise<void> {
+async function loadInvites(): Promise<void> {
+    if (loading) return;
+    loadedOnce = true;
     loading = true;
     errorText = "";
-    onUpdate?.();
+    refreshPanels();
     try {
         const res = await RestAPI.get<FriendInvite[]>({ url: "/users/@me/invites" });
         invites = Array.isArray(res.body) ? res.body : [];
-        loadedOnce = true;
     } catch {
         errorText = "Failed to load friend codes.";
     } finally {
         loading = false;
-        onUpdate?.();
+        refreshPanels();
     }
 }
 
-async function createInvite(onUpdate?: () => void): Promise<void> {
+async function createInvite(): Promise<void> {
+    if (loading) return;
     loading = true;
     errorText = "";
-    onUpdate?.();
+    refreshPanels();
     try {
         const res = await RestAPI.post<FriendInvite>({ url: "/users/@me/invites", body: {} });
-        if (res.body?.code) {
-            invites = [...invites, res.body];
-            showToast?.(`Created friend code ${res.body.code}.`, "success");
-        }
+        if (!res.body?.code) throw new Error("Missing friend code");
+        invites = [...invites, res.body];
     } catch {
         errorText = "Failed to create a friend code.";
     } finally {
         loading = false;
-        onUpdate?.();
+        refreshPanels();
     }
 }
 
-function revokeAllInvites(onUpdate?: () => void): void {
+function revokeAllInvites(): void {
     confirmAction({
         title: "Revoke All Friend Codes",
         body: "Revoke every active friend code on your account?",
         confirmText: "Revoke All",
         async onConfirm() {
+            if (loading || !invites.length) return;
             loading = true;
             errorText = "";
-            onUpdate?.();
+            refreshPanels();
             try {
                 await RestAPI.del({ url: "/users/@me/invites" });
                 invites = [];
@@ -149,45 +158,50 @@ function revokeAllInvites(onUpdate?: () => void): void {
                 errorText = "Failed to revoke friend codes.";
             } finally {
                 loading = false;
-                onUpdate?.();
+                refreshPanels();
             }
         },
     });
 }
 
-function handleAction(action: string, onUpdate?: () => void): void {
+function handleAction(action: string): void {
     if (action === "refresh") {
-        void loadInvites(onUpdate);
+        void loadInvites();
     } else if (action === "create") {
-        void createInvite(onUpdate);
+        void createInvite();
     } else if (action === "revoke") {
-        revokeAllInvites(onUpdate);
+        revokeAllInvites();
     } else if (action.startsWith("copy:")) {
         const code = action.slice(5);
-        if (copyToClipboard?.(`https://discord.gg/${code}`)) {
-            showToast?.("Copied friend code link!", "success");
+        if (!invites.some(invite => invite.code === code)) return;
+        if (!copyToClipboard?.(`https://discord.gg/${code}`)) {
+            showToast?.("Could not copy friend code.", "warning");
+            return;
         }
+        if (copyTimer !== undefined) clearTimeout(copyTimer);
+        copied = code;
+        refreshPanels();
+        copyTimer = setTimeout(() => {
+            copied = "";
+            copyTimer = undefined;
+            refreshPanels();
+        }, 1000);
     }
 }
 
 function openFriendCodesModal(): void {
-    let closed = false;
+    const refresh = () => modal.update({ body: buildPanelBody() });
     const modal = openModal({
         title: "Your Friend Codes",
         size: "md",
         body: buildPanelBody(),
-        onAction(action) {
-            handleAction(action, () => {
-                if (!closed) modal.update({ body: buildPanelBody() });
-            });
-        },
+        onAction: handleAction,
         onClose() {
-            closed = true;
+            panels.delete(refresh);
         },
     });
-    void loadInvites(() => {
-        if (!closed) modal.update({ body: buildPanelBody() });
-    });
+    panels.add(refresh);
+    void loadInvites();
 }
 
 definePlugin({
@@ -212,16 +226,18 @@ definePlugin({
 
     settingsAboutComponent() {
         if (!loadedOnce && !loading) {
-            void loadInvites(() => equicord.refreshSettingsTab());
+            void loadInvites();
         }
         return buildPanelBody();
     },
 
-    onAboutAction(action) {
-        handleAction(action, () => equicord.refreshSettingsTab());
-    },
+    onAboutAction: handleAction,
 
     stop() {
+        panels.clear();
+        if (copyTimer !== undefined) clearTimeout(copyTimer);
+        copyTimer = undefined;
+        copied = "";
         invites = [];
         loading = false;
         loadedOnce = false;
