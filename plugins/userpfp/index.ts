@@ -1,9 +1,9 @@
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
-import { readClipboard } from "@utils/clipboard";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
+import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -12,11 +12,13 @@ const CUSTOM_KEY = "vencord-custom-avatars";
 
 const settings = definePluginSettings({
     overrideServerAvatars: {
+        onChange: () => refreshMessageDecorations(),
         type: OptionType.BOOLEAN,
         description: "Override server avatars with custom avatars or the default user avatar if no custom avatar is set.",
         default: true,
     },
     preferNitro: {
+        onChange: () => refreshMessageDecorations(),
         description: "Which avatar to use if both default animated (Nitro) pfp and UserPFP avatars are present",
         type: OptionType.SELECT,
         options: [
@@ -33,51 +35,16 @@ const settings = definePluginSettings({
 });
 
 let customAvatars: Record<string, string> = {};
-let running = false;
+let remote: Record<string, string> = {};
+let generation = 0;
 
-function openSetAvatarFlow(targetId: string): void {
-    const user = UserStore.getUser(targetId);
-    const displayName = user?.global_name || user?.username || targetId;
-    const clip = (readClipboard?.() || "").trim();
-    const hasClipUrl = /^(https?:\/\/\S+|data:image\/\S+)$/i.test(clip);
-
-    if (hasClipUrl) {
-        confirmAction({
-            title: `Set Avatar - ${displayName}`,
-            body: `Set clipboard image as local custom avatar for ${displayName}?\n${clip}\n\nNote: local avatars are only visible to you.`,
-            confirmText: "Save Avatar",
-            onConfirm() {
-                customAvatars[targetId] = clip;
-                void DataStore.set(CUSTOM_KEY, customAvatars);
-                showToast?.(`UserPFP: set custom avatar for ${displayName}.`, "success");
-            },
-        });
-        return;
-    }
-
-    if (customAvatars[targetId]) {
-        confirmAction({
-            title: `Custom Avatar - ${displayName}`,
-            body: `Current custom avatar:\n${customAvatars[targetId]}\n\nCopy a new image URL to your clipboard to replace it, or click Delete to remove.`,
-            confirmText: "Delete Custom Avatar",
-            onConfirm() {
-                delete customAvatars[targetId];
-                void DataStore.set(CUSTOM_KEY, customAvatars);
-                showToast?.(`UserPFP: removed custom avatar for ${displayName}.`, "info");
-            },
-        });
-        return;
-    }
-
-    showToast?.("Copy an image URL first.", "info");
-}
-
-async function initData(): Promise<void> {
-    const savedCustom = await DataStore.get<Record<string, string>>(CUSTOM_KEY);
-    if (!running) return;
-    if (savedCustom && typeof savedCustom === "object") {
-        customAvatars = { ...savedCustom, ...customAvatars };
-    }
+function avatar(id: string, hash?: string, serverAvatar?: string) {
+    if (!/^\d+$/.test(id)) return null;
+    if (serverAvatar && !settings.store.overrideServerAvatars) return null;
+    if (!serverAvatar && settings.store.preferNitro && hash?.startsWith("a_")) return null;
+    const src = customAvatars[id] ?? remote[id];
+    if (typeof src !== "string" || !src.startsWith("https://")) return null;
+    return { type: "avatar", userId: id, src } as const;
 }
 
 definePlugin({
@@ -90,16 +57,81 @@ definePlugin({
     contextMenus: {
         "user-context"(children, { userId }) {
             if (!userId) return;
-            children.push([{ id: "set-avatar", label: "Set Avatar", onClick: () => openSetAvatarFlow(userId) }]);
+            children.push([{
+                id: "set-avatar", label: "Set Avatar",
+                onClick() {
+                    const user = UserStore.getUser(userId);
+                    let draft = customAvatars[userId] ?? "";
+                    const modal = openModal({
+                        title: "Set Avatar - " + (user?.global_name || user?.username || userId),
+                        size: "sm",
+                        body: { type: "input", id: "url", action: "url", value: draft, placeholder: "HTTPS image URL" },
+                        footer: [
+                            ...(draft ? [{ label: "Remove", action: "remove" }] : []),
+                            { label: "Save", action: "save" },
+                        ],
+                        onAction(action, value) {
+                            if (action === "url") draft = value?.trim() ?? "";
+                            if (action === "remove") delete customAvatars[userId];
+                            else if (action === "save") {
+                                try {
+                                    const url = new URL(draft);
+                                    if (url.protocol !== "https:" || url.username || url.password) throw new Error();
+                                    customAvatars[userId] = url.href;
+                                } catch {
+                                    showToast?.("Enter an HTTPS image URL.", "danger");
+                                    return;
+                                }
+                            } else return;
+                            void DataStore.set(CUSTOM_KEY, customAvatars);
+                            refreshMessageDecorations(userId);
+                            modal.close();
+                        },
+                    });
+                },
+            }]);
         },
     },
 
-    start() {
-        running = true;
-        void initData();
+    async start() {
+        const run = ++generation;
+        const saved = await DataStore.get<Record<string, string>>(CUSTOM_KEY);
+        if (run !== generation) return;
+        customAvatars = { ...saved, ...customAvatars };
+        refreshMessageDecorations();
+        try {
+            const response = await fetch(settings.store.databaseSource || DEFAULT_DB_URL);
+            if (!response.ok) return;
+            const data = await response.json();
+            if (run !== generation || !data?.avatars) return;
+            for (const [id, url] of Object.entries(data.avatars)) {
+                if (/^\d+$/.test(id) && typeof url === "string" && url.startsWith("https://raw.githubusercontent.com/UserPFP/img/")) {
+                    remote[id] = url;
+                }
+            }
+            refreshMessageDecorations();
+        } catch {
+            console.error("Could not load the UserPFP database");
+        }
     },
 
     stop() {
-        running = false;
+        generation++;
+        remote = {};
+        customAvatars = {};
+    },
+
+    renderMessageDecoration({ message }) {
+        const author = message.author;
+        const node = author?.id && avatar(author.id, author.avatar, message.member?.avatar);
+        return node ? { ...node, size: 20 } : null;
+    },
+
+    renderProfileSection: {
+        includeModal: true,
+        render({ userId }) {
+            const node = avatar(userId, UserStore.getUser(userId)?.avatar);
+            return node ? { ...node, size: 80 } : null;
+        },
     },
 });
