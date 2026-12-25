@@ -18194,6 +18194,71 @@ fn show_connections_keeps_modal_visibility_separate_from_popouts() {
 }
 
 #[test]
+fn profile_tabs_are_modal_only_and_keep_each_users_selection() {
+    use crate::plugin_api::profile_sections::{select_tab, test_modal_sections, test_sections, test_tabs};
+    let mut rig = Rig::new();
+    rig.load(
+        "TestTabs",
+        r#"
+        equicord.definePlugin({
+            renderProfileSection: { includeModal:true, render:()=>"section" },
+            renderProfileTab: { label:"First", priority:10, async render({user, isModal}) {
+                return isModal && user.id === "848339671629299742" ? "first body" : null;
+            }},
+            start() {
+                const {addProfileTab} = equicord.ui.profileTabs;
+                addProfileTab("same","Second",({userId})=>["second body",userId],5);
+                addProfileTab("broken","Broken",()=>{throw Error("fixture")});
+            },
+            gateway: { REMOVE_TAB:()=>equicord.ui.profileTabs.removeProfileTab("same") }
+        });
+    "#,
+    );
+    rig.load(
+        "OtherTabs",
+        r#"
+        equicord.definePlugin({start() {
+            equicord.ui.profileTabs.addProfileTab("same","Third",()=>"third body");
+        }});
+    "#,
+    );
+    let user = 848339671629299742;
+    test_sections(user, false);
+    test_sections(user, true);
+    assert!(test_tabs(user).0.is_empty());
+    test_tabs(user + 1);
+    rig.pump();
+    assert_eq!(test_sections(user, false).len(), 1);
+    assert_eq!(test_sections(user, true).len(), 1);
+    assert_eq!(test_modal_sections(user)[0].2["text"], "section");
+    let (tabs, selected) = test_tabs(user);
+    assert_eq!(
+        tabs.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+        ["First", "Second", "Third"]
+    );
+    assert_eq!(tabs[selected].1["text"], "first body");
+    select_tab(user, "TestTabs", "same");
+    let (tabs, selected) = test_tabs(user);
+    assert_eq!(selected, 1);
+    assert_eq!(tabs[selected].1["children"][1]["text"], user.to_string());
+    assert_eq!(test_tabs(user + 1).0[0].0, "Second");
+    assert_eq!(test_tabs(user + 1).1, 0);
+    rig.after("REMOVE_TAB", "{}");
+    test_tabs(user);
+    rig.pump();
+    let (tabs, selected) = test_tabs(user);
+    assert_eq!(selected, 0);
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(tabs[1].1["text"], "third body");
+    rig.disable("OtherTabs");
+    test_tabs(user);
+    rig.pump();
+    assert_eq!(test_tabs(user).0.len(), 1);
+    rig.disable("TestTabs");
+    assert!(test_tabs(user).0.is_empty());
+}
+
+#[test]
 fn profile_sections_render_per_user_and_side_in_priority_order() {
     use crate::plugin_api::profile_sections::{test_age_sections, test_sections};
 

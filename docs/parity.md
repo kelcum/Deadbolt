@@ -8,7 +8,7 @@ How the plugins and plugin APIs here compare with Equicord for the web client. C
 
 ## APIs
 
-28 at parity, 0 partial. APIs that only need live testing count as parity. Gaps that need React, JSX, a DOM or Electron are left out. Testing notes are also in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md).
+28 at parity, 1 partial. APIs that only need live testing count as parity. Gaps that need React, JSX, a DOM or Electron are left out. Testing notes are also in the [plugin API README](../crates/equicord-loader/src/plugin_api/README.md).
 
 At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, HeaderBar, MemberListDecorators, MessageAccessories, MessageDecorations, MessageEvents, MessagePopover, MessageUpdater, NicknameIcons, Notices, Notifications, PluginManager, ProfileCollections, ProfileSections, ServerList, Settings, SettingsSync, Styles, SurfaceClasses, Themes, UserArea, UserSettingDefinitions, UserSettings.
 
@@ -26,6 +26,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 | Notifications | README Needs Tested: icon and image side by side on Linux and macOS; desktop click callback on Windows x64, click and dismiss callbacks on Linux x64 and macOS arm64; toasts in the left corners and hover pause; bottom right and card appearing while Phoenix is idle on Linux and macOS; macOS arm64 desktop notifications; the Linux desktop notification on screen |
 | ProfileCollections | README Needs Tested: collections after the profile widgets in the DM sidebar, sections under Member Since |
 | ProfileSections | Popout and sidebar placement needs testing on Linux and macOS. Full profile sections opt in with `includeModal` on Windows and Linux x86-64 |
+| ProfileTabs | Partial. Plugin tabs share a row under Member Since in the full profile on Windows and Linux x86-64. Placement alongside Phoenix's own tabs is missing. |
 | ServerList | README Needs Tested: Questify selected state while its list is open; rail face icon tiles on macOS arm64; Windows arm64 and Linux arm64 not checked. Check nudgeOnClick on press and release. |
 | SurfaceClasses | box-shadow in style draws on userArea on Windows x64, not seen on membersList or channelList, not checked on Linux and macOS |
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |

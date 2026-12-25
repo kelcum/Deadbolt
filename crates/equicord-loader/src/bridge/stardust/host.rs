@@ -276,8 +276,9 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
                         owner,
                         &scoped,
                         payload["priority"].as_f64().unwrap_or_default(),
+                        profile_sections::Kind::Section,
                         false,
-                        false,
+                        "",
                     );
                     return Ok(json!(true));
                 }
@@ -285,7 +286,11 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
                     if let Some(ids) = SECTIONS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(owner) {
                         ids.remove(id);
                     }
-                    return Ok(json!(profile_sections::remove(&scoped, false)));
+                    return Ok(json!(profile_sections::remove(
+                        owner,
+                        &scoped,
+                        profile_sections::Kind::Section
+                    )));
                 }
                 "profileSectionResult" => return Ok(json!(profile_sections::accept(owner, payload))),
                 "messageAccessoryResult" => {

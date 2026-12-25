@@ -399,6 +399,7 @@ declare namespace Equicord {
         headerBarButton?: Equicord.HeaderBarButtonData;
         /** Added near Member Since in user profiles. Higher priorities render first. */
         renderProfileSection?: { render: Equicord.ProfileSectionFactory; priority?: number; includeModal?: boolean; };
+        renderProfileTab?: { label: string; render: Equicord.ProfileTabFactory; priority?: number; };
         /** Added after the profile sections. Higher priorities render first. */
         renderProfileCollection?: { render: Equicord.ProfileCollectionFactory; priority?: number; };
     }
@@ -1292,6 +1293,17 @@ declare namespace Equicord {
         removeProfileSection(id: string, target?: string): boolean;
     }
 
+    interface ProfileTabProps extends ProfileSectionProps {
+        readonly user: Record<string, any> & { readonly id: string; };
+    }
+
+    type ProfileTabFactory = (props: ProfileTabProps) => ProfileSection | Promise<ProfileSection>;
+
+    interface ProfileTabRegistry {
+        addProfileTab(id: string, label: string, render: ProfileTabFactory, priority?: number): void;
+        removeProfileTab(id: string): boolean;
+    }
+
     interface ProfileCollectionProps {
         readonly user: Record<string, any> & { readonly id: string; };
         readonly isSideBar: boolean;
@@ -1544,6 +1556,7 @@ declare const equicord: {
         readonly serverList: Equicord.UiSlotRegistry;
         readonly nicknameIcons: Equicord.NicknameIconRegistry;
         readonly profileSections: Equicord.ProfileSectionRegistry;
+        readonly profileTabs: Equicord.ProfileTabRegistry;
         readonly profileCollections: Equicord.ProfileCollectionRegistry;
         readonly modals: {
             alert(title: string | { title: string; body?: string; message?: string; }, body?: string): boolean;

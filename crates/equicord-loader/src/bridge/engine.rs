@@ -1086,15 +1086,17 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         &owner,
                         payload["id"].as_str().unwrap_or_default(),
                         priority,
-                        payload["isCollection"].as_bool() == Some(true),
+                        crate::plugin_api::profile_sections::kind(&payload),
                         payload["includeModal"].as_bool() == Some(true),
+                        payload["label"].as_str().unwrap_or_default(),
                     );
                     json!({ "ok": true })
                 }
                 "removeProfileSection" => json!({
                     "ok": crate::plugin_api::profile_sections::remove(
+                        &owner,
                         payload["id"].as_str().unwrap_or_default(),
-                        payload["isCollection"].as_bool() == Some(true),
+                        crate::plugin_api::profile_sections::kind(&payload),
                     )
                 }),
                 "profileSectionResult" => json!({
