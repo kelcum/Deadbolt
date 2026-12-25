@@ -95,6 +95,7 @@ function rebuildRegisteredBadges(fromRemote: boolean) {
 }
 
 async function loadBadges(notify = false): Promise<boolean> {
+    const generation = ++fetchGeneration;
     const rawUrl = (settings.store.apiUrl || "https://badges.equicord.org/").trim();
     if (!rawUrl || !rawUrl.startsWith("https://") || !URL.canParse(rawUrl)) {
         if (notify && active) {
@@ -103,23 +104,25 @@ async function loadBadges(notify = false): Promise<boolean> {
         return false;
     }
 
-    const generation = ++fetchGeneration;
     const url = rawUrl.endsWith("/") ? `${rawUrl}users` : `${rawUrl}/users`;
     try {
         const res = await fetch(url);
-        if (!active || generation !== fetchGeneration || !res.ok) return false;
+        if (!active || generation !== fetchGeneration) return false;
+        if (!res.ok) throw new Error(`Badge request failed (${res.status}).`);
         const parsed = await res.json<{ users?: Record<string, RemoteBadge[]>; }>();
-        if (!active || generation !== fetchGeneration || !parsed?.users || typeof parsed.users !== "object") return false;
+        if (!active || generation !== fetchGeneration) return false;
+        if (!parsed?.users || typeof parsed.users !== "object" || Array.isArray(parsed.users))
+            throw new Error("Invalid badge list.");
 
         rawUsers.clear();
         for (const [uid, list] of Object.entries(parsed.users)) {
-            if (Array.isArray(list) && list.length) {
-                rawUsers.set(uid, list);
-            }
+            if (!Array.isArray(list)) continue;
+            const badges = list.filter(b => typeof b?.badge === "string" && typeof b.mod === "string" && !BLOCKED_MODS.has(b.mod.toLowerCase()));
+            if (badges.length) rawUsers.set(uid, badges);
         }
         loadedFromRemote = true;
         rebuildRegisteredBadges(true);
-        await DataStore.set(CACHE_KEY, Object.fromEntries(badgeCache));
+        await DataStore.set(CACHE_KEY, Object.fromEntries(rawUsers));
         if (notify && active && generation === fetchGeneration) {
             showToast?.("Successfully refetched global badges!", "success");
         }
@@ -141,7 +144,7 @@ const settings = definePluginSettings({
         onChange() {
             if (active) void loadBadges();
         },
-        isValid: value => !!value,
+        isValid: value => value.trim().startsWith("https://") && URL.canParse(value.trim()),
     },
     apiUrlPermission: {
         type: OptionType.COMPONENT,
@@ -182,10 +185,7 @@ const settings = definePluginSettings({
             const opt = BADGE_OPTIONS.find(o => o.value === action);
             if (!opt) return;
             settings.store[opt.value] = value === "true";
-            if (active) {
-                rebuildRegisteredBadges(loadedFromRemote);
-                void loadBadges();
-            }
+            if (active) rebuildRegisteredBadges(loadedFromRemote);
         },
     },
     showCustom: { type: OptionType.BOOLEAN, description: "Show Custom Badges", default: true, restartNeeded: false, hidden: true },
