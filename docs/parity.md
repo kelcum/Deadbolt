@@ -148,7 +148,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | implicitRelationships | Searchable settings tab with affinity sorting, native cached names and on-demand member lookup in shared servers. The Friends section is missing. |
 | inRole | The command and role menu show cached members with nicknames and user mentions. The role menu depends on Phoenix exposing the role ID and developer mode is left unchanged. |
 | invisibleChat | Shows a hidden message indicator and Decrypt only for recognized content. The local encoding remains incompatible with upstream StegCloak. |
-| inviteDefaults | Fills missing fields and replaces the standard seven day, unlimited, permanent membership combination on submission. Cannot distinguish an explicit choice of that combination. The dialog still shows Phoenix defaults. |
+| inviteDefaults | Fills missing fields and replaces the standard seven day, unlimited, permanent membership combination on submission. Skips targeted, scheduled event and flagged invites. Cannot distinguish an explicit choice of the standard combination. The dialog still shows Phoenix defaults. |
 | iRememberYou | Groups users by server with avatars, profile actions and search. The list is in plugin settings. Initial member collection is limited to 1000 members per owned server. |
 | ircColors | Colors cached message authors and guild member names. Preserving role colors leaves all member rows unchanged. Native colors need live verification. |
 | jumpToTop | Uses native Phoenix navigation and skips forum posts. Requests the first message before jumping. The fallback to the channel ID still needs live verification. |
