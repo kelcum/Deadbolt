@@ -7897,6 +7897,65 @@ fn message_link_tooltips_load_on_hover_and_use_reply_and_forward_content() {
 }
 
 #[test]
+fn message_link_tooltips_retry_server_errors_and_follow_compact_mode() {
+    use crate::plugin_api::{extensions, message_accessories};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let mut rig = Rig::new();
+    let plugin = "MessageLinkTooltip";
+    let channel = 100000000000000010;
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"100000000000000010","type":1}"#);
+    crate::api::rest::set_test_mock(Some(|_: &Value| {
+        let status = match CALLS.fetch_add(1, Ordering::Relaxed) {
+            0 | 1 => 503,
+            2 => 200,
+            _ => 403,
+        };
+        let text = json!([{"id":"100000000000000098","channel_id":"100000000000000010","author":{"username":"Bob"},"content":"hello"}]).to_string();
+        Ok(crate::api::rest::Response {
+            status,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    rig.builtin(plugin);
+    let message = json!({
+        "author":{"id":"1"},
+        "content":"https://discord.com/channels/@me/100000000000000010/100000000000000098 https://discord.com/channels/@me/100000000000000010/100000000000000097"
+    });
+    rig.message_accessory(plugin, channel, 201, message);
+    for id in ["100000000000000098", "100000000000000097"] {
+        rig.after("equicord:message-link-hover", &json!({"messageId":id}).to_string());
+        rig.pump();
+    }
+    assert_eq!(CALLS.load(Ordering::Relaxed), 4);
+    let render = || {
+        let entries = extensions::visible_for_slot("message_accessory");
+        message_accessories::resolve(channel, 201, entries, || None)
+            .into_iter()
+            .filter_map(|child| child.entry)
+            .find(|entry| entry.owner == plugin)
+            .map(|entry| entry.meta["node"]["children"].clone())
+    };
+    render();
+    rig.pump();
+    let icons = render().unwrap();
+    assert_eq!(icons[0]["tooltip"], "Bob\nhello");
+    assert_eq!(icons[1]["tooltip"], "Preview message");
+    let compact = crate::api::local_net::base64_encode(&[0x32, 5, 0x8a, 1, 2, 8, 1]);
+    let data = json!({"settings":{"type":1,"proto":compact}}).to_string();
+    crate::api::state::ingest("USER_SETTINGS_PROTO_UPDATE", &data);
+    rig.after("USER_SETTINGS_PROTO_UPDATE", &data);
+    render();
+    rig.pump();
+    assert_eq!(render().unwrap()[0]["tooltip"], "Bob: hello");
+    assert_eq!(CALLS.load(Ordering::Relaxed), 4);
+    crate::api::rest::clear_test_mock();
+    crate::api::state::reset();
+}
+
+#[test]
 fn linked_previews_share_requests_and_respect_source_edits() {
     use crate::plugin_api::{extensions, message_accessories};
     use std::sync::atomic::{AtomicUsize, Ordering};
