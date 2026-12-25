@@ -20331,6 +20331,60 @@ fn profile_tab_labels_follow_the_render_for_each_user() {
 }
 
 #[test]
+fn fake_profile_themes_copy_the_colors_shown_on_each_card() {
+    use crate::plugin_api::profile_sections::test_sections;
+
+    let mut rig = Rig::new();
+    let plugin = "FakeProfileThemes";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name FakeProfileThemes\n"))
+        .unwrap();
+    settings_model::set("plugins.FakeProfileThemes.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+            })({...equicord,
+                stores: {...equicord.stores,
+                    activeChannelId: () => "11",
+                    profile() {
+                        const tags = value => Array.from(value, c => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
+                        return {
+                            user_profile:{bio:tags("[#112233,#445566]")},
+                            guild_member_profile:{bio:tags("[#abcdef,#000000]")}
+                        };
+                    }
+                },
+                native:{...equicord.native, showToast(){}, copyToClipboard(value) {
+                    equicord.storage.set("copied",Array.from(value.trim(), c => String.fromCodePoint(c.codePointAt(0) - 0xe0000)).join(""));
+                    return true;
+                }}
+            });"#,
+        ]
+        .concat(),
+    );
+    let user = 848339671629299742;
+    test_sections(user, false);
+    rig.pump();
+    let global = test_sections(user, false)[0].2.clone();
+    assert_eq!(global["children"][1]["children"][1]["text"], "#112233");
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"11","guild_id":"22","type":0}"#);
+    test_sections(user, true);
+    rig.pump();
+    let server = test_sections(user, true)[0].2.clone();
+    assert_eq!(server["children"][1]["children"][1]["text"], "#abcdef");
+    for (card, expected) in [(global, "[#112233,#445566]"), (server, "[#abcdef,#000000]")] {
+        let action = &card["children"][1]["children"][4]["action"];
+        rig.click("profile_section", plugin, plugin, json!({"action":action}));
+        assert_eq!(rig.storage(plugin)["copied"], expected);
+    }
+    crate::api::state::reset();
+}
+
+#[test]
 fn profile_sections_render_per_user_and_side_in_priority_order() {
     use crate::plugin_api::profile_sections::{test_age_sections, test_sections};
 
