@@ -18320,7 +18320,17 @@ fn github_repos_switches_and_sorts_groups_inside_each_profile() {
     let tabs = test_tabs(user).0;
     let rows = &tabs[0].1["children"];
     assert_eq!(rows[0]["children"][1]["label"], "zeta (3)");
-    assert_eq!(rows[1]["children"][1]["children"][1]["text"], "Project 7");
+    let card = &rows[1]["children"];
+    assert_eq!(
+        card[0]["children"][0]["src"],
+        "https://cdn.jsdelivr.net/gh/devicons/devicon@develop/icons/rust/rust-original.svg"
+    );
+    let details = &card[1]["children"];
+    assert_eq!(details[0]["text"], "person/repo7");
+    assert_eq!(details[1]["text"], "Project 7");
+    assert_eq!(details[2]["children"][1]["text"], "Rust");
+    assert_eq!(details[2]["children"][3]["text"], "7");
+    assert_eq!(card[2]["icon"], "icons/LinkExternalSmall.svg");
     assert_eq!(rows[8]["action"], "open:https://github.com/person/repo0");
     let id = json!([user, plugin]).to_string();
     for action in ["group:zeta", "sort"] {
@@ -18335,14 +18345,21 @@ fn github_repos_switches_and_sorts_groups_inside_each_profile() {
     dispatch_ext_action("profile_tab", plugin, &id, rows[1]["action"].as_str().unwrap(), None);
     rig.pump();
     assert_eq!(rig.storage(plugin)["opened"], "https://github.com/zeta/repo2");
+    let metadata = ["plugins.GitHubRepos.showLanguage", "plugins.GitHubRepos.showStars"];
+    for key in metadata {
+        settings_model::set(key, false);
+    }
     select_tab(user + 1, Some((plugin, plugin)));
     test_age_tabs(user + 1);
     test_tabs(user + 1);
     rig.pump();
-    assert_eq!(
-        test_tabs(user + 1).0[0].1["children"][1]["action"],
-        "open:https://github.com/person/repo7"
-    );
+    let tabs = test_tabs(user + 1).0;
+    let row = &tabs[0].1["children"][1];
+    assert_eq!(row["action"], "open:https://github.com/person/repo7");
+    assert_eq!(row["children"][1]["children"].as_array().unwrap().len(), 2);
+    for key in metadata {
+        settings_model::write_quiet(key, None);
+    }
     rig.disable(plugin);
 }
 

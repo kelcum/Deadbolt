@@ -5,7 +5,7 @@ import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getLanguageColor } from "./colors";
 import { fetchOrgRepos, fetchReposByUserId, fetchReposByUsername, fetchUserInfo, fetchUserOrgs } from "./githubApi";
-import { GitHubConnection, RepoGroup, RepoSortMode } from "./types";
+import { GitHubConnection, GitHubRepo, RepoGroup, RepoSortMode } from "./types";
 import { buildRepoGroups, getLanguageIconUrl, languageSlug, PERSONAL_GROUP_KEY, sortGroups } from "./utils";
 
 interface LoadedProfile {
@@ -83,6 +83,50 @@ async function loadProfileRepos(conn: GitHubConnection): Promise<LoadedProfile> 
     return loaded;
 }
 
+function repoCard(repo: GitHubRepo, group?: string): Equicord.UiNode {
+    const langColor = getLanguageColor(repo.language);
+    const meta: Equicord.UiNode[] = [];
+    if (settings.store.showLanguage && repo.language) {
+        meta.push({ type: "dot", color: langColor, size: 8 }, { type: "text", text: repo.language, size: 12, color: "muted" });
+    }
+    if (settings.store.showStars) {
+        meta.push({ type: "icon", icon: "icons/Star.svg", size: 12, color: "muted" }, { type: "text", text: (repo.stargazers_count ?? 0).toLocaleString(), size: 12, color: "muted" });
+    }
+    return {
+        type: "row",
+        gap: 12,
+        align: "center",
+        padding: 10,
+        radius: 8,
+        background: "surface",
+        border: true,
+        action: `open:${repo.html_url}`,
+        children: [
+            {
+                type: "row",
+                width: 48,
+                height: 48,
+                radius: 8,
+                background: `${langColor}2b`,
+                align: "center",
+                justify: "center",
+                children: [{ type: "image", src: getLanguageIconUrl(repo.language), size: 28, radius: 0 }],
+            },
+            {
+                type: "stack",
+                gap: 4,
+                flexGrow: 1,
+                children: [
+                    { type: "text", text: group ? `${group}/${repo.name}` : repo.name, size: 14, weight: 600 },
+                    ...(repo.description ? [{ type: "text", text: repo.description, size: 13, color: "muted" } as Equicord.UiNode] : []),
+                    ...(meta.length ? [{ type: "row", gap: 4, align: "center", children: meta } as Equicord.UiNode] : []),
+                ],
+            },
+            { type: "icon", icon: "icons/LinkExternalSmall.svg", size: 16, color: "muted" },
+        ],
+    };
+}
+
 function openUserReposModal(loaded: LoadedProfile) {
     try {
         let activeKey = PERSONAL_GROUP_KEY;
@@ -138,49 +182,7 @@ function openUserReposModal(loaded: LoadedProfile) {
                 id: "github-repos-list",
                 height: 420,
                 gap: 8,
-                children: activeGroup.repos.map((repo): Equicord.UiNode => {
-                    const langColor = getLanguageColor(repo.language);
-                    const meta: Equicord.UiNode[] = [];
-                    if (settings.store.showLanguage && repo.language) {
-                        meta.push({ type: "dot", color: langColor, size: 8 }, { type: "text", text: repo.language, size: 12, color: "muted" });
-                    }
-                    if (settings.store.showStars) {
-                        meta.push({ type: "icon", icon: "icons/Star.svg", size: 12, color: "muted" }, { type: "text", text: (repo.stargazers_count ?? 0).toLocaleString(), size: 12, color: "muted" });
-                    }
-                    return {
-                        type: "row",
-                        gap: 12,
-                        align: "center",
-                        padding: 10,
-                        radius: 8,
-                        background: "surface",
-                        border: true,
-                        action: `open:${repo.html_url}`,
-                        children: [
-                            {
-                                type: "row",
-                                width: 48,
-                                height: 48,
-                                radius: 8,
-                                background: `${langColor}2b`,
-                                align: "center",
-                                justify: "center",
-                                children: [{ type: "image", src: getLanguageIconUrl(repo.language), size: 28, radius: 0 }],
-                            },
-                            {
-                                type: "stack",
-                                gap: 4,
-                                flexGrow: 1,
-                                children: [
-                                    { type: "text", text: repo.name, size: 14, weight: 600 },
-                                    ...(repo.description ? [{ type: "text", text: repo.description, size: 13, color: "muted" } as Equicord.UiNode] : []),
-                                    ...(meta.length ? [{ type: "row", gap: 4, align: "center", children: meta } as Equicord.UiNode] : []),
-                                ],
-                            },
-                            { type: "icon", icon: "icons/LinkExternalSmall.svg", size: 16, color: "muted" },
-                        ],
-                    };
-                }),
+                children: activeGroup.repos.map(repo => repoCard(repo)),
             });
             return { type: "stack", gap: 12, children };
         };
@@ -248,25 +250,7 @@ definePlugin({
                 }
                 rows.push({ type: "row", gap: 4, wrap: true, children: controls });
             }
-            for (const repo of group.repos) {
-                const meta = [
-                    settings.store.showLanguage && repo.language,
-                    settings.store.showStars && `★ ${repo.stargazers_count ?? 0}`,
-                ].filter(Boolean).join("  ");
-                const details: Equicord.UiNode[] = [
-                    { type: "text", text: `${group.label}/${repo.name}`, weight: 600 },
-                ];
-                if (repo.description) details.push({ type: "text", text: repo.description, size: 12, color: "muted" });
-                if (meta) details.push({ type: "text", text: meta, size: 12, color: "muted" });
-                rows.push({
-                    type: "row", gap: 8, action: `open:${repo.html_url}`,
-                    children: [
-                        ...(settings.store.showLanguage && repo.language
-                            ? [{ type: "dot" as const, color: getLanguageColor(repo.language), size: 8 }] : []),
-                        { type: "stack", gap: 3, children: details },
-                    ],
-                });
-            }
+            rows.push(...group.repos.map(repo => repoCard(repo, group.label)));
             rows.push({
                 type: "button", id: "github", label: "View on GitHub",
                 action: `open:https://github.com/${encodeURIComponent(group.label)}?tab=repositories`,
