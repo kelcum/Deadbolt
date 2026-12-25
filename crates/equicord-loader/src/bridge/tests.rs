@@ -8666,6 +8666,34 @@ fn image_filename_hover_uses_gif_links_and_optional_full_urls() {
 }
 
 #[test]
+fn show_all_buttons_checks_channel_pin_permissions() {
+    use crate::api::state;
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{POPOVER, resolve_nodes};
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "READY",
+        r#"{"user":{"id":"1"},"guilds":[],"private_channels":[{"type":1,"id":"10"}]}"#,
+    );
+    state::ingest("GUILD_CREATE",&json!({"id":"2","roles":[{"id":"2","permissions":"0"}],
+        "members":[{"user":{"id":"1"},"roles":[]}],"channels":[{"id":"11","type":0,"guild_id":"2"},
+        {"id":"12","type":0,"guild_id":"2","permission_overwrites":[{"id":"1","type":1,"allow":(1u64<<51).to_string()}]}]}).to_string());
+    rig.builtin("ShowAllMessageButtons");
+    for (channel, expected) in [(10, 1), (11, 0), (12, 1), (13, 0)] {
+        let id = channel + 100;
+        state::ingest(
+            "MESSAGE_CREATE",
+            &json!({"id":id.to_string(),"channel_id":channel.to_string(),"content":"example"}).to_string(),
+        );
+        let render = || resolve_nodes(POPOVER, channel, id, visible_for_slot(POPOVER));
+        render();
+        rig.pump();
+        assert_eq!(render().len(), expected, "channel {channel}");
+    }
+}
+
+#[test]
 fn message_popover_factories_click_the_latest_item_of_their_message_and_follow_the_ui_switch() {
     use crate::plugin_api::extensions::visible_for_slot;
     use crate::plugin_api::message_accessories::{POPOVER, invalidate_slot, resolve_nodes};
