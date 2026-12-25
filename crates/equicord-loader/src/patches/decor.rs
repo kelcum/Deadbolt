@@ -13,6 +13,55 @@ use crate::utils::hook::replace_direct_call;
 use crate::utils::image::{Callees, Image};
 
 static IMAGES: LazyLock<RwLock<HashMap<u64, String>>> = LazyLock::new(RwLock::default);
+static EDITED: LazyLock<RwLock<HashMap<u64, MemberImages>>> = LazyLock::new(RwLock::default);
+
+#[derive(Clone, Default)]
+struct MemberImages {
+    avatar: Option<String>,
+    decoration: Option<String>,
+}
+
+fn set_edited_images(args: &Value) -> Result<Value, String> {
+    let mut images = HashMap::new();
+    if !args[0].is_null() {
+        for (id, entry) in args[0].as_object().ok_or("expected a member image map")? {
+            let Ok(user) = id.parse() else { continue };
+            let url = |key: &str| {
+                entry[key]
+                    .as_str()
+                    .filter(|s| s.starts_with("https://") && s.len() <= 2048)
+                    .map(str::to_owned)
+            };
+            let avatar = url("avatar");
+            let decoration = url("decoration");
+            if avatar.is_some() || decoration.is_some() {
+                images.insert(user, MemberImages { avatar, decoration });
+            }
+        }
+    }
+    *EDITED.write().unwrap_or_else(|e| e.into_inner()) = images;
+    crate::plugin_api::member_list_decorators::header::redraw();
+    Ok(Value::Bool(true))
+}
+
+fn member_images(user: u64) -> MemberImages {
+    let mut images = MemberImages::default();
+    if user == 0 {
+        return images;
+    }
+    if settings_model::get_or("plugins.EditUsers.enabled", false) {
+        images = EDITED
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&user)
+            .cloned()
+            .unwrap_or_default();
+    }
+    if images.decoration.is_none() && settings_model::get_or("plugins.Decor.enabled", false) {
+        images.decoration = IMAGES.read().unwrap_or_else(|e| e.into_inner()).get(&user).cloned();
+    }
+    images
+}
 
 thread_local! {
     static MEMBER: Cell<u64> = const { Cell::new(0) };
@@ -59,24 +108,23 @@ fn locate(image: &Image, push: usize) -> Result<Vec<usize>, String> {
 extern "C-unwind" fn add_avatar(parent: usize, avatar: usize) -> usize {
     let user = MEMBER.take();
     let native = better_activities::native().expect("installed member row builders");
-    let url = if user != 0 && settings_model::get_or("plugins.Decor.enabled", false) {
-        IMAGES.read().unwrap_or_else(|e| e.into_inner()).get(&user).cloned()
-    } else {
-        None
-    };
+    let images = member_images(user);
     // SAFETY: the row gives this call both owned elements, and the original push consumes them.
     unsafe {
-        let Some(url) = url else {
+        if images.avatar.is_none() && images.decoration.is_none() {
             return native.push_element(parent, avatar);
-        };
-        let size = 38.4 * native.scale();
-        let frame = native.styled(native.line(0.0), |style| {
-            style.put(style.layout.position, 1u8);
-            style.px::<4>(style.layout.inset, -3.2);
-        });
-        let frame = native.push_picture(frame, SharedString::owned(&url), size, true);
-        let face = native.push_element(native.line(0.0), avatar);
-        native.push_element(parent, native.push_element(face, frame))
+        }
+        let mut face = native.push_element(native.line(0.0), avatar);
+        for (url, size, inset) in [(images.avatar, 32.0, 0.0), (images.decoration, 38.4, -3.2)] {
+            let Some(url) = url else { continue };
+            let layer = native.styled(native.line(0.0), |style| {
+                style.put(style.layout.position, 1u8);
+                style.px::<4>(style.layout.inset, inset);
+            });
+            let layer = native.push_picture(layer, SharedString::owned(&url), size * native.scale(), true);
+            face = native.push_element(face, layer);
+        }
+        native.push_element(parent, face)
     }
 }
 
@@ -88,6 +136,7 @@ pub fn install(image: &Image) -> String {
         Ok(sites) => sites,
         Err(err) => return format!("Decor: {err}"),
     };
+    natives::register("setEditUserImages", set_edited_images);
     natives::register("setMemberDecorations", |args| {
         let mut images = IMAGES.write().unwrap_or_else(|e| e.into_inner());
         if args[0].is_null() {
@@ -123,6 +172,39 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use crate::utils::pins::Pins;
+
+    #[test]
+    fn edit_users_images_replace_old_overrides_and_leave_decor_intact() {
+        use super::{IMAGES, member_images, set_edited_images, settings_model};
+        use serde_json::json;
+
+        let _guard = settings_model::tests::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        settings_model::set("plugins.EditUsers.enabled", true);
+        settings_model::set("plugins.Decor.enabled", true);
+        IMAGES.write().unwrap().insert(40, "https://example.test/decor".into());
+        set_edited_images(&json!([{
+            "40":{"avatar":"https://example.test/face","decoration":"https://example.test/frame"},
+            "41":{"avatar":"file:///ignored"}
+        }]))
+        .unwrap();
+        assert_eq!(member_images(40).avatar.as_deref(), Some("https://example.test/face"));
+        assert_eq!(
+            member_images(40).decoration.as_deref(),
+            Some("https://example.test/frame")
+        );
+        assert!(member_images(41).avatar.is_none());
+        set_edited_images(&json!([{"41":{"avatar":"https://example.test/second"}}])).unwrap();
+        assert!(member_images(40).avatar.is_none());
+        assert_eq!(
+            member_images(40).decoration.as_deref(),
+            Some("https://example.test/decor")
+        );
+        set_edited_images(&json!([null])).unwrap();
+        assert!(member_images(41).avatar.is_none());
+        IMAGES.write().unwrap().remove(&40);
+        settings_model::set("plugins.EditUsers.enabled", false);
+        settings_model::set("plugins.Decor.enabled", false);
+    }
 
     #[test]
     fn locates_decor_avatars() {

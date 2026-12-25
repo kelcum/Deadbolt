@@ -894,6 +894,7 @@ declare namespace Equicord {
         /** Draws each user's banner behind their member list row, keyed by user id. Null takes them away. */
         setMemberBanners?(banners: Record<string, string> | null): boolean;
         setEditUserBanners?(banners: Record<string, string> | null): boolean;
+        setEditUserImages?(images: Record<string, { avatar?: string; decoration?: string }> | null): boolean;
         setMemberDecorations?(decorations: Record<string, string | null> | null): boolean;
         hasNativeChannelTabs?(): boolean;
         setCustomUserColors?(colors: Record<string, string>): boolean;

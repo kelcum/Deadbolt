@@ -19,7 +19,7 @@ function roleColor(role?: Role) {
     if (value && Number.isInteger(value) && value > 0 && value <= 0xffffff) return "#" + value.toString(16).padStart(6, "0");
 }
 
-function defaultAvatarIndex(userId: string): number {
+export function defaultAvatarIndex(userId: string): number {
     if (!/^\d+$/.test(userId)) return 0;
     try {
         return Number((BigInt(userId) >> 22n) % 6n);

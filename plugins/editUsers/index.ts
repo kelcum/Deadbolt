@@ -5,6 +5,7 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { avatarUrlFor, defaultAvatarIndex } from "@utils/mentionAccessory";
 import { openModal } from "@utils/modal";
 import { setEditUserBanners, setEditUserColors, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
@@ -122,6 +123,13 @@ function getShopSku(input: string): string | undefined {
         return undefined;
     }
     return undefined;
+}
+
+function avatarOverride(userId: string, override: Partial<UserOverride>): string | undefined {
+    if (hasFlag(override.flags, OverrideFlags.UseDefaultAvatar))
+        return `https://cdn.discordapp.com/embed/avatars/${defaultAvatarIndex(userId)}.png`;
+    const url = typeof override.avatarUrl === "string" ? override.avatarUrl.trim() : "";
+    return url.startsWith("https://") ? url : undefined;
 }
 
 function getDecorationPreviewUrl(decoration: UserOverride["decoration"] | undefined): string | undefined {
@@ -307,7 +315,7 @@ function applyToMember(userId: string | undefined, member: Record<string, any> |
         member.nick = nextNick;
         changed = true;
     }
-    if (hasFlag(ov.flags, OverrideFlags.DisableServerAvatars) && member.avatar) {
+    if (member.avatar && (hasFlag(ov.flags, OverrideFlags.DisableServerAvatars) || hasFlag(ov.flags, OverrideFlags.UseDefaultAvatar))) {
         member.avatar = null;
         changed = true;
     }
@@ -357,8 +365,14 @@ function syncNativeOverrides(): void {
     const users = settings.plain.users ?? {};
     const colors: Record<string, { color: string; overrideRoleColor: boolean; }> = {};
     const banners: Record<string, string> = {};
+    const images: Record<string, { avatar?: string; decoration?: string }> = {};
     for (const [userId, ov] of Object.entries(users)) {
         if (!ov || typeof ov !== "object") continue;
+        const preferServer = hasFlag(ov.flags, OverrideFlags.KeepServerAvatar)
+            && !hasFlag(ov.flags, OverrideFlags.DisableServerAvatars) && !hasFlag(ov.flags, OverrideFlags.UseDefaultAvatar);
+        const avatar = preferServer ? undefined : avatarOverride(userId, ov);
+        const decoration = getDecorationPreviewUrl(ov.decoration);
+        if (avatar || decoration) images[userId] = { avatar, decoration };
         if (typeof ov.usernameColor === "string" && /^[0-9a-f]{6}$/i.test(ov.usernameColor)) {
             colors[userId] = {
                 color: ov.usernameColor.toLowerCase(),
@@ -371,6 +385,7 @@ function syncNativeOverrides(): void {
     }
     setEditUserColors?.(colors);
     setEditUserBanners?.(Object.keys(banners).length ? banners : null);
+    equicord.native.setEditUserImages?.(Object.keys(images).length ? images : null);
     refreshMemberListDecorators();
     refreshMessageDecorations();
 }
@@ -445,6 +460,13 @@ function openUserEditModal(userId: string): void {
             const useDefault = tab === "avatar" && hasFlag(override.flags, OverrideFlags.UseDefaultAvatar);
             const urlKey = tab === "avatar" ? "avatarUrl" : "bannerUrl";
             children.push({ type: "heading", title: tab === "avatar" ? "Avatar Image" : "Banner Image" });
+            if (tab === "avatar") {
+                children.push({
+                    type: "avatar", size: 80,
+                    src: avatarOverride(userId, override) ?? avatarUrlFor(userId, user).url,
+                    decorationSrc: getDecorationPreviewUrl(override.decoration),
+                });
+            }
             if (useDefault) {
                 children.push({ type: "text", text: "Using Discord's default avatar.", color: "muted" });
             } else {
@@ -753,6 +775,7 @@ definePlugin({
         active = false;
         setEditUserColors?.(null);
         setEditUserBanners?.(null);
+        equicord.native.setEditUserImages?.(null);
         refreshMemberListDecorators();
         refreshMessageDecorations();
     },
