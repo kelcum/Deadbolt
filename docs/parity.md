@@ -135,7 +135,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | greetStickerPicker | The message menu opens a picker with six welcome stickers. Single and multi-greet selections stay separate. Empty selections disable Send and messages marked deleted cannot be greeted. The native wave button is unchanged. |
 | hideAttachments | Reapplies saved choices when history loads. Show Media uses a saved snapshot even after the message leaves the cache. Without a snapshot, failed fetches leave the message hidden for retry. |
 | hideChatButtons | Detects disabled Send. Windows and Linux arm64 need live verification. Other native actions keep the toggle visible |
-| hideMessages | Skips pinned DMs when PinDMs is enabled. Hidden DMs stay in the list with new messages and typing suppressed. The header toggle is missing and hidden messages still have a placeholder. |
+| hideMessages | Targets DM rows by channel ID and adds a header toggle to reveal them. Messages and typing continue to arrive. Pinned DMs are skipped with PinDMs enabled. Row spacing needs a live check. Hidden messages still have a placeholder. |
 | hideServers | hiding strips the guild from READY so it only applies after a reconnect and unloads the whole server instead of hiding its icon, unhiding also needs a reconnect; folder row shows on servers inside a folder since the menu context has no folder; server list indicator opens a text dialog without per server unhide buttons |
 | homeTyping | Shows three animated dots over Home for DM and group typing. The overlay and Home click target need live verification. |
 | iconViewer | Searches native icon names and previews sizes with named or hex colors. No function search, CSS variable browser or image export. |

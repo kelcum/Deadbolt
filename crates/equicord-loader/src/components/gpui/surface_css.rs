@@ -174,6 +174,7 @@ impl Part {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct State {
+    pub(super) native_key: Option<u64>,
     pub(super) part: Part,
     pub(super) component: bool,
     pub(super) position: Option<(usize, usize)>,
@@ -291,10 +292,7 @@ struct Attribute {
 }
 
 impl Attribute {
-    fn matches(&self, props: &BTreeMap<String, String>) -> bool {
-        let Some(actual) = props.get(&self.name) else {
-            return false;
-        };
+    fn matches(&self, actual: &str) -> bool {
         let compare = |expected: &str, compare: fn(&str, &str) -> bool| {
             if self.ignore_case {
                 compare(&actual.to_ascii_lowercase(), &expected.to_ascii_lowercase())
@@ -387,12 +385,10 @@ impl Compound {
                     .try_fold(text, |tail, part| tail.split_once(part).map(|(_, rest)| rest))
                     .is_some()
             })
-        }) && self.attributes.iter().all(|attribute| {
-            if attribute.name == "id" {
-                !id.is_empty()
-            } else {
-                attribute.matches(attributes)
-            }
+        }) && self.attributes.iter().all(|attribute| match attribute.name.as_str() {
+            "id" => !id.is_empty(),
+            "data-native-key" => state.native_key.is_some_and(|key| attribute.matches(&key.to_string())),
+            name => attributes.get(name).is_some_and(|value| attribute.matches(value)),
         }) && self.pseudos.iter().all(|pseudo| match pseudo {
             Pseudo::Child { reverse, index } => state.position.is_some_and(|(start, end)| {
                 let n = if *reverse { end } else { start };
@@ -421,7 +417,9 @@ impl Compound {
     }
 
     fn has_data(&self) -> bool {
-        self.attributes.iter().any(|attr| attr.name != "id")
+        self.attributes
+            .iter()
+            .any(|attr| !matches!(attr.name.as_str(), "id" | "data-native-key"))
             || self
                 .pseudos
                 .iter()
@@ -431,7 +429,10 @@ impl Compound {
     fn targets_native(&self) -> bool {
         // No native element has the id of the web client's root.
         self.div
-            || self.attributes.iter().any(|attr| attr.name == "id")
+            || self
+                .attributes
+                .iter()
+                .any(|attr| matches!(attr.name.as_str(), "id" | "data-native-key"))
             || self.id.as_deref().is_some_and(|id| id != "app-mount")
             || self.pseudos.iter().any(|pseudo| {
                 matches!(pseudo, Pseudo::Is(branches) | Pseudo::Where(branches)
@@ -1481,6 +1482,10 @@ pub(super) unsafe fn placement(
     let mut fixed = false;
     let mut insets = FixedInsets::default();
     let mut fill = None;
+    let state = State {
+        native_key: key,
+        ..state
+    };
     apply(identity, id, state, |property, value| match value {
         style::Value::Transform(value) => transform = Some(value),
         style::Value::TransformOrigin(value) => origin = Some(value),
@@ -1936,6 +1941,10 @@ pub(super) unsafe fn apply_native(
         .position
         .is_some_and(|offset| unsafe { out.add(offset).read() == 1 });
     let mut original_fill = None;
+    let state = State {
+        native_key: key,
+        ..state
+    };
     apply_style(identity, id, state, absolute, |property, value| {
         if let style::Value::Color(mut color) = value
             && matches!(property, "background" | "background-tint")
@@ -2041,6 +2050,25 @@ fn surface_fixed_insets_use_viewport_edges_and_keep_auto_axes() {
         Some(style::Length::Fraction(0.5)),
     ]);
     assert_eq!(bottom_left.offset(viewport, bounds), [180.0, 185.0]);
+}
+
+#[test]
+fn native_key_selects_only_the_requested_dm_row() {
+    let sheet = compile(r#"#dm-row-frame[data-native-key="848339671629299742"] { display: none; }"#);
+    assert!(sheet.styles_ids);
+    let channel = 848339671629299742;
+    for key in [Some(channel), Some(channel + 1), None] {
+        let state = State {
+            native_key: key,
+            ..State::default()
+        };
+        let selector = &sheet.rules[0].selector;
+        assert_eq!(
+            selector.matches("dm-row-frame", &Variables::new(), state, &[]),
+            key == Some(channel)
+        );
+        assert!(!selector.matches("dm-avatar", &Variables::new(), state, &[]));
+    }
 }
 
 #[test]
