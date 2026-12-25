@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 102 are at parity, 228 are partial, 31 are stubs and 3 have no upstream.
+Of 364 plugins, 102 are at parity, 229 are partial, 30 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -259,6 +259,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | typingTweaks | Composer row shows avatars, role colors and grouped names. Self display depends on a typing event from the gateway. Missing native row replacement and clickable profiles. |
 | unindent | Trims code blocks on send, edit and display of cached messages. Up to 32 incoming rows can be replaced at once. Other plugins replacing the same text may override it. |
 | universalMention | Offers up to three cached matches in the composer after two characters and resolves typed names on send. Missing native autocomplete integration. |
+| unreadBadgeCount | Toolbar badges for three channels or threads in the current server. Tracks live messages only, up to 1,000 per channel across 256 channels. Missing initial counts and channel list placement. |
 | urlHighlighter | Live and cached messages show colored domain labels and bold or underlined links. Colors are below the message, not on the link itself. Cached embeds get labels only. |
 | userMessagesPronouns | pronouns only added to live gateway messages, not fetched history; falls back to PronounDB lookups instead of the Discord profile pronouns (unclear) |
 | userVoiceShow | no indicator in the friends list; profile indicator is a button under Member Since instead of an icon by the nickname; tooltip only names the channel, no list of users in the channel; click opens a dialog instead of open channel and double click join |
@@ -298,7 +299,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | shikiCodeblocks | no Shiki syntax highlighting, no codeblock header with language name or devicon, no copy button; only registers CSS for theme background and foreground colors; tryDiscordHighlighter and ignoredLanguages not read |
 | sidebarChat | sidebar is only a header bar panel listing 8 recent messages as text, no real chat view, no sending or live updates; popout just navigates via a discord:// link instead of opening a separate window; popoutAlwaysOnTop not read; no popout header bar button for the current channel |
 | themeAttributes | no per element attributes: no data-tab-id on tabs, no data-author-id, data-author-username or data-is-self on messages, no per avatar --avatar-url vars; only sets root CSS vars for your own user id, name and avatar |
-| unreadBadgeCount | settings only, no unread count badge on channels or threads |
 | userpfp | custom avatars are saved but never shown anywhere; UserPFP database never loaded; overrideServerAvatars and preferNitro not read; set avatar only via clipboard URL, no modal |
 | usrbg | settings only, no USRBG banners in profiles or voice backgrounds |
 | vcPanelSettings | settings only, no volume sliders or device and camera selectors in the voice panel |

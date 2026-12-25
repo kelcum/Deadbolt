@@ -199,7 +199,7 @@ fn assert_valid_ui_node(node: &Value, ctx: &str) {
         "icon_grid" => assert!(node["icons"].is_array(), "{ctx}: `icon_grid` missing `icons`: {node}"),
         "divider" | "heading" | "text" | "notice" | "icon" | "info_icon" | "tabs" | "avatar" | "user_mention" => {}
         "image" => assert!(node["src"].as_str().is_some(), "{ctx}: `image` missing `src`: {node}"),
-        "code" | "markdown" => assert!(
+        "badge" | "code" | "markdown" => assert!(
             node["text"].as_str().is_some(),
             "{ctx}: `{kind}` missing `text`: {node}"
         ),
@@ -2097,6 +2097,63 @@ fn bundled_plugins_load_and_start() {
             && !log.contains("SyntaxError"),
         "unexpected plugin errors in equicord.log:\n{log}"
     );
+}
+
+#[test]
+fn unread_count_badge_tracks_live_messages_and_partial_acks() {
+    use crate::api::state;
+    use crate::plugin_api::extensions;
+    let mut rig = Rig::new();
+    state::reset();
+    let plugin = "UnreadCountBadge";
+    let key = "plugins.UnreadCountBadge.notificationCountLimit";
+    settings_model::put(key, json!(true));
+    let ready = json!({
+        "user":{"id":"100"},
+        "user_guild_settings":{"entries":[{"guild_id":"10","channel_overrides":[{"channel_id":"12","muted":true}]}]},
+        "guilds":[{"id":"10","channels":[{"id":"11","guild_id":"10","name":"here","type":0},{"id":"12","guild_id":"10","name":"muted","type":0},{"id":"13","guild_id":"10","name":"chat","type":0}]}]
+    }).to_string();
+    state::ingest("READY", &ready);
+    rig.builtin(plugin);
+    rig.after("READY", &ready);
+    rig.after("equicord:channel-select", r#"{"channelId":"11"}"#);
+    let node = || {
+        extensions::all_entries()
+            .into_iter()
+            .find(|entry| entry.owner == plugin)
+            .map(|entry| entry.meta["node"].clone())
+    };
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"guild_id":"10","channel_id":"12","id":"6","author":{"id":"201"}}"#,
+    );
+    assert!(node().is_none());
+    for id in 1..=100 {
+        rig.after(
+            "MESSAGE_CREATE",
+            &json!({"guild_id":"10","channel_id":"13","id":id.to_string(),"author":{"id":"201"}}).to_string(),
+        );
+    }
+    let row = node().unwrap();
+    assert_valid_ui_node(&row, plugin);
+    assert_eq!(row["children"][0]["text"], "#chat");
+    assert_eq!(row["children"][1]["text"], "+99");
+    rig.after("MESSAGE_ACK", r#"{"channel_id":"13","message_id":"97"}"#);
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"guild_id":"10","channel_id":"13","id":"100","author":{"id":"201"}}"#,
+    );
+    assert_eq!(node().unwrap()["children"][1]["text"], "3");
+    rig.after("MESSAGE_DELETE_BULK", r#"{"channel_id":"13","ids":["99","100"]}"#);
+    assert_eq!(node().unwrap()["children"][1]["text"], "1");
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"guild_id":"10","channel_id":"13","id":"101","author":{"id":"100"}}"#,
+    );
+    assert!(node().is_none());
+    rig.disable(plugin);
+    settings_model::remove(key);
+    state::reset();
 }
 
 #[test]
