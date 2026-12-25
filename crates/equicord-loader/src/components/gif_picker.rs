@@ -60,17 +60,18 @@ fn redraw_on_app(app: *mut c_void) {
 
 fn dispatch(entry: &ExtensionEntry, action: &str, value: Option<&str>) {
     let channel = extensions::live_context().channel_id;
-    crate::bridge::dispatch_event(
-        "equicord:extension-action",
-        json!({
-            "slot": SLOT,
-            "owner": entry.owner,
-            "id": entry.id,
-            "action": action,
-            "value": value,
-            "channelId": channel.to_string(),
-        }),
-    );
+    let mut payload = json!({
+        "slot": SLOT,
+        "owner": entry.owner,
+        "id": entry.id,
+        "action": action,
+        "value": value,
+        "channelId": channel.to_string(),
+    });
+    if action == "pick" {
+        extensions::add_click_modifiers(&mut payload);
+    }
+    crate::bridge::dispatch_event("equicord:extension-action", payload);
 }
 
 fn edit_query(_: &'static str, value: &str) {

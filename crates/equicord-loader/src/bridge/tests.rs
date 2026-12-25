@@ -8325,6 +8325,64 @@ fn auto_jump_opens_the_channel_of_a_notification_unless_focused_or_muted() {
 }
 
 #[test]
+fn gif_provider_picks_follow_gif_paste_and_shift_in_the_active_channel() {
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name GifProviderSwitcher\n"))
+        .unwrap();
+    settings_model::set("plugins.GifProviderSwitcher.enabled", true);
+    rig.load(
+        "GifProviderSwitcher",
+        &[
+            "((equicord, fetch, setTimeout) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            stores: {...equicord.stores, activeChannelId: () => "123"},
+            composer: {insertText(text) {
+                equicord.storage.set("draft", (equicord.storage.get("draft") ?? "") + text);
+            }}
+        }, async () => ({ok:true, json:async () => ({results:[{id:"abc",itemurl:"https://example.org/a.gif"}]})}),
+        fn => {Promise.resolve().then(fn);return 1;});"#,
+        ]
+        .concat(),
+    );
+    let mut event =
+        json!({"slot":"gif_picker","owner":"GifProviderSwitcher","id":"gif-provider-search","action":"trending"});
+    rig.after("equicord:extension-action", &event.to_string());
+    rig.pump();
+    event["action"] = json!("pick");
+    event["value"] = json!("tenor:abc");
+    for (paste, shift, channel) in [
+        (true, false, "123"),
+        (true, true, "123"),
+        (false, false, "123"),
+        (false, true, "123"),
+        (false, false, "456"),
+    ] {
+        settings_model::set("plugins.GifPaste.enabled", paste);
+        event["shiftKey"] = json!(shift);
+        event["channelId"] = json!(channel);
+        rig.after("equicord:extension-action", &event.to_string());
+        rig.pump();
+    }
+    assert_eq!(
+        rig.storage("GifProviderSwitcher")["draft"],
+        "https://example.org/a.gifhttps://example.org/a.gif"
+    );
+    let sent = rest.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent.iter()
+            .all(|r| r["path"] == "/channels/123/messages" && r["body"]["content"] == "https://example.org/a.gif")
+    );
+    rig.disable("GifProviderSwitcher");
+}
+
+#[test]
 fn gif_collections_move_and_send_the_selected_gif_from_the_picker() {
     let mut rig = Rig::new();
     let rest = rig.record_rest();
