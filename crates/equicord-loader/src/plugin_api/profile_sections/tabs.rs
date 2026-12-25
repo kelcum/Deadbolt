@@ -31,10 +31,7 @@ extern "C-unwind" fn append_body(out: *mut Div, header: *mut Div, body: *mut u8)
             return None;
         }
         let light = light_profile(user, crate::plugin_api::extensions::live_context().guild_id);
-        let mut strip = g.style(g.flex(g.div()), |style| {
-            style.px::<2>(style.layout.gap, 4.0);
-            style.flex_shrink(0.0);
-        });
+        let mut buttons = Vec::with_capacity(tabs.len());
         for (index, tab) in tabs.iter().enumerate() {
             let active = selected == Some(index);
             let button = g.style(g.div(), |style| {
@@ -47,15 +44,12 @@ extern "C-unwind" fn append_body(out: *mut Div, header: *mut Div, body: *mut u8)
             let color = [0.0, 0.0, if light { 0.1 } else { 1.0 }, if active { 1.0 } else { 0.75 }];
             let button = g.child(button, g.text(&tab.label, 13.0, 600.0, color));
             let token = json!([user, tab.key.owner, tab.key.id]).to_string();
-            strip = g.child(
-                strip,
-                g.attach_left_click_owned(button, &token, |token, _| {
-                    if let Ok((user, owner, id)) = serde_json::from_str::<(u64, String, String)>(token) {
-                        Gpui.reset_menu_scroll("equicord-profile-tab-body");
-                        select_tab(user, Some((&owner, &id)));
-                    }
-                }),
-            );
+            buttons.push(g.attach_left_click_owned(button, &token, |token, _| {
+                if let Ok((user, owner, id)) = serde_json::from_str::<(u64, String, String)>(token) {
+                    Gpui.reset_menu_scroll("equicord-profile-tab-body");
+                    select_tab(user, Some((&owner, &id)));
+                }
+            }));
         }
         let content = selected.and_then(|index| tabs.get(index)).map(|tab| {
             use crate::components::settings::tabs::plugins::{entry_places, render_placed_extension_node};
@@ -72,6 +66,7 @@ extern "C-unwind" fn append_body(out: *mut Div, header: *mut Div, body: *mut u8)
         });
         let row = g.style(g.flex(g.div()), |style| {
             style.width(1.0);
+            style.px::<2>(style.layout.gap, 4.0);
             style.put(style.layout.flex_wrap, 1u8);
             style.flex_shrink(0.0);
         });
@@ -90,14 +85,17 @@ extern "C-unwind" fn append_body(out: *mut Div, header: *mut Div, body: *mut u8)
             style.flex_grow(1.0);
             style.px::<1>(style.layout.min_size + 8, 0.0);
         });
-        Some((column, row, native, strip, content))
+        Some((column, row, native, buttons, content))
     });
-    let Ok(Some((column, row, native, strip, content))) = prepared else {
+    let Ok(Some((column, row, native, buttons, content))) = prepared else {
         return original(out, header, body);
     };
     // SAFETY: the first append returned the complete header Div consumed by this second append.
     let native = g.child(native, unsafe { header.read() });
-    let row = g.child(g.child(row, native), strip);
+    let mut row = g.child(row, native);
+    for button in buttons {
+        row = g.child(row, button);
+    }
     let mut parent = g.child(column, row);
     let Some(content) = content else {
         return original(out, &mut parent, body);
