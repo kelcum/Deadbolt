@@ -168,7 +168,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | messageLinkTooltip | Hover icons below messages preview links, replies and forwards, fetching missing messages on demand. Missing inline hover targets and full message rendering. |
 | messageLogger | A separate clickable edited marker opens history even with inline edits disabled. Phoenix's own edited label is unpatched. Deleted message menu filtering depends on English labels. |
 | messageLoggerEnhanced | Logs preserve multiline edits and respect mute filters and permanent removal. Missing chat restoration after refetch, local image downloads, folder selection and folder menu entries. |
-| messagePeek | no last message preview (author, text, attachment icon) under DM names, no activity fallback; timestamp is a member list decorator after the name, does not tick up between messages; mutes only read from READY and later updates |
+| messagePeek | DM rows show cached message previews below names, minute timestamps and activity after an hour. Missing uncached history fetches, rich activity rendering and mutes set before plugin startup. |
 | messageTranslate | only messages arriving over the gateway are translated, not history already loaded; no-orig mode cannot replace the message content, translation is shown in an accessory instead |
 | middleClickTweaks | middle click paste blocking not implemented, pasteScope not read, pasteThreshold only used as the link open window |
 | moreCommands | imgtogif only replies that it is unavailable (needs GIF encoding, so no attachment option either), friendcloud sends a text list instead of an avatar cloud image, uwuEverything setting not read |

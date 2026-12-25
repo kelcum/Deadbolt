@@ -138,7 +138,7 @@
         return false;
     };
 
-    const decorationFields = ["icon", "text", "color", "background", "size", "tooltip"];
+    const decorationFields = ["icon", "text", "color", "background", "size", "tooltip", "belowName"];
     const decorationKey = (row, identifier) => `${row.type}:${row.guildId}:${row.channelId}:${row.userId}:${identifier}`;
     const decorate = row => {
         const dm = row.type === "dm";

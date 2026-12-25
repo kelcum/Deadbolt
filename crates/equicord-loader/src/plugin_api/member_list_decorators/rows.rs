@@ -275,7 +275,21 @@ extern "C" fn eq_dm_name_post(out: *mut [u64; 4], channel: u64, app: *mut c_void
         // SAFETY: the line takes over the element, and `out` gets the line instead.
         let mut line = g.push_any(line, unsafe { out.read() });
         for (index, decoration) in decorations.iter().enumerate() {
-            line = g.child(line, dm_item(&g, index, decoration));
+            if !decoration.below_name {
+                line = g.child(line, dm_item(&g, index, decoration));
+            }
+        }
+        if decorations.iter().any(|item| item.below_name) {
+            let column = g.style(g.flex_col(g.flex(g.div())), |style| {
+                style.px::<1>(style.layout.min_size, 0.0);
+                style.put(style.layout.overflow, [2u8; 2]);
+            });
+            line = g.child(column, line);
+            for (index, decoration) in decorations.iter().enumerate() {
+                if decoration.below_name {
+                    line = g.child(line, dm_item(&g, index, decoration));
+                }
+            }
         }
         g.into_any(line, out.cast());
     });
