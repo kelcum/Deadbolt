@@ -132,16 +132,23 @@ fn locate(image: &Image) -> Result<(usize, usize), String> {
 }
 
 pub(crate) fn member_color(user: u64) -> Option<[f32; 4]> {
-    if user == 0
-        || !IRC
-            .read()
-            .unwrap_or_else(|err| err.into_inner())
-            .as_ref()
-            .is_some_and(|palette| palette.members && !palette.dms_only && !palette.keep_roles)
-    {
+    if user == 0 {
         return None;
     }
-    resolve_color(&user.to_string(), true, 0.0)
+    if IRC
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .as_ref()
+        .is_some_and(|palette| palette.members && !palette.dms_only && !palette.keep_roles)
+    {
+        return resolve_color(&user.to_string(), true, 0.0);
+    }
+    let colors = COLORS.read().unwrap_or_else(|err| err.into_inner());
+    if colors.is_empty() {
+        return None;
+    }
+    let color = colors.get(&user.to_string()).copied()?;
+    crate::api::settings_model::get_or("plugins.CustomUserColors.colorInServers", true).then_some(color)
 }
 
 fn resolve_color(author: &str, in_guild: bool, original_saturation: f32) -> Option<[f32; 4]> {
@@ -368,7 +375,12 @@ fn edit_user_color_respects_override_role_color_and_does_not_overwrite_custom_us
     assert_eq!(member_color(100), Some([350.0 / 360.0, 1.0, 0.7, 1.0]));
     IRC.write().unwrap().as_mut().unwrap().members = false;
     assert_eq!(member_color(100), None);
+    assert_eq!(member_color(848339671629299742), Some(cuc_blue));
     *IRC.write().unwrap() = None;
+    assert_eq!(member_color(848339671629299742), Some(cuc_blue));
+    crate::api::settings_model::set("plugins.CustomUserColors.colorInServers", false);
+    assert_eq!(member_color(848339671629299742), None);
+    crate::api::settings_model::set("plugins.CustomUserColors.colorInServers", true);
 
     COLORS.write().unwrap_or_else(|e| e.into_inner()).clear();
     EDIT_COLORS.write().unwrap_or_else(|e| e.into_inner()).clear();
