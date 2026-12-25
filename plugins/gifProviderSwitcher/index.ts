@@ -476,7 +476,7 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
         showToast?.("Could not find the channel to send this GIF.", "critical");
         return;
     }
-    if (isPluginEnabled("GifPaste") !== Boolean(event.shiftKey)) {
+    if (isPluginEnabled("GifPaste") || event.shiftKey) {
         insertTextIntoChatInputBox(item.url);
         return;
     }

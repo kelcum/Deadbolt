@@ -13266,10 +13266,10 @@ fn gif_provider_picks_follow_gif_paste_and_shift_in_the_active_channel() {
     }
     assert_eq!(
         rig.storage("GifProviderSwitcher")["draft"],
-        "https://example.org/a.gifhttps://example.org/a.gif"
+        "https://example.org/a.gif".repeat(3)
     );
     let sent = rest.lock().unwrap();
-    assert_eq!(sent.len(), 2);
+    assert_eq!(sent.len(), 1);
     assert!(
         sent.iter()
             .all(|r| r["path"] == "/channels/123/messages" && r["body"]["content"] == "https://example.org/a.gif")
@@ -13287,6 +13287,7 @@ fn gif_collections_move_and_send_the_selected_gif_from_the_picker() {
         .unwrap();
     settings_model::set("plugins.GifCollections.enabled", true);
     settings_model::set("plugins.GifCollections.onlyShowCollections", true);
+    settings_model::set("plugins.GifPaste.enabled", false);
     rig.load(
         "GifCollections",
         &[
@@ -13296,6 +13297,7 @@ fn gif_collections_move_and_send_the_selected_gif_from_the_picker() {
         })({
             ...equicord,
             stores: {...equicord.stores, activeChannelId: () => "123"},
+            composer: {insertText(text) { equicord.storage.set("draft", text); }},
             dataStore: {
                 ...equicord.dataStore,
                 get: async () => [{name:"gc:A",gifs:[{src:"https://example.org/a.mp4",thumbnail:"https://example.org/poster.png",url:"https://example.org/share"}]},{name:"gc:B",gifs:[]}],
@@ -13304,7 +13306,9 @@ fn gif_collections_move_and_send_the_selected_gif_from_the_picker() {
             ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
                 equicord.storage.set("cover", options.body.children[0].children[0].src);
                 Promise.resolve().then(async () => {
-                    for (const action of ["open:0","move:0","open:0","back","open:1","send:0"])
+                    const actions = equicord.storage.get("collections") ? ["open:1","send:0"]
+                        : ["open:0","move:0","open:0","back","open:1","send:0"];
+                    for (const action of actions)
                         await options.onAction(action);
                 });
                 return { update({body}) {
@@ -13335,6 +13339,14 @@ fn gif_collections_move_and_send_the_selected_gif_from_the_picker() {
     assert_eq!(stored["preview"], stored["cover"]);
     assert_eq!(stored["collections"][0]["gifs"], json!([]));
     assert_eq!(stored["collections"][1]["gifs"][0]["src"], "https://example.org/a.mp4");
+    settings_model::set("plugins.GifPaste.enabled", true);
+    rig.after(
+        "equicord:extension-action",
+        r#"{"slot":"gif_picker","owner":"GifCollections","id":"gif-collections","action":"collections"}"#,
+    );
+    rig.pump();
+    assert_eq!(rig.storage("GifCollections")["draft"], "https://example.org/share");
+    settings_model::set("plugins.GifPaste.enabled", false);
     crate::api::state::ingest(
         "MESSAGE_CREATE",
         r#"{"id":"1","channel_id":"2","attachments":[{"id":"3","url":"https://example.org/a.gif"},{"id":"4","url":"https://example.org/b.gif"}]}"#,
