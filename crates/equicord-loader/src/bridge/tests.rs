@@ -8891,6 +8891,25 @@ fn better_youtube_embeds_updates_history_and_keeps_each_description() {
 }
 
 #[test]
+fn call_timer_tracks_the_active_voice_session() {
+    let mut rig = Rig::new();
+    rig.builtin("CallTimer");
+    let timer = || {
+        crate::plugin_api::extensions::all_entries()
+            .into_iter()
+            .find(|e| e.owner == "CallTimer" && e.slot == "user_area")
+            .map(|e| e.meta["node"]["text"].clone())
+    };
+    rig.after("READY", r#"{"user":{"id":"10"}}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"11","channel_id":"20"}"#);
+    assert!(timer().is_none());
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"10","channel_id":"20"}"#);
+    assert!(timer().is_some_and(|text| text.is_string()));
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"10","channel_id":null}"#);
+    assert!(timer().is_none());
+}
+
+#[test]
 fn better_settings_groups_native_rows_and_keeps_other_actions() {
     let mut rig = Rig::new();
     rig.builtin("BetterSettings");
