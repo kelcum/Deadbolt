@@ -1974,7 +1974,7 @@ fn parse_edit_lines(val: &Value) -> Vec<EditHistoryLine> {
                 });
             }
         }
-        if !segments.is_empty() {
+        if !segments.is_empty() || (item.get("suffix").is_some_and(Value::is_string) && !suffix.is_empty()) {
             lines.push(EditHistoryLine { segments, suffix });
         }
     }
