@@ -1,4 +1,6 @@
+import { addChannelToolbarButton } from "@api/HeaderBar";
 import { definePluginSettings } from "@api/Settings";
+import { ChannelStore, GuildStore, SelectedChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -53,10 +55,57 @@ const settings = definePluginSettings({
     unknownBadgeColor: { type: OptionType.STRING, default: "", description: "Unknown badge color", restartNeeded: true },
 });
 
+const types: Record<number, string> = {
+    0: "text", 2: "voice", 4: "category", 5: "announcement",
+    10: "announcementThread", 11: "publicThread", 12: "privateThread",
+    13: "stage", 14: "directory", 15: "forum", 16: "media",
+};
+const colors: Record<string, string> = {
+    voice: "#3ba55d", category: "#4f545c", directory: "#faa61a", announcement: "#faa61a",
+    announcementThread: "#7289da", publicThread: "#7289da", privateThread: "#7289da",
+    nsfw: "#e91e63", locked: "#b9bbbe", unknown: "#747f8d",
+};
+let removeBadges: (() => void) | undefined;
+
 definePlugin({
     name: "ChannelBadges",
     description: "Adds badges to channels based on their type",
     tags: ["Appearance", "Customisation", "Servers"],
     authors: [Devs.creations, Devs.thororen],
     settings,
+
+    start() {
+        removeBadges = addChannelToolbarButton("channel-badges", () => {
+            const id = SelectedChannelStore.getChannelId();
+            const channel = id && ChannelStore.getChannel(id);
+            if (!channel || !channel.guild_id) return null;
+
+            const type = types[channel.type] ?? "unknown";
+            const keys: string[] = [];
+            const thread = channel.thread_metadata;
+            if (thread?.locked || thread?.archived) keys.push("locked");
+            if (channel.nsfw) keys.push("nsfw");
+            if (settings.store.showRulesBadge && GuildStore.getGuild(channel.guild_id)?.rules_channel_id === id) keys.push("rules");
+            keys.push(type);
+
+            const children: Equicord.UiNode[] = [];
+            const options: Record<string, string | boolean> = settings.store;
+            for (const key of keys) {
+                const name = key === "nsfw" ? "NSFW" : key[0].toUpperCase() + key.slice(1);
+                if (!options[`show${name}Badge`]) continue;
+                const text = String(options[key + "BadgeLabel"]).trim();
+                if (!text) continue;
+                const bg = String(options[key + "BadgeColor"]).trim() || colors[key] || "#5865f2";
+                children.push({ type: "badge", text, bg, color: "#ffffff" });
+            }
+            if (!children.length) return null;
+            if (settings.store.oneBadgePerChannel) return { node: children[0] };
+            return { node: { type: "row", gap: 3, children } };
+        });
+    },
+
+    stop() {
+        removeBadges?.();
+        removeBadges = undefined;
+    },
 });

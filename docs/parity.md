@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 95 are at parity, 177 are partial, 87 are stubs and 3 have no upstream.
+Of 362 plugins, 95 are at parity, 178 are partial, 86 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -69,6 +69,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | blockKeywords | Filters gateway messages and hides matching history rows after content loads. The blocked message count and unread bar behavior are missing. |
 | blurNsfw | Applies spoiler filenames to loaded and live media and uses native obscuring. Reveal requires a click. The configured amount only toggles the blur. |
 | callTimer | Shows your connection time in the user area and optional timers on member rows and profiles. Native voice rows, hover cards and extra guild subscriptions are missing. |
+| channelBadges | Shows configured type, thread, NSFW and rules badges in the active channel toolbar. Channel list badges are missing. |
 | cleanChannelName | the channel settings show the cleaned name while editing (saving keeps the original name unless you change it), Keep Original Name and ignoredChannels apply live only to channels whose payload came this session, the others at their next update |
 | clientSideBlock | messages loaded from history are not filtered (only gateway events), hideVc drops the blocked users voice state instead of hiding the channel, blocked message count bar and mutual friends list not filtered |
 | clipsEnhancements | extra clip durations, resolutions and framerates not added to clips settings, Clips settings link only shows a toast; RPC tagging is applied at upload time (unclear Phoenix uploads carry is_clip) |
@@ -229,7 +230,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | --- | --- |
 | betterAudioPlayer | no oscilloscope or spectrograph visualizer on audio players, only settings and CSS |
 | betterBanReasons | custom reasons not added to the ban modal options, isTextInputDefault not read; only applies a reason delete duration when the typed reason matches |
-| channelBadges | no badges rendered on channels, only settings and CSS |
 | channelTabs | no tab bar or bookmark bar in the client UI (tabs only listed in plugin settings), tab and bookmark context menus, drag and drop, compact tabs, status indicators, tab sizing, bar position, animations; keybinds including number keys require Windows or Linux x64. Open in New Tab and persistence exist |
 | characterCounter | no counter rendered in the chat input, colorEffects not read, premium length upsell not hidden |
 | clipUpload | cannot upload a local video as a clip, no file picker outside command options and no binary upload; only sends a clipboard video URL as a plain message; no clip metadata modal (title, participants, game, thumbnail, date); no upload clip button on attachment previews |
