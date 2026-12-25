@@ -493,6 +493,7 @@ fn quick_reactions_use_session_counts_favorites_and_grid_limits() {
 #[test]
 fn support_debug_reports_client_and_loader_builds() {
     let mut rig = Rig::new();
+    settings_model::set("plugins.SupportHelper.enabled", true);
     let (_, code) = BUILTIN
         .iter()
         .find(|(_, code)| code.starts_with("// @name SupportHelper\n"))
