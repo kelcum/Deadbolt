@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 102 are at parity, 230 are partial, 29 are stubs and 3 have no upstream.
+Of 364 plugins, 102 are at parity, 231 are partial, 28 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -264,6 +264,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | userMessagesPronouns | Chat decorations use cached Discord profiles for live and historical messages, preferring server pronouns. Missing profiles stay blank. Placement follows the native decoration slot in both layouts. |
 | userpfp | Local HTTPS URLs and UserPFP repository images appear in profile sections and chat decorations. Native avatar replacement, data URLs and animation controls are missing. |
 | userVoiceShow | no indicator in the friends list; profile indicator is a button under Member Since instead of an icon by the nickname; tooltip only names the channel, no list of users in the channel; click opens a dialog instead of open channel and double click join |
+| usrbg | Shows banners in profile sections and feeds BannersEverywhere with Nitro priority. Missing native profile header replacement and voice backgrounds. |
 | validReply | only replies in live gateway messages are hydrated, replies in fetched history still show could not be loaded; deleted referenced messages are not marked deleted in the reply |
 | validUser | only mentions in live gateway messages are hydrated, not fetched history; no fetch on hover; fetched users get no profile fill-in (badges, banner, accent color, premium) |
 | vcDoubleClick | requires a cached voice or stage channel and the native join check. Other joins keep Phoenix's normal behavior. |
@@ -300,7 +301,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | shikiCodeblocks | no Shiki syntax highlighting, no codeblock header with language name or devicon, no copy button; only registers CSS for theme background and foreground colors; tryDiscordHighlighter and ignoredLanguages not read |
 | sidebarChat | sidebar is only a header bar panel listing 8 recent messages as text, no real chat view, no sending or live updates; popout just navigates via a discord:// link instead of opening a separate window; popoutAlwaysOnTop not read; no popout header bar button for the current channel |
 | themeAttributes | no per element attributes: no data-tab-id on tabs, no data-author-id, data-author-username or data-is-self on messages, no per avatar --avatar-url vars; only sets root CSS vars for your own user id, name and avatar |
-| usrbg | settings only, no USRBG banners in profiles or voice backgrounds |
 | vcPanelSettings | settings only, no volume sliders or device and camera selectors in the voice panel |
 | voiceMessages | no recording and no sending of voice messages, no upload of an existing audio file as a voice message; menu item only says native recorder support is needed and toggles noise suppression |
 | voiceMessageTranscriber | no transcription, the button only reports that Whisper inference needs a native runtime; no language selection; model, GPU and quantized settings only shown in text; embed only shows cached results |

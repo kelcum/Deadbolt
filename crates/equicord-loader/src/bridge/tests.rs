@@ -9574,6 +9574,37 @@ fn message_accessory_factories_render_per_message_and_refresh_on_updater_calls()
 }
 
 #[test]
+fn usrbg_loads_profile_banners_without_banners_everywhere_and_prefers_nitro() {
+    use crate::plugin_api::profile_sections::{test_modal_sections, test_sections};
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name USRBG\n"))
+        .unwrap();
+    rig.load("USRBG", &["((equicord,fetch)=>{\n",code,r#"
+    })({...equicord,stores:{...equicord.stores,profile:id=>id==="200000000000000001"?{user_profile:{banner:"nitro"}}:null},
+       native:{...equicord.native,setUsrbgBanners:data=>equicord.storage.set("banners",data===null?"removed":JSON.parse(data).bucket)}},
+       async()=>({ok:true,json:async()=>({endpoint:"https://example.org",bucket:"banners",prefix:"u/",users:{
+          "200000000000000000":"etag","200000000000000001":"other"
+       }})}));
+    "#].concat());
+    let user = 200000000000000000;
+    test_sections(user, false);
+    test_modal_sections(user);
+    test_sections(user + 1, false);
+    test_sections(user + 2, false);
+    rig.pump();
+    assert_eq!(rig.storage("USRBG")["banners"], "banners");
+    let node = test_sections(user, false)[0].2.clone();
+    assert_eq!(node["src"], "https://example.org/banners/u/200000000000000000?etag");
+    assert_eq!(test_modal_sections(user)[0].2, node);
+    assert!(test_sections(user + 1, false).is_empty());
+    assert!(test_sections(user + 2, false).is_empty());
+    rig.disable("USRBG");
+    assert_eq!(rig.storage("USRBG")["banners"], "removed");
+}
+
+#[test]
 fn user_pfp_prefers_local_avatars_and_respects_nitro_and_server_settings() {
     use crate::plugin_api::extensions::visible_for_slot;
     use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
