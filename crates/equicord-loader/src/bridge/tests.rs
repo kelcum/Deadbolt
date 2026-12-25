@@ -8679,6 +8679,47 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
 }
 
 #[test]
+fn export_messages_respects_the_open_text_setting() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"123","channel_id":"456","content":"héllo","author":{"id":"100","username":"test"}}"#,
+    );
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ExportMessages\n"))
+        .unwrap();
+    rig.load("ExportMessages", &[
+        "((equicord) => {\n", code,
+        r#"
+        })({
+            ...equicord,
+            files: {...equicord.files, saveBytes(name, bytes, options) {
+                equicord.storage.set("saved", [name.endsWith(".txt"), new TextDecoder().decode(bytes).includes("héllo"), options.openText]);
+                return false;
+            }}
+        });"#,
+    ].concat());
+    rig.pump();
+    for open in [true, false] {
+        settings_model::set("plugins.ExportMessages.openFileAfterExport", open);
+        let menu = json!({"navId":"message","navIds":["message"],"channelId":"456","messageId":"123","children":[]});
+        rig.before("equicord:context-menu-patch", &menu.to_string());
+        rig.click(
+            "context_menu",
+            "ExportMessages",
+            "export-message",
+            json!({"target":"message","channelId":"456","messageId":"123"}),
+        );
+        rig.pump();
+        assert_eq!(rig.storage("ExportMessages")["saved"], json!([true, true, open]));
+    }
+    rig.disable("ExportMessages");
+    crate::api::state::reset();
+}
+
+#[test]
 fn favorite_emote_slider_moves_the_selected_item_before_saving() {
     let mut rig = Rig::new();
     let (_, code) = BUILTIN

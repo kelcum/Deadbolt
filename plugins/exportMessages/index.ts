@@ -1,4 +1,4 @@
-import { saveJson } from "@api/Files";
+import { saveBytes } from "@api/Files";
 import { addHeaderBarButton } from "@api/HeaderBar";
 import { showNotification } from "@api/Notifications";
 import { definePluginSettings } from "@api/Settings";
@@ -60,7 +60,7 @@ async function exportSingleMessage(message: Record<string, any>): Promise<void> 
     const content = formatMessage(message);
 
     try {
-        const saved = await saveJson(filename, content);
+        const saved = await saveBytes(filename, new TextEncoder().encode(content), { openText: settings.store.openFileAfterExport });
         if (!saved) return;
         showNotification({
             title: "Export Messages",
@@ -141,7 +141,7 @@ function syncExportContactsButton(enabled: boolean): void {
 const settings = definePluginSettings({
     openFileAfterExport: {
         type: OptionType.BOOLEAN,
-        description: "Open the exported file in the default file handler after export",
+        description: "Open exported text files after saving",
         default: true,
     },
     exportContacts: {

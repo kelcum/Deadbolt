@@ -1769,7 +1769,7 @@ declare const equicord: {
         pickFiles(options?: { accept?: string; multiple?: boolean }): Promise<{ name: string; bytes: Uint8Array }[] | null>;
         saveJson(defaultName: string, content: string): Promise<boolean>;
         /** False when cancelled. */
-        saveBytes(defaultName: string, bytes: Uint8Array): Promise<boolean>;
+        saveBytes(defaultName: string, bytes: Uint8Array, options?: { openText?: boolean; }): Promise<boolean>;
         /** level 0 stores, 1 to 9 deflate, defaults to 6. */
         zipSync(files: Record<string, Uint8Array>, options?: { level?: number }): Uint8Array;
     };

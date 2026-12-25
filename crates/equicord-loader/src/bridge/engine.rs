@@ -627,7 +627,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         "saveBytes",
         Function::new(
             ctx.clone(),
-            move |id: u32, default_name: String, bytes: rquickjs::TypedArray<'js, u8>| {
+            move |id: u32, default_name: String, bytes: rquickjs::TypedArray<'js, u8>, open_text: bool| {
                 let plugin = owner.clone();
                 // SAFETY: the bytes are copied out before any JS runs again.
                 let bytes = unsafe { bytes.as_bytes() }.unwrap_or_default().to_vec();
@@ -635,7 +635,15 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     let payload = match crate::components::settings::tabs::backup_restore::save_path(&default_name) {
                         None => json!({ "file": true, "saved": false }),
                         Some(path) => match std::fs::write(&path, bytes) {
-                            Ok(()) => json!({ "file": true, "saved": true }),
+                            Ok(()) => {
+                                if open_text
+                                    && path.is_absolute()
+                                    && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+                                {
+                                    crate::components::settings::tabs::equicord::open(path.as_os_str());
+                                }
+                                json!({ "file": true, "saved": true })
+                            }
                             Err(err) => json!({ "file": true, "error": err.to_string() }),
                         },
                     };

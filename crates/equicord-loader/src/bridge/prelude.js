@@ -1812,11 +1812,11 @@
                     host.saveFile(id, String(defaultName), String(content));
                 });
             },
-            saveBytes(defaultName, bytes) {
+            saveBytes(defaultName, bytes, { openText = false } = {}) {
                 return new Promise((resolve, reject) => {
                     const id = host.requestId();
                     requests.set(id, { resolve, reject, file: "save" });
-                    host.saveBytes(id, String(defaultName), bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+                    host.saveBytes(id, String(defaultName), bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), openText === true);
                 });
             },
             zipSync(files, { level = 6 } = {}) {
