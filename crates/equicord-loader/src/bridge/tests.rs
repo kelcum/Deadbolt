@@ -18073,7 +18073,7 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
         "preview:https://music.apple.com/song/12"
     );
     assert_eq!(children[2]["action"], user.to_string());
-    test_modal_sections(user);
+    test_tabs(user);
     rig.pump();
     assert!(test_modal_sections(user).is_empty());
     let full = test_tabs(user).0;
@@ -18253,24 +18253,30 @@ fn profile_tabs_are_modal_only_and_keep_each_users_selection() {
     rig.pump();
     assert_eq!(test_sections(user, false).len(), 1);
     assert_eq!(test_sections(user, true).len(), 1);
+    assert!(test_modal_sections(user).is_empty());
+    rig.pump();
     assert_eq!(test_modal_sections(user)[0].2["text"], "section");
     let (tabs, selected) = test_tabs(user);
     assert_eq!(
         tabs.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
         ["First", "Second", "Third"]
     );
-    assert_eq!(tabs[selected].1["text"], "first body");
-    select_tab(user, "TestTabs", "same");
+    assert_eq!(selected, None);
+    assert_eq!(tabs[0].1["text"], "first body");
+    select_tab(user, Some(("TestTabs", "same")));
     let (tabs, selected) = test_tabs(user);
-    assert_eq!(selected, 1);
-    assert_eq!(tabs[selected].1["children"][1]["text"], user.to_string());
+    assert_eq!(selected, Some(1));
+    assert_eq!(tabs[1].1["children"][1]["text"], user.to_string());
     assert_eq!(test_tabs(user + 1).0[0].0, "Second");
-    assert_eq!(test_tabs(user + 1).1, 0);
+    assert_eq!(test_tabs(user + 1).1, None);
+    select_tab(user, None);
+    assert_eq!(test_tabs(user).1, None);
+    select_tab(user, Some(("TestTabs", "same")));
     rig.after("REMOVE_TAB", "{}");
     test_tabs(user);
     rig.pump();
     let (tabs, selected) = test_tabs(user);
-    assert_eq!(selected, 0);
+    assert_eq!(selected, None);
     assert_eq!(tabs.len(), 2);
     assert_eq!(tabs[1].1["text"], "third body");
     rig.disable("OtherTabs");

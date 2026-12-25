@@ -79,6 +79,9 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - ProfileSections
   - Sections under Member Since in the popout and the DM sidebar on Linux and macOS
 
+- ProfileTabs
+  - On Windows x86-64, check the full profile with several tabs, switch back to native content and check scrolling. Verify that a profile without Member Since can still show tabs.
+
 - NicknameIcons
   - Native profile rendering in live Linux x64 and Apple Silicon macOS clients
   - DM sidebar coverage in Phoenix
