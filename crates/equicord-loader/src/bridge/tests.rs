@@ -7929,11 +7929,25 @@ fn batch7_profile_badges_roles_tags_and_mutuals_plugins() {
     }
     rig.pump();
 
-    rig.after("equicord:mutual-servers", r#"{"userId":"200","guildIds":["g1","g2"]}"#);
+    crate::api::gateway::drain_queued_sends();
+    for _ in 0..2 {
+        rig.after("equicord:mutual-servers", r#"{"userId":"200","guildIds":["g1","g2"]}"#);
+    }
+    let requests = crate::api::gateway::drain_queued_sends();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&requests[0]).unwrap(),
+        json!({"op":8,"d":{"guild_id":"g2","user_ids":["200"],"presences":false}})
+    );
     assert_eq!(
         *DETAILS.lock().unwrap(),
         json!(["200", {"g1":"Joined 2024-01-15 · Admin · Mod · +1", "g2":""}])
     );
+    rig.after(
+        "GUILD_MEMBERS_CHUNK",
+        r#"{"guild_id":"g2","members":[{"user":{"id":"200"},"joined_at":"2025-04-05T00:00:00Z"}]}"#,
+    );
+    assert_eq!(*DETAILS.lock().unwrap(), json!(["200", {"g2":"Joined 2025-04-05"}]));
     rig.after("GUILD_MEMBER_LIST_UPDATE", r#"{"guild_id":"g1","ops":[{"item":{"member":{"user":{"id":"200"},"roles":[],"joined_at":"2023-02-03T00:00:00Z"}}}]}"#);
     assert_eq!(*DETAILS.lock().unwrap(), json!(["200", {"g1":"Joined 2023-02-03"}]));
     rig.after("equicord:mutual-servers", r#"{"userId":"300","guildIds":["g1"]}"#);
