@@ -18087,7 +18087,10 @@ fn profile_collections_hide_empty_songs_and_system_only_reviews() {
 
 #[test]
 fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
-    use crate::plugin_api::profile_sections::{select_tab, test_modal_sections, test_sections, test_tabs};
+    use crate::components::settings::tabs::plugins::dispatch_ext_action;
+    use crate::plugin_api::profile_sections::{
+        select_tab, test_age_tabs, test_modal_sections, test_sections, test_tabs,
+    };
     let mut rig = Rig::new();
     let plugin = "SongSpotlight";
     settings_model::set("plugins.SongSpotlight.enabled", true);
@@ -18097,8 +18100,20 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
         .iter()
         .find(|(_, code)| code.starts_with("// @name SongSpotlight\n"))
         .unwrap();
-    rig.load(plugin,&["((fetch) => {\n",code,r#"
-        })(async url => ({ok:true,headers:{get:()=>null},json:async()=>url.includes("/api/data/")
+    rig.load(plugin,&[r#"
+        const players = [];
+        equicord.gateway.on("test:end", ({index}) => players[index].onEnded());
+        equicord.gateway.on("test:error", () => players.at(-1).onError(new Error("offline")));
+        ((equicord, fetch) => {
+    "#,code,r#"
+        })({
+            ...equicord,
+            native:{...equicord.native, showToast:message => equicord.storage.set("toast",message)},
+            audio:{...equicord.audio, playAudio(url, options) {
+                players.push(options);
+                return {stop(){},delete(){}};
+            }}
+        },async url => ({ok:true,headers:{get:()=>null},json:async()=>url.includes("/api/data/")
             ? ["https://music.apple.com/song/12","https://music.apple.com/song/34","invalid"]
             : {results:[{trackName:"Test",artistName:"Example",artworkUrl100:"https://example.org/art.png",previewUrl:"https://example.org/preview"}]}}));
     "#].concat());
@@ -18129,6 +18144,36 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
         full[0].1["children"][1]["children"][3]["action"],
         "open:https://music.apple.com/song/34"
     );
+    let id = json!([user, plugin]).to_string();
+    for index in [0, 1] {
+        let action = full[0].1["children"][index]["children"][2]["action"].as_str().unwrap();
+        dispatch_ext_action("profile_tab", plugin, &id, action, None);
+        rig.pump();
+        let tabs = test_tabs(user).0;
+        assert_eq!(tabs[0].1["children"][index]["children"][2]["icon"], "icons/Stop.svg");
+    }
+    for (index, icon) in [(0, "icons/Stop.svg"), (1, "icons/Play.svg")] {
+        rig.after("test:end", &json!({"index":index}).to_string());
+        test_age_tabs(user);
+        test_tabs(user);
+        rig.pump();
+        assert_eq!(test_tabs(user).0[0].1["children"][1]["children"][2]["icon"], icon);
+    }
+    let action = full[0].1["children"][0]["children"][2]["action"].as_str().unwrap();
+    for tooltip in ["Stop preview", "Play preview", "Stop preview"] {
+        dispatch_ext_action("profile_tab", plugin, &id, action, None);
+        rig.pump();
+        assert_eq!(test_tabs(user).0[0].1["children"][0]["children"][2]["tooltip"], tooltip);
+    }
+    rig.after("test:error", "{}");
+    test_age_tabs(user);
+    test_tabs(user);
+    rig.pump();
+    assert_eq!(
+        test_tabs(user).0[0].1["children"][0]["children"][2]["icon"],
+        "icons/Play.svg"
+    );
+    assert_eq!(rig.storage(plugin)["toast"], "Failed to play song preview!");
     settings_model::write_quiet("plugins.SongSpotlight.profileSongsLimit", None);
 }
 
