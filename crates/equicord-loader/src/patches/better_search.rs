@@ -15,6 +15,7 @@ use crate::utils::ops::Op;
 
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static GROW: AtomicUsize = AtomicUsize::new(0);
+const PAGE: &str = "equicord:search-page";
 const EVENT: &str = "equicord:search-filters";
 
 #[repr(C)]
@@ -137,21 +138,70 @@ extern "C-unwind" fn build(query: usize, offset: u32) -> Query {
     let original: extern "C-unwind" fn(usize, u32) -> Query =
         unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
     let mut result = original(query, offset);
-    if gateway::has_before(EVENT)
+    if (gateway::has_before(EVENT) || gateway::has_before(PAGE))
         && result.len > 0
         && result.len <= result.cap
         && result.cap <= 4096
         && crate::utils::sys::is_plausible_ptr(result.data as usize)
     {
-        result.filter();
+        if gateway::has_before(PAGE) {
+            result.fix_page();
+        }
+        if gateway::has_before(EVENT) {
+            result.filter();
+        }
     }
     result
 }
 
 impl Query {
-    fn filter(&mut self) -> Option<()> {
+    fn entries(&mut self) -> &mut [Pair] {
         // SAFETY: the builder just returned this owned vector of initialized String pairs.
-        let entries = unsafe { std::slice::from_raw_parts_mut(self.data, self.len) };
+        unsafe { std::slice::from_raw_parts_mut(self.data, self.len) }
+    }
+
+    fn push(&mut self, pair: Pair) {
+        if self.len == self.cap {
+            // SAFETY: locate checks grow_one reserves one slot of the pair's size and alignment.
+            let grow: extern "C-unwind" fn(&mut Query) = unsafe { std::mem::transmute(GROW.load(Ordering::Acquire)) };
+            grow(self);
+        }
+        // SAFETY: the next slot is reserved and takes ownership of both strings.
+        unsafe { self.data.add(self.len).write(pair) };
+        self.len += 1;
+    }
+
+    fn fix_page(&mut self) -> Option<()> {
+        let entries = self.entries();
+        let index = entries.iter().position(|[key, _]| key.read() == Some("offset"))?;
+        let offset = entries[index][1].read()?.parse::<u32>().ok()?;
+        if offset <= 5000 {
+            return None;
+        }
+        let sort = entries.iter().position(|[key, _]| key.read() == Some("sort_order"));
+        let order = sort.and_then(|i| entries[i][1].read()).unwrap_or("desc");
+        let Verdict::Replace(data) = gateway::local(PAGE, json!({"offset":offset,"sort_order":order}).to_string())?
+        else {
+            return None;
+        };
+        let next: serde_json::Value = serde_json::from_str(&data).ok()?;
+        let order = next["sort_order"].as_str()?;
+        if !matches!(order, "asc" | "desc") || next["offset"] != 0 {
+            return None;
+        }
+        let zero = Text::new("0")?;
+        let pair = [Text::new("sort_order")?, Text::new(order)?];
+        entries[index][1] = zero;
+        if let Some(i) = sort {
+            entries[i] = pair;
+        } else {
+            self.push(pair);
+        }
+        Some(())
+    }
+
+    fn filter(&mut self) -> Option<()> {
+        let entries = self.entries();
         let index = entries.iter().position(|[key, _]| key.read() == Some("content"))?;
         let content = entries[index][1].read()?;
         if !content.contains(':') {
@@ -186,22 +236,13 @@ impl Query {
         for pair in additions {
             let key = pair[0].read();
             if matches!(key, Some("include_nsfw" | "mention_everyone" | "slop")) {
-                // SAFETY: growth can move the allocation, so borrow the current prefix again.
-                let current = unsafe { std::slice::from_raw_parts_mut(self.data, self.len) };
+                let current = self.entries();
                 if let Some(existing) = current.iter_mut().find(|entry| entry[0].read() == key) {
                     *existing = pair;
                     continue;
                 }
             }
-            if self.len == self.cap {
-                // SAFETY: locate checks grow_one reserves one slot of the pair's size and alignment.
-                let grow: extern "C-unwind" fn(&mut Query) =
-                    unsafe { std::mem::transmute(GROW.load(Ordering::Acquire)) };
-                grow(self);
-            }
-            // SAFETY: the next slot is reserved and takes ownership of both strings.
-            unsafe { self.data.add(self.len).write(pair) };
-            self.len += 1;
+            self.push(pair);
         }
         Some(())
     }
