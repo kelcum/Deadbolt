@@ -12462,6 +12462,40 @@ fn hide_messages_skips_dms_pinned_by_the_current_user() {
         let shown = matches!(rig.before("equicord:context-menu-patch", &menu), Some(Verdict::Replace(rows)) if rows.contains("vc-hidemessages-dm"));
         assert_eq!(shown, visible, "{account} enabled={enabled}");
     }
+    let plugin = "HideMessages";
+    let click = json!({"target":"user-context","channelId":"20","userId":"200"});
+    rig.click("context_menu", plugin, "vc-hidemessages-dm", click.clone());
+    let style = || {
+        crate::api::styles::list_styles()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["owner"] == plugin)
+            .map(|s| s["css"].as_str().unwrap().to_owned())
+    };
+    let css = style().unwrap();
+    assert!(css.contains(r#"#dm-row-frame[data-native-key="20"]"#));
+    assert!(crate::components::gpui::surface_css::diagnostics(&css).is_empty());
+    for event in ["MESSAGE_CREATE", "TYPING_START"] {
+        assert!(!matches!(
+            rig.before(event, r#"{"channel_id":"20","id":"33"}"#),
+            Some(Verdict::Drop)
+        ));
+    }
+    rig.click("header_bar", plugin, "hidden-dms", json!({}));
+    assert!(style().is_none());
+    rig.click("header_bar", plugin, "hidden-dms", json!({}));
+    assert_eq!(style(), Some(css));
+    rig.click("context_menu", plugin, "vc-hidemessages-dm", click.clone());
+    assert!(style().is_none());
+    assert!(
+        !crate::plugin_api::extensions::visible_for_slot("header_bar")
+            .iter()
+            .any(|e| e.owner == plugin)
+    );
+    rig.click("context_menu", plugin, "vc-hidemessages-dm", click);
+    rig.disable(plugin);
+    assert!(style().is_none());
     state::reset();
 }
 
