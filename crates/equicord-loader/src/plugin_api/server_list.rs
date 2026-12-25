@@ -1238,6 +1238,13 @@ extern "C-unwind" fn guild_detour(
         style.px::<4>(style.layout.corner_radii, 9.0);
         style.background(parse_color(entry.meta["badgeColor"].as_str(), [0.65, 0.86, 0.65, 1.0]));
     });
+    let badge = if let Some(text) = entry.meta["tooltip"].as_str().filter(|s| !s.is_empty())
+        && let Ok(place) = gpui::interned(&format!("guild_badge\x1f{}\x1f{}", entry.owner, entry.id))
+    {
+        g.child(badge, g.cover_button_owned(place, "", text, 0, |_| {}))
+    } else {
+        badge
+    };
     let row = g.push_any(g.flex(g.div()), tile.0);
     g.into_any(g.child(row, g.child(badge, face)), tile.0.as_mut_ptr().cast());
     tile
