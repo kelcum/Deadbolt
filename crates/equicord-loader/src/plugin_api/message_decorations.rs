@@ -1560,6 +1560,11 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
         let index = accessory_index(accessory_children.len(), child.position);
         accessory_children.insert(index, child.entry);
     }
+    if super::message_accessories::hides_message(row_ch_id, row_msg_id) {
+        let g = Gpui;
+        g.into_any(hidden_wrapper(&g, orig), out.cast());
+        return;
+    }
     let accessories: Vec<_> = accessory_children.into_iter().flatten().collect();
     if decorations.is_empty()
         && nickname_icons.is_empty()

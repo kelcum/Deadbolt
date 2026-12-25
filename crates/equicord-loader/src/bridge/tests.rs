@@ -2509,6 +2509,16 @@ fn block_keywords_drops_matching_messages_and_renders_regex_helper() {
         json!({ "author": { "id": "200" }, "content": "ok", "embeds": [{ "title": "fresh leak" }] }).to_string();
     assert!(matches!(rig.before("MESSAGE_CREATE", &embed_msg), Some(Verdict::Drop)));
 
+    use crate::plugin_api::{extensions, message_accessories};
+    for (id, author, hidden) in [(201, "200", true), (202, "100", false)] {
+        let row = json!({ "channel_id": "10", "id": id.to_string(), "author": { "id": author }, "content": "spoiler" });
+        crate::api::state::ingest("MESSAGE_CREATE", &row.to_string());
+        let entries = extensions::visible_for_slot("message_accessory");
+        message_accessories::resolve(10, id, entries, || None);
+        rig.pump();
+        assert_eq!(message_accessories::hides_message(10, id), hidden);
+    }
+
     // Interactive RegexHelper UI component (visible when useRegex is enabled)
     settings_model::set("plugins.BlockKeywords.useRegex", true);
     rig.ui_action("BlockKeywords", "regexHelper", "test", Some("a spoiler"));
@@ -2518,7 +2528,8 @@ fn block_keywords_drops_matching_messages_and_renders_regex_helper() {
     settings_model::set("plugins.BlockKeywords.useRegex", false);
 
     settings_model::put("plugins.BlockKeywords.blockedWords", json!(""));
-    plugins::unregister("BlockKeywords");
+    rig.disable("BlockKeywords");
+    assert!(!message_accessories::hides_message(10, 201));
 }
 
 #[test]

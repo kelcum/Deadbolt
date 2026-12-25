@@ -97,6 +97,14 @@ pub(crate) struct AccessoryChild {
     pub entry: Option<ExtensionEntry>,
 }
 
+pub(crate) fn hides_message(channel: u64, message: u64) -> bool {
+    let cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    cache
+        .as_ref()
+        .and_then(|cache| cache.rows.get(&(ACCESSORY, channel, message)))
+        .is_some_and(|row| row.nodes.values().any(|node| node["type"] == "hide_message"))
+}
+
 pub(crate) fn resolve(
     channel: u64,
     message: u64,
@@ -106,7 +114,7 @@ pub(crate) fn resolve(
     let (resolved, request) = render(ACCESSORY, channel, message, entries, &Value::Null, |mut entry, node| {
         let position = entry.meta["position"].as_f64();
         let entry = if is_factory(&entry) {
-            node.map(|node| {
+            node.filter(|node| node["type"] != "hide_message").map(|node| {
                 entry.meta["node"] = node.clone();
                 entry
             })
