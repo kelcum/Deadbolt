@@ -830,6 +830,7 @@ declare namespace Equicord {
         toggleSelfVideo?(): boolean;
         showToast?(text: string, kind?: number | "info" | "success" | "warning" | "danger" | "critical"): void;
         speak?(text: string, rate?: number, volume?: number, voice?: string): void;
+        requestSpeechVoices?(): void;
         openExternal?(url: string): void;
         spawnMpv?(url: string): boolean;
         downloadToDownloads?(url: string, filename?: string): boolean;

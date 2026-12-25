@@ -5907,6 +5907,38 @@ fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
 }
 
 #[test]
+fn vc_narrator_groups_installed_voices_and_warns_when_english_is_missing() {
+    let mut rig = Rig::new();
+    let plugin = "VcNarrator";
+    plugins::natives::register("requestSpeechVoices", |_| Ok(Value::Null));
+    rig.builtin(plugin);
+    rig.after("equicord:speech-voices", r#"{"voices":[]}"#);
+    let empty = rig.render_ui(plugin, "voice").unwrap();
+    assert_eq!(empty["children"][1]["text"], "No speech voices installed.");
+    let voices: Vec<_> = (0..21)
+        .map(|n| json!({"name":format!("Voice {n}"),"language":if n == 0 {"fr-FR"} else {"de-DE"}}))
+        .collect();
+    rig.after("equicord:speech-voices", &json!({"voices":voices}).to_string());
+    let grouped = rig.render_ui(plugin, "voice").unwrap();
+    assert_valid_ui_node(&grouped, plugin);
+    assert_eq!(grouped["children"][1]["text"], "No English speech voices installed.");
+    assert_eq!(grouped["children"][2]["options"].as_array().unwrap().len(), 2);
+    rig.ui_action(plugin, "voice", "setLanguage", Some("fr-FR"));
+    rig.ui_action(plugin, "voice", "setVoice", Some("Voice 0"));
+    let selected = rig.render_ui(plugin, "voice").unwrap();
+    assert_eq!(selected["children"][3]["options"].as_array().unwrap().len(), 2);
+    assert_eq!(selected["children"][3]["value"], "Voice 0");
+    rig.after(
+        "equicord:speech-voices",
+        r#"{"voices":[{"name":"English","language":"en-US"}]}"#,
+    );
+    let single = rig.render_ui(plugin, "voice").unwrap();
+    assert_eq!(single["children"][1]["type"], "select");
+    assert_eq!(single["children"][1]["options"][1]["value"], "English");
+    settings_model::remove("plugins.VcNarrator.voice");
+}
+
+#[test]
 fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
     let mut rig = Rig::new();
     static SPOKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
