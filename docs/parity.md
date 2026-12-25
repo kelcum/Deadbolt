@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 102 are at parity, 231 are partial, 28 are stubs and 3 have no upstream.
+Of 364 plugins, 102 are at parity, 232 are partial, 27 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -273,6 +273,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | viewRaw | code blocks have JSON colors and full copy buttons, but text cannot be selected |
 | voiceButtons | Per-user member and DM list actions for voice participants, including separate hide and disable modes. Missing voice panel placement, position control, local controls for others, soundboard and video toggles. Self chat opens the DM page externally. |
 | voiceChannelLog | Updates open logs and pages through 200 stored entries. Soundboard previews use the configured volume. Save uses the selected filename extension in Downloads without a file dialog or transcoding. |
+| voiceMessages | Uploads an existing Ogg Opus file with duration from the final granule and a flat fallback waveform. Missing recording, waveform analysis, reply and silent-send integration. Clipboard links remain a separate option. |
 | voiceMessagesInBackground | native voice message player is not kept playing across chats, playback starts from a separate popover button; mini player has only play and pause, no seek bar, speed cycle or stop button; playback rate not synced from Discord |
 | voiceRejoin | rejoin only queues a raw op 4 voice state on the gateway, whether Phoenix then connects voice audio is unclear |
 | waitForSlot | join when a slot opens only queues a raw op 4 voice state on the gateway, whether Phoenix connects voice is unclear |
@@ -302,7 +303,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | sidebarChat | sidebar is only a header bar panel listing 8 recent messages as text, no real chat view, no sending or live updates; popout just navigates via a discord:// link instead of opening a separate window; popoutAlwaysOnTop not read; no popout header bar button for the current channel |
 | themeAttributes | no per element attributes: no data-tab-id on tabs, no data-author-id, data-author-username or data-is-self on messages, no per avatar --avatar-url vars; only sets root CSS vars for your own user id, name and avatar |
 | vcPanelSettings | settings only, no volume sliders or device and camera selectors in the voice panel |
-| voiceMessages | no recording and no sending of voice messages, no upload of an existing audio file as a voice message; menu item only says native recorder support is needed and toggles noise suppression |
 | voiceMessageTranscriber | no transcription, the button only reports that Whisper inference needs a native runtime; no language selection; model, GPU and quantized settings only shown in text; embed only shows cached results |
 | whitelistedEmojis | emoji autocomplete is not filtered; instead non whitelisted emojis are stripped from incoming live message text, which upstream does not do; emoji menu item cannot see the right-clicked emoji (menu context has no emoji) |
 | whoReacted | settings only, no reactor avatars on reactions, clickableAvatars unused |

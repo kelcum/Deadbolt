@@ -1,11 +1,12 @@
 import { playAudio } from "@api/AudioPlayer";
 import { addContextMenuItem } from "@api/ContextMenu";
+import { pickFiles } from "@api/Files";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, PermissionStore } from "@api/Stores";
+import { ChannelStore, PermissionStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { readClipboard } from "@utils/clipboard";
 import { Devs, PermissionsBits } from "@utils/constants";
-import { confirmAction, openModal } from "@utils/modal";
+import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -23,7 +24,7 @@ const settings = definePluginSettings({
 });
 
 const AUDIO_URL_RE = /^https?:\/\/\S+\.(ogg|opus|mp3|wav|m4a|webm)(\?\S*)?$/i;
-const OGG_OPUS_URL_RE = /^https?:\/\/\S+\.(ogg|opus)(\?\S*)?$/i;
+let generation = 0;
 
 let removeMenu: (() => void) | null = null;
 let previewPlayer: Equicord.AudioPlayer | null = null;
@@ -50,15 +51,6 @@ function previewAudioUrl(url: string): void {
     showToast?.("VoiceMessages: playing audio preview.", "info");
 }
 
-function formatAudioSettings(): string {
-    return `Noise Suppression: ${settings.store.noiseSuppression ? "On" : "Off"} | Echo Cancellation: ${settings.store.echoCancellation ? "On" : "Off"}`;
-}
-
-function iosFormatWarning(url: string): string {
-    if (OGG_OPUS_URL_RE.test(url)) return "";
-    return "\n\nNote: Voice Messages must be OggOpus (.ogg/.opus) to be playable on iOS.";
-}
-
 function sendAudioLink(channelId: string, url: string, chLabel: string): void {
     void RestAPI.post({
         url: `/channels/${channelId}/messages`,
@@ -70,7 +62,7 @@ function sendAudioLink(channelId: string, url: string, chLabel: string): void {
 
 definePlugin({
     name: "VoiceMessages",
-    description: "Allows you to send voice messages like on mobile. To do so, right click the upload button and click Send Voice Message",
+    description: "Send an Ogg Opus file as a voice message from the attachment menu.",
     tags: ["Voice"],
     authors: [Devs.Ven, Devs.Vap, Devs.Nickyux],
     isVencord: true,
@@ -92,73 +84,125 @@ definePlugin({
                 const chLabel = ch?.name ? `#${ch.name}` : (event.channelId || "current channel");
                 const clip = (readClipboard?.() || "").trim();
                 const isAudioUrl = AUDIO_URL_RE.test(clip);
-                const audioSettings = formatAudioSettings();
-                if (event.channelId && isAudioUrl) {
-                    activePreviewModal?.close();
-                    activePreviewModal = null;
-                    const channelId = event.channelId;
-                    previewAudioUrl(clip);
-                    const modal = openModal({
-                        title: `Send Voice Message to ${chLabel}`,
-                        size: "md",
-                        body: {
-                            type: "stack",
-                            gap: 8,
-                            children: [
-                                { type: "text", text: audioSettings, size: 12, color: "muted" },
-                                {
-                                    type: "text",
-                                    text: `Send audio link from clipboard? (Previewing now)\n${clip}${iosFormatWarning(clip)}`,
-                                    size: 14,
-                                    color: "text",
-                                },
-                            ],
-                        },
-                        footer: [
-                            { id: "vmsg-cancel", label: "Cancel", variant: "secondary", action: "__eq_close__" },
-                            { id: "vmsg-send", label: "Send", variant: "primary", action: "send" },
-                        ],
-                        onAction(action) {
-                            if (action === "send") {
-                                stopPreview();
-                                sendAudioLink(channelId, clip, chLabel);
-                                modal.close();
-                            }
-                        },
-                        onClose() {
-                            if (activePreviewModal?.id === modal.id) activePreviewModal = null;
+                const channelId = event.channelId;
+                const userId = UserStore.getCurrentUser()?.id;
+                if (!channelId || !userId) return;
+                activePreviewModal?.close();
+                activePreviewModal = null;
+                const token = ++generation;
+                const current = () => generation === token && SelectedChannelStore.getChannelId() === channelId
+                    && UserStore.getCurrentUser()?.id === userId;
+                let picked: { bytes: Uint8Array; duration: number; } | undefined;
+                let busy = false;
+                const modal = openModal({
+                    title: "Voice Message - " + chLabel,
+                    size: "sm",
+                    body: { type: "text", text: isAudioUrl ? "Clipboard link: " + clip : "Choose an Ogg Opus recording." },
+                    footer: [
+                        ...(isAudioUrl ? [{ label: "Preview Link", action: "preview" }, { label: "Send Link", action: "link" }] : []),
+                        { label: "Choose File", action: "choose" },
+                    ],
+                    async onAction(action) {
+                        if (!current() || busy) return;
+                        if (!picked && isAudioUrl && action === "preview") return previewAudioUrl(clip);
+                        if (!picked && isAudioUrl && action === "link") {
+                            sendAudioLink(channelId, clip, chLabel);
+                            modal.close();
+                            return;
+                        }
+                        if (action === "choose") {
                             stopPreview();
-                        },
-                    });
-                    if (modal.native) {
-                        activePreviewModal = modal;
-                    } else {
+                            busy = true;
+                            try {
+                                const file = (await pickFiles({ accept: ".ogg,.opus" }))?.[0];
+                                if (!file || !current()) return;
+                                const { bytes, name } = file;
+                                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                                const decoder = new TextDecoder();
+                                let skip = 0;
+                                let serial = 0;
+                                let samples = 0;
+                                for (let offset = 0; offset < bytes.length;) {
+                                    if (decoder.decode(bytes.subarray(offset, offset + 4)) !== "OggS" || bytes[offset + 4] !== 0) throw new Error();
+                                    const segments = view.getUint8(offset + 26);
+                                    const body = offset + 27 + segments;
+                                    let end = body;
+                                    for (let i = offset + 27; i < body; i++) end += view.getUint8(i);
+                                    if (end > bytes.length) throw new Error();
+                                    if (offset === 0) {
+                                        if (end - body < 19 || decoder.decode(bytes.subarray(body, body + 8)) !== "OpusHead") throw new Error();
+                                        skip = view.getUint16(body + 10, true);
+                                        serial = view.getUint32(offset + 14, true);
+                                    }
+                                    if (view.getUint32(offset + 14, true) !== serial) throw new Error();
+                                    if (end === bytes.length && (bytes[offset + 5] & 4)) {
+                                        samples = Number(view.getBigUint64(offset + 6, true)) - skip;
+                                    }
+                                    offset = end;
+                                }
+                                if (!Number.isSafeInteger(samples) || samples <= 0) throw new Error();
+                                const duration = samples / 48000;
+                                picked = { bytes, duration };
+                                modal.update({
+                                    body: { type: "text", text: name + " (" + duration.toFixed(1) + " s)" },
+                                    footer: [{ label: "Choose File", action: "choose" }, { label: "Send", variant: "primary", action: "send" }],
+                                });
+                            } catch {
+                                if (current()) showToast?.("Choose a complete Ogg Opus file up to 32 MiB.", "danger");
+                            } finally {
+                                busy = false;
+                            }
+                            return;
+                        }
+                        if (action !== "send" || !picked) return;
+                        const channel = ChannelStore.getChannel(channelId);
+                        if (!channel || (channel.guild_id && !(PermissionStore.can(PermissionsBits.SEND_VOICE_MESSAGES, channel) && PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)))) return;
+                        const { bytes, duration } = picked;
+                        const filename = "voice-message.ogg";
+                        const path = "/channels/" + channelId;
+                        busy = true;
+                        modal.update({ footer: [{ label: "Uploading", action, disabled: true }] });
+                        try {
+                            const reservation = await RestAPI.post({
+                                url: path + "/attachments",
+                                body: { files: [{ id: "0", filename, file_size: bytes.length, original_content_type: "audio/ogg" }] },
+                            });
+                            if (!current()) return;
+                            const slot = reservation.body?.attachments?.[0];
+                            if (!reservation.ok || !slot?.upload_url || !slot.upload_filename) throw new Error();
+                            const uploaded = await fetch(slot.upload_url, { method: "PUT", body: bytes });
+                            if (!current()) return;
+                            if (!uploaded.ok) throw new Error();
+                            const sent = await RestAPI.post({
+                                url: path + "/messages",
+                                body: {
+                                    flags: 1 << 13, content: "",
+                                    attachments: [{ id: "0", filename, uploaded_filename: slot.upload_filename, duration_secs: duration, waveform: "AAAAAAAAAAAA" }],
+                                },
+                            });
+                            if (!sent.ok) throw new Error();
+                            if (current()) modal.close();
+                        } catch {
+                            if (current()) showToast?.("Could not send the voice message.", "danger");
+                        } finally {
+                            busy = false;
+                            if (current()) modal.update({ footer: [{ label: "Send", variant: "primary", action: "send" }] });
+                        }
+                    },
+                    onClose() {
+                        if (token !== generation) return;
+                        generation++;
+                        activePreviewModal = null;
                         stopPreview();
-                    }
-                    return;
-                }
-                confirmAction({
-                    title: `Record Voice Message - ${chLabel}`,
-                    body: [
-                        audioSettings,
-                        "",
-                        "Native microphone capture & OggOpus attachment upload require native recorder support.",
-                        "Tip: copy an audio URL (.ogg/.opus/.mp3/.wav) to your clipboard and click Send Voice Message again.",
-                    ].join("\n"),
-                    confirmText: settings.store.noiseSuppression ? "Disable Noise Suppression" : "Enable Noise Suppression",
-                    onConfirm() {
-                        settings.store.noiseSuppression = !settings.store.noiseSuppression;
-                        showToast?.(
-                            `VoiceMessages: noise suppression ${settings.store.noiseSuppression ? "enabled" : "disabled"}.`,
-                            "info",
-                        );
                     },
                 });
+                if (modal.native) activePreviewModal = modal;
             },
         });
     },
 
     stop() {
+        generation++;
         activePreviewModal?.close();
         activePreviewModal = null;
         stopPreview();

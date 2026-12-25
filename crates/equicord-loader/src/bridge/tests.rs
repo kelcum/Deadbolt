@@ -6114,6 +6114,84 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
 }
 
 #[test]
+fn voice_messages_validate_files_and_only_upload_to_the_confirmed_channel() {
+    let mut rig = Rig::new();
+    let plugin = "VoiceMessages";
+    settings_model::set("plugins.VoiceMessages.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name VoiceMessages\n"))
+        .unwrap();
+    rig.load(plugin,&["((equicord,fetch)=>{\n",code,r#"
+    })((()=>{
+        const store = equicord.storage;
+        let channel = "44", step = 0;
+        return {...equicord,
+            native:{...equicord.native,readClipboard:()=>"",showToast:message=>store.set("toast",message)},
+            stores:{...equicord.stores,activeChannelId:()=>channel,me:()=>({id:"10"}),channel:()=>({type:1})},
+            files:{...equicord.files,pickFiles:async()=>{
+                const bytes = new Uint8Array(76);
+                const view = new DataView(bytes.buffer);
+                bytes.set(new TextEncoder().encode("OggS"));
+                bytes[5]=2; bytes[26]=1; bytes[27]=19;
+                bytes.set(new TextEncoder().encode("OpusHead"),28);
+                view.setUint16(38,312,true);
+                bytes.set(new TextEncoder().encode("OggS"),47);
+                bytes[52]=4; bytes[73]=1; bytes[74]=step===1?10:1;
+                view.setUint32(53,72312,true);
+                return [{name:"sample.ogg",bytes}];
+            }},
+            RestAPI:{post:async({url,body})=>{
+                if(url.endsWith("/attachments")){
+                    store.set("reserved",step);
+                    return {ok:true,body:{attachments:[{upload_url:"https://example.org/mock",upload_filename:"uploaded"}]}};
+                }
+                store.set("result",{url,body});
+                return {ok:true};
+            }},
+            ui:{...equicord.ui,modals:{...equicord.ui.modals,open(options){
+                channel="44";
+                step++;
+                Promise.resolve().then(async()=>{
+                    await options.onAction("choose");
+                    if(step===2) channel="45";
+                    await options.onAction("send");
+                });
+                return {native:true,update:next=>store.set("view",next),close:options.onClose};
+            }}}
+        };
+    })(),async(url,options)=>{
+        equicord.storage.set("put",[options.method,options.body.length]);
+        return {ok:true};
+    });
+    "#].concat());
+    for _ in 0..2 {
+        rig.click(
+            "context_menu",
+            plugin,
+            "vc-send-vmsg",
+            json!({"target":"channel-attach","channelId":"44"}),
+        );
+        assert!(rig.storage(plugin)["reserved"].is_null());
+    }
+    rig.click(
+        "context_menu",
+        plugin,
+        "vc-send-vmsg",
+        json!({"target":"channel-attach","channelId":"44"}),
+    );
+    let data = rig.storage(plugin);
+    assert_eq!(data["reserved"], 3, "{data}");
+    assert_eq!(data["put"], json!(["PUT", 76]));
+    assert_eq!(data["result"]["url"], "/channels/44/messages");
+    let body = &data["result"]["body"];
+    assert_eq!(body["flags"], 8192);
+    assert_eq!(body["content"], "");
+    assert_eq!(body["attachments"][0]["duration_secs"], 1.5);
+    assert_eq!(body["attachments"][0]["uploaded_filename"], "uploaded");
+}
+
+#[test]
 fn voice_channel_log_updates_open_pages_and_uses_soundboard_settings() {
     let mut rig = Rig::new();
     let plugin = "VoiceChannelLog";
