@@ -630,6 +630,25 @@ fn icon_viewer_previews_and_copies_the_selected_icon() {
 }
 
 #[test]
+fn irc_colors_publish_settings_and_clear_them_on_stop() {
+    static CONFIG: Mutex<Value> = Mutex::new(Value::Null);
+    let mut rig = Rig::new();
+    plugins::natives::register("setIrcColors", |args| {
+        *CONFIG.lock().unwrap() = args[0].clone();
+        Ok(Value::Bool(true))
+    });
+    rig.builtin("IrcColors");
+    assert_eq!(CONFIG.lock().unwrap()["members"], true);
+    let key = "plugins.IrcColors.seed";
+    settings_model::put(key, json!("blue"));
+    rig.engine.handle(Task::Setting(key.into()));
+    assert_eq!(CONFIG.lock().unwrap()["seed"], "blue");
+    rig.disable("IrcColors");
+    assert!(CONFIG.lock().unwrap().is_null());
+    settings_model::put(key, json!(""));
+}
+
+#[test]
 fn implicit_relationships_exclude_known_relationships_and_sort_by_rank() {
     use crate::api::{rest, state};
     use crate::components::settings::tab_title;
