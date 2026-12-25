@@ -8,9 +8,7 @@
 //! `equicord:extension-click`.
 
 use core::ffi::c_void;
-use std::sync::atomic::AtomicUsize;
-#[cfg(target_arch = "x86_64")]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use serde_json::json;
 
@@ -19,6 +17,13 @@ use crate::utils::arguments;
 use crate::utils::image::Image;
 
 static MEMBER_LIST_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static VIEW: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn redraw() {
+    let _ = crate::plugin_api::notifications::on_app(|app| {
+        Gpui::notify_view(app, VIEW.load(Ordering::Relaxed));
+    });
+}
 
 const MAX_MEMBER_LIST_ITEMS: usize = 6;
 const ARGUMENTS: usize = 4;
@@ -121,10 +126,12 @@ fn member_count_display_text(entry: &crate::plugin_api::extensions::ExtensionEnt
     None
 }
 
-extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
+extern "C" fn eq_member_list_post(out: *mut [u64; 4], cx: *const u64) {
     if out.is_null() || !gpui::is_ready() {
         return;
     }
+    // SAFETY: the member list Context stores its EntityId after the App pointer.
+    VIEW.store(unsafe { cx.add(1).read() }, Ordering::Relaxed);
     // SAFETY: `out` holds the initialized 32-byte `AnyElement` written by `MemberList::render`.
     let orig = unsafe { *out };
     if orig[0] == 0 {
@@ -304,11 +311,12 @@ core::arch::global_asm!(
     "{eq_member_list_entry}:",
     "    stp x29, x30, [sp, #-32]!",
     "    mov x29, sp",
-    "    str x19, [sp, #16]",
+    "    stp x19, x2, [sp, #16]",
     "    mov x19, x8",
     crate::utils::arm64::load_trampoline!("{tramp}"),
     "    blr x16",
     "    mov x0, x19",
+    "    ldr x1, [sp, #24]",
     "    bl {post}",
     "    ldr x19, [sp, #16]",
     "    ldp x29, x30, [sp], #32",
@@ -326,7 +334,7 @@ extern "C-unwind" fn detour(out: *mut [u64; 4], a: usize, b: usize, c: usize) ->
     // SAFETY: set before the entry is patched.
     let original: Render = unsafe { std::mem::transmute(MEMBER_LIST_TRAMP.load(Ordering::Acquire)) };
     original(out, a, b, c);
-    eq_member_list_post(out);
+    eq_member_list_post(out, c as *const u64);
     out
 }
 
