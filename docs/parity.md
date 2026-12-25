@@ -19,7 +19,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 | Commands | ATTACHMENT options and native option values not checked live |
 | ContextMenu | Needs Tested: custom label colors, activity and role settings menus, picker and attachment IDs without Copy ID rows, target IDs, and native row IDs and relabeling on Linux and macOS |
 | MessageAccessories | Needs Tested: native accessories on Windows arm64 and Intel macOS, Intel macOS row fallback and Linux arm64 when an image is available |
-| MessageDecorations | README Needs Tested: Linux x64 and macOS arm64 |
+| MessageDecorations | Check MessageLatency on cached rows with a snowflake nonce after changing the threshold, precision or self filter. README Needs Tested: Linux x64 and macOS arm64 |
 | MessageEvents | Needs Tested: upload timing with and without reservations, local echo before rewrites, emoji classifications against the client when validation lists are absent, async edits, native click cancellation, clicks on Linux x64 and both Mac architectures, and clicks on links and embeds on Windows x64 |
 | MessagePopover | README Needs Tested: Linux x64 and macOS arm64 |
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; DM sidebar coverage in Phoenix |

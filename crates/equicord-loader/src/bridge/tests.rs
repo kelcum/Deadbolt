@@ -8788,33 +8788,55 @@ fn universal_mention_suggests_dm_users_and_checks_the_draft_before_inserting() {
 }
 
 #[test]
-fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_image_link_and_better_invites() {
+fn message_latency_refreshes_cached_messages_when_settings_change() {
+    let mut rig = Rig::new();
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
+    let nonce = (1_700_000_000_000u64 - 1_420_070_400_000u64) << 22;
+    let id = nonce + (5250 << 22);
+    crate::api::state::ingest("READY", r#"{"user":{"id":"200"}}"#);
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        &json!({"id":id.to_string(), "channel_id":"20", "nonce":nonce.to_string(), "author":{"id":"200"}}).to_string(),
+    );
+    let render = || {
+        resolve_nodes(DECORATION, 20, id, visible_for_slot(DECORATION))
+            .into_iter()
+            .find(|entry| entry.owner == "MessageLatency")
+            .map(|entry| entry.meta["node"].clone())
+    };
+    rig.builtin("MessageLatency");
+    render();
+    rig.pump();
+    let indicator = render().unwrap();
+    assert_eq!(indicator["icon"], "icons/ConnectionBad.svg");
+    assert_eq!(indicator["tooltip"], "This message was sent with a delay of 5 seconds.");
+    for key in ["plugins.MessageLatency.showMillis", "plugins.MessageLatency.ignoreSelf"] {
+        settings_model::set(key, true);
+        rig.engine.handle(Task::Setting(key.to_owned()));
+        render();
+        rig.pump();
+        if key.ends_with("showMillis") {
+            assert_eq!(
+                render().unwrap()["tooltip"],
+                "This message was sent with a delay of 5 seconds and 250 milliseconds."
+            );
+        } else {
+            assert!(render().is_none());
+        }
+    }
+    plugins::unregister("MessageLatency");
+    crate::api::state::reset();
+}
+
+#[test]
+fn gateway_enrichment_batch3_tidal_magnet_highlighter_universal_mention_image_link_and_better_invites() {
     let mut rig = Rig::new();
     static OPENED: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
     crate::plugins::natives::register("openUserProfile", |args| {
         OPENED.lock().unwrap().push(args.clone());
         Ok(json!(true))
     });
-
-    // Discord snowflake = (ms - 1420070400000) << 22
-    let nonce = ((1_700_000_000_000u64 - 1_420_070_400_000u64) << 22).to_string();
-    let id = ((1_700_000_005_000u64 - 1_420_070_400_000u64) << 22).to_string();
-    rig.builtin("MessageLatency");
-    let slow = json!({ "id": id, "nonce": nonce, "author": { "id": "200" }, "content": "delayed" }).to_string();
-    assert!(matches!(rig.before("MESSAGE_CREATE", &slow), Some(Verdict::Pass)));
-    rig.after("MESSAGE_CREATE", &slow);
-    let decos = crate::plugin_api::extensions::list(Some("message_decoration"), Some(&id));
-    let deco = decos
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["id"] == format!("message-latency-{id}"))
-        .expect("expected MessageLatency message_decoration");
-    assert_eq!(
-        deco["meta"]["tooltip"],
-        "This message was sent with a delay of 5 seconds."
-    );
-    plugins::unregister("MessageLatency");
 
     // RichMagnetLinks + ImageLink + UrlHighlighter
     rig.builtin("RichMagnetLinks");
