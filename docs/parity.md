@@ -159,7 +159,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | loginWithQR | no QR image decoding, cannot drop, choose or paste an image of the code, only a typed or pasted login link is accepted; no Scan QR Code entry in the settings sidebar |
 | markdownTables | Aligned tables and a per-table Raw toggle appear below the original text. Missing inline replacement, rich cell formatting and horizontal scrolling. Skips messages with spoiler markers and limits previews to 256 cells per message. |
 | mediaPlaybackSpeed | Voice and audio attachments have separate play, pause and speed controls using the plugin audio player. Native embed controls and video playback speed are unchanged. |
-| memberCount | no count on the server tooltip, toolTip setting not read; member list shows the guild wide online count instead of the current channel or thread member list count |
+| memberCount | The member list uses channel-specific online groups when updates identify a channel, otherwise the guild count. Missing thread sections and server tooltips. |
 | messageBurst | the merged send is cancelled, which per the API leaves a failed message in the chat; replies are not detected (OutgoingMessage has no message_reference) so a reply gets merged into the previous message |
 | messageFetchTimer | no hover text on the chat bar button, Phoenix ignores tooltips on custom-drawn chat buttons |
 | messageLinkEmbeds | preview is an injected rich embed, not the linked message drawn in chat style; automod embed mode only changes the footer instead of the compact automod style; messageBackgroundColor only sets a fixed embed color |
