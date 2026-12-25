@@ -621,6 +621,43 @@ fn set_external_music_state(args: &Value) -> Result<Value, String> {
 
 pub fn register_os() {
     register("speak", speak);
+    #[cfg(windows)]
+    register("requestSpeechVoices", |_| {
+        use std::os::windows::process::CommandExt;
+        std::thread::spawn(|| {
+            let voices = clean_cmd("powershell.exe")
+                .creation_flags(0x08000000)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+try {
+    $voices = @(foreach ($voice in $s.GetInstalledVoices()) {
+        if ($voice.Enabled) {
+            @{ name = $voice.VoiceInfo.Name; language = $voice.VoiceInfo.Culture.Name }
+        }
+    })
+    ConvertTo-Json -InputObject $voices -Compress
+} finally {
+    $s.Dispose()
+}
+"#,
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok());
+            crate::bridge::dispatch_event("equicord:speech-voices", serde_json::json!({ "voices": voices }));
+        });
+        Ok(Value::Null)
+    });
     register("openExternal", open_external);
     register("spawnMpv", spawn_mpv);
     register("downloadToDownloads", download_to_downloads);
