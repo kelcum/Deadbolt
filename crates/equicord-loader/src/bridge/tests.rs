@@ -5837,6 +5837,73 @@ fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
 }
 
 #[test]
+fn dearrow_restores_the_latest_embed_without_reverting_unrelated_fields() {
+    let mut rig = Rig::new();
+    let plugin = "Dearrow";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name Dearrow\n"))
+        .unwrap();
+    settings_model::set("plugins.Dearrow.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord, fetch) => {\n",
+            code,
+            r#"
+            })({...equicord, messages: {...equicord.messages, updateMessage(channel, id, data) {
+                equicord.storage.set(id, data.embeds[0]);
+            }}}, async () => ({ok:true, json: async () => ({
+                titles:[{title:"Clean",votes:2}], thumbnails:[{timestamp:10,votes:1}]
+            })}));
+            "#,
+        ]
+        .concat(),
+    );
+    let video = json!({
+        "provider":{"name":"YouTube"}, "url":"https://youtu.be/12345678901",
+        "title":"Original", "thumbnail":{"url":"first","proxy_url":"first-proxy","width":100}
+    });
+    rig.before("MESSAGE_CREATE", &json!({"embeds":[video]}).to_string());
+    rig.pump();
+    let key = "plugins.Dearrow.replaceElements";
+    for mode in 0..3 {
+        settings_model::put(key, json!(mode));
+        let id = (880 + mode).to_string();
+        let mut msg = json!({"id":id,"channel_id":"33","embeds":[video]});
+        assert!(matches!(
+            rig.before("MESSAGE_CREATE", &msg.to_string()),
+            Some(Verdict::Replace(_))
+        ));
+        msg["embeds"][0]["title"] = json!("Updated");
+        msg["embeds"][0]["thumbnail"] = json!({"url":"new","proxy_url":"new-proxy","width":200});
+        let Some(Verdict::Replace(out)) = rig.before("MESSAGE_UPDATE", &msg.to_string()) else {
+            panic!("missing updated branding");
+        };
+        let mut changed: Value = serde_json::from_str(&out).unwrap();
+        let embed = &mut changed["embeds"][0];
+        assert_eq!(embed["title"], if mode == 2 { "Updated" } else { "Clean" });
+        assert_eq!(embed["thumbnail"]["url"] == "new", mode == 1);
+        embed["thumbnail"]["width"] = json!(300);
+        let row = rig.message_accessory(plugin, 33, 880 + mode, changed.clone());
+        let button = &row["children"][0];
+        assert_eq!(button["label"], "Restore original");
+        let click =
+            json!({"slot":"message_accessory","owner":plugin,"id":plugin,"action":button["action"]}).to_string();
+        rig.after("equicord:extension-action", &click);
+        rig.pump();
+        msg["embeds"][0]["thumbnail"]["width"] = json!(300);
+        assert_eq!(rig.storage(plugin)[&id], msg["embeds"][0]);
+        crate::api::state::ingest("MESSAGE_UPDATE", &msg.to_string());
+        rig.after("equicord:extension-action", &click);
+        rig.pump();
+        assert_eq!(rig.storage(plugin)[&id], changed["embeds"][0]);
+    }
+    settings_model::remove(key);
+    crate::api::state::reset();
+}
+
+#[test]
 fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
     let mut rig = Rig::new();
 
