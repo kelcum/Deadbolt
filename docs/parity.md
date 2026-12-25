@@ -174,7 +174,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | moreCommands | imgtogif and friendcloud save local GIF and PNG files. Missing a draft upload prompt and the uwuEverything setting. Avatar clouds are limited to 100 users. |
 | moreQuickReactions | The message menu and hover button open a configurable reaction grid. Uses favorites or session usage. Missing native inline replacement and Discord's full frequency ranking. |
 | moreStickers | A chat bar picker browses imported packs and recents. Uploads PNG or decoded GIF frames. Drafts use links. Missing the native picker tab, APNG animation, pending replies and dynamic pack refresh. |
-| moreUserTags | tags are plain pills, not Discord's own tag component; dontShowBotTag and noAppsAllowed not read (no patch of the BOT tag text); tag settings stored apart from settings.store.tagSettings; permissions only known for members the loader has seen |
+| moreUserTags | Uses custom badges, saved tag labels and message roles when guild membership is uncached. APP hiding and BOT replacement target message headers only. Native visibility still needs a live check. |
 | musicControls | Spotify playback controls and polling only on macOS through AppleScript, Windows and Linux fall back to presence data; no song, artist and album context menus (copy name or link, view cover), no volume slider, no lyrics context menu (copy lyric, provider switch) or lyrics modal |
 | mutualGroupDMs | no mutual groups tab with count in the profile, list is plain text in a dialog, only the most recent group can be opened, no group icons |
 | newGuildSettings | voiceChannels (hide names in voice channels) not read, no Apply NewGuildSettings to Folder menu item (menu context has no folder) |

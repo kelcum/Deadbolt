@@ -81,7 +81,7 @@ function toBits(value: unknown): bigint {
     }
 }
 
-function computePermissions(context: Record<string, any>, userId?: string): bigint | undefined {
+function computePermissions(context: Record<string, any>, userId?: string, fallbackRoles?: readonly string[]): bigint | undefined {
     const isChannel = typeof context.type === "number";
     const guildId = isChannel ? context.guild_id : context.id;
     const guild = typeof guildId === "string" ? stores.guild(guildId) : undefined;
@@ -93,8 +93,9 @@ function computePermissions(context: Record<string, any>, userId?: string): bigi
         .find((m: any) => String(m?.user?.id ?? m?.user_id ?? "") === uid);
     const roles: any[] = Array.isArray(guild.roles) ? guild.roles : [];
     const everyone = roles.find(r => String(r?.id ?? "") === guildId);
-    if (!everyone || !Array.isArray(member?.roles)) return undefined;
-    const roleIds = new Set<string>(member.roles.map(String));
+    const assigned = member?.roles ?? fallbackRoles;
+    if (!everyone || !Array.isArray(assigned)) return undefined;
+    const roleIds = new Set<string>(assigned.map(String));
 
     let perms = toBits(everyone.permissions);
     for (const r of roles) {

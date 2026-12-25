@@ -10138,6 +10138,73 @@ fn batch9_gateway_and_rest_plugins_watching_typing_unreads_friends_connections_a
 }
 
 #[test]
+fn more_user_tags_combines_bot_and_role_badges_and_clears_the_header_rule() {
+    use crate::api::{state, styles};
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"55","owner_id":"1","roles":[{"id":"55","permissions":"0"},{"id":"77","permissions":"8192"}],"channels":[{"id":"123","type":0,"guild_id":"55"}]}"#,
+    );
+    state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"321","channel_id":"123","author":{"id":"200","bot":true},"member":{"roles":["77"]}}"#,
+    );
+    let bot = "plugins.MoreUserTags.noAppsAllowed";
+    let hide = "plugins.MoreUserTags.dontShowBotTag";
+    let tags = "plugins.MoreUserTags.tagSettings";
+    settings_model::set(bot, true);
+    settings_model::put(tags, json!({"MODERATOR":{"text":"Helper"}}));
+    rig.builtin("MoreUserTags");
+    let rule = || {
+        styles::list_styles()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "more-user-tags-app" && s["css"].as_str().unwrap().contains("#header-app-tag-*"))
+    };
+    let badges = |rig: &mut Rig| {
+        let slot = "message_decoration";
+        let render = || {
+            message_accessories::resolve_nodes_with(
+                slot,
+                123,
+                321,
+                extensions::visible_for_slot(slot),
+                &json!({"compact":false}),
+            )
+        };
+        render();
+        rig.pump();
+        let entry = render().into_iter().find(|e| e.owner == "MoreUserTags").unwrap();
+        entry.meta["node"]["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["text"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(rule());
+    assert_eq!(badges(&mut rig), [json!("BOT"), json!("Helper")]);
+    settings_model::set(hide, true);
+    rig.engine.handle(Task::Setting(hide.to_owned()));
+    assert_eq!(badges(&mut rig), [json!("Helper")]);
+    rig.ui_action("MoreUserTags", "tagSettings", "text:MODERATOR", Some("Guide"));
+    assert_eq!(badges(&mut rig), [json!("Guide")]);
+    for key in [bot, hide] {
+        settings_model::set(key, false);
+        rig.engine.handle(Task::Setting(key.to_owned()));
+    }
+    assert!(!rule());
+    rig.disable("MoreUserTags");
+    for key in [bot, hide, tags] {
+        settings_model::remove(key);
+    }
+    state::reset();
+}
+
+#[test]
 fn custom_timestamps_refresh_the_label_when_layout_changes() {
     use crate::plugin_api::{extensions, message_accessories};
     let mut rig = Rig::new();
