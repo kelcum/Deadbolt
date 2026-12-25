@@ -382,6 +382,7 @@ image.typing_location.function = 0xc9ac730
 image.typing_location.lea = 0xc9acb00
 image.typing_location.location = 0x17f4be48
 limitless_screenshare.can_use_stream_quality = 0xcdf6070
+loading_quotes.selector = 0x8802e34
 member_list.render = 0xddef36e
 member_list_decorators.dm_name = 0x11dea652
 member_list_decorators.name = 0x124b529f

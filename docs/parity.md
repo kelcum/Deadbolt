@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 99 are at parity, 208 are partial, 54 are stubs and 3 have no upstream.
+Of 364 plugins, 99 are at parity, 209 are partial, 53 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -155,6 +155,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | keywordNotify | Match history opens messages through native Phoenix navigation. The inbox tab and rendered message previews are missing. |
 | lastActive | Check channel, thread and user menu labels on hover and at rest for `#aa6746` |
 | limitlessScreenshare | Settings support sorted resolution and FPS presets. The stream menus still lack sliders and preset selection, so they ignore these values and rounding. |
+| loadingQuotes | The native loading screen can mix Discord tips, plugin presets and custom quotes. Event quotes are not distinguished, so replaceEvents has no effect. Live startup needs verification. |
 | loginWithQR | no QR image decoding, cannot drop, choose or paste an image of the code, only a typed or pasted login link is accepted; no Scan QR Code entry in the settings sidebar |
 | memberCount | no count on the server tooltip, toolTip setting not read; member list shows the guild wide online count instead of the current channel or thread member list count |
 | messageBurst | the merged send is cancelled, which per the API leaves a failed message in the chat; replies are not detected (OutgoingMessage has no message_reference) so a reply gets merged into the previous message |
@@ -264,7 +265,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
 | instantScreenshare | Uses native mute and deafen controls. Only requests stream creation. Desktop capture, source selection, keybind, audio and preview integration are still missing. |
-| loadingQuotes | settings only, loading screen quotes are never replaced |
 | markdownTables | settings only, tables are never rendered and there is no Table or Raw toggle |
 | mediaPlaybackSpeed | no playback speed button on voice messages, audio or video embeds; default speeds only go through the audio processor, which covers plugin players and Phoenix sounds, unclear whether any media embed is affected |
 | mentionAvatars | only registers web CSS, avatar and role icon helpers are never called, mentions in chat and the input box get no avatars or role icons; showAtSymbol not read |

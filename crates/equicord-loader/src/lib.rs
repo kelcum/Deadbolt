@@ -246,6 +246,7 @@ fn on_attach() {
         status.push(patches::unlimited_accounts::install(host));
         status.push(patches::bypass_pin_prompt::install(host));
         status.push(patches::limitless_screenshare::install(host));
+        status.push(patches::loading_quotes::install(host));
         status.push(patches::streaming_codec_disabler::install(host));
         status.push(patches::no_rpc::install(host));
         status.push(patches::volume_booster::install(host));

@@ -354,6 +354,7 @@ image.typing_location.function = 0xbd62fa0
 image.typing_location.lea = 0xbd6327c
 image.typing_location.location = 0x1a56dd90
 limitless_screenshare.can_use_stream_quality = 0xdec29fc
+loading_quotes.selector = 0x6e127f4
 mac_keyboard.dispatch_event = 0xaa02080
 member_list.render = 0x2bbc328
 member_list_decorators.dm_name = 0xfcf804
