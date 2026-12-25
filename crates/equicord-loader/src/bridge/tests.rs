@@ -11359,7 +11359,7 @@ fn image_filename_hover_uses_gif_links_and_optional_full_urls() {
             "MESSAGE_CREATE",
             &json!({
                 "id":id.to_string(), "channel_id":"81",
-                "attachments":[{"url":path},{"url":"https://cdn.example.org/file.txt"}],
+                "attachments":[{"id":"90","url":"https://cdn.example.org/file.txt"},{"id":id.to_string(),"url":path}],
                 "embeds":[{"type":"gifv","url":"https://media.tenor.com/a"},{"url":"https://nottenor.com/a"}]
             })
             .to_string(),
@@ -11369,6 +11369,12 @@ fn image_filename_hover_uses_gif_links_and_optional_full_urls() {
         let shown = resolve_nodes(POPOVER, 81, id, visible_for_slot(POPOVER));
         let name = if full { path } else { "view.PNG" };
         assert_eq!(shown[0].meta["label"], format!("{name}\nhttps://media.tenor.com/a"));
+        for attachment in [id.to_string(), "90".to_owned(), "99".to_owned()] {
+            let menu = json!({"navId":"image-context","navIds":["image-context"],"channelId":"81","attachmentId":attachment,"children":[]});
+            let shown = matches!(rig.before("equicord:context-menu-patch", &menu.to_string()),
+                Some(Verdict::Replace(rows)) if rows.contains("image-filename") && rows.contains(name) && !rows.contains("tenor.com"));
+            assert_eq!(shown, attachment == id.to_string());
+        }
     }
     settings_model::set("plugins.ImageFilename.showFullUrl", false);
     state::reset();
