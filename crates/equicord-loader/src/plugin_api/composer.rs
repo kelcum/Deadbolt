@@ -9,11 +9,15 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+#[cfg(target_arch = "x86_64")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::api::{gateway, state};
+#[cfg(target_arch = "x86_64")]
+use crate::api::gateway;
+use crate::api::state;
 use crate::patches::locate::functions_referencing;
 use crate::patches::open_channel::{self, Vtable};
 use crate::plugin_api::{extensions, notifications};
@@ -25,7 +29,9 @@ use crate::utils::ops::{self, Mem, Op, Operand, Target};
 const EDITOR_TYPE: &[u8] = b"mana_gpui::components::rich_text::state::RichTextState";
 const PASTE_PLAIN_ID: &[u8] = b"paste-as-plain-text";
 const TEXT_LIMIT: usize = 32 << 10;
+#[cfg(target_arch = "x86_64")]
 const MOST_CHANNELS: usize = 512;
+#[cfg(target_arch = "x86_64")]
 const MOST_PANES: usize = 8;
 const MOST_EDITS: usize = 16;
 
@@ -54,6 +60,7 @@ struct Draft {
 struct Pane {
     channel: u64,
     handle: [u64; 4],
+    #[cfg(target_arch = "x86_64")]
     selection: [usize; 2],
     seen: Instant,
 }
@@ -263,6 +270,7 @@ fn locate_edits(image: &Image, text: usize) -> Result<Edits, String> {
 /// # Safety
 ///
 /// `pane` is the ChatPaneView and `cx` its Context the composer builder was called with, on the main thread.
+#[cfg(target_arch = "x86_64")]
 pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
     let Some(fields) = FIELDS.get() else { return };
     if channel == 0 {
@@ -340,6 +348,7 @@ pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
     gateway::emit("equicord:draft-change", &data);
 }
 
+#[cfg(any(target_arch = "x86_64", test))]
 fn selection_length(text: &str, [start, end]: [usize; 2]) -> usize {
     text.get(start..end).map_or(0, |part| part.encode_utf16().count())
 }
