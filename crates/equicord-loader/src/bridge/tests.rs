@@ -9178,6 +9178,47 @@ fn saved_ban_reasons_respect_the_selected_delete_duration() {
 }
 
 #[test]
+fn keyboard_navigation_opens_native_settings_from_search() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name KeyboardNavigation\n"))
+        .unwrap();
+    settings_model::set("plugins.KeyboardNavigation.enabled", true);
+    rig.load(
+        "KeyboardNavigation",
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            native: {...equicord.native, openEquicordSettings(title) {
+                equicord.storage.set("page", title);
+                return true;
+            }},
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                Promise.resolve().then(() => options.onAction("search", "backup"));
+                return { native: true, update() {}, close() { options.onClose(); } };
+            }}}
+        });"#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    let shortcut = r#"{"key":"p","ctrl":true,"shift":true}"#;
+    assert!(matches!(rig.before("equicord:keydown", shortcut), Some(Verdict::Drop)));
+    rig.pump();
+    assert!(matches!(
+        rig.before("equicord:keydown", r#"{"key":"Enter"}"#),
+        Some(Verdict::Drop)
+    ));
+    assert_eq!(rig.storage("KeyboardNavigation")["page"], "Backup & Restore");
+    rig.disable("KeyboardNavigation");
+    assert!(!matches!(rig.before("equicord:keydown", shortcut), Some(Verdict::Drop)));
+}
+
+#[test]
 fn command_palette_runs_settings_shortcuts_and_releases_them_on_stop() {
     let mut rig = Rig::new();
     plugins::natives::register("openEquicordSettings", |args| {
