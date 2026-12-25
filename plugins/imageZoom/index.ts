@@ -1,87 +1,26 @@
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { registerStyle } from "@api/Styles";
+import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const ZOOM_MARKERS = [1, 5, 10, 20, 30, 40, 50] as const;
 const SIZE_MARKERS = [50, 100, 250, 500, 750, 1000] as const;
 const SPEED_MARKERS = [0.1, 0.5, 1, 2, 3, 4, 5] as const;
 
-let unregisterStyle: (() => void) | null = null;
-let running = false;
 let sessionZoom: number | null = null;
 let sessionSize: number | null = null;
-
-function getCurrentZoom(): number {
-    return sessionZoom ?? (Number(settings.store.zoom) || 2);
-}
-
-function getCurrentSize(): number {
-    return sessionSize ?? (Number(settings.store.size) || 100);
-}
-
-function nextMarker(current: number, markers: readonly number[]): number {
-    for (const m of markers) {
-        if (m > current + 1e-6) return m;
-    }
-    return markers[0];
-}
-
-function buildLensCss(): string {
-    const size = Math.max(50, Math.min(1000, getCurrentSize()));
-    const zoom = Math.max(1, Math.min(50, getCurrentZoom()));
-    return `:root {
-    --vc-imgzoom-size: ${size}px;
-    --vc-imgzoom-zoom: ${zoom};
-}
-.vc-imgzoom-lens {
-    position: absolute;
-    inset: 0;
-    z-index: 9999;
-    border: 2px solid grey;
-    margin: -2px;
-    border-radius: ${settings.store.square ? "0" : "50%"};
-    overflow: hidden;
-    cursor: none;
-    box-shadow: inset 0 0 10px 2px grey;
-    filter: drop-shadow(0 0 2px grey);
-    pointer-events: none;
-}
-.vc-imgzoom-square {
-    border-radius: 0;
-}
-.vc-imgzoom-nearest-neighbor > .vc-imgzoom-image {
-    image-rendering: pixelated;
-}
-.vc-image-metadata {
-    position: absolute;
-    top: 0;
-    right: 0;
-    background: rgb(0 0 0 / 60%);
-    color: white;
-    padding: 4px 8px;
-    font-size: 12px;
-    z-index: 10;
-    pointer-events: none;
-}
-.vc-image-wrapper {
-    position: relative;
-    display: inline-block;
-}`;
-}
-
-function refreshStyle() {
-    if (!running) return;
-    unregisterStyle?.();
-    unregisterStyle = registerStyle("vc-image-zoom", buildLensCss());
-}
 
 const settings = definePluginSettings({
     saveZoomValues: {
         type: OptionType.BOOLEAN,
         description: "Whether to save zoom and lens size values",
         default: true,
+        onChange() {
+            sessionZoom = null;
+            sessionSize = null;
+        },
     },
     invertScroll: {
         type: OptionType.BOOLEAN,
@@ -92,13 +31,11 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Use Nearest Neighbour Interpolation when scaling images",
         default: false,
-        onChange: refreshStyle,
     },
     square: {
         type: OptionType.BOOLEAN,
         description: "Make the lens square",
         default: false,
-        onChange: refreshStyle,
     },
     zoom: {
         description: "Zoom of the lens",
@@ -108,7 +45,6 @@ const settings = definePluginSettings({
         default: 2,
         onChange() {
             sessionZoom = null;
-            refreshStyle();
         },
     },
     size: {
@@ -119,7 +55,6 @@ const settings = definePluginSettings({
         default: 100,
         onChange() {
             sessionSize = null;
-            refreshStyle();
         },
     },
     zoomSpeed: {
@@ -128,18 +63,93 @@ const settings = definePluginSettings({
         markers: SPEED_MARKERS,
         stickToMarkers: false,
         default: 0.5,
-        onChange: refreshStyle,
     },
 });
 
-const imageContextMenuPatch: NavContextMenuPatchCallback = children => {
+const imageContextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, messageId, attachmentId }) => {
+    if (!channelId || !messageId) return;
+    const message = MessageStore.getMessage(channelId, messageId);
+    const image = message?.attachments?.find((file: Record<string, any>) =>
+        (!attachmentId || file.id === attachmentId) && (file.content_type?.startsWith("image/") || /\.(png|jpe?g|gif|webp|avif)$/i.test(file.filename)))
+        ?? (!attachmentId && message?.embeds?.map((embed: Record<string, any>) => embed.image ?? embed.thumbnail).find(Boolean));
+    const src = image?.proxy_url || image?.url;
+    if (!src || !/^https:\/\//i.test(src)) return;
     children.push([
         {
-            id: "vc-square",
-            label: "Square Lens",
-            checked: settings.store.square,
+            id: "vc-zoom",
+            label: "Zoom Image",
             onClick() {
-                settings.store.square = !settings.store.square;
+                let zoom = sessionZoom ?? settings.store.zoom;
+                let size = sessionSize ?? settings.store.size;
+                const positions = ["start", "center", "end"] as const;
+                let x = 1;
+                let y = 1;
+
+                function body(): Equicord.UiNode {
+                    const side = Math.min(480, size);
+                    const ratio = image.width > 0 && image.height > 0 ? Math.max(0.05, Math.min(20, image.width / image.height)) : 1;
+                    const width = Math.round(side * zoom * Math.max(1, ratio));
+                    const height = Math.round(side * zoom * Math.max(1, 1 / ratio));
+                    return {
+                        type: "stack", gap: 10, children: [
+                            {
+                                type: "row", justify: "center", children: [{
+                                    type: "stack", width: side, height: side, overflowHidden: true,
+                                    radius: settings.store.square ? 0 : side / 2,
+                                    align: positions[x], justify: positions[y],
+                                    children: [{
+                                        type: "stack", width, height, flexShrink: 0,
+                                        children: [{ type: "image", src, width, height }],
+                                    }],
+                                }],
+                            },
+                            {
+                                type: "row", justify: "center", gap: 6, children: [
+                                    { type: "button", id: "left", label: "Left", action: "left", disabled: x === 0 },
+                                    { type: "button", id: "right", label: "Right", action: "right", disabled: x === 2 },
+                                    { type: "button", id: "up", label: "Up", action: "up", disabled: y === 0 },
+                                    { type: "button", id: "down", label: "Down", action: "down", disabled: y === 2 },
+                                ],
+                            },
+                            {
+                                type: "row", align: "center", gap: 8, children: [
+                                    { type: "text", text: `Zoom (${zoom.toFixed(1)}x)` },
+                                    { type: "button", id: "out", label: "-", action: "out" },
+                                    { type: "button", id: "in", label: "+", action: "in" },
+                                ],
+                            },
+                            { type: "slider", id: "zoom", value: zoom, markers: ZOOM_MARKERS, stickToMarkers: false, action: "zoom" },
+                            { type: "text", text: `Lens Size (${Math.round(size)}px)` },
+                            { type: "slider", id: "size", value: size, markers: SIZE_MARKERS, stickToMarkers: false, action: "size" },
+                            { type: "text", text: "Zoom Speed" },
+                            { type: "slider", id: "speed", value: settings.store.zoomSpeed, markers: SPEED_MARKERS, stickToMarkers: false, action: "speed" },
+                        ],
+                    };
+                }
+
+                const modal = openModal({
+                    title: "Zoom Image",
+                    size: "lg",
+                    body: body(),
+                    onAction(action, value) {
+                        const n = action === "in" ? zoom + settings.store.zoomSpeed
+                            : action === "out" ? zoom - settings.store.zoomSpeed : Number(value);
+                        if ((action === "zoom" || action === "in" || action === "out") && Number.isFinite(n)) {
+                            zoom = Math.max(1, Math.min(50, n));
+                            if (settings.store.saveZoomValues) settings.store.zoom = zoom;
+                            else sessionZoom = zoom;
+                        } else if (action === "size" && Number.isFinite(n)) {
+                            size = Math.max(50, Math.min(1000, n));
+                            if (settings.store.saveZoomValues) settings.store.size = size;
+                            else sessionSize = size;
+                        } else if (action === "speed" && Number.isFinite(n)) settings.store.zoomSpeed = Math.max(0.1, Math.min(5, n));
+                        else if (action === "left") x = Math.max(0, x - 1);
+                        else if (action === "right") x = Math.min(2, x + 1);
+                        else if (action === "up") y = Math.max(0, y - 1);
+                        else if (action === "down") y = Math.min(2, y + 1);
+                        modal.update({ body: body() });
+                    },
+                });
             },
         },
         {
@@ -151,38 +161,11 @@ const imageContextMenuPatch: NavContextMenuPatchCallback = children => {
             },
         },
         {
-            id: "vc-zoom",
-            label: `Zoom (${getCurrentZoom().toFixed(1)}x)`,
+            id: "vc-square",
+            label: "Square Lens",
+            checked: settings.store.square,
             onClick() {
-                const next = nextMarker(getCurrentZoom(), ZOOM_MARKERS);
-                if (settings.store.saveZoomValues) {
-                    sessionZoom = null;
-                    settings.store.zoom = next;
-                } else {
-                    sessionZoom = next;
-                }
-                refreshStyle();
-            },
-        },
-        {
-            id: "vc-size",
-            label: `Lens Size (${Math.round(getCurrentSize())}px)`,
-            onClick() {
-                const next = nextMarker(getCurrentSize(), SIZE_MARKERS);
-                if (settings.store.saveZoomValues) {
-                    sessionSize = null;
-                    settings.store.size = next;
-                } else {
-                    sessionSize = next;
-                }
-                refreshStyle();
-            },
-        },
-        {
-            id: "vc-zoom-speed",
-            label: `Zoom Speed (${Number(settings.store.zoomSpeed).toFixed(1)}x)`,
-            onClick() {
-                settings.store.zoomSpeed = nextMarker(Number(settings.store.zoomSpeed) || 0.5, SPEED_MARKERS);
+                settings.store.square = !settings.store.square;
             },
         },
     ]);
@@ -190,7 +173,7 @@ const imageContextMenuPatch: NavContextMenuPatchCallback = children => {
 
 definePlugin({
     name: "ImageZoom",
-    description: "Lets you zoom in to images and gifs. Use scroll wheel to zoom in and shift + scroll wheel to increase lens radius / size",
+    description: "Zoom into images and GIFs from the image menu.",
     tags: ["Media", "Utility"],
     authors: [Devs.Aria],
     isVencord: true,
@@ -200,16 +183,8 @@ definePlugin({
         "image-context": imageContextMenuPatch,
     },
 
-    start() {
-        running = true;
-        refreshStyle();
-    },
-
     stop() {
-        running = false;
         sessionZoom = null;
         sessionSize = null;
-        unregisterStyle?.();
-        unregisterStyle = null;
     },
 });

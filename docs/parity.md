@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 99 are at parity, 204 are partial, 58 are stubs and 3 have no upstream.
+Of 364 plugins, 99 are at parity, 205 are partial, 57 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -142,6 +142,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | iLoveSpam | Clears flags on gateway events and cached messages when history loads. Search, profiles and uncached history still need a native flag check. |
 | imageFilename | The message hover menu shows and copies filenames or full URLs. Individual images still need direct hover tooltips. |
 | imageLink | Appends a zero width space to live and cached messages when history loads. Search and older history need a native rendering change. |
+| imageZoom | Image menu opens a clipped preview with position buttons and sliders. Preview size caps at 480px. Cursor tracking, wheel controls and nearest neighbour filtering are missing. Needs live verification. |
 | inRole | /inrole is a text command that shows a toast with up to 12 names instead of the members modal and has no role picker option; modal rows copy the ID instead of being mentions that open profiles; role menu row cannot see the clicked role so it opens a role picker; does not turn on developer mode for the role menu |
 | invisibleChat | uses its own zero width XOR encoding instead of StegCloak, so messages are not compatible with upstream InvisibleChat users; no hidden message indicator in the message content; messages outside the cached last 50 of a channel show the Decrypt button even without a hidden message |
 | inviteDefaults | forces the values on every invite create request instead of setting the invite dialog defaults, so changes made in the dialog are overwritten and the dialog does not show the defaults |
@@ -259,7 +260,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fixSpotifyEmbeds | volume is applied through the audio processor, which per equicord.d.ts covers plugin audio and Discord sounds, not Spotify embed playback; unclear whether Phoenix embed audio passes through it |
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
-| imageZoom | no magnifier lens on images, scroll zoom or shift scroll lens size; CSS for a lens class nothing renders; Zoom, Lens Size and Zoom Speed are rows that cycle values instead of sliders; invertScroll unused |
 | implicitRelationships | settings only, no Implicit section in the Friends tab, no affinity fetch or sort |
 | instantScreenshare | only sends a raw gateway stream create op, the client never captures or sends the chosen source so the stream likely does not work (unclear); streamMedia source, includeVideoDevices and focusDiscord are not read; no Instant Screenshare keybind; auto mute and deafen send a raw voice state op instead of toggling the client mute or deafen; sound and preview settings not applied |
 | ircColors | settings only, usernames in chat and member list are never recolored |
