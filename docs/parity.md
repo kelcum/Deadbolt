@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 102 are at parity, 233 are partial, 26 are stubs and 3 have no upstream.
+Of 364 plugins, 102 are at parity, 234 are partial, 25 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -278,6 +278,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | voiceRejoin | Checks the saved account, waits up to five seconds for the channel and honors ended DM calls. Rejoin queues gateway op 4. Phoenix audio connection remains unverified. |
 | waitForSlot | Intercepts outbound joins to full channels and offers a queue. Rechecks capacity on notice clicks. An open slot can queue gateway op 4, but Phoenix audio connection remains unverified. |
 | whoReacted | Shows up to five clickable profiles per reaction below the message with separate burst counts and channel and reaction limits. Missing inline placement on native reaction pills and blocked-user filtering. |
+| whosWatching | Shows spectators from stream events in a toolbar tooltip and an optional panel with profile links. Missing placement on the native screenshare icon and stream panel. |
 
 ### Stubs
 
@@ -306,7 +307,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | vcPanelSettings | settings only, no volume sliders or device and camera selectors in the voice panel |
 | voiceMessageTranscriber | Displays and copies full cached transcripts in live and historical rows. No Whisper inference, language selection or model downloads. GPU and quantization settings have no runtime effect. |
 | whitelistedEmojis | Picker and guild menus manage a saved list with collapsible groups, previews and group removal. Incoming messages are unchanged. Native emoji autocomplete is still unfiltered. |
-| whosWatching | settings only, no spectator list on the screenshare icon or under the stream panel |
 | wigglyText | only registers web CSS keyframes, no markdown rule, <~ ~>, ^~ ~^ and )~ ~( text never wiggles; no example in settings |
 | zipPreview | ZIP contents are never read or listed, no folder browsing, no file previews or downloads; only shows filename and size and opens the link externally |
 
