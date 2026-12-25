@@ -104,16 +104,19 @@ pub fn live_context() -> LiveUiContext {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn key_held(key: i32) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetKeyState(key: i32) -> i16;
+    }
+    // SAFETY: GetKeyState only reads the calling thread's keyboard state.
+    unsafe { GetKeyState(key) < 0 }
+}
+
 pub fn add_click_modifiers(payload: &mut Value) {
     #[cfg(windows)]
-    let held = |key| {
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn GetKeyState(key: i32) -> i16;
-        }
-        // SAFETY: GetKeyState only reads the calling thread's keyboard state.
-        unsafe { GetKeyState(key) < 0 }
-    };
+    let held = key_held;
     #[cfg(not(windows))]
     let held = |_: i32| false;
     payload["shiftKey"] = json!(held(0x10));
