@@ -179,7 +179,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | mutedServersActivityBadge | Adds a voice icon to muted guild tiles with connected users. Uses cached voice states. Native rendering and stream-specific badges still need checking. |
 | mutualGroupDMs | A profile collection shows the count and group icons. Every mutual group opens from a scrollable dialog. Missing the dedicated profile tab. |
 | newGuildSettings | Apply defaults to a folder from a member server's menu. Missing the folder's own menu and automatic voice name hiding. |
-| newPluginsManager | detects new plugins and setting keys even when disabled. Cards lock required plugins but lack upstream's required group and tooltips. Continue does not restart the client after changes that need it. |
+| newPluginsManager | Groups required plugins separately with a tooltip on their locked switches. Continue does not restart the client after changes that need it. |
 | noBlockedMessages | only gateway MESSAGE_CREATE and MESSAGE_UPDATE are filtered, messages loaded from history are not hidden; thread starter regrouping not done; BlockKeywords ignoreBlockedMessages integration missing |
 | noF1 | F1 is only suppressed on macOS through the AppKit sendEvent hook, not on Windows or Linux |
 | noMaskedUrlPaste | does not change paste over selected text; only unmasks links whose label is itself a URL on send and edit, a masked link with plain selected text as label is kept |
