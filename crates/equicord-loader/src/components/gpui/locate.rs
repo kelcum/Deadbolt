@@ -449,7 +449,7 @@ impl Layout {
         Ok(fields)
     }
 
-    pub(super) fn resolve(image: &Image) -> Result<Self, String> {
+    pub(crate) fn resolve(image: &Image) -> Result<Self, String> {
         let formatter = anchor(image, b"StyleRefinement")?;
         let fields = Self::fields(image, formatter)?;
         let at = |field: &[u8]| {

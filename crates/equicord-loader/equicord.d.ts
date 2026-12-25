@@ -879,6 +879,7 @@ declare namespace Equicord {
         toggleSelfDeaf?(): boolean;
         /** Draws each user's banner behind their member list row, keyed by user id. Null takes them away. */
         setMemberBanners?(banners: Record<string, string> | null): boolean;
+        setCustomUserColors?(colors: Record<string, string>): boolean;
         /** Takes the answer of USRBG's `/users` as text. Its banners win over `setMemberBanners` while USRBG is on. */
         setUsrbgBanners?(list: string): boolean;
         /** The banner hashes of the profiles the current account has cached, keyed by user id. */

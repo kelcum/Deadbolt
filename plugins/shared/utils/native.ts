@@ -21,6 +21,7 @@ export const setMicLoopback = equicord.native.setMicLoopback?.bind(equicord.nati
 export const setStreamerMode = equicord.native.setStreamerMode?.bind(equicord.native);
 export const setLocalActivity = equicord.native.setLocalActivity?.bind(equicord.native);
 export const setMemberBanners = equicord.native.setMemberBanners?.bind(equicord.native);
+export const setCustomUserColors = equicord.native.setCustomUserColors?.bind(equicord.native);
 export const setUsrbgBanners = equicord.native.setUsrbgBanners?.bind(equicord.native);
 export const profileBanners = equicord.native.profileBanners?.bind(equicord.native);
 export const setRelativeTimeFloor = equicord.native.setRelativeTimeFloor?.bind(equicord.native);
