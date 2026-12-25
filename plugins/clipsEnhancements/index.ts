@@ -32,7 +32,7 @@ definePlugin({
             if (!Array.isArray(list)) continue;
             for (const item of list) {
                 if (!item || typeof item !== "object" || !item.is_clip || item.application_id) continue;
-                const activityName = String(item.title || item.filename || "");
+                const activityName = String(item.title ?? "").trim() || String(item.filename ?? "").replace(/\.(mp4|m4v)$/i, "");
                 const appId = getApplicationId(activityName, settings.store.richPresenceTagging);
                 if (appId) {
                     item.application_id = appId;
