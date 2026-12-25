@@ -207,7 +207,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | replaceGoogleSearch | selected text replaces the native search row in bridge tests. Only Google and Reddit have native engine icons. Live menu placement unverified |
 | reverseImageSearch | resolves clicked attachment IDs in messages and cached channel images. Multiple images need an attachment ID, standalone URLs need message context. Only Google has a native engine icon |
 | reviewDB | authorization, profile previews, pagination, editing, votes, moderation, unblock and appeals are wired. Confirmation is inline, emoji choices are limited and badge links are missing. API flows need live verification |
-| richMagnetLinks | adds an extra non-clickable embed instead of an inline clickable magnet chip, only applied to live gateway messages so history loaded from the API is not decorated, dn name not plus-decoded |
+| richMagnetLinks | clickable message accessories preserve exact topics and decode display names. Missing inline markdown placement and link nesting checks. Opening an installed handler needs a live check |
 | richPresence | no migration of old per-plugin settings |
 | rpcEditor | edits only the outbound presence update, not the local activity store, so your own client keeps showing the unedited activity (unclear) |
 | scheduledMessages | attachments are not scheduled (send hook has no uploads), no phantom messages in chat (only a status button on the latest message for the next item), no reactions on phantom messages |

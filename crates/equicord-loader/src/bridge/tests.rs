@@ -6237,6 +6237,39 @@ fn image_link_applies_once_to_cached_media_links() {
 }
 
 #[test]
+fn rich_magnet_links_open_only_the_selected_topic() {
+    let mut rig = Rig::new();
+    plugins::natives::register("openExternal", |args| {
+        settings_model::put("test.magnet", args[0].clone());
+        Ok(Value::Null)
+    });
+    rig.builtin("RichMagnetLinks");
+    let expected = "magnet:?dn=C%2B%2B+100%25&xt=urn:btih:abc&tr=udp://example.org";
+    let frame = rig.message_accessory(
+        "RichMagnetLinks",
+        88,
+        99,
+        json!({
+            "content":format!("magnet:?dn=invalid magnet:?xt=urn:btih:def <{expected}>")
+        }),
+    );
+    let links = frame["children"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[1]["children"][1]["text"], "C++ 100%");
+    assert_eq!(settings_model::value("test.magnet"), None);
+    rig.after(
+        "equicord:extension-action",
+        &json!({
+            "slot":"message_accessory","owner":"RichMagnetLinks","id":"RichMagnetLinks",
+            "action":links[1]["action"],"channelId":"88","messageId":"99"
+        })
+        .to_string(),
+    );
+    assert_eq!(settings_model::value("test.magnet"), Some(json!(expected)));
+    settings_model::remove("test.magnet");
+}
+
+#[test]
 fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_image_link_and_better_invites() {
     let mut rig = Rig::new();
     static OPENED: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
