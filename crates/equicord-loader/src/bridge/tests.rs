@@ -15563,6 +15563,69 @@ fn permission_rows_copy_the_clicked_role_or_member_id() {
 }
 
 #[test]
+fn recent_dm_switcher_pages_in_reverse_and_respects_toast_duration() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name RecentDMSwitcher\n"))
+        .unwrap();
+    settings_model::set("plugins.RecentDMSwitcher.enabled", true);
+    settings_model::put("plugins.RecentDMSwitcher.overlayRowLength", json!(3));
+    rig.load(
+        "RecentDMSwitcher",
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({...equicord,
+            stores: {...equicord.stores, activeChannelId: () => "1", channel: id => ({id, name:"Group " + id, type:3})},
+            native: {...equicord.native, openChannel: id => equicord.storage.set("opened",id)},
+            notifications: {...equicord.notifications, show: data => equicord.storage.set("notice",data)},
+            ui: {...equicord.ui, overlay: {
+                viewport: () => ({width:900,height:600}),
+                draw: frame => equicord.storage.set("frame",frame)
+            }}
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    for id in ["4", "3", "2", "1"] {
+        rig.after("equicord:channel-select", &json!({"channelId":id}).to_string());
+    }
+    let reverse = r#"{"key":"tab","ctrl":true,"shift":true}"#;
+    assert!(matches!(rig.before("equicord:keydown", reverse), Some(Verdict::Drop)));
+    let saved = rig.storage("RecentDMSwitcher");
+    let frame = saved["frame"].as_array().unwrap();
+    assert_eq!(frame[2]["text"], "Group 4");
+    assert_eq!(frame[4]["color"], "#5865f2");
+    assert!(saved["opened"].is_null());
+    rig.after("CHANNEL_DELETE", r#"{"id":"3"}"#);
+    let frame = rig.storage("RecentDMSwitcher");
+    assert!(
+        frame["frame"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["text"] == "Group 4")
+    );
+    rig.after("equicord:modifiers", r#"{"ctrl":false,"shift":false}"#);
+    let saved = rig.storage("RecentDMSwitcher");
+    assert_eq!(saved["frame"], json!([]));
+    assert_eq!(saved["opened"], "4");
+    settings_model::put("plugins.RecentDMSwitcher.visualStyle", json!("toast"));
+    settings_model::put("plugins.RecentDMSwitcher.toastDurationMs", json!(800));
+    rig.before("equicord:keydown", r#"{"key":"tab","ctrl":true}"#);
+    let saved = rig.storage("RecentDMSwitcher");
+    assert_eq!(saved["notice"]["toast"]["timeout"], 800);
+    assert_eq!(saved["notice"]["noPersist"], true);
+    for key in ["overlayRowLength", "visualStyle", "toastDurationMs"] {
+        settings_model::remove(&format!("plugins.RecentDMSwitcher.{key}"));
+    }
+}
+
+#[test]
 fn party_mode_shows_combos_for_typing_at_each_intensity() {
     let mut rig = Rig::new();
     let (_, code) = BUILTIN
