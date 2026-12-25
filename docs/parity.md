@@ -202,7 +202,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | previewMessage | follows the selected channel's saved and live drafts. Missing attachment previews, independent buttons for simultaneous composers and arm64 draft tracking |
 | questify | alerts for newly excluded Quests support filtering, sound and volume. Missing native Quests page changes, mobile video compatibility, pause prevention, interrupted Quest resumption, autoCompleteQuestCombinations and hideNonAutoCompletableQuests |
 | randomVoice | right-click menu uses pages and step controls for servers, filters, join settings and parameters. No screen share on join, autoCamera only sets self_video in the gateway payload, keybinds require Windows or Linux x64 and unmodified binds require known text focus state |
-| recentDMSwitcher | no Alt+Tab style overlay (default visualStyle), overlayMode, overlayRowLength, overlayShowAvatars and toastDurationMs not read |
+| recentDMSwitcher | Ctrl+Tab cycles a paged row or a single card with optional avatars. Timed toasts use a bottom corner. Missing macOS Command+Tab and guild selection handling while cycling |
 | relationshipNotifier | roles setting and lost-role notifications missing, clicking a friend notification does not open the user profile |
 | replaceGoogleSearch | no engine favicons, replacing the native Google row with the selection needs a live check |
 | reverseImageSearch | searches the message first image (or last channel image or clipboard) instead of the clicked image, so other images in a multi-image message cannot be searched; no engine favicons |
