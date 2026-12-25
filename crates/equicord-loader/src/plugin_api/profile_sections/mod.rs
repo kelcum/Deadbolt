@@ -986,6 +986,7 @@ enum Placement {
 #[cfg(any(test, all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
 pub(crate) fn select_tab(user: u64, tab: Option<(&str, &str)>) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    let request = registry.next_request;
     let Some(profile) = registry.profiles.get_mut(&(user, View::Tabs)) else {
         return;
     };
@@ -997,11 +998,19 @@ pub(crate) fn select_tab(user: u64, tab: Option<(&str, &str)>) {
     if key.as_ref().is_some_and(|key| !profile.nodes.contains_key(key)) || profile.selected == key {
         return;
     }
-    profile.selected = key;
-    drop(registry);
-    if let Some((owner, id)) = tab {
-        refresh_tab(user, owner, id);
+    let mut changed = Vec::with_capacity(2);
+    if let Some(previous) = profile.selected.take() {
+        profile.pending.insert(previous.clone(), request);
+        changed.push((previous, false));
     }
+    if let Some(key) = key {
+        profile.selected = Some(key.clone());
+        profile.pending.insert(key.clone(), request);
+        changed.push((key, true));
+    }
+    registry.next_request += 1;
+    drop(registry);
+    dispatch_render(user, View::Tabs, request, changed);
     gpui::redraw_workspace();
 }
 
