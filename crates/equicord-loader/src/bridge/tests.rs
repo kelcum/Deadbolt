@@ -15595,6 +15595,31 @@ fn platform_indicators_appear_in_chat_once_the_presence_arrives() {
         rig.pump();
         assert_eq!(icons(row), [json!(icon)]);
     }
+    let offline = json!({"user":{"id":FRIEND.1},"status":"offline"}).to_string();
+    crate::api::state::ingest("PRESENCE_UPDATE", &offline);
+    rig.after("PRESENCE_UPDATE", &offline);
+    icons(FRIEND);
+    rig.pump();
+    assert!(icons(FRIEND).is_empty());
+    let ready = json!({
+        "user":{"id":OWN.1},
+        "sessions":[{"status":"idle","client_info":{"client":"mobile"}}],
+        "presences":[{"user":{"id":OWN.1},"client_status":{"web":"online"}}]
+    })
+    .to_string();
+    crate::api::state::ingest("READY", &ready);
+    rig.after("READY", &ready);
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        &json!({"id":OWN.0.to_string(),"channel_id":CHANNEL.to_string(),"author":{"id":OWN.1}}).to_string(),
+    );
+    icons(OWN);
+    rig.pump();
+    assert_eq!(icons(OWN), [json!("equicord/platform/mobile.svg")]);
+    rig.after("SESSIONS_REPLACE", "[]");
+    icons(OWN);
+    rig.pump();
+    assert!(icons(OWN).is_empty());
     plugins::unregister("PlatformIndicators");
 }
 
