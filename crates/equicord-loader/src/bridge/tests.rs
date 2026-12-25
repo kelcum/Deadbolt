@@ -6973,6 +6973,33 @@ fn message_searches_open_only_the_clicked_image_or_selection() {
     for option in ["customEngineURL", "customEngineName", "replacementEngine"] {
         settings_model::remove(&format!("plugins.ReplaceGoogleSearch.{option}"));
     }
+    let mut image = json!({
+        "navId":"attachment-link-context", "navIds":["image-context","attachment-link-context"],
+        "channelId":"1", "children":[[{"id":"copy-native-link","native":0}]],
+    });
+    for (id, available) in [("missing", false), ("2", true)] {
+        image["attachmentId"] = json!(id);
+        let Some(Verdict::Replace(data)) = rig.before("equicord:context-menu-patch", &image.to_string()) else {
+            panic!("missing image patch");
+        };
+        let data: Value = serde_json::from_str(&data).unwrap();
+        let search = &data["children"][0][1];
+        assert_eq!(search["id"] == "search-image", available);
+        if available {
+            assert_eq!(search["icon"], "icons/MagnifyingGlass.svg");
+            assert_eq!(search["children"][0]["icon"], "icons/GoogleNeutral.svg");
+        }
+    }
+    rig.click(
+        "context_menu",
+        "ReverseImageSearch",
+        "search-image-all",
+        json!({"target":"attachment-link-context"}),
+    );
+    let urls = OPENED.lock().unwrap();
+    assert_eq!(urls.len(), 11);
+    assert!(urls[4..].iter().all(|url| url.ends_with("pic.png")));
+    drop(urls);
     plugins::unregister("ReverseImageSearch");
     plugins::unregister("ReplaceGoogleSearch");
 }
