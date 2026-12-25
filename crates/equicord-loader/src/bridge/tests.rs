@@ -11057,6 +11057,50 @@ fn show_all_buttons_checks_channel_pin_permissions() {
 }
 
 #[test]
+fn download_all_attachments_only_offers_original_urls_when_enabled() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{POPOVER, resolve_nodes};
+
+    const OWNER: &str = "DownloadAllAttachments";
+    static REQUEST: std::sync::Mutex<Value> = std::sync::Mutex::new(Value::Null);
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    plugins::natives::register("downloadAttachments", |args| {
+        *REQUEST.lock().unwrap() = args.clone();
+        Ok(Value::Bool(true))
+    });
+    rig.builtin(OWNER);
+    let proxy = "https://media.discordapp.net/attachments/1/2/img.png";
+    let original = "https://cdn.discordapp.com/attachments/1/2/img.png";
+    let key = "plugins.DownloadAllAttachments.downloadAllFileTypes";
+    for (id, all, size) in [(11, false, 40 << 20), (12, true, 40 << 20), (13, true, (1 << 30) + 1)] {
+        settings_model::set(key, all);
+        let message = id.to_string();
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({
+                "id":message, "channel_id":"10", "attachments":[
+                    {"filename":"img.png", "size":size, "proxy_url":proxy, "url":original}
+                ]
+            })
+            .to_string(),
+        );
+        resolve_nodes(POPOVER, 10, id, visible_for_slot(POPOVER));
+        rig.pump();
+        rig.click(POPOVER, OWNER, OWNER, json!({"channelId":"10", "messageId":message}));
+        let request = REQUEST.lock().unwrap().take();
+        if size > 1 << 30 {
+            assert!(request.is_null());
+        } else {
+            let urls = if all { json!([proxy, original]) } else { json!([proxy]) };
+            assert_eq!(request, json!([message, [{"name":"img.png", "urls":urls}]]));
+        }
+    }
+    settings_model::set(key, false);
+    crate::api::state::reset();
+}
+
+#[test]
 fn message_popover_factories_click_the_latest_item_of_their_message_and_follow_the_ui_switch() {
     use crate::plugin_api::extensions::visible_for_slot;
     use crate::plugin_api::message_accessories::{POPOVER, invalidate_slot, resolve_nodes};

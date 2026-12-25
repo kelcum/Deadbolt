@@ -388,7 +388,7 @@ fn spawn_mpv(args: &Value) -> Result<Value, String> {
     Ok(Value::Bool(false))
 }
 
-fn sanitize_download_filename(raw: &str) -> String {
+pub(super) fn sanitize_download_filename(raw: &str) -> String {
     let base = raw.split(['/', '\\']).next_back().unwrap_or(raw);
     let clean: String = base
         .chars()
@@ -672,6 +672,7 @@ try {
     register("openExternal", open_external);
     register("spawnMpv", spawn_mpv);
     register("downloadToDownloads", download_to_downloads);
+    register("downloadAttachments", super::download_all_attachments::download);
     register("showItemInFolder", show_item_in_folder);
     register("copyToClipboard", copy_to_clipboard);
     register("readClipboard", read_clipboard);
