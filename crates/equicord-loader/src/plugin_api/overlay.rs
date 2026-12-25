@@ -252,7 +252,7 @@ pub(crate) fn render(window: usize, view: u64, metrics: [f32; 4]) -> Option<[u64
     g.deferred(layer)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub(crate) fn has_frame(owner: &str) -> bool {
     FRAMES.lock().unwrap().contains_key(owner)
 }

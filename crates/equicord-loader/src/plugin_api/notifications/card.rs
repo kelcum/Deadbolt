@@ -598,7 +598,7 @@ pub fn overlay() -> Vec<[u64; 4]> {
     columns
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub fn drain() -> Vec<Card> {
     let mut state = state();
     let toasts: Vec<Card> = state.toasts.drain(..).map(|(card, _)| card).collect();
