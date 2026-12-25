@@ -218,9 +218,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a built worker"]
     fn public_fetch_reuses_the_worker() {
-        let exe = PathBuf::from(std::env::var_os("STARDUST_TEST_WORKER").unwrap());
+        let _home = crate::api::settings_model::tests::Home::new("stardust");
+        let exe = super::super::executable().unwrap();
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
         let fixture = std::thread::spawn(move || {
