@@ -7275,10 +7275,26 @@ fn better_time_mention_offers_formats_for_the_last_expression() {
         .unwrap();
     assert_valid_ui_node(&body, "time picker");
     let rows = body["children"].as_array().unwrap();
-    assert_eq!(rows.len(), 8);
-    for (row, style) in rows[1..].iter().zip(["t", "T", "d", "D", "f", "F", "R"]) {
+    assert_eq!(rows.len(), 9);
+    let label = rows[0]["text"].as_str().unwrap();
+    assert!(label.starts_with("Today") || label.starts_with("Tomorrow"));
+    for (row, style) in rows[1..].iter().zip(["s", "t", "T", "d", "D", "f", "F", "R"]) {
         assert!(row["action"].as_str().unwrap().ends_with(&format!(":{style}>")));
     }
+    plugins::natives::register("getDraft", |_| Ok(json!("@time 2m 5s")));
+    rig.click(
+        "chat_button",
+        "BetterTimeMention",
+        "time-format",
+        json!({"channelId":CHANNEL}),
+    );
+    let body = crate::components::plugin_modal::OPENED
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    assert!(body["children"][1]["action"].as_str().unwrap().ends_with(":S>"));
     rig.after(
         "equicord:draft-change",
         &json!({ "channelId": CHANNEL, "draft": "@time UTC 29:99" }).to_string(),
