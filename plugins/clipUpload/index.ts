@@ -9,6 +9,8 @@ import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getApplicationId } from "../clipsEnhancements/activity";
 
+const CLIP_FOOTER = Uint8Array.from("75756964a1c8529933464db888f083f57a75a5ef".match(/../g)!, pair => parseInt(pair, 16));
+
 let generation = 0;
 
 definePlugin({
@@ -48,6 +50,22 @@ definePlugin({
                         showToast?.("Choose a non-empty MP4 or M4V file.", "danger");
                         return;
                     }
+                    let metadata: { applicationName?: string; applicationId?: string; users?: string[]; } | undefined;
+                    for (let i = bytes.lastIndexOf(CLIP_FOOTER[0]); i > 0; i = bytes.lastIndexOf(CLIP_FOOTER[0], i - 1)) {
+                        if (!CLIP_FOOTER.every((byte, j) => bytes[i + j] === byte)) continue;
+                        const payload = bytes.subarray(i + CLIP_FOOTER.length);
+                        try {
+                            const parsed = JSON.parse(new TextDecoder().decode(payload));
+                            const item = Array.isArray(parsed) ? parsed[0] : parsed;
+                            if (item && typeof item === "object" && (item.applicationName || item.applicationId || item.users)) metadata = item;
+                        } catch {
+                            showToast?.("Could not read clip metadata.", "danger");
+                            return;
+                        }
+                        payload.fill(" ".charCodeAt(0));
+                        payload.set(new TextEncoder().encode("{}"));
+                        break;
+                    }
                     const fields: Record<string, string> = {
                         Title: name.replace(/\.[^.]+$/, ""),
                         Filename: name,
@@ -61,6 +79,7 @@ definePlugin({
                     const body = (): Equicord.UiNode => ({
                         type: "scroll", gap: 6, maxHeight: 430,
                         children: [
+                            ...(metadata ? [{ type: "button" as const, id: "metadata", label: "Use Clip Metadata", action: "metadata" }] : []),
                             ...Object.entries(fields).flatMap(([label, value]): Equicord.UiNode[] => [
                                 { type: "text", text: label },
                                 { type: "input", id: label, value, action: label },
@@ -79,6 +98,13 @@ definePlugin({
                         },
                         async onAction(action, value) {
                             if (uploading) return;
+                            if (action === "metadata" && metadata) {
+                                if (typeof metadata.applicationName === "string" && metadata.applicationName.trim()) fields.Title = metadata.applicationName;
+                                if (typeof metadata.applicationId === "string" && /^\d{17,20}$/.test(metadata.applicationId)) fields["Application ID"] = metadata.applicationId;
+                                if (Array.isArray(metadata.users)) fields["Participant IDs"] = metadata.users.filter(id => typeof id === "string" && /^\d{17,20}$/.test(id)).join(", ");
+                                modal.update({ body: body() });
+                                return;
+                            }
                             if (Object.hasOwn(fields, action)) fields[action] = value ?? "";
                             if (Object.hasOwn(flags, action)) {
                                 flags[action] = !flags[action];
