@@ -92,7 +92,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | customRPC | Includes toolbox actions and preview. Disabled profile edits stay local. Late asset results only refresh the selected activity if it uses that image. Your own buttons appear in a profile section outside the native activity card. |
 | customStatusTimeouts | The account menu combines 15 minutes, 1 hour, 8 hours, 24 hours and 3 days with custom durations. Duplicate times appear once. Forever can go first or last. The native status picker is unchanged. |
 | customTimestamps | Formats compact and cozy times on cached messages, including ISO week dates, quarters, day of year and fractional seconds. The clock shows a custom tooltip. Native accessibility labels and inline timestamp tooltips still use Phoenix formatting. |
-| customUserColors | Colors cached chat authors and adds a color picker. Member and DM lists use markers. Reply names still use native colors. |
+| customUserColors | Colors cached chat authors and server member names independently of IrcColors. Member and DM lists have clickable color markers. Reply names still use native colors. |
 | dearrow | Replaces titles and thumbnails in live messages and history. Each video has a toggle below the message. The native embed lacks an inline button. |
 | declutter | Filters profile cosmetics, DM shortcuts, billing, the gift button and account controls. The emoji and profile hooks are Windows-only. Tooltip removal covers plugin user-area buttons. |
 | decor | Draws Decor assets over member list avatars. Other avatar surfaces, uploads and the in-app authorization flow are missing. |
