@@ -849,22 +849,23 @@ fn bundled_worker_lifecycles() {
         let mut pending = PendingWorker::spawn(&exe).unwrap();
         pending.on_settings = Some(Box::new(|_, _| {}));
         pending.initial_before = Some(("equicord:settings-bridge".into(), json!({"op":"definitions"})));
-        let result = pending.start_with_host(
-            &source.code,
-            &json!({}),
-            TASK_LIMIT,
-            PRELUDE,
-            host::METHODS,
-            move |method, args| match method {
-                "equicord.stores.me" => Ok(json!({"id":"12345678912345678","username":"offline"})),
-                "equicord.notifications.show" => {
-                    assert!(args[0]["title"].is_string() || args[0]["body"].is_string());
-                    Ok(json!(1))
-                }
-                _ => host::call(&owner, method, args),
-            },
-        )
-        .and_then(|worker| worker.stop(TASK_LIMIT));
+        let result = pending
+            .start_with_host(
+                &source.code,
+                &json!({}),
+                TASK_LIMIT,
+                PRELUDE,
+                host::METHODS,
+                move |method, args| match method {
+                    "equicord.stores.me" => Ok(json!({"id":"12345678912345678","username":"offline"})),
+                    "equicord.notifications.show" => {
+                        assert!(args[0]["title"].is_string() || args[0]["body"].is_string());
+                        Ok(json!(1))
+                    }
+                    _ => host::call(&owner, method, args),
+                },
+            )
+            .and_then(|worker| worker.stop(TASK_LIMIT));
         host::release(&source.name);
         if let Err(error) = result {
             failures.push(format!("{label}: {error}"));
