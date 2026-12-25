@@ -122,7 +122,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Remove server boost info above channel list.",
         default: true,
-        restartNeeded: true,
+        onChange: updateStyles,
     },
     removeBillingSettings: {
         type: OptionType.BOOLEAN,
@@ -190,11 +190,12 @@ function updateStyles() {
         options.removeQuestsAboveDms && "#dm-quests",
         options.removeLibraryAboveDms && "#dm-library-link",
         options.removeFamilyCenterAboveDms && "#dm-family-center-link",
+        options.removeServerBoostInfo && "#boost-goal-row",
         options.removeInvisibleWarning && "#acct-status-caution",
         options.removeAudioMenus && "#mute-chevron, #deafen-chevron",
         options.removeAccountPopoutBadges && options.removeAccountPopoutOrbs && "#account-inventory-menu",
-        options.removeAccountPopoutBadges && "#account-badges-list-item",
-        options.removeAccountPopoutOrbs && "#account-orbs-list-item",
+        options.removeAccountPopoutBadges && "#account-badges-list-item, #acct-badges-item, #acct-badges-row",
+        options.removeAccountPopoutOrbs && "#account-orbs-list-item, #acct-orbs-item, #acct-orbs-row",
     ].filter(Boolean);
     removeStyle?.();
     const rules = hidden.length ? [hidden.join(", ") + " { display: none; }"] : [];

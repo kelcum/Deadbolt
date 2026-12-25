@@ -94,7 +94,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | customTimestamps | Formats compact and cozy times on cached messages, including ISO week dates, quarters, day of year and fractional seconds. The clock shows a custom tooltip. Native accessibility labels and inline timestamp tooltips still use Phoenix formatting. |
 | customUserColors | Colors cached chat authors and server member names independently of IrcColors. Member and DM lists have clickable color markers. Reply names still use native colors. |
 | dearrow | Replaces titles and thumbnails in live messages and history. Restoring a video keeps later edits and thumbnail metadata. Each toggle appears below the message, outside the native embed. |
-| declutter | Filters profile cosmetics, DM shortcuts, billing, the gift button and account controls. The emoji and profile hooks are Windows-only. Tooltip removal covers plugin user-area buttons. |
+| declutter | Filters profile cosmetics, DM shortcuts, billing, the gift button and account controls. Styles cover the boost goal and both account layouts. The emoji and profile hooks require Windows x64. Tooltip removal covers plugin user-area buttons. |
 | decor | Draws Decor assets over member list avatars. Other avatar surfaces, uploads and the in-app authorization flow are missing. |
 | directFileDownload | Downloads selected Discord attachments from the message and attachment menus. The inline download button still uses Phoenix's handler. Files over the fetch limit fall back to the browser. |
 | disableCallIdle | The native CallIdleManager hook skips the 180-second disconnect timer. The separate AFK channel move is unverified. |

@@ -14797,6 +14797,55 @@ fn random_voice_menu_pages_servers_and_updates_filters_without_joining() {
 }
 
 #[test]
+fn declutter_updates_boost_and_account_rows_independently() {
+    let mut rig = Rig::new();
+    let badges = "plugins.Declutter.removeAccountPopoutBadges";
+    let orbs = "plugins.Declutter.removeAccountPopoutOrbs";
+    let boost = "plugins.Declutter.removeServerBoostInfo";
+    let css = || {
+        crate::api::styles::list_styles()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["owner"] == "Declutter")
+            .filter_map(|s| s["css"].as_str())
+            .collect::<String>()
+    };
+    settings_model::set(badges, true);
+    settings_model::set(orbs, false);
+    settings_model::set(boost, true);
+    rig.builtin("Declutter");
+    let first = css();
+    for selector in [
+        "#boost-goal-row",
+        "#account-badges-list-item",
+        "#acct-badges-item",
+        "#acct-badges-row",
+    ] {
+        assert!(first.contains(selector), "{selector}");
+    }
+    assert!(!first.contains("#account-inventory-menu") && !first.contains("#acct-orbs-row"));
+    settings_model::set(orbs, true);
+    rig.engine.handle(Task::Setting(orbs.to_owned()));
+    assert!(css().contains("#account-inventory-menu"));
+    for key in [badges, boost] {
+        settings_model::set(key, false);
+        rig.engine.handle(Task::Setting(key.to_owned()));
+    }
+    let second = css();
+    for selector in ["#account-orbs-list-item", "#acct-orbs-item", "#acct-orbs-row"] {
+        assert!(second.contains(selector), "{selector}");
+    }
+    assert!(!second.contains("#boost-goal-row") && !second.contains("#acct-badges-row"));
+    assert!(!second.contains("#account-inventory-menu"));
+    rig.disable("Declutter");
+    assert!(css().is_empty());
+    for key in [badges, orbs, boost] {
+        settings_model::remove(key);
+    }
+}
+
+#[test]
 fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
