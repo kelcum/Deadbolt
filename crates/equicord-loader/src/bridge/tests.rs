@@ -16162,6 +16162,47 @@ fn composer_edits_pass_a_string_to_their_natives() {
 }
 
 #[test]
+fn server_search_filters_guilds_and_direct_messages_before_navigating() {
+    let mut rig = Rig::new();
+    let plugin = "ServerSearch";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ServerSearch\n"))
+        .unwrap();
+    settings_model::set("plugins.ServerSearch.enabled", true);
+    rig.load(plugin,&["((equicord)=>{\n",code,r#"
+        })({...equicord,
+            stores:{...equicord.stores,guilds:()=>[{id:"1",name:"Test Guild"}],
+                channels:()=>[{id:"2",type:0,guild_id:"1",name:"chat"},{id:"3",type:2,guild_id:"1",name:"chat"},
+                    {id:"4",type:1,recipients:[{id:"5",username:"Alice"}]}]},
+            native:{...equicord.native,openChannel:(id,guild)=>{equicord.storage.set("opened",[id,guild]);return true;}},
+            ui:{...equicord.ui,modals:{...equicord.ui.modals,open(opts) {
+                Promise.resolve().then(()=>{
+                    opts.onAction("query","GUILD cha");
+                    opts.onAction("query","@alice");
+                    opts.onAction("open:4");
+                });
+                return {update({body}) {
+                    equicord.storage.set(body.children[0].value,body.children[1].children.map(x=>x.action));
+                },close(){opts.onClose();}};
+            }}}
+        });
+    "#].concat());
+    rig.click("server_list", plugin, "server-search", json!({}));
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_eq!(data["GUILD cha"], json!(["open:2"]));
+    assert_eq!(data["@alice"], json!(["open:4"]));
+    assert_eq!(data["opened"], json!(["4", null]));
+    rig.disable(plugin);
+    assert!(
+        !crate::plugin_api::extensions::visible_for_slot("server_list")
+            .iter()
+            .any(|entry| entry.owner == plugin)
+    );
+}
+
+#[test]
 fn server_info_opens_profiles_and_lists_shared_guild_icons() {
     let mut rig = Rig::new();
     let plugin = "ServerInfo";
