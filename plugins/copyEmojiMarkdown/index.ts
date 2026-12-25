@@ -24,6 +24,27 @@ definePlugin({
     isVencord: true,
     settings,
 
+    contextMenus: {
+        message(children, { selectedText }) {
+            const text = selectedText?.trim();
+            if (!text || text.length > 128) return;
+            const alias = /^:([a-z0-9_+-]+):$/i.exec(text)?.[1].toLowerCase();
+            const name = alias ?? equicord.native.shortcodeForEmoji?.(text);
+            if (!name) return;
+            const emoji = alias ? equicord.native.emojiForShortcode?.(name) : text;
+            if (!emoji) return;
+            children.push([{
+                id: "copy-selected-emoji",
+                label: "Copy Emoji Markdown",
+                onClick() {
+                    if (copyToClipboard?.(settings.store.copyUnicode ? emoji : `:${name}:`)) {
+                        showToast?.("Copied emoji markdown.", "success");
+                    }
+                },
+            }]);
+        },
+    },
+
     start() {
         cleanups.push(addContextMenuItem("expression-picker", {
             icon: "icons/Copy.svg",
