@@ -5082,12 +5082,10 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
     assert_eq!(parsed["embeds"], json!([]));
     assert_eq!(parsed["mentions"][0]["username"], "resolved_user");
     assert_eq!(parsed["referenced_message"]["content"], "original linked msg");
-    crate::api::state::ingest("MESSAGE_CREATE", &out);
-    let entries = crate::plugin_api::extensions::visible_for_slot("message_accessory");
-    crate::plugin_api::message_accessories::resolve(100000000000000010, 100000000000000100, entries, || None);
-    rig.pump();
+    let preview = rig.message_accessory("MessageLinkEmbeds", 100000000000000010, 100000000000000100, parsed);
+    assert_eq!(preview["children"][0]["children"][1]["text"], "original linked msg");
     let message = crate::api::state::query("message", "100000000000000010", "100000000000000100");
-    assert_eq!(message["embeds"][0]["description"], "original linked msg");
+    assert_eq!(message["embeds"], json!([]));
     assert_valid_ui_node(
         &rig.render_ui("MessageLinkEmbeds", "clearMessageCache").unwrap(),
         "MessageLinkEmbeds.clearMessageCache",
@@ -5112,6 +5110,75 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
         "Johnny [John] (@jdoe)"
     );
     plugins::unregister("ShowMeYourName");
+}
+
+#[test]
+fn linked_previews_share_requests_and_respect_source_edits() {
+    use crate::plugin_api::{extensions, message_accessories};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let mut rig = Rig::new();
+    const CHANNEL: u64 = 100000000000000010;
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"100000000000000010","type":1}"#);
+    crate::api::rest::set_test_mock(Some(|_: &Value| {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        let text = json!([{"id":"100000000000000099","channel_id":"100000000000000010","author":{"id":"200","username":"Alice"},"content":"hello ||hidden||"}]).to_string();
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    let plugin = "MessageLinkEmbeds";
+    settings_model::set("plugins.MessageLinkEmbeds.messageBackgroundColor", true);
+    rig.builtin(plugin);
+    let link = "https://discord.com/channels/@me/100000000000000010/100000000000000099";
+    let render = |id| {
+        let entries = extensions::visible_for_slot("message_accessory");
+        message_accessories::resolve(CHANNEL, id, entries, || None)
+            .into_iter()
+            .filter_map(|child| child.entry)
+            .find(|e| e.owner == plugin)
+            .map(|e| e.meta["node"].clone())
+    };
+    for id in 100..=102 {
+        crate::api::state::ingest("MESSAGE_CREATE",&json!({"id":id.to_string(),"channel_id":CHANNEL.to_string(),"content":format!("{link} {link}"),"author":{"id":"300"}}).to_string());
+        render(id);
+    }
+    crate::api::state::ingest(
+        "MESSAGE_UPDATE",
+        r#"{"id":"102","channel_id":"100000000000000010","content":"removed"}"#,
+    );
+    rig.pump();
+    for id in [100, 101] {
+        let preview = render(id).unwrap();
+        assert_valid_ui_node(&preview, plugin);
+        assert_eq!(preview["children"].as_array().unwrap().len(), 1);
+        assert_eq!(preview["children"][0]["type"], "card");
+        assert_eq!(preview["children"][0]["children"][1]["text"], "hello [spoiler]");
+    }
+    assert!(render(102).is_none());
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    let key = "plugins.MessageLinkEmbeds.automodEmbeds";
+    settings_model::put(key, json!("prefer"));
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    render(100);
+    rig.pump();
+    let preview = render(100).unwrap();
+    assert_eq!(preview["children"][0]["type"], "stack");
+    assert_eq!(preview["children"][0]["children"][0]["children"][0]["text"], "Alice");
+    let key = "plugins.MessageLinkEmbeds.idList";
+    settings_model::put(key, json!("other\n100000000000000010"));
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    render(100);
+    rig.pump();
+    assert!(render(100).is_none());
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    for option in ["idList", "automodEmbeds", "messageBackgroundColor"] {
+        settings_model::remove(&format!("plugins.MessageLinkEmbeds.{option}"));
+    }
+    crate::api::rest::clear_test_mock();
 }
 
 #[test]
