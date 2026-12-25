@@ -3400,6 +3400,24 @@ fn no_reply_mention_and_invite_defaults_mutate_rest_requests() {
 }
 
 #[test]
+fn crash_handler_reports_failed_dialogs_once_and_respects_opt_out() {
+    use crate::plugin_api::notifications;
+    let mut rig = Rig::new();
+    notifications::clear_log();
+    rig.builtin("CrashHandler");
+    rig.after("equicord:modal-failed", r#"{"owner":"Example"}"#);
+    let key = "plugins.CrashHandler.attemptToPreventCrashes";
+    settings_model::set(key, false);
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    rig.after("equicord:modal-failed", r#"{"owner":"Skipped"}"#);
+    rig.pump();
+    let log = notifications::log_entries();
+    assert_eq!(log.as_array().unwrap().len(), 1);
+    assert_eq!(log[0]["title"], "Example");
+    notifications::clear_log();
+}
+
+#[test]
 fn anonymise_file_names_and_fix_file_extensions_rewrite_uploads() {
     let mut rig = Rig::new();
 
