@@ -49,6 +49,7 @@ pub mod global_shortcuts;
 #[cfg(windows)]
 pub mod krisp;
 pub mod limitless_screenshare;
+pub mod loading_quotes;
 pub(crate) mod locate;
 #[cfg(target_os = "macos")]
 pub mod macos_appkit;
