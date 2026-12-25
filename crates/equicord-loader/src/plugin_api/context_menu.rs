@@ -1979,7 +1979,12 @@ fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -
     let typed = match target {
         "expression-picker" => &[("emoji", "emojiId"), ("sticker", "stickerId")][..],
         "sound-button-context" => &[("sound", "soundId")][..],
-        "image-context" | "message" => &[
+        "image-context" => &[
+            ("attachment", "attachmentId"),
+            ("attachment-link-context", "attachmentId"),
+            ("emoji", "emojiId"),
+        ][..],
+        "message" => &[
             ("attachment", "attachmentId"),
             ("attachment-link-context", "attachmentId"),
         ][..],
@@ -2010,7 +2015,7 @@ fn menu_subject(target: &str, entries: &[MenuEntry], role_callbacks: &[usize]) -
                 ("activity-context", Some("Copy Activity ID" | "Copy Game ID")) => "activityId",
                 ("activity-context", Some("Copy Application ID")) => "applicationId",
                 ("dev-context", Some("Copy Role ID")) => "roleId",
-                ("expression-picker", Some("Copy Emoji ID")) => "emojiId",
+                ("expression-picker" | "image-context", Some("Copy Emoji ID")) => "emojiId",
                 ("expression-picker", Some("Copy Sticker ID")) => "stickerId",
                 ("sound-button-context", Some("Copy Sound ID")) => "soundId",
                 ("image-context" | "message", Some("Copy Attachment ID")) => "attachmentId",
@@ -4403,6 +4408,7 @@ mod tests {
             ("expression-picker", "sticker-444444444444444444", "stickerId"),
             ("sound-button-context", "play-sound-444444444444444444", "soundId"),
             ("image-context", "save-attachment-444444444444444444", "attachmentId"),
+            ("image-context", "open-emoji-444444444444444444", "emojiId"),
             (
                 "activity-context",
                 "activity-card-menu-444444444444444444",
@@ -4460,6 +4466,11 @@ mod tests {
             Some(("attachmentId", 333333333333333333))
         );
         assert_eq!(menu_subject("expression-picker", &[emoji, sticker], &[]), None);
+        assert_eq!(
+            menu_subject("image-context", &[emoji], &[]),
+            Some(("emojiId", 111111111111111111))
+        );
+        assert_eq!(menu_subject("image-context", &[emoji, image], &[]), None);
         assert_eq!(menu_subject("message", &[emoji], &[]), None);
         assert_eq!(
             menu_subject("expression-picker", &[action("Copy Emoji ID", "copy-item-id")], &[]),

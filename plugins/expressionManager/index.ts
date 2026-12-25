@@ -183,14 +183,14 @@ function clearMenus(): void {
 function registerMenus(): void {
     clearMenus();
 
-    cleanups.push(
-        addContextMenuItem("expression-picker", {
+    for (const nav of ["expression-picker", "image-context"]) {
+        cleanups.push(addContextMenuItem(nav, {
             icon: "icons/ReactionPlus.svg",
             id: "vc-em-clone",
             label: "Clone Emoji",
             render: expressionAction(target => openExpressionModal(target.url, target.name), "clone"),
-        }),
-    );
+        }));
+    }
 
     if (settings.store.stickerCopyAndOpen) {
         cleanups.push(
@@ -317,36 +317,38 @@ function registerMenus(): void {
         );
     }
 
-    cleanups.push(
-        addContextMenuItem("message", {
+    for (const nav of ["message", "image-context"]) {
+        cleanups.push(addContextMenuItem(nav, {
             icon: "icons/ImagePlus.svg",
             id: "vc-em-upload-as-emoji",
             label: "Upload as Emoji",
             render(context) {
-                if (!context.messageId || !context.channelId) return null;
-                if (!context.attachmentId) {
-                    const raw = MessageStore.getMessage(context.channelId, context.messageId);
-                    const msg = raw?.message_snapshots?.[0]?.message ?? raw;
-                    const attachments: any[] = Array.isArray(msg?.attachments) ? msg.attachments : [];
-                    const hasImg = attachments.some(a =>
-                        typeof a?.url === "string"
-                        && (String(a?.content_type ?? "").startsWith("image/") || /\.(?:png|jpe?g|gif|webp)(?:\?|$)/i.test(a.url)),
+                const { attachmentId, messageId } = context;
+                if (nav === "image-context" && !attachmentId) return null;
+                const channelId = context.channelId ?? SelectedChannelStore.getChannelId();
+                if (!channelId || (!attachmentId && !messageId)) return null;
+                const findImage = (raw?: Record<string, any>) => {
+                    const message = raw?.message_snapshots?.[0]?.message ?? raw;
+                    return message?.attachments?.find((item: any) =>
+                        (!attachmentId || item?.id === attachmentId)
+                        && typeof item?.url === "string"
+                        && (String(item.content_type ?? "").startsWith("image/") || /\.(?:png|jpe?g|gif|webp)(?:\?|$)/i.test(item.url)),
                     );
-                    if (!hasImg) return null;
+                };
+                const cached = messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+                let image = findImage(cached);
+                if (!messageId) {
+                    for (const message of MessageStore.getMessages(channelId)) {
+                        image = findImage(message);
+                        if (image) break;
+                    }
                 }
+                if (!image && (cached || !messageId || !attachmentId)) return null;
                 return {
                     async onClick() {
-                        const rawMsg = await getContextMessage(context);
-                        const msg = rawMsg?.message_snapshots?.[0]?.message ?? rawMsg;
-                        const attachments: any[] = Array.isArray(msg?.attachments) ? msg.attachments : [];
-                        const isImage = (a: any) =>
-                            typeof a?.url === "string"
-                            && (String(a?.content_type ?? "").startsWith("image/") || /\.(?:png|jpe?g|gif|webp)(?:\?|$)/i.test(a.url));
-                        const img = (context.attachmentId
-                            ? attachments.find(a => String(a?.id) === context.attachmentId && isImage(a))
-                            : undefined) ?? attachments.find(isImage);
-                        if (!img?.url) {
-                            showToast?.("ExpressionManager: no image attachment found on this message.", "warning");
+                        const img = image ?? findImage(await getContextMessage({ channelId, messageId }));
+                        if (!img) {
+                            showToast?.("Image attachment unavailable.", "warning");
                             return;
                         }
                         const name = String(img.filename ?? "").replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 32) || "emoji";
@@ -354,8 +356,8 @@ function registerMenus(): void {
                     },
                 };
             },
-        }),
-    );
+        }));
+    }
 }
 
 const settings = definePluginSettings({
