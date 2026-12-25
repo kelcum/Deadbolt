@@ -98,7 +98,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | decor | Draws Decor assets over member list avatars and previews selections on your avatar in the picker. Other avatar surfaces, uploads and the in-app authorization flow are missing. |
 | directFileDownload | Reuses individual download rows for Discord attachments and groups files without a matching row. The inline download button still uses Phoenix's handler. Files over the fetch limit fall back to the browser. |
 | disableCallIdle | The native CallIdleManager hook skips the 180-second disconnect timer. The separate AFK channel move is unverified. |
-| disableCameras | unclear match: upstream forces self_video false in the RTC connection identify, port rewrites other users gateway voice states to self_video false, so their cameras may be hidden entirely instead of off by default and cannot be opened |
+| disableCameras | Hides other users' video in guild and DM call snapshots and voice updates. Uses gateway states instead of the RTC identify patch. Manually reopening a camera is unverified. |
 | discordDevBanner | Shows the configured banner in the header. Uses the Phoenix binary ID for {buildHash}. The client version and build number are available on Windows. |
 | downloadAllAttachments | attachments over the 32 MiB plugin fetch limit fail, and large ones can exceed the 256 MiB plugin heap long before upstream's 1 GiB cap |
 | draftNavigator | Lists saved drafts and opens from settings, the toolbox and the chat bar. On arm64, unsaved changes are missing until Phoenix writes drafts to disk. |
