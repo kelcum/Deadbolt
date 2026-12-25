@@ -7441,8 +7441,21 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
             .get("referenced_message")
             .is_none()
     );
-    settings_model::put("plugins.ClientSideBlock.usersToBlock", json!(""));
     settings_model::put("plugins.ClientSideBlock.blockedReplyDisplay", json!("displayText"));
+    rig.engine
+        .handle(Task::Setting("plugins.ClientSideBlock.blockedReplyDisplay".to_owned()));
+    let rich = json!({"author":{"id":"200"},"referenced_message":{
+        "id":"1","author":{"id":"555"},"content":"hidden","poll":{"question":{"text":"hidden"}},
+        "sticker_items":[{"name":"hidden"}],"message_snapshots":[{"message":{"content":"hidden"}}]
+    }});
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_UPDATE", &rich.to_string()) else {
+        panic!("expected blocked reply placeholder");
+    };
+    let preview = &serde_json::from_str::<Value>(&out).unwrap()["referenced_message"];
+    assert_eq!(preview["id"], "1");
+    assert_eq!(preview["content"], "↓ Replying to blocked message");
+    assert!(!preview.to_string().contains("hidden"));
+    settings_model::put("plugins.ClientSideBlock.usersToBlock", json!(""));
     plugins::unregister("ClientSideBlock");
 
     rig.builtin("HideServers");
