@@ -11,6 +11,7 @@ const CHANNEL_KEY = "VCLastVoiceChannel";
 const SESSION_KEY = "VCLastVoiceChannelSession";
 
 interface SavedSession {
+    userId: string;
     guildId: string | null;
     channelId: string;
     isDm: boolean;
@@ -21,6 +22,7 @@ interface SavedSession {
 
 let generation = 0;
 let selfId: string | null = null;
+let endedCall: string | null = null;
 const dmChannels = new Set<string>();
 const channelOccupants = new Map<string, Set<string>>();
 let rejoinTimer: number | null = null;
@@ -58,14 +60,15 @@ const settings = definePluginSettings({
 function saveSession(session: SavedSession) {
     Storage.set(STORAGE_KEY, session as unknown as Equicord.Json);
     void DataStore.setMany([
-        [CHANNEL_KEY, { guildId: session.guildId, channelId: session.channelId, timestamp: session.savedAt }],
+        [CHANNEL_KEY, { userId: session.userId, guildId: session.guildId, channelId: session.channelId, timestamp: session.savedAt }],
         [SESSION_KEY, true],
     ]);
 }
 
-function recordSession(vs: { channel_id?: string | null; guild_id?: string | null; self_mute?: boolean; self_deaf?: boolean }) {
+function recordSession(userId: string, vs: { channel_id?: string | null; guild_id?: string | null; self_mute?: boolean; self_deaf?: boolean }) {
     if (!vs.channel_id) return clearSession();
     saveSession({
+        userId,
         guildId: vs.guild_id ?? null,
         channelId: vs.channel_id,
         isDm: isDmChannel(vs.channel_id, vs.guild_id),
@@ -116,6 +119,7 @@ function shouldSkipEmpty(session: SavedSession): boolean {
     if (mode === "dms" && !session.isDm) return false;
     if (mode === "servers" && session.isDm) return false;
 
+    if (endedCall === session.channelId) return true;
     const meId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
     const others = new Set<string>();
     const occ = channelOccupants.get(session.channelId);
@@ -145,7 +149,7 @@ definePlugin({
         for (const g of GuildStore.getGuilds()) recordGuildVoiceStates(g);
         if (selfId) {
             const vs = VoiceStateStore.getVoiceStateForUser(selfId);
-            if (vs?.channel_id) recordSession(vs);
+            if (vs?.channel_id) recordSession(selfId, vs);
         }
     },
 
@@ -167,7 +171,9 @@ definePlugin({
                 clearTimeout(rejoinTimer);
                 rejoinTimer = null;
             }
-            if (typeof data?.user?.id === "string") selfId = data.user.id;
+            selfId = typeof data?.user?.id === "string" ? data.user.id : null;
+            endedCall = null;
+            if (!selfId) return;
             dmChannels.clear();
             channelOccupants.clear();
             if (Array.isArray(data?.private_channels)) {
@@ -181,7 +187,7 @@ definePlugin({
 
             const [active, channel] = await Promise.all([
                 DataStore.get<boolean>(SESSION_KEY),
-                DataStore.get<{ guildId: string | null; channelId: string; timestamp: number }>(CHANNEL_KEY),
+                DataStore.get<{ userId: string; guildId: string | null; channelId: string; timestamp: number }>(CHANNEL_KEY),
             ]);
             if (request !== generation) return;
             if (active === false) {
@@ -198,7 +204,7 @@ definePlugin({
                     isDm: isDmChannel(channel.channelId, channel.guildId),
                 }
                 : local;
-            if (!saved || typeof saved.channelId !== "string") return;
+            if (!saved || saved.userId !== selfId || typeof saved.channelId !== "string") return;
             const ageSec = (Date.now() - saved.savedAt) / 1000;
             if (ageSec > (Number(settings.store.rejoinTimeout) || 30)) {
                 clearSession();
@@ -211,7 +217,8 @@ definePlugin({
 
             const rawDelay = Number(settings.store.rejoinDelay);
             const delayMs = Math.max(0, (Number.isFinite(rawDelay) ? rawDelay : 2) * 1000);
-            rejoinTimer = setTimeout(() => {
+            let retries = 20;
+            const rejoin = () => {
                 rejoinTimer = null;
                 if (request !== generation) return;
                 if (Date.now() - saved.savedAt > settings.store.rejoinTimeout * 1000) {
@@ -220,6 +227,11 @@ definePlugin({
                 }
                 if (settings.store.applyOnlyToDms && !saved.isDm) {
                     clearSession();
+                    return;
+                }
+                if (!ChannelStore.getChannel(saved.channelId)) {
+                    if (retries-- > 0) rejoinTimer = setTimeout(rejoin, 250);
+                    else clearSession();
                     return;
                 }
                 if (isSelfCurrentlyInVoice() || shouldSkipEmpty(saved)) {
@@ -233,17 +245,26 @@ definePlugin({
                     self_mute: Boolean(saved.selfMute),
                     self_deaf: Boolean(saved.selfDeaf),
                 });
-            }, delayMs);
+            };
+            rejoinTimer = setTimeout(rejoin, delayMs);
         },
         GUILD_CREATE(g: Record<string, any>) {
             recordGuildVoiceStates(g);
         },
         CALL_CREATE(data: { channel_id?: string; voice_states?: Array<{ user_id?: string; channel_id?: string }> }) {
             if (typeof data?.channel_id === "string") {
+                if (endedCall === data.channel_id) endedCall = null;
                 dmChannels.add(data.channel_id);
                 if (Array.isArray(data.voice_states)) {
                     recordGuildVoiceStates({ voice_states: data.voice_states });
                 }
+            }
+        },
+        CALL_DELETE(data: { channel_id?: string }) {
+            if (!data?.channel_id) return;
+            channelOccupants.delete(data.channel_id);
+            if (Storage.get<SavedSession | null>(STORAGE_KEY, null)?.channelId === data.channel_id) {
+                endedCall = data.channel_id;
             }
         },
         VOICE_STATE_UPDATE(vs: { user_id?: string; channel_id?: string | null; guild_id?: string | null; self_mute?: boolean; self_deaf?: boolean }) {
@@ -262,7 +283,7 @@ definePlugin({
                 generation++;
                 if (rejoinTimer !== null) clearTimeout(rejoinTimer);
                 rejoinTimer = null;
-                recordSession(vs);
+                recordSession(meId, vs);
             }
         },
     },

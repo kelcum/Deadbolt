@@ -6388,6 +6388,14 @@ fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
         r#"{"user_id":"100","channel_id":"vc1","guild_id":"g1"}"#,
     );
     assert_eq!(rig.storage("VoiceRejoin")["lastVoiceSession"]["channelId"], "vc1");
+    assert_eq!(rig.storage("VoiceRejoin")["lastVoiceSession"]["userId"], "100");
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"vc1","guild_id":"g1","type":2}"#);
+    rig.after(
+        "READY",
+        r#"{"user":{"id":"999"},"guilds":[{"voice_states":[{"user_id":"200","channel_id":"vc1"}]}]}"#,
+    );
+    rig.engine.fire_all_timers();
+    assert!(crate::api::gateway::drain_queued_sends().is_empty());
     rig.after(
         "READY",
         r#"{"user":{"id":"100"},"guilds":[{"voice_states":[{"user_id":"200","channel_id":"vc1"}]}]}"#,
@@ -6397,7 +6405,18 @@ fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
         let v: Value = serde_json::from_str(s).unwrap();
         v["op"] == 4 && v["d"]["channel_id"] == "vc1" && v["d"]["guild_id"] == "g1"
     }));
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"dm1","type":1}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"dm1"}"#);
+    rig.after("READY", r#"{"user":{"id":"100"},"private_channels":[{"id":"dm1"}]}"#);
+    let call = r#"{"channel_id":"dm1","voice_states":[{"user_id":"200","channel_id":"dm1"}]}"#;
+    rig.after("CALL_CREATE", call);
+    crate::api::state::ingest("VOICE_STATE_UPDATE", r#"{"user_id":"200","channel_id":"dm1"}"#);
+    rig.after("CALL_DELETE", r#"{"channel_id":"dm1"}"#);
+    rig.engine.fire_all_timers();
+    assert!(crate::api::gateway::drain_queued_sends().is_empty());
+    assert!(rig.storage("VoiceRejoin")["lastVoiceSession"].is_null());
     plugins::unregister("VoiceRejoin");
+    crate::api::state::reset();
 
     // AutoDNDWhilePlaying: game activity sets DND, stopping restores online
     let rest = rig.record_rest();
@@ -10855,8 +10874,11 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
         "VOICE_STATE_UPDATE",
         r#"{"user_id":"100","guild_id":"g1","channel_id":"vc-saved"}"#,
     );
-    // Simulate restart READY while session is still saved
     rig.after("READY", r#"{"user":{"id":"100"},"guilds":[]}"#);
+    rig.engine.fire_all_timers();
+    assert!(crate::api::gateway::drain_queued_sends().is_empty());
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"vc-saved","guild_id":"g1","type":2}"#);
+    rig.engine.fire_all_timers();
     let (tx, rx) = channel::<Task>();
     let close = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(60));
