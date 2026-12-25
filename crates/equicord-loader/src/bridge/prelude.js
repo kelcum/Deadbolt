@@ -3240,7 +3240,23 @@
         },
     });
     define("equicord", equicord);
-    define("console", Object.freeze({ ...log, log: log.info, debug: log.info }));
+    const consoleMethod = level => (...args) => {
+        if (settingsOp("get", "plugins.ConsoleJanitor.enabled").value === true) {
+            const filter = Settings.plugins.ConsoleJanitor;
+            const message = typeof args[0] === "string" ? args[0] : "";
+            const source = /^\[([^\]]+)\]/.exec(message)?.[1] ?? manifest.name;
+            if (filter.disableSpotifyLogger !== false && source === "Spotify") return;
+            if (/^(?:Window state not initialized|AppCrashedFatalReport: getLastCrash not supported\.|Tried getting Dispatch instance before instantiated|Slow dispatch on |\[analytics\] failed to send analytics events query: )/.test(message)) return;
+            if (filter.disableLoggers && !(filter.allowLevel?.[level] ?? (level === "error"))) {
+                const allowed = filter.whitelistedLoggers ?? "GatewaySocket; Routing/Utils";
+                if (!allowed.split(";").some(name => name.trim() === source)) return;
+            }
+        }
+        host.log(level === "warn" || level === "error" ? level : "info", args.map(format).join(" "));
+    };
+    define("console", Object.freeze(Object.fromEntries(
+        ["info", "warn", "error", "log", "debug", "trace"].map(level => [level, consoleMethod(level)])
+    )));
     define("setTimeout", schedule(false));
     define("setInterval", schedule(true));
     define("clearTimeout", cancel);
