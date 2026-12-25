@@ -217,7 +217,7 @@ renderProfileTab: {
 },
 ```
 
-Return `{ label, content }` from `render` to override the tab name for this profile. For example, `{ label: items.length + " Items", content: items }` shows the count and rows from one render. Returning plain content uses the registered label again.
+Return `{ label, content }` from `render` to override the tab name for this profile. For example, `{ label: items.length + " Items", content: items }` shows the count and rows from one render. Returning plain content uses the registered label again. Switching tabs refreshes both the old and new tabs with their current `isSelected` values. Late results from before the switch are ignored.
 
 For expensive content, supply `isVisible({ user })` alongside `render`. The tab shows its registered label when the check passes and calls `render` only while selected. Both callbacks receive `isSelected` and may return promises. Without a visibility check, the tab renders even when inactive so it can return a custom label or hide itself.
 

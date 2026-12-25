@@ -18512,6 +18512,55 @@ fn profile_tabs_are_modal_only_and_keep_each_users_selection() {
 }
 
 #[test]
+fn profile_tabs_ignore_late_results_after_switching() {
+    use crate::plugin_api::profile_sections::{select_tab, test_tabs};
+    let mut rig = Rig::new();
+    rig.load(
+        "SwitchTabs",
+        r#"
+        let finish;
+        equicord.definePlugin({
+            renderProfileTab: {
+                label: "First",
+                render({ isSelected }) {
+                    if (!isSelected) return "Inactive";
+                    return new Promise(resolve => {
+                        finish = () => resolve({ label: "Late", content: "Old body" });
+                    });
+                }
+            },
+            start() {
+                equicord.ui.profileTabs.addProfileTab("other", "Second", () => ({
+                    label: "Selected", content: "Second body"
+                }), -1, () => true);
+            },
+            gateway: { FINISH_TAB: () => finish() }
+        });
+        "#,
+    );
+    let user = 848339671629299742;
+    test_tabs(user);
+    rig.pump();
+    select_tab(user, Some(("SwitchTabs", "SwitchTabs")));
+    rig.pump();
+    select_tab(user, Some(("SwitchTabs", "other")));
+    rig.pump();
+    rig.after("FINISH_TAB", "{}");
+    rig.pump();
+    let (tabs, selected) = test_tabs(user);
+    assert_eq!(selected, Some(1));
+    assert_eq!(tabs[0].0, "First");
+    assert_eq!(tabs[0].1["text"], "Inactive");
+    assert_eq!(tabs[1].0, "Selected");
+    select_tab(user, None);
+    rig.pump();
+    let (tabs, selected) = test_tabs(user);
+    assert_eq!(selected, None);
+    assert_eq!(tabs[1].0, "Second");
+    rig.disable("SwitchTabs");
+}
+
+#[test]
 fn profile_tabs_with_visibility_checks_wait_for_selection() {
     use crate::plugin_api::profile_sections::{select_tab, test_age_tabs, test_tabs};
     let mut rig = Rig::new();
