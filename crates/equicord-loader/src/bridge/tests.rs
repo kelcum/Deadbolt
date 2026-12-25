@@ -7284,6 +7284,32 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
         crate::plugin_api::user_settings::get_setting("status", "showCurrentGame"),
         false
     );
+    let activity = plugins::all()
+        .into_iter()
+        .find(|p| p.name == "GameActivityToggle")
+        .unwrap();
+    assert!(toolbox_labels(activity).is_empty());
+    let key = "plugins.GameActivityToggle.location";
+    settings_model::put(key, json!("TOOLBOX"));
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    rig.engine.handle(Task::ToolboxRefresh);
+    assert_eq!(&*toolbox_labels(activity), ["Enable Game Activity"]);
+    assert!(
+        !crate::plugin_api::extensions::list(Some("user_area"), None)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == "game-activity-toggle")
+    );
+    toolbox_click(activity, "Enable Game Activity");
+    rig.pump();
+    assert_eq!(
+        crate::plugin_api::user_settings::get_setting("status", "showCurrentGame"),
+        true
+    );
+    rig.engine.handle(Task::ToolboxRefresh);
+    assert_eq!(&*toolbox_labels(activity), ["Disable Game Activity"]);
+    settings_model::put(key, json!("PANEL"));
     rig.disable("GameActivityToggle");
     crate::api::state::reset();
 }

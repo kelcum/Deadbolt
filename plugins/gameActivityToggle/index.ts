@@ -1,4 +1,3 @@
-import { addHeaderBarButton, openHeaderBarButtonMenu, updateHeaderBarButton } from "@api/HeaderBar";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, Settings } from "@api/Settings";
 import { addUserAreaButton, openUserAreaButtonMenu, updateUserAreaButton } from "@api/UserArea";
@@ -34,10 +33,8 @@ let removeSettingsListener: (() => void) | undefined;
 let spotifyAccounts: Connection[] = [];
 const spotifyOverrides = new Map<string, boolean>();
 
-function currentSlot() {
-    return settings.store.location === "TOOLBOX"
-        ? { add: addHeaderBarButton, update: updateHeaderBarButton, openMenu: openHeaderBarButtonMenu }
-        : { add: addUserAreaButton, update: updateUserAreaButton, openMenu: openUserAreaButtonMenu };
+function toggleActivity() {
+    void ShowCurrentGame.updateSetting(old => old === false);
 }
 
 function buttonState() {
@@ -54,7 +51,7 @@ function buttonState() {
 }
 
 function refreshButton() {
-    if (started && removeSlot) currentSlot().update(BUTTON_ID, buttonState());
+    if (started && removeSlot) updateUserAreaButton(BUTTON_ID, buttonState());
 }
 
 async function loadSpotifyAccounts(): Promise<void> {
@@ -84,18 +81,16 @@ function spotifyMenu(): Equicord.UiMenuItem[] {
 async function openSpotifyMenu(): Promise<void> {
     if (spotifyAccounts.length) void loadSpotifyAccounts();
     else await loadSpotifyAccounts();
-    if (started && removeSlot && spotifyAccounts.length) currentSlot().openMenu(BUTTON_ID, spotifyMenu);
+    if (started && removeSlot && spotifyAccounts.length) openUserAreaButtonMenu(BUTTON_ID, spotifyMenu);
 }
 
 function registerButton() {
     removeSlot?.();
     removeSlot = undefined;
-    if (!started) return;
-    removeSlot = currentSlot().add(BUTTON_ID, {
+    if (!started || settings.store.location === "TOOLBOX") return;
+    removeSlot = addUserAreaButton(BUTTON_ID, {
         ...buttonState(),
-        onClick: () => {
-            void ShowCurrentGame.updateSetting(old => old === false);
-        },
+        onClick: toggleActivity,
         onContextMenu: () => {
             void openSpotifyMenu();
         },
@@ -117,6 +112,11 @@ definePlugin({
     authors: [Devs.Nuckyz, Devs.RuukuLada],
     isVencord: true,
     settings,
+
+    toolboxActions() {
+        if (settings.store.location !== "TOOLBOX") return {};
+        return { [ShowCurrentGame.getSetting() === false ? "Enable Game Activity" : "Disable Game Activity"]: toggleActivity };
+    },
 
     start() {
         started = true;
