@@ -166,6 +166,9 @@ mod tests {
 
     #[test]
     fn decodes_favorite_gifs_in_wire_order_and_merges_partial_updates() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         reset();
         let favorites = len(
             2,
@@ -223,5 +226,6 @@ mod tests {
             current["favoriteEmojis"]["emojis"],
             json!(["wave", "123456789012345678"])
         );
+        reset();
     }
 }
