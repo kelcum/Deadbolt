@@ -8325,6 +8325,54 @@ fn auto_jump_opens_the_channel_of_a_notification_unless_focused_or_muted() {
 }
 
 #[test]
+fn greet_sticker_picker_limits_selection_and_keeps_the_reply_target() {
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name GreetStickerPicker\n"))
+        .unwrap();
+    settings_model::set("plugins.GreetStickerPicker.enabled", true);
+    rig.load(
+        "GreetStickerPicker",
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                const ids = options.body.children.slice(2).map(row => row.children[1].action);
+                equicord.storage.set("count", ids.length);
+                Promise.resolve().then(async () => {
+                    for (const action of [ids[1],"multi",ids[2],ids[3],ids[4],"send"]) await options.onAction(action);
+                });
+                return { update() {}, close() {} };
+            }}}
+        });"#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    rig.click(
+        "context_menu",
+        "GreetStickerPicker",
+        "greet-with-sticker",
+        json!({"target":"message","channelId":"123","messageId":"456"}),
+    );
+    assert_eq!(rig.storage("GreetStickerPicker")["count"], 6);
+    let calls = rest.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["path"], "/channels/123/messages");
+    assert_eq!(calls[0]["body"]["message_reference"]["message_id"], "456");
+    assert_eq!(
+        calls[0]["body"]["sticker_ids"],
+        json!(["751606379340365864", "754108890559283200", "781291131828699156"])
+    );
+    rig.disable("GreetStickerPicker");
+}
+
+#[test]
 fn gif_provider_picks_follow_gif_paste_and_shift_in_the_active_channel() {
     let mut rig = Rig::new();
     let rest = rig.record_rest();

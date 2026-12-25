@@ -3,18 +3,27 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const DEFAULT_WELCOME_STICKER_ID = "749054660769218631";
+const stickers = [
+    { label: "Wumpus", value: "749054660769218631" },
+    { label: "Nelly", value: "751606379340365864" },
+    { label: "Clyde", value: "754108890559283200" },
+    { label: "Choco", value: "781291131828699156" },
+    { label: "Doggo", value: "816087792291282944" },
+    { label: "Peach", value: "819128604311027752" },
+];
+const modes = [
+    { label: "Greet", value: "Greet", default: true },
+    { label: "Normal Message", value: "Message" },
+];
 
 const settings = definePluginSettings({
     greetMode: {
         type: OptionType.SELECT,
-        options: [
-            { label: "Greet (you can only greet 3 times)", value: "Greet", default: true },
-            { label: "Normal Message (you can greet spam)", value: "Message" },
-        ],
+        options: modes,
         description: "Choose the greet mode",
     },
 }).withPrivateSettings<{
@@ -25,18 +34,7 @@ const settings = definePluginSettings({
 const cleanups: (() => void)[] = [];
 let active = false;
 
-function readConfiguredChoices(): string[] {
-    const raw = settings.store.multiGreetChoices as unknown;
-    const list = Array.isArray(raw)
-        ? raw.map(v => String(v).trim()).filter(Boolean)
-        : typeof raw === "string"
-            ? raw.split(/[\s,]+/).map(v => v.trim()).filter(Boolean)
-            : [];
-    const deduped = [...new Set(list)];
-    return deduped.length ? deduped : [DEFAULT_WELCOME_STICKER_ID];
-}
-
-function sendStickers(channelId: string, stickerIds: string[], replyId?: string) {
+async function sendStickers(channelId: string, stickerIds: string[], replyId?: string) {
     const ids = [...new Set(stickerIds.map(id => id.trim()).filter(Boolean))];
     const normalMessage = settings.store.greetMode === "Message" || ids.length > 1;
     const limit = settings.store.unholyMultiGreetEnabled ? 3 : 1;
@@ -63,12 +61,12 @@ function sendStickers(channelId: string, stickerIds: string[], replyId?: string)
             sticker_ids: ids,
             ...(messageReference ? { message_reference: messageReference, allowed_mentions: { parse: [], replied_user: true } } : {}),
         };
-    void RestAPI.post({ url, body });
+    return (await RestAPI.post({ url, body })).ok;
 }
 
 definePlugin({
     name: "GreetStickerPicker",
-    description: "Allows you to use any greet sticker instead of only the random one by right-clicking the 'Wave to say hi!' button",
+    description: "Choose welcome stickers when replying to a message.",
     tags: ["Emotes", "Customisation"],
     authors: [Devs.Ven],
     isVencord: true,
@@ -84,13 +82,66 @@ definePlugin({
                 onClick(event) {
                     const { channelId, messageId } = event;
                     if (!channelId || !messageId) return;
-                    const choices = readConfiguredChoices();
-                    const toSend = settings.store.unholyMultiGreetEnabled ? choices.slice(0, 3) : [choices[0]];
-                    confirmAction({
-                        title: "Reply with greet sticker",
-                        body: `Send greet sticker${toSend.length > 1 ? "s" : ""} (${settings.store.greetMode} mode)?\n${toSend.join(", ")}`,
-                        confirmText: "Send sticker",
-                        onConfirm() { if (active) sendStickers(channelId, toSend, messageId); },
+                    let multi = Boolean(settings.store.unholyMultiGreetEnabled);
+                    const saved = settings.store.multiGreetChoices;
+                    const selected = new Set(Array.isArray(saved) ? saved.filter(id => stickers.some(s => s.value === id)).slice(0, 3) : []);
+                    if (!multi || !selected.size) {
+                        selected.clear();
+                        selected.add(stickers[0].value);
+                    }
+                    let sending = false;
+                    function contents(): Equicord.UiNode {
+                        return {
+                            type: "stack", gap: 8, children: [
+                                { type: "select", id: "greet-mode", action: "mode", value: settings.store.greetMode, options: modes },
+                                { type: "checkbox", label: "Unholy Multi-Greet", value: multi, action: "multi" },
+                                ...stickers.map(({ label, value }): Equicord.UiNode => ({
+                                    type: "row", align: "center", gap: 12, children: [
+                                        { type: "image", src: `https://media.discordapp.net/stickers/${value}.png?size=64`, size: 44 },
+                                        { type: "button", id: value, label, action: value, active: selected.has(value),
+                                            variant: selected.has(value) ? "primary" : "secondary",
+                                            disabled: multi && selected.size >= 3 && !selected.has(value) },
+                                    ],
+                                })),
+                            ],
+                        };
+                    }
+                    const modal = openModal({
+                        title: "Reply with Greet Sticker",
+                        body: contents(),
+                        footer: [{ label: "Send", action: "send", variant: "primary" }],
+                        async onAction(action, value) {
+                            if (!active || sending) return;
+                            if (action === "send") {
+                                if (!selected.size) return showToast?.("Choose a sticker.", "danger");
+                                sending = true;
+                                try {
+                                    if (await sendStickers(channelId, [...selected], messageId)) modal.close();
+                                    else showToast?.("Could not send the greeting.", "danger");
+                                } catch {
+                                    showToast?.("Could not send the greeting.", "danger");
+                                } finally {
+                                    sending = false;
+                                }
+                                return;
+                            }
+                            if (action === "mode" && (value === "Greet" || value === "Message")) settings.store.greetMode = value;
+                            else if (action === "multi") {
+                                multi = !multi;
+                                settings.store.unholyMultiGreetEnabled = multi;
+                                if (!multi) {
+                                    const first = [...selected][0] ?? stickers[0].value;
+                                    selected.clear();
+                                    selected.add(first);
+                                }
+                            } else if (stickers.some(s => s.value === action)) {
+                                if (!multi) selected.clear();
+                                if (selected.has(action)) selected.delete(action);
+                                else if (selected.size < 3) selected.add(action);
+                                if (multi) settings.store.multiGreetChoices = [...selected];
+                            }
+                            modal.update({ body: contents() });
+                        },
                     });
                 },
             }),
