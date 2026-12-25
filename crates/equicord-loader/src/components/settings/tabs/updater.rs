@@ -254,7 +254,7 @@ fn may_check(state: &State) -> bool {
     }
 }
 
-fn check() {
+pub(crate) fn check() {
     let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
     if !may_check(&state) {
         return;

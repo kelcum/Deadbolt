@@ -153,7 +153,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | ircColors | Colors cached message authors and guild member names. Preserving role colors affects only plain member names when the renderer exposes a verified color tag. Native colors need live verification. |
 | jumpToTop | Uses native Phoenix navigation and skips forum posts. Requests the first message before jumping. The fallback to the channel ID still needs live verification. |
 | keepCurrentChannel | Restores the last selection on startup and account change, including guilds, DMs and threads loaded after READY. Favorites fallback and live account switching need verification. |
-| keyboardNavigation | The hotkey opens a searchable palette with native settings pages and Quick CSS. Missing server navigation, settings folder and update checks. |
+| keyboardNavigation | The palette searches settings, plugins and servers. It opens Quick CSS and the settings folder, and shows update checks in the Updater tab. Server deep links need live verification. |
 | keywordNotify | Match history opens messages through native Phoenix navigation. The inbox tab and rendered message previews are missing. |
 | lastActive | Check channel, thread and user menu labels on hover and at rest for `#aa6746` |
 | limitlessScreenshare | Settings support sorted resolution and FPS presets. The stream menus still lack sliders and preset selection, so they ignore these values and rounding. |

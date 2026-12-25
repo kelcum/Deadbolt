@@ -14101,7 +14101,7 @@ fn no_f1_only_consumes_plain_help_while_enabled() {
 }
 
 #[test]
-fn keyboard_navigation_opens_native_settings_from_search() {
+fn keyboard_navigation_reopens_after_settings_commands_and_selects_servers_by_id() {
     let mut rig = Rig::new();
     let (_, code) = BUILTIN
         .iter()
@@ -14116,13 +14116,26 @@ fn keyboard_navigation_opens_native_settings_from_search() {
             r#"
         })({
             ...equicord,
-            native: {...equicord.native, openEquicordSettings(title) {
-                equicord.storage.set("page", title);
-                return true;
-            }},
+            stores: {...equicord.stores, guilds: () => [
+                {name:"Other", id:"10"}, {name:"Same", id:"20"}, {name:"Same", id:"30"}
+            ]},
+            native: {...equicord.native,
+                openEquicordSettings(title) {
+                    equicord.storage.set("page", title);
+                    return true;
+                },
+                checkForUpdates() { equicord.storage.set("checked", true); },
+                openSettingsFolder() { equicord.storage.set("folder", true); },
+                openExternal(url) { equicord.storage.set("url", url); }
+            },
             ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
-                Promise.resolve().then(() => options.onAction("search", "backup"));
-                return { native: true, update() {}, close() { options.onClose(); } };
+                const next = equicord.storage.get("next") ?? 0;
+                equicord.storage.set("next", next + 1);
+                const query = ["backup", "settings folder", "check for updates", "navigate to server"][next];
+                Promise.resolve().then(() => options.onAction("search", query));
+                return { native: true, close() {}, update({title}) {
+                    if (title === "Multiple Choice") Promise.resolve().then(() => options.onAction("search", "same"));
+                }};
             }}}
         });"#,
         ]
@@ -14130,13 +14143,26 @@ fn keyboard_navigation_opens_native_settings_from_search() {
     );
     rig.pump();
     let shortcut = r#"{"key":"p","ctrl":true,"shift":true}"#;
-    assert!(matches!(rig.before("equicord:keydown", shortcut), Some(Verdict::Drop)));
+    let enter = r#"{"key":"Enter"}"#;
+    for (key, expected) in [
+        ("page", json!("Backup & Restore")),
+        ("folder", json!(true)),
+        ("checked", json!(true)),
+    ] {
+        assert!(matches!(rig.before("equicord:keydown", shortcut), Some(Verdict::Drop)));
+        rig.pump();
+        assert!(matches!(rig.before("equicord:keydown", enter), Some(Verdict::Drop)));
+        rig.pump();
+        assert_eq!(rig.storage("KeyboardNavigation")[key], expected);
+    }
+    assert_eq!(rig.storage("KeyboardNavigation")["page"], "Updater");
+    rig.before("equicord:keydown", shortcut);
     rig.pump();
-    assert!(matches!(
-        rig.before("equicord:keydown", r#"{"key":"Enter"}"#),
-        Some(Verdict::Drop)
-    ));
-    assert_eq!(rig.storage("KeyboardNavigation")["page"], "Backup & Restore");
+    rig.before("equicord:keydown", enter);
+    rig.pump();
+    rig.before("equicord:keydown", r#"{"key":"ArrowDown"}"#);
+    rig.before("equicord:keydown", enter);
+    assert_eq!(rig.storage("KeyboardNavigation")["url"], "discord://-/channels/30");
     rig.disable("KeyboardNavigation");
     assert!(!matches!(rig.before("equicord:keydown", shortcut), Some(Verdict::Drop)));
 }

@@ -82,7 +82,7 @@ pub(crate) fn open(target: &OsStr) {
     });
 }
 
-fn open_settings_folder() {
+pub(crate) fn open_settings_folder() {
     let path = home().join("settings");
     match std::fs::create_dir_all(&path) {
         Ok(()) => open(path.as_os_str()),

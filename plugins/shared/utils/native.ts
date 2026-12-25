@@ -36,3 +36,5 @@ export const getDebugInfo = equicord.native.getDebugInfo?.bind(equicord.native);
 export const relaunch = equicord.native.relaunch?.bind(equicord.native);
 export const listPluginSettings = equicord.native.listPluginSettings?.bind(equicord.native);
 export const openEquicordSettings = equicord.native.openEquicordSettings?.bind(equicord.native);
+export const openSettingsFolder = equicord.native.openSettingsFolder?.bind(equicord.native);
+export const checkForUpdates = equicord.native.checkForUpdates?.bind(equicord.native);
