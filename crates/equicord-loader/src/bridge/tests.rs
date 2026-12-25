@@ -6620,6 +6620,58 @@ fn message_translate_switches_display_modes_without_rewriting_history() {
 }
 
 #[test]
+fn valid_reply_fetches_history_on_hover_and_remembers_deleted_targets() {
+    use crate::api::state;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let mut rig = Rig::new();
+    state::reset();
+    let channel = 100000000000000010;
+    let parent = 100000000000000100;
+    let plugin = "ValidReply";
+    crate::api::rest::set_test_mock(Some(|request: &Value| {
+        assert!(
+            request["path"]
+                .as_str()
+                .unwrap()
+                .contains("/channels/100000000000000010/messages")
+        );
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        let text =
+            json!([{"id":"100000000000000099","channel_id":"100000000000000010","content":"original"}]).to_string();
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    rig.builtin(plugin);
+    let message = json!({"message_reference":{"message_id":"100000000000000099"}});
+    let node = rig.message_accessory(plugin, channel, parent, message.clone());
+    assert_valid_ui_node(&node, plugin);
+    assert_eq!(node["children"][0]["hoverMessageId"], parent.to_string());
+    assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+    for _ in 0..2 {
+        rig.after(
+            "equicord:reply-hover",
+            &json!({"messageId":parent.to_string()}).to_string(),
+        );
+    }
+    rig.pump();
+    let loaded = state::query("message", &channel.to_string(), &parent.to_string());
+    assert_eq!(loaded["referenced_message"]["content"], "original");
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    rig.after(
+        "MESSAGE_DELETE",
+        r#"{"channel_id":"100000000000000010","id":"100000000000000099"}"#,
+    );
+    let deleted = rig.message_accessory(plugin, channel, parent + 1, message);
+    assert_eq!(deleted["text"], "Original message deleted");
+    state::reset();
+}
+
+#[test]
 fn message_link_tooltips_load_on_hover_and_use_reply_and_forward_content() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static CALLS: AtomicUsize = AtomicUsize::new(0);

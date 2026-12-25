@@ -265,7 +265,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | userpfp | Local HTTPS URLs and UserPFP repository images appear in profile sections and chat decorations. Native avatar replacement, data URLs and animation controls are missing. |
 | userVoiceShow | Tooltips list up to 13 participants. Missing friends list indicator and profile nickname placement. Message and profile clicks still open a join dialog. |
 | usrbg | Shows banners in profile sections and feeds BannersEverywhere with Nitro priority. Missing native profile header replacement and voice backgrounds. |
-| validReply | only replies in live gateway messages are hydrated, replies in fetched history still show could not be loaded; deleted referenced messages are not marked deleted in the reply |
+| validReply | Cached replies use local messages first, then load on hover or click of a separate icon. Missing originals get a separate deletion label. Live messages still prefetch. |
 | validUser | only mentions in live gateway messages are hydrated, not fetched history; no fetch on hover; fetched users get no profile fill-in (badges, banner, accent color, premium) |
 | vcDoubleClick | requires a cached voice or stage channel and the native join check. Other joins keep Phoenix's normal behavior. |
 | vcNarrator | voice is a free text field instead of a picker of installed voices; no warning when no or no English voices are installed |

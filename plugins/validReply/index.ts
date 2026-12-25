@@ -1,3 +1,4 @@
+import { addMessageAccessory, refreshMessageAccessories, removeMessageAccessory } from "@api/MessageAccessories";
 import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { MessageStore } from "@api/Stores";
@@ -7,8 +8,18 @@ import definePlugin from "@utils/types";
 const msgCache = new Map<string, Record<string, any>>();
 const deletedReplies = new Set<string>();
 const inFlight = new Set<string>();
+const sources = new Map<string, string>();
 const waiters = new Map<string, Array<{ channelId: string; messageId: string }>>();
-let running = false;
+let generation = 0;
+
+function reset() {
+    generation++;
+    sources.clear();
+    msgCache.clear();
+    deletedReplies.clear();
+    inFlight.clear();
+    waiters.clear();
+}
 
 function rememberMessage(msg: Record<string, any>): void {
     if (typeof msg?.channel_id !== "string" || typeof msg?.id !== "string") return;
@@ -36,11 +47,12 @@ function prefetchReply(channelId: string, messageId: string, parentChannelId?: s
     addWaiter(key, parentChannelId, parentMessageId);
     if (inFlight.has(key)) return;
     inFlight.add(key);
+    const run = generation;
     RestAPI.get<any>({ url: `/channels/${channelId}/messages?limit=1&around=${messageId}` })
         .then(res => {
-            if (!running) return;
+            if (run !== generation || deletedReplies.has(key)) return;
             const list = Array.isArray(res.body) ? res.body : [];
-            const found = list.find((m: any) => m?.id === messageId);
+            const found = list.find((m: any) => m?.id === messageId && m.channel_id === channelId);
             if (found) {
                 rememberMessage(found);
                 const pending = waiters.get(key);
@@ -55,53 +67,85 @@ function prefetchReply(channelId: string, messageId: string, parentChannelId?: s
                     if (oldest !== undefined) deletedReplies.delete(oldest);
                 }
                 deletedReplies.add(key);
+                for (const w of waiters.get(key) ?? []) refreshMessageAccessories(w.messageId);
             }
         })
         .catch(() => {})
         .finally(() => {
+            if (run !== generation) return;
             inFlight.delete(key);
             waiters.delete(key);
         });
 }
 
-function hydrateReply(msg: Record<string, any>): boolean {
+function hydrateReply(msg: Record<string, any>, fetchMissing = true): boolean {
     if (!msg?.message_reference?.message_id || msg.referenced_message) return false;
     if (msg.message_reference.type === 1) return false;
     const chId = String(msg.message_reference.channel_id ?? msg.channel_id ?? "");
     const refId = String(msg.message_reference.message_id);
-    if (!chId || !refId) return false;
+    if (!/^\d{17,20}$/.test(chId) || !/^\d{17,20}$/.test(refId)) return false;
     const key = `${chId}:${refId}`;
+    if (deletedReplies.has(key)) return false;
     const cached = msgCache.get(key) ?? MessageStore.getMessage(chId, refId);
     if (cached) {
         msg.referenced_message = cached;
         return true;
     }
-    prefetchReply(chId, refId, typeof msg.channel_id === "string" ? msg.channel_id : undefined, typeof msg.id === "string" ? msg.id : undefined);
+    if (fetchMissing) prefetchReply(chId, refId, msg.channel_id, msg.id);
     return false;
+}
+
+function loadReply(messageId?: string) {
+    if (!messageId) return;
+    const channelId = sources.get(messageId);
+    if (!channelId) return;
+    const source = MessageStore.getMessage(channelId, messageId);
+    if (source && hydrateReply(source)) updateMessage(channelId, messageId, { referenced_message: source.referenced_message });
 }
 
 definePlugin({
     name: "ValidReply",
-    description: 'Fixes "Message could not be loaded" upon hovering over the reply',
+    description: "Restores missing reply previews from cached messages or on request.",
     authors: [Devs.newwares],
     isVencord: true,
     tags: ["Chat", "Utility"],
 
     start() {
-        running = true;
+        addMessageAccessory("ValidReply", ({ message, channelId, messageId }) => {
+            const ref = message.message_reference;
+            if (!ref?.message_id || ref.type === 1 || message.referenced_message) return null;
+            const target = ref.channel_id ?? channelId;
+            if (!/^\d{17,20}$/.test(target) || !/^\d{17,20}$/.test(ref.message_id)) return null;
+            if (deletedReplies.has(`${target}:${ref.message_id}`)) {
+                return { type: "text", text: "Original message deleted", color: "muted", size: 12 };
+            }
+            const copy = { ...message };
+            if (hydrateReply(copy, false)) {
+                updateMessage(channelId, messageId, { referenced_message: copy.referenced_message });
+                return null;
+            }
+            if (sources.size >= 500) sources.delete(sources.keys().next().value!);
+            sources.set(messageId, channelId);
+            return {
+                type: "row", action: "load",
+                children: [{ type: "icon", icon: "icons/Chat.svg", size: 16, tooltip: "Load reply", hoverMessageId: messageId }],
+            };
+        }, undefined, ({ messageId, action }) => {
+            if (action === "load") loadReply(messageId);
+        });
     },
 
     stop() {
-        running = false;
-        msgCache.clear();
-        deletedReplies.clear();
-        inFlight.clear();
-        waiters.clear();
+        removeMessageAccessory("ValidReply");
+        reset();
     },
 
     gateway: {
+        READY: reset,
+        "equicord:reply-hover"({ messageId }: { messageId: string; }) { loadReply(messageId); },
         MESSAGE_DELETE(data: { channel_id?: string; id?: string }) {
             if (typeof data?.channel_id === "string" && typeof data?.id === "string") {
+                sources.delete(data.id);
                 const key = `${data.channel_id}:${data.id}`;
                 msgCache.delete(key);
                 deletedReplies.add(key);
@@ -111,6 +155,7 @@ definePlugin({
             if (typeof data?.channel_id === "string" && Array.isArray(data?.ids)) {
                 for (const id of data.ids) {
                     if (typeof id === "string") {
+                        sources.delete(id);
                         const key = `${data.channel_id}:${id}`;
                         msgCache.delete(key);
                         deletedReplies.add(key);
