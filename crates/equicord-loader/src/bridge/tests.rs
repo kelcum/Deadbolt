@@ -13261,9 +13261,12 @@ fn greet_sticker_picker_limits_selection_and_keeps_the_reply_target() {
                 const ids = options.body.children.slice(2).map(row => row.children[1].action);
                 equicord.storage.set("count", ids.length);
                 Promise.resolve().then(async () => {
-                    for (const action of [ids[1],"multi",ids[2],ids[3],ids[4],"send"]) await options.onAction(action);
+                    for (const action of [ids[0],"multi",ids[1],ids[2],ids[3],ids[4],"multi",ids[5],"multi","send"])
+                        await options.onAction(action);
                 });
-                return { update() {}, close() {} };
+                return { update({footer}) {
+                    if (footer[0].disabled) equicord.storage.set("disabled", true);
+                }, close() {} };
             }}}
         });"#,
         ]
@@ -13276,7 +13279,19 @@ fn greet_sticker_picker_limits_selection_and_keeps_the_reply_target() {
         "greet-with-sticker",
         json!({"target":"message","channelId":"123","messageId":"456"}),
     );
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"457","channel_id":"123","deleted":true,"author":{"id":"99"}}"#,
+    );
+    rig.click(
+        "context_menu",
+        "GreetStickerPicker",
+        "greet-with-sticker",
+        json!({"target":"message","channelId":"123","messageId":"457"}),
+    );
+    crate::api::state::reset();
     assert_eq!(rig.storage("GreetStickerPicker")["count"], 6);
+    assert_eq!(rig.storage("GreetStickerPicker")["disabled"], true);
     let calls = rest.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0]["path"], "/channels/123/messages");
