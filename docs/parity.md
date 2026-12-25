@@ -267,7 +267,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | usrbg | Shows banners in profile sections and feeds BannersEverywhere with Nitro priority. Missing native profile header replacement and voice backgrounds. |
 | validReply | Cached replies use local messages first, then load on hover or click of a separate icon. Missing originals get a separate deletion label. Live messages still prefetch. |
 | validUser | Resolves cached mentions in history and shows up to five separate hover or click icons for unknown users. Live messages still prefetch. Missing profile badge, banner, accent and premium updates. |
-| vcDoubleClick | requires a cached voice or stage channel and the native join check. Other joins keep Phoenix's normal behavior. |
+| vcDoubleClick | Independent 500 ms windows for cached voice and stage channels at the native join check. No separate handling for invite auto-join or Active Now navigation. |
 | vcNarrator | voice is a free text field instead of a picker of installed voices; no warning when no or no English voices are installed |
 | viewIcons | no click to open on profile avatars, banners and DM or group DM header icons; images show a link dialog instead of the image modal |
 | viewRaw | code blocks have JSON colors and full copy buttons, but text cannot be selected |

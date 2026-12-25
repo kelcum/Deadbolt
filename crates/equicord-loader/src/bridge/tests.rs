@@ -8888,6 +8888,11 @@ fn voice_double_click_stops_the_first_join_and_never_drops_voice_updates() {
     assert!(matches!(rig.before(join, voice), Some(Verdict::Drop)));
     assert!(matches!(rig.before(join, stage), Some(Verdict::Drop)));
     assert!(matches!(rig.before(join, stage), Some(Verdict::Pass)));
+    assert!(matches!(rig.before(join, voice), Some(Verdict::Pass)));
+    assert!(matches!(rig.before(join, voice), Some(Verdict::Drop)));
+    rig.engine.fire_all_timers();
+    assert!(matches!(rig.before(join, voice), Some(Verdict::Drop)));
+    rig.after("READY", "{}");
     assert!(matches!(rig.before(join, voice), Some(Verdict::Drop)));
     assert!(matches!(rig.before(join, voice), Some(Verdict::Pass)));
     let frame = r#"{"op":4,"name":"VOICE_STATE_UPDATE","d":{"guild_id":"10","channel_id":"11"}}"#;
