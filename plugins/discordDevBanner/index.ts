@@ -1,25 +1,18 @@
-import { addHeaderBarButton } from "@api/HeaderBar";
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { getDebugInfo } from "@utils/native";
+import { getDebugInfo, setDevBanner } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_FMT = "{equicordIcon} Equicord {equicordVersion} ({equicordHash})";
 
 let formatError: string | null = null;
-let removeBanner: (() => void) | undefined;
+let active = false;
 
-function formatBanner(template: string): string {
+function formatBanner(template: string, keepIconTokens = false): string {
     const info = getDebugInfo?.();
     const shortHash = info?.gitHash ? info.gitHash.slice(0, 9) : "unknown";
     const channel = info?.buildChannel || "Phoenix";
-    return template
-        .replace(/\{discordIcon\}/g, "◈")
-        .replace(/\{devbannerIcon\}/g, "⚙")
-        .replace(/\{equicordIcon\}/g, "◆")
-        .replace(/\{clientIcon\}/g, "▣")
-        .replace(/\{electronIcon\}/g, "⚛")
-        .replace(/\{chromiumIcon\}/g, "◎")
+    const formatted = template
         .replace(/\{buildChannel\}/g, channel === "ptb" ? "PTB" : channel[0].toUpperCase() + channel.slice(1))
         .replace(/\{buildNumber\}/g, info?.clientVersion?.split(".").pop() || "Unknown")
         .replace(/\{buildHash\}/g, info?.buildId?.split("-")[0].slice(0, 9) || "Unknown")
@@ -34,6 +27,14 @@ function formatBanner(template: string): string {
         .replace(/\{electronVersion\}/g, "N/A (GPUI)")
         .replace(/\{chromiumVersion\}/g, "N/A (GPUI)")
         .replace(/\\n|\{newline\}/g, "\n");
+    if (keepIconTokens) return formatted;
+    return formatted
+        .replace(/\{discordIcon\}/g, "◈")
+        .replace(/\{devbannerIcon\}/g, "⚙")
+        .replace(/\{equicordIcon\}/g, "◆")
+        .replace(/\{clientIcon\}/g, "▣")
+        .replace(/\{electronIcon\}/g, "⚛")
+        .replace(/\{chromiumIcon\}/g, "◎");
 }
 
 const settingVariables = [
@@ -111,29 +112,27 @@ const settings = definePluginSettings({
             }
             formatError = null;
             settings.store.format = value;
-            if (removeBanner) showBanner();
+            if (active) showBanner();
         },
     },
 });
 
 function showBanner() {
-    removeBanner?.();
-    removeBanner = addHeaderBarButton("dev-banner", {
-        node: { type: "text", text: formatBanner(settings.store.format), size: 12, color: "muted" },
-    });
+    active = true;
+    setDevBanner?.(formatBanner(settings.store.format, true));
 }
 
 definePlugin({
     name: "DiscordDevBanner",
-    description: "Shows Discord and Equicord build information in the header.",
+    description: "Shows Discord and Equicord build information above the user panel.",
     tags: ["Appearance", "Console", "Developers"],
     authors: [EquicordDevs.KrystalSkull, Devs.thororen],
     settings,
 
     start: showBanner,
     stop() {
-        removeBanner?.();
-        removeBanner = undefined;
+        active = false;
+        setDevBanner?.(null);
         formatError = null;
     },
 });
