@@ -18438,6 +18438,53 @@ fn show_connections_keeps_modal_visibility_separate_from_popouts() {
 }
 
 #[test]
+fn profile_tabs_keep_the_builtin_order_when_plugins_are_toggled() {
+    use crate::plugin_api::profile_sections::{select_tab, test_tabs};
+
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    rig.builtin("MutualGroupDMs");
+    for plugin in ["GitHubRepos", "SongSpotlight"] {
+        let (_, code) = BUILTIN
+            .iter()
+            .find(|(_, code)| code.starts_with(&format!("// @name {plugin}\n")))
+            .unwrap();
+        settings_model::set(&format!("plugins.{plugin}.enabled"), true);
+        rig.load(
+            plugin,
+            &[
+                "((equicord, fetch) => {\n",
+                code,
+                r#"
+            })({
+                ...equicord,
+                stores: { ...equicord.stores, profile: () => ({connected_accounts:[{type:"github",name:"person"}]}) }
+            }, async () => { throw Error("offline"); });
+            "#,
+            ]
+            .concat(),
+        );
+    }
+    let user = 848339671629299742;
+    test_tabs(user);
+    rig.pump();
+    let (tabs, selected) = test_tabs(user);
+    assert_eq!(selected, None);
+    assert_eq!(
+        tabs.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+        ["Song Spotlight", "GitHub", "No Mutual Groups"]
+    );
+    select_tab(user, Some(("MutualGroupDMs", "MutualGroupDMs")));
+    rig.pump();
+    assert_eq!(test_tabs(user).1, Some(2));
+    rig.disable("GitHubRepos");
+    rig.pump();
+    let (tabs, selected) = test_tabs(user);
+    assert_eq!(selected, Some(1));
+    assert_eq!(tabs[1].0, "No Mutual Groups");
+}
+
+#[test]
 fn profile_tabs_are_modal_only_and_keep_each_users_selection() {
     use crate::plugin_api::profile_sections::{select_tab, test_modal_sections, test_sections, test_tabs};
     let mut rig = Rig::new();

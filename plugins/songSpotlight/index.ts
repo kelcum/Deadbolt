@@ -480,6 +480,7 @@ definePlugin({
 
     renderProfileTab: {
         label: "Song Spotlight",
+        priority: 2,
         isVisible: ({ user }) => !user.bot,
         async render({ user }) {
             const own = user.id === UserStore.getCurrentUser()?.id;
