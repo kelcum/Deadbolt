@@ -1143,18 +1143,8 @@ fn component_switch(token: &'static str, checked: bool) {
 }
 
 pub(crate) fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: Option<&str>) {
-    if slot == "profile_tab"
-        && let Ok((user, id)) = serde_json::from_str::<(u64, String)>(id)
-    {
-        let mut payload = serde_json::json!({
-            "slot": slot, "owner": owner, "id": id, "action": action, "userId": user.to_string(),
-        });
-        if let Some(value) = value {
-            payload["value"] = Value::String(value.to_owned());
-        }
-        bridge::dispatch_event("equicord:extension-action", payload.clone());
-        bridge::dispatch_event("equicord:extension-click", payload);
-        crate::plugin_api::profile_sections::refresh_tab(user, owner, &id);
+    if slot == "profile_tab" {
+        crate::plugin_api::profile_sections::dispatch_tab_action(owner, id, action, value);
         return;
     }
     if slot == "message_accessory"
