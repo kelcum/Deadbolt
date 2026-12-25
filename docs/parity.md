@@ -74,7 +74,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | characterCounter | Shows the current draft length and account limit with color thresholds in the main composer. Selection counts and upsell suppression are missing. |
 | cleanChannelName | Keep Original Name can refresh cached channels. The edit dialog shows the cleaned name. Saving it unchanged preserves the original when the original payload is known. |
 | clientSideBlock | Hides blocked history rows and removes blocked reply media. Voice filtering drops the voice state. The channel, mutual friends and blocked count bar can remain visible. |
-| clipsEnhancements | extra clip durations, resolutions and framerates not added to clips settings, Clips settings link only shows a toast; RPC tagging is applied at upload time (unclear Phoenix uploads carry is_clip) |
+| clipsEnhancements | Shares game detection with ClipUpload and respects manually selected games. Native capture durations, resolutions, frame rates and the settings shortcut are missing. |
 | consoleShortcuts | channel, channelId, guild, guildId, messages follow the last gateway MESSAGE_CREATE or sent message instead of the selected channel (SelectedChannelStore unused); no find/findByProps/findStore/wp helpers, reload, restart, setExperiment, preEnable, fakeRender, testPatch, canonicalize helpers, switchBranch |
 | contentWarning | uses spoiler markup on live MESSAGE_CREATE/UPDATE only, so loaded history is not blurred; hover reveal and onClick setting not implemented (onClick never read); embeds and attachments of flagged messages not blurred |
 | copyEmojiMarkdown | only cached custom emoji with a dynamic Copy Emoji ID row work. Unicode emoji and other picker layouts are missing |
