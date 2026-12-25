@@ -3403,6 +3403,21 @@ fn message_logger_keeps_deletes_records_inline_edits_and_normalizes_nonces() {
         ov.edit_lines[0].segments
     );
 
+    let key = "plugins.MessageLogger.inlineEdits";
+    settings_model::set(key, false);
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    let ov = crate::api::state::message_override(msg_id_u64).unwrap();
+    assert_eq!(ov.edit_lines.len(), 1);
+    assert!(ov.edit_lines[0].segments.is_empty());
+    assert_eq!(ov.edit_lines[0].suffix, "(edited)");
+    settings_model::set(key, true);
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    assert!(
+        !crate::api::state::message_override(msg_id_u64).unwrap().edit_lines[0]
+            .segments
+            .is_empty()
+    );
+
     // Delete of m1 is dropped so message stays visible and turns red natively
     assert!(matches!(
         rig.before(
