@@ -13220,6 +13220,55 @@ fn greet_sticker_picker_limits_selection_and_keeps_the_reply_target() {
 }
 
 #[test]
+fn tenor_command_interleaves_providers_and_only_inserts_in_the_original_channel() {
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name GifProviderSwitcher\n"))
+        .unwrap();
+    settings_model::set("plugins.GifProviderSwitcher.enabled", true);
+    rig.load("GifProviderSwitcher", &[
+        "((equicord,fetch) => {equicord.storage.set('provider',['tenor','giphy']);\n", code,
+        r#"
+        })({
+            ...equicord,
+            stores: {...equicord.stores, activeChannelId: () => "123"},
+            composer: { insertText(text) { equicord.storage.set("draft", text); } },
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                return { close() {}, update({body}) {
+                    equicord.storage.set("ids", body.children.map(row => row.action));
+                    options.onAction(body.children[1].action);
+                }};
+            }}}
+        }, async url => {
+            const {searchParams,hostname} = new URL(url);
+            if (searchParams.get("q") !== "sleepy cat" || searchParams.get("limit") !== "20") throw Error("wrong query");
+            return {ok:true, json: async () => hostname === "api.tenor.com"
+                ? {results:[{id:"a",itemurl:"https://example.invalid/a"},{id:"c",itemurl:"https://example.invalid/c"}]}
+                : {data:[{id:"b",url:"https://example.invalid/b"}]}};
+        });"#,
+    ].concat());
+    for channel in ["456", "123"] {
+        let message = json!({"channelId":channel,"content":"/tenor sleepy cat","nonce":"1"});
+        assert!(matches!(
+            rig.before("equicord:send", &message.to_string()),
+            Some(Verdict::Drop)
+        ));
+        rig.engine.fire_all_timers();
+        rig.pump();
+        let state = rig.storage("GifProviderSwitcher");
+        assert_eq!(state["ids"], json!(["tenor:a", "giphy:b", "tenor:c"]));
+        assert_eq!(
+            state["draft"].as_str(),
+            (channel == "123").then_some("https://example.invalid/b")
+        );
+    }
+    assert!(rest.lock().unwrap().is_empty());
+    rig.disable("GifProviderSwitcher");
+}
+
+#[test]
 fn gif_provider_picks_follow_gif_paste_and_shift_in_the_active_channel() {
     let mut rig = Rig::new();
     let rest = rig.record_rest();
