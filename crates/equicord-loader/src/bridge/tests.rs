@@ -4695,6 +4695,34 @@ fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
         rig.before("MESSAGE_CREATE", &num_dm("12")),
         Some(Verdict::Pass)
     ));
+    let ready = r#"{"user":{"id":"100"},"private_channels":[{"id":"999","type":1,"last_message_id":"15"}],"read_state":{"entries":[{"id":"999","last_message_id":"12"},{"id":"888","last_message_id":"17"}]}}"#;
+    crate::api::state::ingest("READY", ready);
+    rig.after("READY", ready);
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", &num_dm("16")),
+        Some(Verdict::Replace(_))
+    ));
+    let more = r#"{"lazy_private_channels":[{"id":"888","type":3,"last_message_id":"18"}]}"#;
+    crate::api::state::ingest("READY_SUPPLEMENTAL", more);
+    rig.after("READY_SUPPLEMENTAL", more);
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", &num_dm("19").replace("999", "888")),
+        Some(Verdict::Replace(_))
+    ));
+    rig.after("MESSAGE_ACK", r#"{"channel_id":"999"}"#);
+    settings_model::put("plugins.OnePingPerDM.allowEveryone", json!(true));
+    assert!(matches!(
+        rig.before(
+            "MESSAGE_CREATE",
+            r#"{"id":"20","channel_id":"999","author":{"id":"200"},"mention_everyone":true}"#
+        ),
+        Some(Verdict::Pass)
+    ));
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", &num_dm("21")),
+        Some(Verdict::Replace(_))
+    ));
+    settings_model::remove("plugins.OnePingPerDM.allowEveryone");
     plugins::unregister("OnePingPerDM");
 
     // VoiceJoinMessages
