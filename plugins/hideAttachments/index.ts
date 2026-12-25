@@ -145,13 +145,14 @@ function hideIncomingMedia(data: Record<string, any>): Record<string, any> | und
     return { ...data, ...stripped };
 }
 
-function applyHiddenToCachedMessages() {
+function applyHiddenToCachedMessages(channelId?: string) {
     if (hiddenIds.size === 0) return;
     const seen = new Set<string>();
-    for (const ch of ChannelStore.getChannels()) {
+    const channels = channelId ? [{ id: channelId }] : ChannelStore.getChannels();
+    for (const ch of channels) {
         if (!ch?.id) continue;
         const cid = String(ch.id);
-        for (const msg of MessageStore.getMessages(cid, 100)) {
+        for (const msg of MessageStore.getMessages(cid, channelId ? 256 : 100)) {
             const mid = typeof msg?.id === "string" ? msg.id : "";
             if (!mid || !hiddenIds.has(mid)) continue;
             seen.add(mid);
@@ -164,6 +165,7 @@ function applyHiddenToCachedMessages() {
             attachHiddenAccessory(cid, mid);
         }
     }
+    if (channelId) return;
     for (const mid of hiddenIds) {
         if (!seen.has(mid)) {
             updateMessage("0", mid, { __equicordHideMedia: true });
@@ -182,7 +184,9 @@ definePlugin({
         icon: "icons/EyeSlash.svg",
         render(msg) {
             const isHidden = hiddenIds.has(msg.id);
-            if (!isHidden && msg.author && !hasAnyMedia(msg)) return null;
+            if (!isHidden && !hasAnyMedia(msg)) {
+                if (msg.author || !msg.channel_id || !hasAnyMedia(MessageStore.getMessage(msg.channel_id, msg.id))) return null;
+            }
             return {
                 label: isHidden ? "Show Media" : "Hide Media",
                 icon: isHidden ? "icons/Eye.svg" : "icons/EyeSlash.svg",
@@ -219,6 +223,12 @@ definePlugin({
         }
         snapshots.clear();
         hiddenIds.clear();
+    },
+
+    gateway: {
+        "equicord:messages-loaded"({ channelId }: { channelId: string; }) {
+            if (active && channelId) applyHiddenToCachedMessages(channelId);
+        },
     },
 
     gatewayBefore: {

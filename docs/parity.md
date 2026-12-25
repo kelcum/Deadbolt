@@ -131,7 +131,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | githubRepos | Linked profiles show language icons and open a repository browser with organization groups. No dedicated GitHub tab in the full profile. |
 | globalBadges | Custom endpoints require HTTPS. Client filters apply to cached badges without another request. Round icons, copy actions and the server invite still need live checks. |
 | greetStickerPicker | The message menu opens a picker with six welcome stickers, greet mode and multi-greet. The native wave button is unchanged. |
-| hideAttachments | hidden messages fetched from history after start are not re-hidden (only cached messages and MESSAGE_CREATE or UPDATE are stripped); messages outside the cached last 50 of a channel show the button even without media |
+| hideAttachments | Reapplies saved choices when history loads. Restoring media outside the cached window may require fetching the original message. |
 | hideChatButtons | Detects disabled Send. Windows and Linux arm64 need live verification. Other native actions keep the toggle visible |
 | hideMessages | Hide DM does not remove the DM from the DM list, it drops new messages and typing in it instead; no show or hide hidden DMs toggle by the Direct Messages header; hidden messages remain as a [Hidden Message] placeholder instead of disappearing; Hide DM still shows on pinned DMs when PinDMs is on |
 | hideServers | hiding strips the guild from READY so it only applies after a reconnect and unloads the whole server instead of hiding its icon, unhiding also needs a reconnect; folder row shows on servers inside a folder since the menu context has no folder; server list indicator opens a text dialog without per server unhide buttons |
