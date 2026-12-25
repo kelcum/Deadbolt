@@ -3162,6 +3162,34 @@ fn no_blocked_messages_filters_blocked_ignored_replies_and_overrides() {
         Some(Verdict::Drop)
     ));
 
+    use crate::plugin_api::{extensions, message_accessories};
+    settings_model::set("plugins.BlockKeywords.enabled", true);
+    settings_model::set("plugins.BlockKeywords.ignoreBlockedMessages", true);
+    settings_model::put("plugins.BlockKeywords.blockedWords", json!("spoiler"));
+    for (id, author, hidden) in [
+        (301, "200", true),
+        (302, "201", true),
+        (303, "300", false),
+        (304, "400", false),
+    ] {
+        let row = json!({"channel_id":"10", "id":id.to_string(), "author":{"id":author}, "content":"history"});
+        crate::api::state::ingest("MESSAGE_CREATE", &row.to_string());
+        let entries = extensions::visible_for_slot("message_accessory");
+        message_accessories::resolve(10, id, entries, || None);
+        rig.pump();
+        assert_eq!(message_accessories::hides_message(10, id), hidden, "{author}");
+    }
+    let reply = json!({
+        "id":"305","author":{"id":"400"},
+        "referenced_message":{"author":{"id":"500"},"embeds":[{"title":"Spoiler"}]}
+    })
+    .to_string();
+    assert!(matches!(rig.before("MESSAGE_CREATE", &reply), Some(Verdict::Drop)));
+    settings_model::set("plugins.BlockKeywords.ignoreBlockedMessages", false);
+    assert!(matches!(rig.before("MESSAGE_CREATE", &reply), Some(Verdict::Pass)));
+    settings_model::set("plugins.BlockKeywords.enabled", false);
+    settings_model::put("plugins.BlockKeywords.blockedWords", json!(""));
+    settings_model::set("plugins.BlockKeywords.ignoreBlockedMessages", true);
     settings_model::put("plugins.NoBlockedMessages.overrideUsers", json!(""));
     settings_model::set("plugins.NoBlockedMessages.hideBlockedUserReplies", false);
     plugins::unregister("NoBlockedMessages");
