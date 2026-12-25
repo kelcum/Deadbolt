@@ -1,7 +1,11 @@
+import { refreshMessageDecorations } from "@api/MessageDecorations";
+import { isPluginEnabled } from "@api/PluginManager";
 import { definePluginSettings } from "@api/Settings";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { getDebugInfo, openExternal } from "@utils/native";
+import { openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
+
+import { timestampFromSnowflake } from "../shared/snowflake";
 
 let previewCompact = false;
 
@@ -64,19 +68,11 @@ function pad2(n: number): string {
     return String(n).padStart(2, "0");
 }
 
-function shouldFloorRelative(): boolean {
-    try {
-        return Boolean(getDebugInfo?.()?.enabledPlugins?.includes("DontRoundMyTimestamps"));
-    } catch {
-        return false;
-    }
-}
-
 function formatRelative(date: Date, now = new Date()): string {
     const ms = now.getTime() - date.getTime();
     const future = ms < 0;
     const abs = Math.abs(ms);
-    const round = shouldFloorRelative() ? Math.floor : Math.round;
+    const round = isPluginEnabled("DontRoundMyTimestamps") ? Math.floor : Math.round;
     const seconds = round(abs / 1000);
     const minutes = round(abs / 60_000);
     const hours = round(abs / 3_600_000);
@@ -271,6 +267,7 @@ const settings = definePluginSettings({
             const key = action.slice(4) as keyof TimestampFormats;
             if (!(key in DEFAULT_FORMATS)) return;
             settings.store.formats = { ...settings.store.formats, [key]: value };
+            refreshMessageDecorations();
         },
     },
 });
@@ -294,6 +291,21 @@ definePlugin({
     }),
     onAboutAction(action: string) {
         if (action === "moment-docs") openExternal?.("https://momentjs.com/docs/#/displaying/format/");
+    },
+
+    renderMessageDecoration({ message, compact }) {
+        const date = new Date(message.timestamp ?? NaN);
+        if (!Number.isFinite(date.getTime())) {
+            if (!/^\d{17,20}$/.test(message.id)) return null;
+            date.setTime(timestampFromSnowflake(message.id));
+        }
+        return {
+            type: "row", gap: 4,
+            children: [
+                { type: "icon", icon: "icons/Clock.svg", size: 12, color: "muted", tooltip: renderTimestamp(date, "tooltip") },
+                { type: "text", id: "custom-time", text: renderTimestamp(date, compact ? "compact" : "cozy"), size: 12, color: "muted" },
+            ],
+        };
     },
 
     stop() {

@@ -283,7 +283,7 @@ pub fn unregister(owner: &str, slot: &str, target: &str, id: &str) -> bool {
     let mut factory_removed = false;
     reg.retain(|entry| {
         let remove = entry.owner == owner && entry.slot == slot && entry.target == target && entry.id == id;
-        factory_removed |= remove && slot == "message_accessory" && super::message_accessories::is_factory(entry);
+        factory_removed |= remove && super::message_accessories::is_factory(entry);
         !remove
     });
     let changed = reg.len() != before;
@@ -294,7 +294,7 @@ pub fn unregister(owner: &str, slot: &str, target: &str, id: &str) -> bool {
     if changed && slot == "chat_button" {
         crate::plugin_api::chat_buttons::sync_menu();
     }
-    if changed && slot == "message_accessory" {
+    if changed && (slot == "message_accessory" || factory_removed) {
         redraw_accessories(factory_removed);
     }
     changed
@@ -348,17 +348,15 @@ pub fn clear_owner(owner: &str) {
         if entry.owner != owner {
             return true;
         }
-        if entry.slot == "message_accessory" {
-            accessories_removed = true;
-            factory_removed |= super::message_accessories::is_factory(entry);
-        }
+        accessories_removed |= entry.slot == "message_accessory";
+        factory_removed |= super::message_accessories::is_factory(entry);
         false
     });
     if reg.len() != before {
         recompute_active_slots(&reg);
         drop(reg);
         crate::plugin_api::chat_buttons::sync_menu();
-        if accessories_removed {
+        if accessories_removed || factory_removed {
             redraw_accessories(factory_removed);
         }
     }
