@@ -11149,6 +11149,31 @@ fn ignore_activities_imports_the_selected_custom_rpc_profile() {
 }
 
 #[test]
+fn custom_idle_disabled_preserves_manual_status_and_phone_notifications() {
+    let mut rig = Rig::new();
+    settings_model::put("plugins.CustomIdle.idleTimeout", json!(0));
+    rig.builtin("CustomIdle");
+    for (status, afk) in [("dnd", true), ("invisible", true), ("online", true), ("idle", false)] {
+        let frame = json!({"op":3,"name":"PRESENCE_UPDATE","d":{"status":status,"afk":afk,"since":null}});
+        let Some(Verdict::Replace(result)) = rig.before("equicord:out:PRESENCE_UPDATE", &frame.to_string()) else {
+            panic!("missing presence frame for {status}");
+        };
+        assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), frame);
+    }
+    for afk in [true, false] {
+        let frame = json!({"op":3,"name":"PRESENCE_UPDATE","d":{"status":"idle","afk":afk,"since":1000}});
+        let Some(Verdict::Replace(result)) = rig.before("equicord:out:PRESENCE_UPDATE", &frame.to_string()) else {
+            panic!("expected auto-idle suppression");
+        };
+        let result: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(result["d"]["status"], "online");
+        assert_eq!(result["d"]["afk"], afk);
+        assert!(result["d"]["since"].is_null());
+    }
+    settings_model::remove("plugins.CustomIdle.idleTimeout");
+}
+
+#[test]
 fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     let mut rig = Rig::new();
     crate::api::state::reset();
@@ -11225,7 +11250,7 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     };
     let stay_val: Value = serde_json::from_str(&stay_online).unwrap();
     assert_eq!(stay_val["d"]["status"], "online");
-    assert_eq!(stay_val["d"]["afk"], false);
+    assert_eq!(stay_val["d"]["afk"], true);
 
     settings_model::put("plugins.CustomIdle.idleTimeout", json!(10));
     settings_model::set("plugins.CustomIdle.remainInIdle", true);
@@ -11235,10 +11260,9 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     let Some(Verdict::Replace(held_idle)) = rig.before("equicord:out:PRESENCE_UPDATE", &back_online) else {
         panic!("CustomIdle(remainInIdle) should keep user idle until confirmed");
     };
-    assert_eq!(
-        serde_json::from_str::<Value>(&held_idle).unwrap()["d"]["status"],
-        "idle"
-    );
+    let held: Value = serde_json::from_str(&held_idle).unwrap();
+    assert_eq!(held["d"]["status"], "idle");
+    assert_eq!(held["d"]["afk"], false);
     let notice = crate::plugin_api::notices::current().unwrap();
     rig.after("equicord:notice-action", &json!({ "id": notice["id"] }).to_string());
     let _ = crate::api::gateway::drain_queued_sends();
