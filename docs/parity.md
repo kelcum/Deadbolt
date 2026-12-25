@@ -276,7 +276,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | voiceMessages | Uploads an existing Ogg Opus file with duration from the final granule and a flat fallback waveform. Missing recording, waveform analysis, reply and silent-send integration. Clipboard links remain a separate option. |
 | voiceMessagesInBackground | Toolbar mini player supports pause, seek, speed, stop and return to channel. Start from the message popover. Native playback and speed changes do not sync with it. |
 | voiceRejoin | Checks the saved account, waits up to five seconds for the channel and honors ended DM calls. Rejoin queues gateway op 4. Phoenix audio connection remains unverified. |
-| waitForSlot | join when a slot opens only queues a raw op 4 voice state on the gateway, whether Phoenix connects voice is unclear |
+| waitForSlot | Intercepts outbound joins to full channels and offers a queue. Rechecks capacity on notice clicks. An open slot can queue gateway op 4, but Phoenix audio connection remains unverified. |
 
 ### Stubs
 

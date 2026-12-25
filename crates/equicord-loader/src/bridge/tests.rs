@@ -10806,6 +10806,18 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
     settings_model::set("plugins.WaitForSlot.autoJoin", true);
     settings_model::set("plugins.WaitForSlot.notificationSound", false);
     rig.builtin("WaitForSlot");
+    let voice = "equicord:out:VOICE_STATE_UPDATE";
+    let join =
+        json!({"op":4,"name":"VOICE_STATE_UPDATE","d":{"guild_id":"g1","channel_id":"300000000000000000"}}).to_string();
+    assert!(matches!(rig.before(voice, &join), Some(Verdict::Drop)));
+    let wait = crate::plugin_api::notices::current().unwrap();
+    assert_eq!(wait["buttonText"], "Wait");
+    rig.after("equicord:notice-action", &json!({"id":wait["id"]}).to_string());
+    assert!(matches!(rig.before(voice, &join), Some(Verdict::Drop)));
+    assert!(crate::plugin_api::notices::current().is_none());
+    let leave = json!({"op":4,"name":"VOICE_STATE_UPDATE","d":{"guild_id":"g1","channel_id":null}});
+    assert!(!matches!(rig.before(voice, &leave.to_string()), Some(Verdict::Drop)));
+    rig.after("READY", &ready);
     let channel_menu = json!({
         "navId": "channel-context", "navIds": ["channel-context"], "channelId": "300000000000000000", "children": []
     });
@@ -10825,6 +10837,7 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
     let wire: Value = serde_json::from_str(&sent[0]).unwrap();
     assert_eq!(wire["op"], 4);
     assert_eq!(wire["d"]["channel_id"], "300000000000000000");
+    assert!(!matches!(rig.before(voice, &join), Some(Verdict::Drop)));
     settings_model::set("plugins.WaitForSlot.autoJoin", false);
     settings_model::set("plugins.WaitForSlot.notificationSound", true);
     rig.disable("WaitForSlot");
