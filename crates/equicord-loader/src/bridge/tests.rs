@@ -7769,6 +7769,44 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
 }
 
 #[test]
+fn home_typing_tracks_other_users_across_private_channels() {
+    use crate::api::state;
+    use crate::plugin_api::extensions;
+
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest("READY", r#"{"user":{"id":"100","username":"me"}}"#);
+    for (id, kind) in [("10", 0), ("20", 1), ("30", 3)] {
+        state::ingest("CHANNEL_CREATE", &json!({"id":id,"type":kind}).to_string());
+    }
+    rig.builtin("HomeTyping");
+    rig.pump();
+    let dots = || {
+        let [entries] = extensions::visible_matching(["server_list"], |entry| entry.owner == "HomeTyping");
+        assert!(entries.len() <= 1);
+        entries.first().map(|entry| {
+            assert_eq!(entry.meta["position"], "home");
+            entry.meta["node"]["children"].as_array().unwrap().len()
+        })
+    };
+    rig.after("TYPING_START", r#"{"channel_id":"20","user_id":"100"}"#);
+    rig.after("TYPING_START", r#"{"channel_id":"10","user_id":"200"}"#);
+    assert_eq!(dots(), None);
+    rig.after("TYPING_START", r#"{"channel_id":"20","user_id":"200"}"#);
+    assert_eq!(dots(), Some(3));
+    rig.after("TYPING_START", r#"{"channel_id":"30","user_id":"200"}"#);
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"20","author":{"id":"200"}}"#);
+    assert_eq!(dots(), Some(3));
+    rig.after("CHANNEL_DELETE", r#"{"id":"30"}"#);
+    assert_eq!(dots(), None);
+    rig.after("TYPING_START", r#"{"channel_id":"20","user_id":"300"}"#);
+    assert_eq!(dots(), Some(3));
+    rig.disable("HomeTyping");
+    assert_eq!(dots(), None);
+    state::reset();
+}
+
+#[test]
 fn hide_messages_skips_dms_pinned_by_the_current_user() {
     use crate::api::state;
 

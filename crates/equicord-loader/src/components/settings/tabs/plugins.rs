@@ -1479,7 +1479,7 @@ fn render_extension_node_at(
             }
             container
         }
-        "avatar" | "badge" => crate::components::plugin_modal::render_node(g, node, depth),
+        "avatar" | "badge" | "dot" => crate::components::plugin_modal::render_node(g, node, depth),
         "card" => {
             let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
             let padding = node["padding"].as_f64().unwrap_or(8.0) as f32;

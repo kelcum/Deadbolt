@@ -195,7 +195,7 @@ pub fn register(owner: &str, slot: &str, target: &str, id: &str, meta: Value) ->
         return Err("extension id is required".to_owned());
     }
     let hidden = is_hidden(slot, owner, id);
-    let redraw = slot == "header_bar" || slot == "chat_button" && meta["chat"] == "edit";
+    let redraw = matches!(slot, "header_bar" | "server_list") || slot == "chat_button" && meta["chat"] == "edit";
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
     if slot == "message_accessory" {
         let scoped = reg
@@ -297,6 +297,9 @@ pub fn unregister(owner: &str, slot: &str, target: &str, id: &str) -> bool {
     if changed && slot == "chat_button" {
         crate::plugin_api::chat_buttons::sync_menu();
     }
+    if changed && slot == "server_list" {
+        crate::components::gpui::redraw_workspace();
+    }
     if changed && (slot == "message_accessory" || factory_removed) {
         redraw_accessories(factory_removed);
     }
@@ -307,7 +310,8 @@ pub fn unregister(owner: &str, slot: &str, target: &str, id: &str) -> bool {
 /// Enables dynamic inline text, labels, badge counters, and `UiNode` updates without
 /// unregistering or losing click handlers.
 pub fn update(owner: &str, slot: &str, target: &str, id: &str, patch: Value) -> bool {
-    let redraw = patch.get("menu").is_some()
+    let redraw = slot == "server_list"
+        || patch.get("menu").is_some()
         || slot == "chat_button" && (patch.get("chatBarButtonWrapper").is_some() || patch.get("messageIds").is_some());
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = reg

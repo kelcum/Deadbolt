@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 98 are at parity, 203 are partial, 60 are stubs and 3 have no upstream.
+Of 364 plugins, 98 are at parity, 204 are partial, 59 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -135,6 +135,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | hideChatButtons | Detects disabled Send. Windows and Linux arm64 need live verification. Other native actions keep the toggle visible |
 | hideMessages | Skips pinned DMs when PinDMs is enabled. Hidden DMs stay in the list with new messages and typing suppressed. The header toggle is missing and hidden messages still have a placeholder. |
 | hideServers | hiding strips the guild from READY so it only applies after a reconnect and unloads the whole server instead of hiding its icon, unhiding also needs a reconnect; folder row shows on servers inside a folder since the menu context has no folder; server list indicator opens a text dialog without per server unhide buttons |
+| homeTyping | Shows three animated dots over Home for DM and group typing. The overlay and Home click target need live verification. |
 | hopOn | your own matching messages never trigger the URL, upstream triggers on them |
 | iconViewer | no function search, preview modal or about component. Toolbox opens the tab in a modal |
 | ignoreActivities | no toggle button on embedded activities in the app launcher; registered game menu context has no clicked game so the row cannot be the upstream Enable Activity checkbox and falls back to a picker of current activities; Import CustomRPC reads the live presence or clipboard instead of the CustomRPC app ID; does not re-enable game detection when un-ignoring |
@@ -258,7 +259,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fixSpotifyEmbeds | volume is applied through the audio processor, which per equicord.d.ts covers plugin audio and Discord sounds, not Spotify embed playback; unclear whether Phoenix embed audio passes through it |
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
-| homeTyping | name only, home button never shows a typing indicator |
 | imageFilename | settings only, no filename or URL tooltip on images |
 | imageZoom | no magnifier lens on images, scroll zoom or shift scroll lens size; CSS for a lens class nothing renders; Zoom, Lens Size and Zoom Speed are rows that cycle values instead of sliders; invertScroll unused |
 | implicitRelationships | settings only, no Implicit section in the Friends tab, no affinity fetch or sort |
