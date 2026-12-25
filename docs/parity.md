@@ -73,7 +73,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | channelBadges | Toolbar badges respect type visibility, inherit thread NSFW status and show priority-aware tooltips. Channel list badges are missing. |
 | channelTabs | Uses Phoenix's tab bar and adds per-account bookmarks, folders and unread counts. Reconciles bookmark mentions and saved counts with read positions on reconnect. Native tabs lack custom presets and placement. |
 | characterCounter | Shows selection length, draft length and the account limit in the main composer. Keeps the selection count across color and account updates. Selection requires the editor hook. The native upsell is unchanged. |
-| cleanChannelName | Keep Original Name can refresh cached channels. The edit dialog shows the cleaned name. Saving it unchanged preserves the original when the original payload is known. |
+| cleanChannelName | Keep Original Name refreshes cached channels and leaves intentional renames alone. Other channels still show the cleaned name in the edit dialog. Saving it unchanged preserves the original when known. |
 | clientSideBlock | Hides blocked history rows and removes blocked reply media. Voice filtering drops the voice state. The channel, mutual friends and blocked count bar can remain visible. |
 | clipsEnhancements | Shares game detection with ClipUpload and respects manually selected games. Native capture durations, resolutions, frame rates and the settings shortcut are missing. |
 | clipUpload | Reads the Discord clip footer and lets users import the game and participant IDs. Supports compatible MP4 and M4V files up to 32 MiB from the attachment menu. No transcoding or upload button inside previews. |
