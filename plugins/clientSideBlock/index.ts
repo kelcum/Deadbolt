@@ -204,6 +204,12 @@ function filterMemberListItems(items: any[], guildId?: string): { items: any[]; 
     return { items: pruned, changed: true };
 }
 
+const hiddenText = "↓ Replying to blocked message";
+
+function hiddenReply({ id, channel_id, guild_id, author, timestamp }: Record<string, any>) {
+    return { id, channel_id, guild_id, author, timestamp, type: 0, content: hiddenText, attachments: [], embeds: [] };
+}
+
 function handleMessageEvent(msg: Record<string, any>) {
     if (!msg) return;
     const guildId = resolveGuildId(msg);
@@ -216,12 +222,7 @@ function handleMessageEvent(msg: Record<string, any>) {
             delete msg.referenced_message;
             delete msg.message_reference;
         } else {
-            msg.referenced_message = {
-                ...msg.referenced_message,
-                content: "↓ Replying to blocked message",
-                attachments: [],
-                embeds: [],
-            };
+            msg.referenced_message = hiddenReply(msg.referenced_message);
         }
         return msg;
     }
@@ -269,10 +270,9 @@ definePlugin({
         if (!reply || !isLocallyBlocked(reply.author?.id, guildId)) return;
         if (settings.store.blockedReplyDisplay === "hideReply") {
             updateMessage(channelId, messageId, { referenced_message: null, message_reference: null });
-        } else if (reply.content !== "↓ Replying to blocked message") {
-            updateMessage(channelId, messageId, {
-                referenced_message: { ...reply, content: "↓ Replying to blocked message", attachments: [], embeds: [] },
-            });
+        } else if (reply.content !== hiddenText || reply.attachments?.length || reply.embeds?.length
+            || reply.sticker_items?.length || reply.message_snapshots?.length || reply.poll || reply.components?.length) {
+            updateMessage(channelId, messageId, { referenced_message: hiddenReply(reply) });
         }
     },
 
