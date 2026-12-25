@@ -18,6 +18,7 @@ interface LoadedProfile {
 const CACHE_TTL_MS = 5 * 60_000;
 const profileCache = new Map<string, LoadedProfile>();
 const pending = new Map<string, Promise<LoadedProfile>>();
+const tabViews = new Map<string, { group: string; sort: RepoSortMode }>();
 
 let active = false;
 const settings = definePluginSettings({
@@ -218,27 +219,45 @@ definePlugin({
         async render({ userId }) {
             const profile = await profileRepos(userId);
             if (!profile) return null;
-            const { loaded, key } = profile;
+            const view = tabViews.get(userId);
+            const groups = sortGroups(profile.loaded.groups, view?.sort ?? "count");
+            const group = groups.find(g => g.key === view?.group) ?? groups[0];
             const rows: Equicord.UiNode[] = [];
-            for (const group of loaded.groups) {
-                for (const repo of group.repos) {
-                    const meta = [
-                        settings.store.showLanguage && repo.language,
-                        settings.store.showStars && `★ ${repo.stargazers_count ?? 0}`,
-                    ].filter(Boolean).join("  ");
-                    rows.push({
-                        type: "row", gap: 8, action: `open:${repo.html_url}`,
-                        children: [
-                            { type: "dot", color: getLanguageColor(repo.language), size: 8 },
-                            { type: "text", text: `${group.label}/${repo.name}`, weight: 600 },
-                            ...(meta ? [{ type: "text" as const, text: meta, color: "muted" }] : []),
-                        ],
+            if (groups.length > 1) {
+                const controls = groups.map((g): Equicord.UiNode => ({
+                    type: "button", id: g.key, label: `${g.label} (${g.repos.length})`,
+                    variant: g === group ? "primary" : "secondary", action: `group:${g.key}`,
+                }));
+                if (groups.length > 2) {
+                    controls.push({
+                        type: "button", id: "sort", label: view?.sort === "alpha" ? "A-Z" : "Most repos", action: "sort",
                     });
-                    if (rows.length === 6) break;
                 }
-                if (rows.length === 6) break;
+                rows.push({ type: "row", gap: 4, wrap: true, children: controls });
             }
-            rows.push({ type: "button", id: "browse", label: "Browse Repositories", action: key });
+            for (const repo of group.repos) {
+                const meta = [
+                    settings.store.showLanguage && repo.language,
+                    settings.store.showStars && `★ ${repo.stargazers_count ?? 0}`,
+                ].filter(Boolean).join("  ");
+                const details: Equicord.UiNode[] = [
+                    { type: "text", text: `${group.label}/${repo.name}`, weight: 600 },
+                ];
+                if (repo.description) details.push({ type: "text", text: repo.description, size: 12, color: "muted" });
+                if (meta) details.push({ type: "text", text: meta, size: 12, color: "muted" });
+                rows.push({
+                    type: "row", gap: 8, action: `open:${repo.html_url}`,
+                    children: [
+                        ...(settings.store.showLanguage && repo.language
+                            ? [{ type: "dot" as const, color: getLanguageColor(repo.language), size: 8 }] : []),
+                        { type: "stack", gap: 3, children: details },
+                    ],
+                });
+            }
+            rows.push({
+                type: "button", id: "github", label: "View on GitHub",
+                action: `open:https://github.com/${encodeURIComponent(group.label)}?tab=repositories`,
+            });
             return rows;
         },
     },
@@ -269,10 +288,19 @@ definePlugin({
     },
 
     gateway: {
-        "equicord:extension-click"({ slot, owner, action }: Equicord.UiClickEvent) {
+        "equicord:extension-click"({ slot, owner, action, userId }: Equicord.UiClickEvent) {
             if ((slot !== "profile_collection" && slot !== "profile_tab") || owner !== "GitHubRepos" || !action) return;
             if (action.startsWith("open:https://github.com/")) {
                 openExternal?.(action.slice(5));
+                return;
+            }
+            if (slot === "profile_tab") {
+                if (!userId) return;
+                const view = tabViews.get(userId) ?? { group: PERSONAL_GROUP_KEY, sort: "count" };
+                if (action === "sort") view.sort = view.sort === "count" ? "alpha" : "count";
+                else if (action.startsWith("group:")) view.group = action.slice(6);
+                else return;
+                tabViews.set(userId, view);
                 return;
             }
             const loaded = profileCache.get(action);
@@ -286,6 +314,7 @@ definePlugin({
 
     stop() {
         active = false;
+        tabViews.clear();
         profileCache.clear();
         pending.clear();
     },
