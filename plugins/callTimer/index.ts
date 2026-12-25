@@ -128,7 +128,8 @@ function record(state: VoiceState, guild = state.guild_id) {
         if (!guild || old?.guild === guild) calls.delete(id);
         return;
     }
-    const connected = Number(state.connected_at) * 1000;
+    const timestamp = Number(state.connected_at);
+    const connected = timestamp < 1e12 ? timestamp * 1000 : timestamp;
     const since = connected > 0 && connected <= Date.now() ? connected
         : old?.channel === channel ? old.since : Date.now();
     calls.set(id, { channel, guild, since, roles: state.member?.roles ?? (old?.guild === guild ? old?.roles : undefined) });
@@ -159,8 +160,9 @@ definePlugin({
 
     start() {
         self = UserStore.getCurrentUser()?.id;
-        const state = self && VoiceStateStore.getVoiceStateForUser(self);
-        if (state) record(state);
+        for (const state of VoiceStateStore.getVoiceStates()) {
+            if (state.user_id === self || settings.store.allCallTimers || settings.store.showInHoverCard) record(state);
+        }
         refresh();
     },
 
@@ -184,6 +186,17 @@ definePlugin({
         },
         GUILD_CREATE(guild: VoiceGuild) {
             snapshot(guild);
+            refresh();
+        },
+        CALL_CREATE({ channel_id, voice_states }: { channel_id: string; voice_states?: VoiceState[] }) {
+            if (!channel_id || !Array.isArray(voice_states)) return;
+            for (const state of voice_states) record({ ...state, channel_id });
+            refresh();
+        },
+        CALL_DELETE({ channel_id }: { channel_id: string }) {
+            for (const [id, call] of calls) {
+                if (call.channel === channel_id) calls.delete(id);
+            }
             refresh();
         },
         GUILD_DELETE({ id }: { id: string; }) {
