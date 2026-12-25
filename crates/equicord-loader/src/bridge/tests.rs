@@ -22158,11 +22158,11 @@ fn parity_e_and_f_plugins_run_their_core_paths() {
         "READY",
         &json!({ "user_settings": { "guild_folders": [{ "id": 42, "name": "Dev", "guild_ids": ["9001", "9002"] }] } }),
     );
-    rig.builtin("FolderNotificationSettings");
-    rig.after(
+    crate::api::state::ingest(
         "READY",
-        &json!({ "user_guild_settings": { "entries": [{ "guild_id": "9001", "muted": false }] } }).to_string(),
+        r#"{"user_guild_settings":{"entries":[{"guild_id":"9001","muted":true,"message_notifications":2}]}}"#,
     );
+    rig.builtin("FolderNotificationSettings");
     let guild_menu = json!({
         "navId": "guild-context",
         "navIds": ["guild-context"],
@@ -22174,7 +22174,19 @@ fn parity_e_and_f_plugins_run_their_core_paths() {
         panic!("expected FolderNotificationSettings context menu");
     };
     assert!(out.contains("vc-folderNotifications-muteFolder"));
+    assert!(out.contains("vc-folderNotifications-unmuteFolder"));
+    assert!(out.contains("Folder Notifications (Mixed)"));
     assert!(out.contains("vc-folderNotifications-notificationSettings"));
+    rig.after(
+        "READY",
+        r#"{"user_guild_settings":[{"guild_id":"9001","muted":true},{"guild_id":"9002","muted":true}]}"#,
+    );
+    let Some(Verdict::Replace(out)) = rig.before("equicord:context-menu-patch", &guild_menu) else {
+        panic!("missing folder menu after reconnect");
+    };
+    assert!(!out.contains("vc-folderNotifications-muteFolder"));
+    assert!(out.contains("vc-folderNotifications-unmuteFolder"));
+    crate::api::state::reset();
     plugins::unregister("FolderNotificationSettings");
 
     // EquiTweaks strips ONBOARDING on GUILD_UPDATE when noOnboarding is enabled.
