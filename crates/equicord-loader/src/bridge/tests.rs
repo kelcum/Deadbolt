@@ -13315,6 +13315,75 @@ fn gif_collections_move_and_send_the_selected_gif_from_the_picker() {
 }
 
 #[test]
+fn ghosted_tracks_edits_and_deletions_of_the_last_dm() {
+    use crate::api::state;
+    use crate::plugin_api::member_list_decorators::{Row, for_row};
+
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "READY",
+        r#"{"user":{"id":"1"},"private_channels":[{"id":"77","type":1,"recipient_ids":["2"]}]}"#,
+    );
+    rig.builtin("Ghosted");
+    rig.pump();
+    let dm = Row::Dm { channel: 77 };
+    for (event, data, question) in [
+        (
+            "MESSAGE_CREATE",
+            r#"{"id":"10","channel_id":"77","author":{"id":"2"},"content":"hi?"}"#,
+            Some(true),
+        ),
+        (
+            "MESSAGE_CREATE",
+            r#"{"id":"11","channel_id":"77","author":{"id":"2"},"content":"hello"}"#,
+            Some(false),
+        ),
+        (
+            "MESSAGE_UPDATE",
+            r#"{"id":"11","channel_id":"77","content":"here?"}"#,
+            Some(true),
+        ),
+        (
+            "MESSAGE_UPDATE",
+            r#"{"id":"11","channel_id":"77","embeds":[]}"#,
+            Some(true),
+        ),
+        (
+            "MESSAGE_UPDATE",
+            r#"{"id":"10","channel_id":"77","content":"hi"}"#,
+            Some(true),
+        ),
+        ("MESSAGE_DELETE", r#"{"id":"11","channel_id":"77"}"#, Some(false)),
+        (
+            "MESSAGE_CREATE",
+            r#"{"id":"12","channel_id":"77","author":{"id":"1"},"content":"hey"}"#,
+            None,
+        ),
+        ("MESSAGE_DELETE", r#"{"id":"12","channel_id":"77"}"#, Some(false)),
+        ("MESSAGE_DELETE_BULK", r#"{"ids":["10"],"channel_id":"77"}"#, None),
+    ] {
+        state::ingest(event, data);
+        rig.after(event, data);
+        rig.pump();
+        for_row(dm);
+        rig.after(
+            "equicord:member-decorators",
+            r#"{"rows":[{"type":"dm","channelId":"77","userId":"2"}]}"#,
+        );
+        let shown = for_row(dm);
+        let tooltip = shown.first().and_then(|icon| icon.tooltip.as_deref());
+        assert_eq!(
+            tooltip.map(|text| text.contains("asked a question")),
+            question,
+            "{event} {data}"
+        );
+    }
+    rig.disable("Ghosted");
+    state::reset();
+}
+
+#[test]
 fn ghosted_rechecks_filtered_dms_without_waiting_for_another_message() {
     let mut rig = Rig::new();
     crate::api::state::reset();
