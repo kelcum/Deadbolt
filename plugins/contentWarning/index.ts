@@ -60,7 +60,12 @@ const settings = definePluginSettings({
 function hasTriggerWord(message: Record<string, any>): boolean {
     const matches = (text: unknown) => typeof text === "string" && flaggedWords.some(word => word && text.includes(word));
     return matches(message.content)
-        || message.embeds?.some((embed: any) => matches(embed?.title) || matches(embed?.description))
+        || matches(message.referenced_message?.content)
+        || matches(message.poll?.question?.text)
+        || message.poll?.answers?.some((answer: any) => matches(answer?.poll_media?.text))
+        || message.embeds?.some((embed: any) => matches(embed?.title) || matches(embed?.description)
+            || matches(embed?.author?.name) || matches(embed?.footer?.text)
+            || embed?.fields?.some((field: any) => matches(field?.name) || matches(field?.value)))
         || message.attachments?.some((file: any) => matches(file?.filename) || matches(file?.description))
         || message.message_snapshots?.some((snapshot: any) => snapshot?.message && hasTriggerWord(snapshot.message));
 }
