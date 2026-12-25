@@ -147,7 +147,11 @@ pub(crate) fn content_warning(channel: u64, message: u64) -> Option<bool> {
     if row.revealed {
         return None;
     }
-    row.nodes.values().find(|node| node["type"] == "content_warning")?["onClick"].as_bool()
+    row.nodes
+        .values()
+        .filter(|node| node["type"] == "content_warning")
+        .filter_map(|node| node["onClick"].as_bool())
+        .max()
 }
 
 pub(crate) fn reveal([channel, message]: [u64; 2], app: *mut core::ffi::c_void) {

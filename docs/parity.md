@@ -67,7 +67,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterSettings | The cog menu has submenus for active plugin settings, QuickCSS and local themes. Native English rows stay grouped by separators with Log Out last. Missing native section submenus and fade controls. Preloading reads user settings and themes only. |
 | betterTimeMention | The chat bar clock offers eight formats, including short date and time with seconds for second-based durations, and labels nearby days. Missing native autocomplete. Send and edit use default formats for unconverted expressions. |
 | betterYoutubeEmbeds | Rewrites YouTube player URLs on live and loaded messages and expands each video description separately below the message. Ad filtering, Watch Together and blocked player recovery are missing. |
-| blockKeywords | Filters gateway messages and hides matching history rows after content loads. The blocked message count and unread bar behavior are missing. |
+| blockKeywords | Ignore mode drops matching gateway events and hides matching history rows. Otherwise messages pass through and get a click-to-reveal row. Missing grouped counts. Native unread bar behavior remains unverified. |
 | blurNsfw | Applies spoiler filenames to loaded and live media and uses native obscuring. Reveal requires a click. The configured amount only toggles the blur. |
 | callTimer | Shows your connection time in the user area and optional timers on member rows and profiles. Native voice rows, hover cards and extra guild subscriptions are missing. |
 | channelBadges | Shows configured type, thread, NSFW and rules badges in the active channel toolbar. Channel list badges are missing. |

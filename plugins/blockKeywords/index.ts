@@ -34,7 +34,7 @@ const settings = definePluginSettings({
     },
     ignoreBlockedMessages: {
         type: OptionType.BOOLEAN,
-        description: "Completely ignores (recent) new messages bar",
+        description: "Exclude matching messages from unread activity instead of showing a click-to-reveal row.",
         default: true,
         restartNeeded: true,
     },
@@ -133,15 +133,18 @@ definePlugin({
     },
 
     renderMessageAccessory({ message }) {
-        if (handleMessageEvent(message) === false) return { type: "hide_message" };
+        if (handleMessageEvent(message) !== false) return;
+        return settings.store.ignoreBlockedMessages
+            ? { type: "hide_message" }
+            : { type: "content_warning", onClick: true };
     },
 
     gatewayBefore: {
         MESSAGE_CREATE(data: Record<string, any>) {
-            return handleMessageEvent(data);
+            if (settings.store.ignoreBlockedMessages) return handleMessageEvent(data);
         },
         MESSAGE_UPDATE(data: Record<string, any>) {
-            return handleMessageEvent(data);
+            if (settings.store.ignoreBlockedMessages) return handleMessageEvent(data);
         },
     },
 });

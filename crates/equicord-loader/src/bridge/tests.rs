@@ -3719,7 +3719,29 @@ fn block_keywords_drops_matching_messages_and_renders_regex_helper() {
         assert_eq!(message_accessories::hides_message(10, id), hidden);
     }
 
-    // Interactive RegexHelper UI component (visible when useRegex is enabled)
+    let ignore = "plugins.BlockKeywords.ignoreBlockedMessages";
+    settings_model::set(ignore, false);
+    rig.engine.handle(Task::Setting(ignore.to_owned()));
+    for event in ["MESSAGE_CREATE", "MESSAGE_UPDATE"] {
+        assert!(matches!(rig.before(event, &embed_msg), Some(Verdict::Pass)));
+    }
+    rig.load(
+        "HoverWarning",
+        r#"equicord.definePlugin({
+        renderMessageAccessory: () => ({type:"content_warning",onClick:false})
+    })"#,
+    );
+    for (id, content, click) in [(203, "spoiler", true), (204, "clean", false)] {
+        let row = json!({"channel_id":"10","id":id.to_string(),"author":{"id":"200"},"content":content});
+        crate::api::state::ingest("MESSAGE_CREATE", &row.to_string());
+        let entries = extensions::visible_for_slot("message_accessory");
+        message_accessories::resolve(10, id, entries, || None);
+        rig.pump();
+        assert!(!message_accessories::hides_message(10, id));
+        assert_eq!(message_accessories::content_warning(10, id), Some(click));
+    }
+    settings_model::set(ignore, true);
+    rig.disable("HoverWarning");
     settings_model::set("plugins.BlockKeywords.useRegex", true);
     rig.ui_action("BlockKeywords", "regexHelper", "test", Some("a spoiler"));
     let tree = rig.render_ui("BlockKeywords", "regexHelper").expect("regexHelper UI");
