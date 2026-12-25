@@ -72,7 +72,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | callTimer | Loads cached connection times, tracks DM call creation and deletion, and shows timers in the user area, member rows and profiles. Native voice rows, hover cards and extra guild subscriptions are missing. |
 | channelBadges | Toolbar badges respect type visibility, inherit thread NSFW status and show priority-aware tooltips. Channel list badges are missing. |
 | channelTabs | Uses Phoenix's tab bar and adds per-account bookmarks, folders and unread counts. Reconciles bookmark mentions and saved counts with read positions on reconnect. Native tabs lack custom presets and placement. |
-| characterCounter | Shows the selection length, draft length and account limit with color thresholds in the main composer. Selection counts require the editor hook. The native upsell is unchanged. |
+| characterCounter | Shows selection length, draft length and the account limit in the main composer. Keeps the selection count across color and account updates. Selection requires the editor hook. The native upsell is unchanged. |
 | cleanChannelName | Keep Original Name can refresh cached channels. The edit dialog shows the cleaned name. Saving it unchanged preserves the original when the original payload is known. |
 | clientSideBlock | Hides blocked history rows and removes blocked reply media. Voice filtering drops the voice state. The channel, mutual friends and blocked count bar can remain visible. |
 | clipsEnhancements | Shares game detection with ClipUpload and respects manually selected games. Native capture durations, resolutions, frame rates and the settings shortcut are missing. |
