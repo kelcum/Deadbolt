@@ -36,9 +36,11 @@ interface ReplySession {
 }
 
 let session: ReplySession | null = null;
+let pending: { channelId: string } | null = null;
 const barCleanups: (() => void)[] = [];
 
 function clearNavigator(): void {
+    pending = null;
     session = null;
     while (barCleanups.length) barCleanups.pop()?.();
 }
@@ -171,7 +173,7 @@ definePlugin({
 
     gateway: {
         "equicord:channel-select"(data: { channelId?: string; }) {
-            if (session && data?.channelId && data.channelId !== session.channelId) {
+            if (data?.channelId && data.channelId !== (pending ?? session)?.channelId) {
                 clearNavigator();
             }
         },
@@ -181,13 +183,18 @@ definePlugin({
         icon: "icons/ChatArrowRight.svg",
         render(message) {
             if (!message.id) return null;
-            if (settings.store.hideButtonIfNoReply && message.author && !findReplies(message.channel_id, message.id, message).length) return null;
+            if (settings.store.hideButtonIfNoReply && !findReplies(message.channel_id, message.id, message).length) return null;
             return {
                 label: "Jump to Reply",
                 icon: "icons/ChatArrowRight.svg",
                 async onClick(event) {
                     if (!event.channelId || !event.messageId) return;
-                    const target = await getContextMessage(event);
+                    clearNavigator();
+                    const request = { channelId: event.channelId };
+                    pending = request;
+                    const needsAuthor = settings.store.includeAuthor || settings.store.includePings;
+                    const target = needsAuthor && !message.author ? await getContextMessage(event) : message;
+                    if (pending !== request) return;
                     let replies = findReplies(event.channelId, event.messageId, target);
                     if (!replies.length) {
                         try {
@@ -202,6 +209,7 @@ definePlugin({
                             // Fall through to "Couldn't find a reply."
                         }
                     }
+                    if (pending !== request) return;
                     if (!replies.length) {
                         clearNavigator();
                         showToast?.("Couldn't find a reply.", "critical");
