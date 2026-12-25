@@ -15,7 +15,11 @@ export const RelationshipStore = Object.freeze({
     getPendingRequests: stores.pendingRequests,
 });
 export const VoiceStateStore = Object.freeze({ getVoiceStateForUser: stores.voiceState, getVoiceStatesForChannel: stores.voiceChannelUsers, getVoiceStates: stores.voiceStates });
-export const PresenceStore = Object.freeze({ getPresence: stores.presence, getStatus: stores.status });
+export const PresenceStore = Object.freeze({
+    getPresence: stores.presence,
+    getPresenceByActivity: stores.presenceByActivity,
+    getStatus: stores.status,
+});
 export const MessageStore = Object.freeze({ getMessage: stores.message, getMessages: stores.messages });
 export const FrecencyStore = Object.freeze({ getCurrentValue: stores.frecency, load: stores.loadFrecency });
 

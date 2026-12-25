@@ -709,6 +709,7 @@
         voiceChannelUsers: channelId => queryStore("voiceChannelUsers", String(channelId)) ?? [],
         voiceStates: () => queryStore("voiceStates") ?? [],
         presence: userId => queryStore("presence", String(userId)),
+        presenceByActivity: activityId => queryStore("presenceByActivity", String(activityId)),
         messages: (channelId, limit = 50) => queryStore("messages", String(channelId), String(limit)) ?? [],
         message: (channelId, messageId) => queryStore("message", String(channelId), String(messageId)),
         frecency: () => JSON.parse(host.frecencyOp("get", "")) ?? undefined,

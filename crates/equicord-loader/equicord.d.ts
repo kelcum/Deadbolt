@@ -1637,6 +1637,7 @@ declare const equicord: {
         voiceChannelUsers(channelId: string): Record<string, any>[];
         voiceStates(): Record<string, any>[];
         presence(userId: string): Record<string, any> | undefined;
+        presenceByActivity(activityId: string): Record<string, any> | undefined;
         messages(channelId: string, limit?: number): Record<string, any>[];
         message(channelId: string, messageId: string): Record<string, any> | undefined;
         /** Frecency settings proto (type 2), kept current by USER_SETTINGS_PROTO_UPDATE. Undefined until loaded. */
