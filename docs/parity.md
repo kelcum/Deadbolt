@@ -244,7 +244,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | stickerBlocker | Filters live and cached messages. The picker needs a recognized guild sticker ID. Up to 200 messages retain removed stickers and 50 retain unblock buttons. |
 | stickerPaste | A removable composer button represents the staged sticker. It depends on the picker request reaching the REST hook and does not use the native sticker tray. |
 | streaks | The message tooltip covers the flame icon. The number beside it has no separate hover target. |
-| superReactionTweaks | superReactByDefault does not set the picker default, it turns every reaction PUT into a super reaction; play limit strips burst from incoming reactions instead of skipping animations, so they show as normal reactions (unclear) |
+| superReactionTweaks | Premium users can default to Super Reactions and switch back in MoreQuickReactions. The limit filters incoming burst colors without changing reaction types. Missing the native picker default and simultaneous animation limit. |
 | supportHelper | debug info lacks the client version, release channel, build date, last crash reason and the activity sharing, link embeds, dev build and outdated checks; no contributor DM warning card, no unsupported install or outdated build guards on support messages, no update prompts; plugin list file upload not checked live |
 | talkInReverse | toggle starts enabled on every start, upstream starts disabled |
 | textReplace | rules for others messages only apply to live gateway messages, not to fetched message history |

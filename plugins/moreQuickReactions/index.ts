@@ -1,6 +1,7 @@
 import { addContextMenuItem } from "@api/ContextMenu";
+import { isPluginEnabled } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
-import { definePluginSettings, migratePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSettings, Settings } from "@api/Settings";
 import { ChannelStore, FrecencyStore, GuildStore, MessageStore, PermissionStore, UserStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
 import { openModal } from "@utils/modal";
@@ -102,13 +103,26 @@ async function openPicker(channelId: string, messageId: string) {
         });
     }
     picker?.close();
+    const canBurst = isPluginEnabled("SuperReactionTweaks") && Number(UserStore.getCurrentUser()?.premium_type ?? 0) > 0;
+    let burst = canBurst && (Settings.plugins.SuperReactionTweaks?.superReactByDefault ?? true);
+    const grid: Equicord.UiNode = scroll && children.length > height
+        ? { type: "scroll", height: height * (compactMode ? 30 : 42), gap, children }
+        : { type: "stack", gap, children };
     const modal = picker = openModal({
         title: "Quick Reactions",
-        body: scroll && children.length > height
-            ? { type: "scroll", height: height * (compactMode ? 30 : 42), gap, children }
-            : { type: "stack", gap, children },
-        async onAction(action) {
-            if (picker !== modal || !action.startsWith("pick-")) return;
+        body: canBurst ? {
+            type: "stack", gap, children: [
+                { type: "switch", id: "burst", label: "Super Reaction", value: burst, action: "burst" },
+                grid,
+            ],
+        } : grid,
+        async onAction(action, value) {
+            if (picker !== modal) return;
+            if (canBurst && action === "burst") {
+                burst = value === "true";
+                return;
+            }
+            if (!action.startsWith("pick-")) return;
             const emoji = emojis[Number(action.slice(5))];
             const message = MessageStore.getMessage(channelId, messageId);
             if (!emoji || message?.deleted) return;
@@ -118,10 +132,10 @@ async function openPicker(channelId: string, messageId: string) {
                 return;
             }
             modal.close();
-            const path = `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`;
+            const path = `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}`;
             try {
-                if (existing?.me) await RestAPI.del(path);
-                else await RestAPI.put(path);
+                if (burst ? existing?.me_burst : existing?.me) await RestAPI.del(path + (burst ? "/1/@me" : "/@me"));
+                else await RestAPI.put(path + (burst ? "/@me?type=1" : "/@me"));
             } catch {
                 showToast?.("Could not update the reaction.", "danger");
             }
