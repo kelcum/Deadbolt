@@ -1143,6 +1143,19 @@ fn component_switch(token: &'static str, checked: bool) {
 }
 
 fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: Option<&str>) {
+    if slot == "profile_tab"
+        && let Ok((user, id)) = serde_json::from_str::<(u64, String)>(id)
+    {
+        let mut payload = serde_json::json!({
+            "slot": slot, "owner": owner, "id": id, "action": action, "userId": user.to_string(),
+        });
+        if let Some(value) = value {
+            payload["value"] = Value::String(value.to_owned());
+        }
+        bridge::dispatch_event("equicord:extension-action", payload.clone());
+        bridge::dispatch_event("equicord:extension-click", payload);
+        return;
+    }
     if slot == "message_accessory"
         && let Ok((id, channel, message, target)) = serde_json::from_str::<(String, u64, u64, String)>(id)
     {
@@ -1207,7 +1220,7 @@ fn control(next: NextPlace, slot: &str, owner: &str, id: &str, action: &str) -> 
 
 /// Places for the controls of one entry's node, named by the entry and the control's index, so they come from a set
 /// as small as the installed entries however the node builds its actions.
-fn entry_places<'a>(slot: &'a str, owner: &'a str, id: &'a str) -> impl Fn() -> Option<&'static str> + 'a {
+pub(crate) fn entry_places<'a>(slot: &'a str, owner: &'a str, id: &'a str) -> impl Fn() -> Option<&'static str> + 'a {
     let controls = Cell::new(0);
     move || {
         let control = controls.replace(controls.get() + 1);

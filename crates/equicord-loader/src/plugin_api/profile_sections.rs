@@ -57,20 +57,47 @@ const SYSV_ABOUT_ARGUMENTS: usize = 8;
 const MAX_PROFILES: usize = 128;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 
-struct Factory {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Section,
+    Collection,
+    Tab,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
     owner: String,
     id: String,
+    kind: Kind,
+}
+
+struct Factory {
+    key: Key,
     priority: f64,
-    collection: bool,
     modal: bool,
+    label: String,
+}
+
+struct Tab {
+    key: Key,
+    label: String,
+    node: Json,
+}
+
+#[derive(Default)]
+struct Resolved {
+    sections: Vec<(String, String, Json, bool)>,
+    tabs: Vec<Tab>,
+    selected: usize,
 }
 
 struct Profile {
     has_activity: bool,
     request: u64,
     requested_at: Instant,
-    pending: HashMap<(bool, String), u64>,
-    nodes: HashMap<(bool, String), Json>,
+    pending: HashMap<Key, u64>,
+    nodes: HashMap<Key, Json>,
+    selected: Option<Key>,
 }
 
 struct Registry {
@@ -87,20 +114,19 @@ static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
     })
 });
 
-pub fn register(owner: &str, id: &str, priority: f64, collection: bool, modal: bool) {
+pub fn register(owner: &str, id: &str, priority: f64, kind: Kind, modal: bool, label: &str) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     let factory = Factory {
-        owner: owner.to_owned(),
-        id: id.to_owned(),
+        key: Key {
+            owner: owner.to_owned(),
+            id: id.to_owned(),
+            kind,
+        },
         priority,
-        collection,
         modal,
+        label: label.to_owned(),
     };
-    if let Some(existing) = registry
-        .factories
-        .iter_mut()
-        .find(|factory| factory.id == id && factory.collection == collection)
-    {
+    if let Some(existing) = registry.factories.iter_mut().find(|entry| entry.key == factory.key) {
         *existing = factory;
     } else {
         registry.factories.push(factory);
@@ -110,12 +136,12 @@ pub fn register(owner: &str, id: &str, priority: f64, collection: bool, modal: b
     gpui::redraw_workspace();
 }
 
-pub fn remove(id: &str, collection: bool) -> bool {
-    remove_where(|factory| factory.id == id && factory.collection == collection)
+pub fn remove(owner: &str, id: &str, kind: Kind) -> bool {
+    remove_where(|factory| factory.key.owner == owner && factory.key.id == id && factory.key.kind == kind)
 }
 
 pub fn clear_owner(owner: &str) {
-    remove_where(|factory| factory.owner == owner);
+    remove_where(|factory| factory.key.owner == owner);
 }
 
 fn remove_where(matches: impl Fn(&Factory) -> bool) -> bool {
@@ -131,6 +157,16 @@ fn remove_where(matches: impl Fn(&Factory) -> bool) -> bool {
     true
 }
 
+pub fn kind(payload: &Json) -> Kind {
+    if payload["isTab"] == true {
+        Kind::Tab
+    } else if payload["isCollection"] == true {
+        Kind::Collection
+    } else {
+        Kind::Section
+    }
+}
+
 pub fn accept(owner: &str, payload: &Json) -> bool {
     let field = |key: &str| payload[key].as_str()?.parse::<u64>().ok();
     let (Some(user), Some(request), Some(id)) = (field("userId"), field("request"), payload["id"].as_str()) else {
@@ -138,15 +174,12 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
     };
     let side_bar = payload["isSideBar"].as_bool() == Some(true);
     let modal = payload["isModal"].as_bool() == Some(true);
-    let key = (payload["isCollection"].as_bool() == Some(true), id.to_owned());
+    let key = Key {
+        owner: owner.to_owned(),
+        id: id.to_owned(),
+        kind: kind(payload),
+    };
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-    if !registry
-        .factories
-        .iter()
-        .any(|factory| factory.owner == owner && factory.collection == key.0 && factory.id == id)
-    {
-        return false;
-    }
     let Some(profile) = registry.profiles.get_mut(&(user, side_bar, modal)) else {
         return false;
     };
@@ -158,6 +191,9 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
     let changed = if node.is_object() {
         profile.nodes.insert(key, node.clone()).as_ref() != Some(node)
     } else {
+        if profile.selected.as_ref() == Some(&key) {
+            profile.selected = None;
+        }
         profile.nodes.remove(&key).is_some()
     };
     drop(registry);
@@ -167,39 +203,63 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
     true
 }
 
-fn resolve(user: u64, side_bar: bool, modal: bool) -> Vec<(String, String, Json, bool)> {
+fn resolve(user: u64, side_bar: bool, modal: bool) -> Resolved {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     if registry.factories.is_empty() || !crate::plugin_api::extensions::is_snowflake(user) {
-        return Vec::new();
+        return Resolved::default();
     }
     let key = (user, side_bar, modal);
     let profile = registry.profiles.get(&key);
     let mut factories: Vec<_> = registry
         .factories
         .iter()
-        .filter(|factory| !modal || factory.modal)
-        .collect();
-    factories.sort_by(|a, b| a.collection.cmp(&b.collection).then(b.priority.total_cmp(&a.priority)));
-    let sections = factories
-        .iter()
-        .filter_map(|factory| {
-            let node = profile?.nodes.get(&(factory.collection, factory.id.clone()))?.clone();
-            Some((factory.owner.clone(), factory.id.clone(), node, factory.collection))
+        .filter(|factory| {
+            if modal {
+                factory.modal || factory.key.kind == Kind::Tab
+            } else {
+                factory.key.kind != Kind::Tab
+            }
         })
         .collect();
-    if profile.is_some_and(|profile| profile.requested_at.elapsed() < REFRESH_INTERVAL) {
-        return sections;
+    factories.sort_by(|a, b| {
+        (a.key.kind == Kind::Collection)
+            .cmp(&(b.key.kind == Kind::Collection))
+            .then(b.priority.total_cmp(&a.priority))
+    });
+    let mut result = Resolved::default();
+    if let Some(profile) = profile {
+        for factory in &factories {
+            let key = &factory.key;
+            let Some(node) = profile.nodes.get(key) else { continue };
+            if key.kind == Kind::Tab {
+                if profile.selected.as_ref() == Some(key) {
+                    result.selected = result.tabs.len();
+                }
+                result.tabs.push(Tab {
+                    key: key.clone(),
+                    label: factory.label.clone(),
+                    node: node.clone(),
+                });
+            } else {
+                result.sections.push((
+                    key.owner.clone(),
+                    key.id.clone(),
+                    node.clone(),
+                    key.kind == Kind::Collection,
+                ));
+            }
+        }
+        if profile.requested_at.elapsed() < REFRESH_INTERVAL {
+            return result;
+        }
     }
-
     let factories: Vec<_> = factories
         .into_iter()
-        .filter(|factory| {
-            profile.is_none_or(|profile| !profile.pending.contains_key(&(factory.collection, factory.id.clone())))
-        })
-        .map(|factory| (factory.owner.clone(), factory.id.clone(), factory.collection))
+        .filter(|factory| profile.is_none_or(|profile| !profile.pending.contains_key(&factory.key)))
+        .map(|factory| factory.key.clone())
         .collect();
     if factories.is_empty() {
-        return sections;
+        return result;
     }
 
     let needs_profile = profile.is_none();
@@ -222,15 +282,18 @@ fn resolve(user: u64, side_bar: bool, modal: bool) -> Vec<(String, String, Json,
         requested_at: now,
         pending: HashMap::new(),
         nodes: HashMap::new(),
+        selected: None,
     });
     profile.request = request;
     profile.requested_at = now;
-    profile.pending.extend(
-        factories
-            .iter()
-            .map(|(_, id, collection)| ((*collection, id.clone()), request)),
-    );
+    profile
+        .pending
+        .extend(factories.iter().cloned().map(|key| (key, request)));
     drop(registry);
+    let factories: Vec<_> = factories
+        .into_iter()
+        .map(|key| (key.owner, key.id, key.kind == Kind::Collection, key.kind == Kind::Tab))
+        .collect();
 
     let event = json!({
         "userId": user.to_string(),
@@ -245,7 +308,7 @@ fn resolve(user: u64, side_bar: bool, modal: bool) -> Vec<(String, String, Json,
             profile.pending.retain(|_, pending| *pending != request);
         }
     }
-    sections
+    result
 }
 
 fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
@@ -829,6 +892,24 @@ enum Placement {
     Modal,
 }
 
+pub(crate) fn select_tab(user: u64, owner: &str, id: &str) {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(profile) = registry.profiles.get_mut(&(user, false, true)) else {
+        return;
+    };
+    let key = Key {
+        owner: owner.to_owned(),
+        id: id.to_owned(),
+        kind: Kind::Tab,
+    };
+    if !profile.nodes.contains_key(&key) || profile.selected.as_ref() == Some(&key) {
+        return;
+    }
+    profile.selected = Some(key);
+    drop(registry);
+    gpui::redraw_workspace();
+}
+
 fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Placement) -> Option<Div> {
     let collections = matches!(placement, Placement::Collections | Placement::BeforeContent);
     let modal = placement == Placement::Modal;
@@ -856,19 +937,68 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
             None => activities,
         });
     }
-    let mut sections = std::panic::catch_unwind(|| resolve(user_id, side_bar, modal)).unwrap_or_default();
+    let Resolved {
+        mut sections,
+        tabs,
+        selected,
+    } = std::panic::catch_unwind(|| resolve(user_id, side_bar, modal)).unwrap_or_default();
     #[cfg(all(windows, target_arch = "x86_64"))]
     if BANNER.load(Ordering::Acquire) != 0 {
         sections.retain(|(owner, _, _, collection)| owner != "Timezones" || *collection);
     }
     sections.retain(|(_, _, _, collection)| placement == Placement::All || *collection == collections);
-    if sections.is_empty() {
+    if sections.is_empty() && tabs.is_empty() {
         return card;
     }
     let mut column = g.style(g.flex_col(g.flex(g.div())), |style| {
         style.width(1.0);
         style.px::<2>(style.layout.gap, 8.0);
     });
+    if let Some(active) = tabs.get(selected) {
+        let mut strip = g.style(g.flex(g.div()), |style| {
+            style.width(1.0);
+            style.put(style.layout.flex_wrap, 1u8);
+            style.px::<2>(style.layout.gap, 4.0);
+        });
+        let light = light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id);
+        for (index, tab) in tabs.iter().enumerate() {
+            let button = g.style(g.div(), |style| {
+                style.px::<4>(style.layout.padding, 6.0);
+                style.px::<4>(style.layout.corner_radii, 6.0);
+                if index == selected {
+                    style.background([0.0, 0.0, if light { 0.0 } else { 1.0 }, 0.14]);
+                }
+            });
+            let color = [
+                0.0,
+                0.0,
+                if light { 0.1 } else { 1.0 },
+                if index == selected { 1.0 } else { 0.75 },
+            ];
+            let button = g.child(button, g.text(&tab.label, 13.0, 600.0, color));
+            let token = json!([user_id, tab.key.owner, tab.key.id]).to_string();
+            strip = g.child(
+                strip,
+                g.attach_left_click_owned(button, &token, |token, _| {
+                    if let Ok((user, owner, id)) = serde_json::from_str::<(u64, String, String)>(token) {
+                        select_tab(user, &owner, &id);
+                    }
+                }),
+            );
+        }
+        column = g.child(column, strip);
+        use crate::components::settings::tabs::plugins::{entry_places, render_placed_extension_node};
+        let id = json!([user_id, active.key.id]).to_string();
+        let content = render_placed_extension_node(
+            g,
+            "profile_tab",
+            &active.key.owner,
+            &id,
+            &active.node,
+            &entry_places("profile_tab", &active.key.owner, &active.key.id),
+        );
+        column = g.child(column, content);
+    }
     for (owner, id, node, collection) in &mut sections {
         let slot = if *collection {
             node["light"] = light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id).into();
@@ -1095,7 +1225,13 @@ extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: u
         .unwrap_or_else(|error| error.into_inner())
         .profiles
         .get(&(user, side_bar, false))
-        .and_then(|profile| profile.nodes.get(&(false, "timezones-profile".to_owned())))
+        .and_then(|profile| {
+            profile.nodes.get(&Key {
+                owner: "Timezones".to_owned(),
+                id: "timezones-profile".to_owned(),
+                kind: Kind::Section,
+            })
+        })
         .and_then(|node| Some((node["text"].as_str()?.to_owned(), node["tooltip"].as_str()?.to_owned())));
     let Some((text, tooltip)) = label else {
         return result;
@@ -1663,12 +1799,21 @@ pub(crate) fn test_age_sections(user: u64, side_bar: bool, age: Duration) {
 
 #[cfg(test)]
 pub(crate) fn test_sections(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
-    resolve(user, side_bar, false)
+    resolve(user, side_bar, false).sections
 }
 
 #[cfg(test)]
 pub(crate) fn test_modal_sections(user: u64) -> Vec<(String, String, Json, bool)> {
-    resolve(user, false, true)
+    resolve(user, false, true).sections
+}
+
+#[cfg(test)]
+pub(crate) fn test_tabs(user: u64) -> (Vec<(String, Json)>, usize) {
+    let result = resolve(user, false, true);
+    (
+        result.tabs.into_iter().map(|tab| (tab.label, tab.node)).collect(),
+        result.selected,
+    )
 }
 
 #[cfg(test)]
