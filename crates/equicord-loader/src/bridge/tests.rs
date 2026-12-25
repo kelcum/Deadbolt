@@ -7980,7 +7980,7 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
             json!({ "title": "Midnight City", "author_name": "M83", "thumbnail_url": "https://resources.tidal.com/img.jpg" }).to_string()
         } else if path.starts_with("/invites/equicord") {
             json!({
-                "code": "equicord", "guild": { "name": "Equicord", "description": "Test server" },
+                "code": "equicord", "guild": { "id": "777", "name": "Equicord", "description": "Test server" },
                 "approximate_member_count": 50, "approximate_presence_count": 12, "channel": {"name": "welcome"},
                 "inviter": { "id": "100000000000000200", "username": "thororen" },
                 "expires_at": "2030-02-01T00:00:00Z"
@@ -7997,8 +7997,19 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
         })
     }));
     rig.builtin("TidalEmbeds");
+    crate::api::state::ingest("READY", &json!({
+        "user":{"id":"100","username":"me"},
+        "guilds":[{"id":"777","name":"Equicord","roles":[{"id":"777","permissions":"1024"}],
+            "members":[{"user":{"id":"100"},"roles":[]}],
+            "channels":[
+                {"id":"1001","type":0,"name":"general"},
+                {"id":"1002","type":0,"name":"staff","permission_overwrites":[{"type":1,"id":"100","deny":"1024","allow":"0"}]},
+                {"id":"1003","type":2,"name":"voice"}
+            ]
+        }]
+    }).to_string());
     rig.builtin("BetterInvites");
-    let m = json!({ "content": "https://tidal.com/browse/track/12345 and https://discord.gg/equicord", "embeds": [] })
+    let m = json!({ "content": "https://tidal.com/browse/track/12345 and https://DISCORD.GG/equicord", "embeds": [] })
         .to_string();
     let _ = rig.before("MESSAGE_CREATE", &m);
     rig.pump();
@@ -8038,6 +8049,7 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
     assert_eq!(row["action"], "100000000000000200");
     assert_eq!(row["children"][0]["userId"], row["action"]);
     assert!(invite["children"][1]["text"].as_str().unwrap().contains("2030"));
+    assert!(invite["children"][1]["tooltip"].as_str().unwrap().starts_with("Expire"));
     assert!(OPENED.lock().unwrap().is_empty());
     rig.after(
         "equicord:extension-action",
@@ -8059,6 +8071,10 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
     assert_eq!(preview["children"][0]["text"], "Test server");
     assert_eq!(preview["children"][1]["text"], "50 members · 12 online");
     assert_eq!(preview["children"][2]["text"], "#welcome");
+    let channels = preview["children"][3]["children"].as_array().unwrap();
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0]["label"], "#general");
+    crate::api::state::reset();
     assert_eq!(OPENED.lock().unwrap().len(), 1);
     plugins::unregister("TidalEmbeds");
     plugins::unregister("BetterInvites");
