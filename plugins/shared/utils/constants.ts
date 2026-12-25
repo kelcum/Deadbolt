@@ -1400,4 +1400,5 @@ export const PermissionsBits = Object.freeze({
     MODERATE_MEMBERS: 1n << 40n,
     CREATE_GUILD_EXPRESSIONS: 1n << 43n,
     SEND_VOICE_MESSAGES: 1n << 46n,
+    PIN_MESSAGES: 1n << 51n,
 });

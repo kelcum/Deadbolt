@@ -224,7 +224,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | sendTimestamps | local date and time picker supports years 1970 through 2100. The web input accepts dates outside this range |
 | serverInfo | opens larger icons and banners, owner and member profiles, and shows up to three shared server icons. Mutual counts depend on cached member lists. Image zoom is missing |
 | serverSearch | server list search opens cached channels and DMs by server, name or ID. Uses a separate picker without native quick switcher ranking or special destinations |
-| showAllMessageButtons | only forces the delete button and hides quick reacts, the rest of the shift-expanded hover bar is not forced (unclear), pin is a plugin popover button rather than the native pin button and shows without checking pin permission |
+| showAllMessageButtons | forces delete and hides quick reacts. The plugin pin button checks cached pin permissions and supports DMs. Missing the full native Shift hover bar |
 | showBadgesInChat | badge icons have no hover tooltip (image nodes take none); Nitro badge only shows when the loader knows the author's premium_type |
 | showConnections | showOnModal has no effect |
 | showHiddenChannels | no hidden channel lock screen (topic, last message, slowmode, allowed users and roles, permission details), channelStyle (muted) not read, lock and eye markers are emoji in the channel name instead of icons, hidden voice channel connected users unclear |
