@@ -11476,6 +11476,49 @@ fn reaction_timestamps_only_show_observed_reactions_still_on_the_message() {
 }
 
 #[test]
+fn reveal_all_spoilers_scopes_text_to_the_clicked_message_or_channel_snapshot() {
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    rig.builtin("RevealAllSpoilers");
+    for (id, content) in [
+        ("1", "||one|| and ||two||"),
+        ("2", "||three||"),
+        ("3", r#"`||code||` \||escaped||"#),
+    ] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({"channel_id":"12","id":id,"content":content}).to_string(),
+        );
+    }
+    let render = |rig: &mut Rig, id| {
+        let nodes = || message_accessories::resolve(12, id, extensions::visible_for_slot("message_accessory"), || None);
+        nodes();
+        rig.pump();
+        nodes()
+            .into_iter()
+            .filter_map(|node| node.entry)
+            .find(|e| e.owner == "RevealAllSpoilers")
+            .map(|e| e.meta["node"].clone())
+    };
+    let click = |id, shift| {
+        json!({"channelId":"12","messageId":id,"event":{"button":0,"ctrlKey":true,"shiftKey":shift}}).to_string()
+    };
+    assert!(render(&mut rig, 1).is_none());
+    rig.before("equicord:message-click", &click("1", false));
+    assert_eq!(render(&mut rig, 1).unwrap()["children"][1]["text"], "two");
+    assert!(render(&mut rig, 2).is_none());
+    rig.before("equicord:message-click", &click("1", true));
+    assert_eq!(render(&mut rig, 2).unwrap()["children"][0]["text"], "three");
+    assert!(render(&mut rig, 3).is_none());
+    rig.after("MESSAGE_UPDATE", r#"{"id":"2","content":"||changed||"}"#);
+    assert!(render(&mut rig, 2).is_none());
+    rig.after("equicord:channel-select", r#"{"channelId":"99"}"#);
+    assert!(render(&mut rig, 1).is_none());
+    crate::api::state::reset();
+}
+
+#[test]
 fn rich_presence_migrates_legacy_options_without_mixing_accounts() {
     let mut rig = Rig::new();
     let inputs = [
