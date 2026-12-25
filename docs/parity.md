@@ -150,7 +150,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | invisibleChat | Shows a hidden message indicator and Decrypt only for recognized content. The local encoding remains incompatible with upstream StegCloak. |
 | inviteDefaults | Fills missing fields and replaces the standard seven day, unlimited, permanent membership combination on submission. Skips targeted, scheduled event and flagged invites. Cannot distinguish an explicit choice of the standard combination. The dialog still shows Phoenix defaults. |
 | iRememberYou | Groups users by server with avatars, profile actions and search. The list is in plugin settings. Initial member collection is limited to 1000 members per owned server. |
-| ircColors | Colors cached message authors and guild member names. Preserving role colors leaves all member rows unchanged. Native colors need live verification. |
+| ircColors | Colors cached message authors and guild member names. Preserving role colors affects only plain member names when the renderer exposes a verified color tag. Native colors need live verification. |
 | jumpToTop | Uses native Phoenix navigation and skips forum posts. Requests the first message before jumping. The fallback to the channel ID still needs live verification. |
 | keepCurrentChannel | Restores the last selected channel on startup and account change, including guilds loaded after READY. Favorites fallback and live account switching need verification. |
 | keyboardNavigation | The hotkey opens a searchable palette with native settings pages and Quick CSS. Missing server navigation, settings folder and update checks. |
