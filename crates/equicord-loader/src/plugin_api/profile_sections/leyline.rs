@@ -142,6 +142,7 @@ pub(super) fn body_call(image: &Image) -> Result<(usize, usize, usize), String> 
     {
         return Err("profile child builder does not use the Leyline box pool".into());
     }
+    let returned = if image.arm64 { entry } else { make_mut };
     let mut parent = None;
     let mut appended = false;
     flow::walk(image, start, end, |insn, state| {
@@ -149,7 +150,7 @@ pub(super) fn body_call(image: &Image) -> Result<(usize, usize, usize), String> 
             parent = Some(state.argument(0));
         }
         if insn.at == push
-            && state.argument(0) == Value::Returned(Some(make_mut))
+            && state.argument(0) == Value::Returned(Some(returned))
             && let Value::Stack(child) = state.argument(1)
             && state.pointee(Value::Stack(child)) == Value::Constant(0)
             && state.pointee(Value::Stack(child + 8)) == Value::Argument(1)
