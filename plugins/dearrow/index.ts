@@ -15,7 +15,7 @@ interface Branding {
 interface SavedEmbedState {
     enabled: boolean;
     title?: string;
-    thumbnail?: Record<string, any>;
+    thumbnail?: { url?: string; proxy_url?: string };
 }
 
 const cache = new Map<string, Branding>();
@@ -64,6 +64,25 @@ function extractVideoId(embed: Record<string, any>): string | null {
     return embedUrlRe.exec(src)?.[1] ?? null;
 }
 
+function applyBranding(embed: Record<string, any>, branding: Branding, state: SavedEmbedState): boolean {
+    let changed = false;
+    if (branding.title && settings.store.replaceElements !== 2 && embed.title !== branding.title) {
+        state.title = embed.title;
+        embed.title = branding.title;
+        changed = true;
+    }
+    if (branding.thumb && settings.store.replaceElements !== 1 && embed.thumbnail) {
+        for (const field of ["url", "proxy_url"] as const) {
+            if (embed.thumbnail[field] === branding.thumb) continue;
+            state.thumbnail ??= {};
+            state.thumbnail[field] = embed.thumbnail[field];
+            embed.thumbnail[field] = branding.thumb;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 function applyBrandingToEmbeds(embeds: Record<string, any>[], msgKey?: string): boolean {
     let changed = false;
     for (let i = 0; i < embeds.length; i++) {
@@ -71,34 +90,18 @@ function applyBrandingToEmbeds(embeds: Record<string, any>[], msgKey?: string): 
         const videoId = extractVideoId(embed);
         if (!videoId) continue;
         const branding = cache.get(videoId);
-        if (!branding || (!(branding.title && settings.store.replaceElements !== 2)
-            && !(branding.thumb && embed.thumbnail && settings.store.replaceElements !== 1))) continue;
-
-        if (msgKey) {
-            const key = `${msgKey}:${i}:${videoId}`;
-            const state = toggledState.get(key);
-            if (state?.enabled === false) continue;
-            if (!state) rememberToggleState(key, { enabled: true, title: embed.title, thumbnail: embed.thumbnail && { ...embed.thumbnail } });
-        }
-
-        if (branding.title && settings.store.replaceElements !== 2 && embed.title !== branding.title) {
-            embed.title = branding.title;
-            changed = true;
-        }
-        if (branding.thumb && settings.store.replaceElements !== 1 && embed.thumbnail) {
-            if (embed.thumbnail.proxy_url !== branding.thumb || embed.thumbnail.url !== branding.thumb) {
-                embed.thumbnail.proxy_url = branding.thumb;
-                embed.thumbnail.url = branding.thumb;
-                changed = true;
-            }
-        }
+        if (!branding) continue;
+        const key = msgKey && `${msgKey}:${i}:${videoId}`;
+        const state = (key && toggledState.get(key)) || { enabled: true };
+        if (!state.enabled || !applyBranding(embed, branding, state)) continue;
+        if (key) rememberToggleState(key, state);
+        changed = true;
     }
     return changed;
 }
 
 function applyPendingForVideo(videoId: string): void {
     const waiters = pendingMessages.get(videoId);
-    pendingMessages.delete(videoId);
     if (!waiters || !active || !settings.store.dearrowByDefault) return;
     for (const { channelId, messageId } of waiters) {
         const msg = MessageStore.getMessage(channelId, messageId);
@@ -144,6 +147,7 @@ async function fetchBranding(videoId: string): Promise<Branding | null> {
             return null;
         } finally {
             inFlight.delete(videoId);
+            pendingMessages.delete(videoId);
         }
     })();
 
@@ -215,13 +219,21 @@ definePlugin({
             const next = { ...embed };
             const state = toggledState.get(action);
             if (state?.enabled) {
-                next.title = state.title;
-                next.thumbnail = state.thumbnail;
+                if ("title" in state && next.title === branding.title) next.title = state.title;
+                if (state.thumbnail && embed.thumbnail) {
+                    next.thumbnail = { ...embed.thumbnail };
+                    for (const field of ["url", "proxy_url"] as const) {
+                        if (field in state.thumbnail && next.thumbnail[field] === branding.thumb) {
+                            next.thumbnail[field] = state.thumbnail[field];
+                        }
+                    }
+                }
                 state.enabled = false;
             } else {
-                rememberToggleState(action, { enabled: true, title: embed.title, thumbnail: embed.thumbnail });
+                const saved = { enabled: true };
                 if (embed.thumbnail) next.thumbnail = { ...embed.thumbnail };
-                applyBrandingToEmbeds([next]);
+                if (!applyBranding(next, branding, saved)) return;
+                rememberToggleState(action, saved);
             }
             embeds[Number(index)] = next;
             updateMessage(channelId, messageId, { embeds });
