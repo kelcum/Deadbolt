@@ -1,5 +1,5 @@
 import { definePluginSettings } from "@api/Settings";
-import { MessageStore } from "@api/Stores";
+import { MessageStore, SelectedChannelStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { showToast } from "@utils/native";
@@ -13,6 +13,19 @@ const settings = definePluginSettings({
     },
 });
 
+function imageTitle(src?: string) {
+    if (!src) return;
+    try {
+        const url = new URL(src);
+        if (url.protocol !== "https:" && url.protocol !== "http:") return;
+        const gifHost = /(?:^|\.)(?:tenor|giphy|imgur)\.com$/i.test(url.hostname);
+        if (!gifHost && !/\.(?:png|jpe?g|gif|webp|avif)$/i.test(url.pathname)) return;
+        return gifHost || settings.store.showFullUrl ? src : url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
+    } catch {
+        return;
+    }
+}
+
 definePlugin({
     name: "ImageFilename",
     description: "Show image filenames and GIF links in the message hover menu.",
@@ -21,6 +34,26 @@ definePlugin({
     isVencord: true,
     settings,
 
+    contextMenus: {
+        "image-context"(children, { channelId, attachmentId }) {
+            const channel = channelId || SelectedChannelStore.getChannelId();
+            if (!channel || !attachmentId) return;
+            for (const message of MessageStore.getMessages(channel)) {
+                const file = message.attachments?.find((item: { id: string; }) => item.id === attachmentId);
+                if (!file) continue;
+                const label = imageTitle(file.url ?? file.proxy_url);
+                if (!label) return;
+                children.push([{
+                    id: "image-filename", label, icon: "icons/Copy.svg",
+                    onClick() {
+                        if (copyToClipboard?.(label)) showToast?.("Copied", "success");
+                    },
+                }]);
+                return;
+            }
+        },
+    },
+
     messagePopoverButton: {
         icon: "icons/Image.svg",
         render(message) {
@@ -28,21 +61,13 @@ definePlugin({
             if (!msg) return null;
             const titles = new Set<string>();
             const sources = [
-                ...(msg.attachments ?? []).map((file: { url?: string; }) => file.url),
-                ...(msg.embeds ?? []).map((embed: { type?: string; url?: string; image?: { url?: string; }; }) =>
-                    embed.type === "gifv" ? embed.url : embed.image?.url ?? embed.url),
+                ...(msg.attachments ?? []).map((file: { url?: string; proxy_url?: string; }) => file.url ?? file.proxy_url),
+                ...(msg.embeds ?? []).map((embed: { type?: string; url?: string; image?: { url?: string; }; thumbnail?: { url?: string; }; }) =>
+                    embed.type === "gifv" ? embed.url : embed.image?.url ?? embed.url ?? embed.thumbnail?.url),
             ];
             for (const src of sources) {
-                if (!src) continue;
-                try {
-                    const url = new URL(src);
-                    if (url.protocol !== "https:" && url.protocol !== "http:") continue;
-                    const gifHost = /(?:^|\.)(?:tenor|giphy|imgur)\.com$/i.test(url.hostname);
-                    if (!gifHost && !/\.(?:png|jpe?g|gif|webp|avif)$/i.test(url.pathname)) continue;
-                    titles.add(gifHost || settings.store.showFullUrl ? src : url.pathname.slice(url.pathname.lastIndexOf("/") + 1));
-                } catch {
-                    continue;
-                }
+                const title = imageTitle(src);
+                if (title) titles.add(title);
             }
             if (!titles.size) return null;
             const label = [...titles].join("\n");
