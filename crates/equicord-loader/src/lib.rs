@@ -119,6 +119,11 @@ fn save_active_answers(host: &Image) -> Option<String> {
 fn on_attach() {
     let attach_started = Instant::now();
     let host = Image::host();
+    if let Some(build) = host.as_ref().and_then(|image| image.build().ok())
+        && let Some((_, id)) = build.split_once('-')
+    {
+        let _ = plugins::natives::PHOENIX_BUILD.set(id.to_owned());
+    }
     let answers = host.as_ref().map(restore_answers);
     plugins::register_native();
     let mut status = vec![

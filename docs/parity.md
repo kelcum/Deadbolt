@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 97 are at parity, 192 are partial, 70 are stubs and 3 have no upstream.
+Of 362 plugins, 97 are at parity, 193 are partial, 69 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -98,6 +98,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | directFileDownload | Downloads selected Discord attachments from the message and attachment menus. The inline download button still uses Phoenix's handler. Files over the fetch limit fall back to the browser. |
 | disableCallIdle | The native CallIdleManager hook skips the 180-second disconnect timer. The separate AFK channel move is unverified. |
 | disableCameras | unclear match: upstream forces self_video false in the RTC connection identify, port rewrites other users gateway voice states to self_video false, so their cameras may be hidden entirely instead of off by default and cannot be opened |
+| discordDevBanner | Shows the configured banner in the header. Uses the Phoenix binary ID for {buildHash}. The client version and build number are available on Windows. |
 | downloadAllAttachments | attachments over the 32 MiB plugin fetch limit fail, and large ones can exceed the 256 MiB plugin heap long before upstream's 1 GiB cap |
 | draftNavigator | Lists saved drafts and opens from settings, the toolbox and the chat bar. On arm64, unsaved changes are missing until Phoenix writes drafts to disk. |
 | editUsers | avatar URL, banner URL, username colour and override role colour are saved but never applied; profile effect, nameplate and profile frame never applied; no local image upload or image backup export/import; no cosmetics from shop link or copy from another user; keepServerAvatar/keepServerBanner unused; overrides only hit live gateway payloads, not REST-loaded history or profiles |
@@ -242,7 +243,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 
 | Plugin | Missing |
 | --- | --- |
-| discordDevBanner | format editor and preview only, no developer banner is shown in the client; build channel, number and hash are placeholders instead of the real Phoenix build |
 | dragFavoriteEmotes | metadata only, favorite emotes cannot be reordered by dragging |
 | dragify | settings only, dragging users, channels or servers into chat does nothing: no mention, link or invite insertion |
 | f8break | metadata only, F8 does not pause the client |
