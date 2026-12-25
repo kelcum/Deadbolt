@@ -12186,6 +12186,34 @@ equicord.definePlugin({
 }
 
 #[test]
+fn message_fetch_timer_keeps_the_first_load_and_discards_stale_events() {
+    let mut rig = Rig::new();
+    let plugin = "MessageFetchTimer";
+    rig.builtin(plugin);
+    let timer = || {
+        crate::plugin_api::extensions::visible_for_slot("chat_button")
+            .into_iter()
+            .find(|entry| entry.owner == plugin)
+            .map(|entry| entry.meta)
+    };
+    rig.after("equicord:channel-select", r#"{"channelId":"501"}"#);
+    rig.after("equicord:messages-loaded", r#"{"channelId":"502"}"#);
+    assert!(timer().is_none());
+    rig.after("equicord:messages-loaded", r#"{"channelId":"501"}"#);
+    let button = timer().unwrap();
+    let display = button["node"]["children"][1]["text"].as_str().unwrap();
+    assert!(display.ends_with("ms"));
+    assert_eq!(button["tooltip"], format!("Messages loaded in {display} (just now)"));
+    rig.after("equicord:channel-select", r#"{"channelId":"502"}"#);
+    assert!(timer().is_none());
+    rig.after("equicord:channel-select", r#"{"channelId":"501"}"#);
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"501"}"#);
+    assert_eq!(timer().unwrap(), button);
+    rig.after("READY", r#"{"user":{"id":"600"}}"#);
+    assert!(timer().is_none());
+}
+
+#[test]
 fn hide_chat_buttons_toggles_the_wrapper_without_changing_other_buttons() {
     let mut rig = Rig::new();
     settings_model::put("plugins.HideChatButtons.open", json!(false));
