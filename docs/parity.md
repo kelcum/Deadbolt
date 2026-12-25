@@ -143,7 +143,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | ignoreCalls | Ignore This Call and both longer ignore options in the DM or group menu stop the current ring locally. The incoming call popup still lacks the button. |
 | iLoveSpam | Clears the flag on gateway events including merged members, presences and voice states, and on cached messages when history loads. Search, profiles and uncached history still need a native flag check. |
 | imageFilename | The image menu shows and copies the selected attachment's filename or URL. The message hover menu lists all images. Direct image hover tooltips are missing. |
-| imageLink | Appends a zero width space to live and cached messages when history loads. Search and older history need a native rendering change. |
+| imageLink | Keeps media links visible with a zero width space on live messages, edits with matching cached embeds and cached history. Search and older history need a native rendering change. |
 | imageZoom | Image menu opens a clipped preview with position buttons and sliders. Preview size caps at 480px. Cursor tracking, wheel controls and nearest neighbour filtering are missing. Needs live verification. |
 | implicitRelationships | Searchable settings tab with affinity sorting. The Friends section and member lookup for uncached users are missing. |
 | inRole | The command and role menu open a cached members modal with user mentions. The role menu depends on Phoenix exposing the role ID and developer mode is left unchanged. |

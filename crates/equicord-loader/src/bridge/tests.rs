@@ -8448,6 +8448,25 @@ fn image_link_applies_once_to_cached_media_links() {
     let message = state::query("message", "11", "1");
     assert_eq!(message["content"], "https://example.org/one\u{200b}");
     assert_eq!(message["embeds"][0]["url"], "https://example.org/one");
+    for (fields, visible) in [
+        (json!({"content":"https://example.org/one"}), true),
+        (json!({"content":"https://example.org/new.png"}), false),
+        (json!({"content":"https://example.org/one","embeds":[]}), false),
+        (json!({"pinned":true}), false),
+    ] {
+        let mut edit = json!({"channel_id":"11","id":"1"});
+        edit.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let result = rig.before("MESSAGE_UPDATE", &edit.to_string());
+        if visible {
+            assert!(
+                matches!(result,Some(Verdict::Replace(data)) if serde_json::from_str::<Value>(&data).unwrap()["content"] == message["content"])
+            );
+        } else {
+            assert!(matches!(result, Some(Verdict::Pass)));
+        }
+    }
     assert_eq!(
         state::query("message", "11", "2")["content"],
         "See https://example.org/two"
