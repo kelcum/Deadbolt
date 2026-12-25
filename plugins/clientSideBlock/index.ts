@@ -99,6 +99,14 @@ function isLocallyBlocked(userId?: string, guildId?: string): boolean {
     return isExplicitlyBlocked(userId);
 }
 
+function blockedDm(channel: Record<string, any>): boolean {
+    if (channel?.type !== 1) return false;
+    const recipients = channel.recipient_ids ?? channel.recipients;
+    if (!Array.isArray(recipients) || recipients.length !== 1) return false;
+    const user = recipients[0];
+    return isLocallyBlocked(typeof user === "string" ? user : user?.id);
+}
+
 function shouldHideMessageFrom(userId?: string, guildId?: string): boolean {
     if (!userId || isGuildDisabled(guildId)) return false;
     if (isExplicitlyBlocked(userId)) return true;
@@ -287,19 +295,14 @@ definePlugin({
                 }
             }
             if (Array.isArray(data.presences)) {
-                const filteredPres = data.presences.filter((p: any) => !isLocallyBlocked(p?.user?.id));
+                const filteredPres = data.presences.filter((p: any) => !isLocallyBlocked(p?.user?.id ?? p?.user_id));
                 if (filteredPres.length !== data.presences.length) {
                     data.presences = filteredPres;
                     changed = true;
                 }
             }
             if (Array.isArray(data.private_channels)) {
-                const filtered = data.private_channels.filter((ch: any) => {
-                    if (ch?.type === 1 && Array.isArray(ch.recipients) && ch.recipients.length === 1) {
-                        return !isLocallyBlocked(ch.recipients[0]?.id);
-                    }
-                    return true;
-                });
+                const filtered = data.private_channels.filter((ch: any) => !blockedDm(ch));
                 if (filtered.length !== data.private_channels.length) {
                     data.private_channels = filtered;
                     changed = true;
@@ -311,6 +314,14 @@ definePlugin({
                 }
             }
             if (changed) return data;
+        },
+        READY_SUPPLEMENTAL(data: Record<string, any>) {
+            const friends = data?.merged_presences?.friends;
+            if (!Array.isArray(friends)) return;
+            const visible = friends.filter(p => !isLocallyBlocked(p?.user?.id ?? p?.user_id));
+            if (visible.length === friends.length) return;
+            data.merged_presences.friends = visible;
+            return data;
         },
         GUILD_CREATE(g: Record<string, any>) {
             if (filterGuildPayload(g)) return g;
@@ -340,9 +351,7 @@ definePlugin({
             if (changed) return data;
         },
         CHANNEL_CREATE(ch: Record<string, any>) {
-            if (ch?.type === 1 && Array.isArray(ch.recipients) && ch.recipients.length === 1) {
-                if (isLocallyBlocked(ch.recipients[0]?.id)) return false;
-            }
+            if (blockedDm(ch)) return false;
         },
         MESSAGE_CREATE(msg: Record<string, any>) {
             return handleMessageEvent(msg);
@@ -354,7 +363,7 @@ definePlugin({
             if (isLocallyBlocked(data?.user_id, resolveGuildId(data))) return false;
         },
         PRESENCE_UPDATE(data: Record<string, any>) {
-            if (isLocallyBlocked(data?.user?.id, resolveGuildId(data))) return false;
+            if (isLocallyBlocked(data?.user?.id ?? data?.user_id, resolveGuildId(data))) return false;
         },
         MESSAGE_REACTION_ADD(data: Record<string, any>) {
             if (isLocallyBlocked(data?.user_id, resolveGuildId(data))) return false;
