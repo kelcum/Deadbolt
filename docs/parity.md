@@ -26,7 +26,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 | Notifications | README Needs Tested: icon and image side by side on Linux and macOS; desktop click callback on Windows x64, click and dismiss callbacks on Linux x64 and macOS arm64; toasts in the left corners and hover pause; bottom right and card appearing while Phoenix is idle on Linux and macOS; macOS arm64 desktop notifications; the Linux desktop notification on screen |
 | ProfileCollections | README Needs Tested: collections after the profile widgets in the DM sidebar, sections under Member Since |
 | ProfileSections | Popout and sidebar placement needs testing on Linux and macOS. Full profile sections opt in with `includeModal` on Windows and Linux x86-64 |
-| ProfileTabs | Partial. Windows and Linux x86-64 have a separate hook for the full profile tab bar and content. Native placement and switching need live checks. Other platforms lack a tab hook. |
+| ProfileTabs | Partial. Windows and Linux x86-64 hook the GPUI full profile tab bar and content. The Leyline tab panel has offline locator coverage only. Placement and switching need live checks. Other platforms lack a tab hook. |
 | ServerList | README Needs Tested: Questify selected state while its list is open; rail face icon tiles on macOS arm64; Windows arm64 and Linux arm64 not checked. Check nudgeOnClick on press and release. |
 | SurfaceClasses | box-shadow in style draws on userArea on Windows x64, not seen on membersList or channelList, not checked on Linux and macOS |
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |

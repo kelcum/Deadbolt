@@ -196,5 +196,8 @@ fn locates_the_profile_tab_body_append() {
         let mut pins = Pins::open(&image, "profile_tabs");
         pins.pin("body_call", Address(site - image.base));
         pins.pin("append", Address(append - image.base));
+        let (site, append) = leyline::body_call(&image).unwrap();
+        pins.pin("leyline_body_call", Address(site - image.base));
+        pins.pin("leyline_append", Address(append - image.base));
     }
 }
