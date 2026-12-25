@@ -154,7 +154,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | jumpToTop | Uses native Phoenix navigation and skips forum posts. Requests the first message before jumping. The fallback to the channel ID still needs live verification. |
 | keepCurrentChannel | Restores the last selection on startup and account change, including guilds, DMs and threads loaded after READY. Favorites fallback and live account switching need verification. |
 | keyboardNavigation | The palette searches settings, plugins and servers. It opens Quick CSS and the settings folder, and shows update checks in the Updater tab. Server deep links need live verification. |
-| keywordNotify | Match history opens messages through native Phoenix navigation. The inbox tab and rendered message previews are missing. |
+| keywordNotify | Match history in settings has pagination, timestamp ordering, matching embed text and message jumps. The inbox tab and native message cards are missing. |
 | lastActive | Check channel, thread and user menu labels on hover and at rest for `#aa6746` |
 | limitlessScreenshare | Settings support sorted resolution and FPS presets. The stream menus still lack sliders and preset selection, so they ignore these values and rounding. |
 | loadingQuotes | The native loading screen can mix Discord tips, plugin presets and custom quotes. Event quotes are not distinguished, so replaceEvents has no effect. Live startup needs verification. |

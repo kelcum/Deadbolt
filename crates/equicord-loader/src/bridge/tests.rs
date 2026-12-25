@@ -4686,6 +4686,29 @@ fn keyword_notify_matches_entries_injects_mention_and_manages_ui() {
     rig.ui_action("KeywordNotify", "keywords", "jumpLog:k1", None);
     assert_eq!(*JUMP.lock().unwrap(), json!(["c1", null, "k1"]));
 
+    for day in (1..=10).rev() {
+        let message = json!({
+            "id": format!("m{day}"),
+            "channel_id": "c1",
+            "author": {"id":"200","username":"dev"},
+            "timestamp": format!("2024-01-{day:02}T10:00:00Z"),
+            "embeds": [{"fields":[{"name":"build","value":format!("Phoenix build {day:02}")}]}]
+        });
+        rig.before("MESSAGE_CREATE", &message.to_string());
+    }
+    let recent = rig.render_ui("KeywordNotify", "keywords").unwrap();
+    assert_valid_ui_node(&recent, "KeywordNotify.keywords");
+    assert!(recent.to_string().contains("Phoenix build 10"));
+    assert!(!recent.to_string().contains("Phoenix build 01"));
+    rig.ui_action("KeywordNotify", "keywords", "older", None);
+    let older = rig.render_ui("KeywordNotify", "keywords").unwrap().to_string();
+    assert!(older.contains("Phoenix build 01"));
+    assert!(!older.contains("Phoenix build 10"));
+    rig.ui_action("KeywordNotify", "keywords", "deleteLog:m1", None);
+    let remaining = rig.render_ui("KeywordNotify", "keywords").unwrap().to_string();
+    assert!(remaining.contains("Phoenix build 10"));
+    assert!(!remaining.contains("kw-older"));
+
     rig.ui_action("KeywordNotify", "keywords", "clearLog", None);
     let cleared = rig.render_ui("KeywordNotify", "keywords").expect("cleared UI");
     assert!(!cleared.to_string().contains("Recent Matches"), "{cleared}");
