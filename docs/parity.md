@@ -183,7 +183,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | noBlockedMessages | Filters gateway events and rendered history, including replies and BlockKeywords matches. Missing thread starter regrouping and cleanup of trailing dividers. |
 | noF1 | Keyboard dispatch cancels plain F1 and keeps modified shortcuts. AppKit also checks modifiers. Needs live confirmation on Windows, Linux and macOS. |
 | noMaskedUrlPaste | On x64 a single HTTP or HTTPS link replaces selected chat text through the plain paste path. Preserves authored Markdown. Needs live confirmation and arm64 editor support. |
-| noMiddleClickPaste | keeps the middle button release from Phoenix like upstream, unclear whether Phoenix pastes the primary selection on middle click at all, and if it does on press, keeping the release does not stop it; not hidden on Windows and macOS |
+| noMiddleClickPaste | Included only in Linux builds. Cancels middle button release like upstream. Needs live verification of primary selection paste timing. |
 | noMosaic | inlineVideo only registers web class CSS, unclear it has any effect on Phoenix, videos not played inline |
 | noPendingCount | hides the incoming friend requests themselves (dropped from READY and RELATIONSHIP_ADD) instead of only the count; message requests are turned into normal DMs instead of keeping the requests tab and hiding only the badge |
 | noReplyMention | applied at send by rewriting allowed_mentions, so the reply mention toggle does not show the default and a manual toggle is overridden; dmMentionToggle not read |
