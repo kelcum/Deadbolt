@@ -5113,6 +5113,62 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
 }
 
 #[test]
+fn message_link_tooltips_load_on_hover_and_use_reply_and_forward_content() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let mut rig = Rig::new();
+    let plugin = "MessageLinkTooltip";
+    let channel = 100000000000000010;
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"100000000000000010","type":1}"#);
+    crate::api::rest::set_test_mock(Some(|_: &Value| {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        let text = json!([{"id":"100000000000000098","channel_id":"100000000000000010","author":{"username":"Bob"},"content":"hello ||hidden||"}]).to_string();
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    let key = "plugins.MessageLinkTooltip.display";
+    settings_model::put(key, json!("cozy"));
+    rig.builtin(plugin);
+    let message = json!({
+        "author":{"id":"1"},
+        "content":"https://discord.com/channels/@me/100000000000000010/100000000000000098 https://discord.com/channels/@me/100000000000000011/100000000000000097",
+        "message_reference":{"message_id":"200"},
+        "referenced_message":{"id":"200","author":{"username":"Alice"},"content":"reply"}
+    });
+    let node = rig.message_accessory(plugin, channel, 201, message.clone());
+    assert_valid_ui_node(&node, plugin);
+    assert_eq!(node["children"].as_array().unwrap().len(), 2);
+    assert_eq!(node["children"][0]["hoverMessageId"], "100000000000000098");
+    assert_eq!(node["children"][1]["tooltip"], "Alice\nreply");
+    assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+    for _ in 0..2 {
+        rig.after("equicord:message-link-hover", r#"{"messageId":"100000000000000098"}"#);
+    }
+    rig.pump();
+    let node = rig.message_accessory(plugin, channel, 202, message);
+    assert_eq!(node["children"][0]["tooltip"], "Bob\nhello [spoiler]");
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    settings_model::put(key, json!("compact"));
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    let forward = rig.message_accessory(
+        plugin,
+        channel,
+        203,
+        json!({
+            "author":{"id":"1"},"message_reference":{"type":1,"message_id":"204"},
+            "message_snapshots":[{"message":{"content":"some\ntext"}}]
+        }),
+    );
+    assert_eq!(forward["children"][0]["tooltip"], "Forwarded message: some text");
+    settings_model::remove(key);
+    crate::api::rest::clear_test_mock();
+}
+
+#[test]
 fn linked_previews_share_requests_and_respect_source_edits() {
     use crate::plugin_api::{extensions, message_accessories};
     use std::sync::atomic::{AtomicUsize, Ordering};

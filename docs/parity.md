@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 100 are at parity, 213 are partial, 48 are stubs and 3 have no upstream.
+Of 364 plugins, 100 are at parity, 214 are partial, 47 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -165,6 +165,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | messageClickActions | Click actions include copying, quoting, reacting, pinning, deleting and opening existing threads. Missing native edit, reply and thread creation, selected-text quotes and a full emoji picker. |
 | messageColors | Hex, RGB, RGBA and HSL previews support text, background and block modes below the message. Missing inline rendering. Skips spoiler messages and caps previews at 24. |
 | messageLinkEmbeds | Native previews support compact and rich layouts, optional backgrounds and jumps to the source. Missing nested previews, full message formatting and galleries beyond the first image. |
+| messageLinkTooltip | Hover icons below messages preview links, replies and forwards, fetching missing messages on demand. Missing inline hover targets and full message rendering. |
 | messageLogger | edit history modal only from a View Edit History context menu item instead of clicking the edited marker; message menu rows still use context menu items, not patches; edit, reply and other buttons are not removed from the menu of deleted messages |
 | messageLoggerEnhanced | logged deleted and edited messages not re-added to chat after a refetch; images not downloaded or cached (only URLs kept), image cache and logs folder not selectable or openable; ignoreMutedGuilds, ignoreMutedCategories, ignoreMutedChannels and permanentlyRemoveLogByDefault declared but not read; no folder entries in the Message Logger submenu |
 | messagePeek | no last message preview (author, text, attachment icon) under DM names, no activity fallback; timestamp is a member list decorator after the name, does not tick up between messages; mutes only read from READY and later updates |
@@ -269,7 +270,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
 | instantScreenshare | Uses native mute and deafen controls. Only requests stream creation. Desktop capture, source selection, keybind, audio and preview integration are still missing. |
-| messageLinkTooltip | only registers web CSS, no message preview tooltip on links, replies or forwards |
 | moreQuickReactions | no implementation, settings only; reaction count, frequent emojis, rows, columns, compact mode and scroll not read |
 | moreStickers | only pack import, export and removal in settings; no sticker picker tab or chat bar button, stickers cannot be sent, promptToUpload not read, no GIF conversion, no dynamic pack sets |
 | mutedServersActivityBadge | no implementation, activity badge still hidden for muted servers |
