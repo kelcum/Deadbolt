@@ -6884,6 +6884,45 @@ fn incoming_message_updates_replace_the_matching_local_visual_fields() {
 }
 
 #[test]
+fn mention_avatars_show_guild_profiles_and_skip_escaped_mentions() {
+    let mut rig = Rig::new();
+    let plugin = "MentionAvatars";
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"300","roles":[{"id":"102","name":"Admin","icon":"shield"}]}"#,
+    );
+    rig.builtin(plugin);
+    let message = json!({
+        "guild_id":"300",
+        "content":"Hi <@!101> <@101> <@&102> <@&103> `<@104>` \\<@105>",
+        "mentions":[{"id":"101","username":"A","member":{"nick":"Alice","avatar":"a_custom"}}]
+    });
+    let view = rig.message_accessory(plugin, 31, 441, message.clone());
+    assert_valid_ui_node(&view, plugin);
+    let rows = view["children"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["children"][1]["text"], "@Alice");
+    assert_eq!(
+        rows[0]["children"][0]["src"],
+        "https://cdn.discordapp.com/guilds/300/users/101/avatars/a_custom.gif?size=256"
+    );
+    assert_eq!(rows[1]["children"][1]["text"], "@Admin");
+    assert!(
+        rows[1]["children"][0]["src"]
+            .as_str()
+            .unwrap()
+            .contains("/role-icons/102/shield.webp")
+    );
+    assert_eq!(rows[2]["children"][0]["icon"], "icons/ShieldUser.svg");
+    let key = "plugins.MentionAvatars.showAtSymbol";
+    settings_model::set(key, false);
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    let view = rig.message_accessory(plugin, 31, 442, message);
+    assert_eq!(view["children"][0]["children"][1]["text"], "Alice");
+    assert_eq!(view["children"][1]["children"][1]["text"], "@Admin");
+}
+
+#[test]
 fn markdown_tables_render_and_toggle_independently() {
     use crate::plugin_api::{extensions, message_accessories};
     let mut rig = Rig::new();

@@ -1,36 +1,18 @@
+import { addMessageAccessory, refreshMessageAccessories, removeMessageAccessory } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
-import { GuildStore, UserStore } from "@api/Stores";
-import { registerStyle } from "@api/Styles";
+import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
 import { getCachedUser } from "@api/Users";
 import { Devs } from "@utils/constants";
+import { openUserProfile } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
-import { getContextMessage } from "../viewRaw/messageContext";
-
-const STYLE_ID = "mention-avatars";
-const STYLE_CSS = `
-.vc-mentionAvatars-icon {
-    vertical-align: middle;
-    width: 1em !important;
-    height: 1em;
-    margin: 0 4px 0.2rem 2px;
-    box-sizing: border-box;
-}
-.vc-mentionAvatars-role-icon {
-    margin: 0 2px 0.2rem 4px;
-}
-.vc-gp-owner .vc-mentionAvatars-icon {
-    display: none;
-}
-`;
-
-let removeStyle: (() => void) | null = null;
 
 const settings = definePluginSettings({
     showAtSymbol: {
         displayName: "Show @ Symbol",
         type: OptionType.BOOLEAN,
-        description: "Whether the the @ symbol should be displayed on user mentions",
+        description: "Show the @ symbol on user mentions.",
         default: true,
+        onChange: () => refreshMessageAccessories(),
     },
 });
 
@@ -85,18 +67,48 @@ function roleIconFor(roleId: string, guildId?: string): { name: string; url: str
 
 definePlugin({
     name: "MentionAvatars",
-    description: "Shows user avatars and role icons inside mentions",
+    description: "Shows avatars and role icons for mentions.",
     tags: ["Appearance", "Customisation"],
     authors: [Devs.Ven, Devs.SerStars],
     isVencord: true,
     settings,
 
     start() {
-        removeStyle = registerStyle(STYLE_ID, STYLE_CSS);
+        addMessageAccessory("MentionAvatars", ({ message, channel, channelId }) => {
+            const text = message.content;
+            if (typeof text !== "string" || !text.includes("<@") || text.includes("||")) return null;
+            const guildId = message.guild_id ?? channel?.guild_id ?? ChannelStore.getChannel(channelId)?.guild_id;
+            const users = Array.isArray(message.mentions) ? message.mentions : [];
+            const seen = new Set<string>();
+            const children: Equicord.UiNode[] = [];
+            for (const match of text.replace(/`{3}[\s\S]*?(?:`{3}|$)|`[^`\n]*`/g, "").matchAll(/<@([!&]?)(\d{1,20})>/g)) {
+                const [, kind, id] = match;
+                if (match.input[match.index - 1] === "\\" || seen.has(id)) continue;
+                seen.add(id);
+                const role = kind === "&";
+                const { name, url } = role
+                    ? roleIconFor(id, guildId)
+                    : avatarUrlFor(id, users.find(user => user?.id === id), guildId);
+                const prefix = role || settings.store.showAtSymbol ? "@" : "";
+                children.push({
+                    type: "row",
+                    gap: 3,
+                    action: !role && openUserProfile ? id : undefined,
+                    children: [
+                        url ? { type: "avatar", userId: role ? undefined : id, src: url, name, size: 16 }
+                            : { type: "icon", icon: "icons/ShieldUser.svg", size: 16 },
+                        { type: "text", text: prefix + name, size: 13, weight: 500 },
+                    ],
+                });
+                if (children.length === 20) break;
+            }
+            return children.length ? { type: "row", gap: 8, wrap: true, children } : null;
+        }, undefined, ({ action }) => {
+            if (action && /^\d+$/.test(action)) openUserProfile?.(action);
+        });
     },
 
     stop() {
-        removeStyle?.();
-        removeStyle = null;
+        removeMessageAccessory("MentionAvatars");
     },
 });
