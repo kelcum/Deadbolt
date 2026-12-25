@@ -13026,3 +13026,120 @@ fn the_edit_box_button_is_only_for_your_own_messages() {
     assert_eq!(button.meta["messageIds"], json!(["7101"]));
     plugins::unregister("AddAttachments");
 }
+
+#[test]
+fn parity_e_and_f_plugins_run_their_core_paths() {
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    crate::api::state::reset();
+
+    // FakeProfileThemes decodes 3y3 colors from bio on USER_UPDATE and respects nitroFirst.
+    let encoded_3y3: String = "[#112233,#445566]"
+        .chars()
+        .map(|c| char::from_u32(c as u32 + 0xe0000).unwrap())
+        .collect();
+    settings_model::set("plugins.FakeProfileThemes.nitroFirst", true);
+    rig.builtin("FakeProfileThemes");
+    let with_bio = json!({ "id": "848339671629299742", "bio": format!("hi {encoded_3y3}") }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("USER_UPDATE", &with_bio) else {
+        panic!("expected FakeProfileThemes to inject decoded theme_colors");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["theme_colors"],
+        json!([0x112233, 0x445566])
+    );
+    let with_nitro = json!({
+        "id": "848339671629299742",
+        "bio": format!("hi {encoded_3y3}"),
+        "theme_colors": [0xabcdef, 0x123456]
+    })
+    .to_string();
+    assert!(matches!(rig.before("USER_UPDATE", &with_nitro), Some(Verdict::Pass)));
+    settings_model::set("plugins.FakeProfileThemes.nitroFirst", false);
+    let Some(Verdict::Replace(out)) = rig.before("USER_UPDATE", &with_nitro) else {
+        panic!("expected FakeProfileThemes to prefer fake colors when nitroFirst is false");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["theme_colors"],
+        json!([0x112233, 0x445566])
+    );
+    settings_model::set("plugins.FakeProfileThemes.nitroFirst", true);
+    plugins::unregister("FakeProfileThemes");
+
+    // FlattenCopyServerInfo flattens a copy-server-info submenu inline into guild-context.
+    rig.builtin("FlattenCopyServerInfo");
+    let menu = json!({
+        "navId": "guild-context",
+        "navIds": ["guild-context"],
+        "guildId": "9001",
+        "children": [[{
+            "id": "copy-server-info",
+            "label": "Copy Server Info",
+            "children": [
+                { "id": "copy-id", "label": "Copy Server ID" },
+                { "id": "copy-link", "label": "Copy Server Link" }
+            ]
+        }]]
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:context-menu-patch", &menu) else {
+        panic!("expected FlattenCopyServerInfo to flatten submenu");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    let group = parsed["children"][0].as_array().unwrap();
+    assert_eq!(group.len(), 2);
+    assert_eq!(group[0]["id"], "copy-id");
+    assert_eq!(group[1]["id"], "copy-link");
+    plugins::unregister("FlattenCopyServerInfo");
+
+    // FolderNotificationSettings adds Mute Folder for a server inside a folder.
+    crate::plugin_api::user_settings::ingest(
+        "READY",
+        &json!({ "user_settings": { "guild_folders": [{ "id": 42, "name": "Dev", "guild_ids": ["9001", "9002"] }] } }),
+    );
+    rig.builtin("FolderNotificationSettings");
+    rig.after(
+        "READY",
+        &json!({ "user_guild_settings": { "entries": [{ "guild_id": "9001", "muted": false }] } }).to_string(),
+    );
+    let guild_menu = json!({
+        "navId": "guild-context",
+        "navIds": ["guild-context"],
+        "guildId": "9001",
+        "children": [[]]
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:context-menu-patch", &guild_menu) else {
+        panic!("expected FolderNotificationSettings context menu");
+    };
+    assert!(out.contains("vc-folderNotifications-muteFolder"));
+    assert!(out.contains("vc-folderNotifications-notificationSettings"));
+    plugins::unregister("FolderNotificationSettings");
+
+    // EquiTweaks strips ONBOARDING on GUILD_UPDATE when noOnboarding is enabled.
+    settings_model::set("plugins.EquiTweaks.noOnboarding", true);
+    rig.builtin("EquiTweaks");
+    let update = json!({ "id": "9001", "features": ["COMMUNITY", "ONBOARDING"] }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("GUILD_UPDATE", &update) else {
+        panic!("expected EquiTweaks to strip ONBOARDING on GUILD_UPDATE");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["features"],
+        json!(["COMMUNITY"])
+    );
+    settings_model::set("plugins.EquiTweaks.noOnboarding", false);
+    plugins::unregister("EquiTweaks");
+
+    // FriendCodes loads /users/@me/invites when rendering settingsAboutComponent.
+    rest.lock().unwrap().clear();
+    rig.builtin("FriendCodes");
+    let _ = rig.render_ui("FriendCodes", "");
+    rig.pump();
+    assert!(
+        rest.lock()
+            .unwrap()
+            .iter()
+            .any(|call| call["method"] == "GET" && call["path"] == "/users/@me/invites")
+    );
+    plugins::unregister("FriendCodes");
+}
