@@ -1401,8 +1401,9 @@ fn render_extension_node_at(
                 style.px::<1>(style.layout.size + 8, 24.0);
             });
             let previews = node["previews"].as_array().map_or(&[][..], Vec::as_slice);
-            let shown = previews.len().min(3);
-            let remaining = node["count"].as_u64().unwrap_or_default().saturating_sub(shown as u64);
+            let count = node["count"].as_u64().unwrap_or_default();
+            let shown = previews.len().min(if count == 4 { 4 } else { 3 });
+            let remaining = count.saturating_sub(shown as u64);
             let more = serde_json::json!({ "text": format!("+{remaining}") });
             for preview in previews.iter().take(shown).chain((remaining > 0).then_some(&more)) {
                 let background = crate::components::plugin_modal::parse_color(
