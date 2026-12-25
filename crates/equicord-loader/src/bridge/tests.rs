@@ -8699,6 +8699,44 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
 }
 
 #[test]
+fn equicord_helper_only_offers_plugin_cards_from_support_members_or_equibot() {
+    use crate::plugin_api::{extensions, message_accessories};
+
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    rig.builtin("EquicordHelper");
+    let link = "https://equicord.org/plugins/BetterActivities";
+    let bot = "1243063117852835941";
+    let components = json!([{"components":[{},{},{},{"components":[{"url":link}]}]}]);
+    for (id, author, member, buttons, expected) in [
+        (111, "456", Value::Null, Value::Null, false),
+        (112, "456", json!({"roles":["1509542478905213088"]}), Value::Null, true),
+        (113, "456", json!({"roles":[]}), components.clone(), false),
+        (114, bot, Value::Null, Value::Null, false),
+        (115, bot, Value::Null, components, true),
+    ] {
+        let message = json!({
+            "id":id.to_string(),"channel_id":"123","guild_id":"1173279886065029291",
+            "author":{"id":author},"member":member,"embeds":[{"url":link}],"components":buttons
+        });
+        crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+        let render =
+            || message_accessories::resolve(123, id, extensions::visible_for_slot("message_accessory"), || None);
+        render();
+        rig.pump();
+        assert_eq!(
+            render()
+                .iter()
+                .any(|row| row.entry.as_ref().is_some_and(|entry| entry.owner == "EquicordHelper")),
+            expected,
+            "message {id}"
+        );
+    }
+    rig.disable("EquicordHelper");
+    crate::api::state::reset();
+}
+
+#[test]
 fn export_messages_respects_the_open_text_setting() {
     let mut rig = Rig::new();
     crate::api::state::reset();
