@@ -6309,6 +6309,26 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
     );
     assert_valid_ui_node(&rig.render_ui("ExitSounds", "soundId").unwrap(), "ExitSounds.soundId");
     rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    let leave = r#"{"op":4,"name":"VOICE_STATE_UPDATE","d":{"channel_id":null,"self_deaf":false}}"#;
+    rig.after(
+        "VOICE_STATE_UPDATE",
+        r#"{"user_id":"100","channel_id":"vc2","deaf":true}"#,
+    );
+    assert!(matches!(
+        rig.before("equicord:out:VOICE_STATE_UPDATE", leave),
+        Some(Verdict::Replace(frame)) if frame == leave
+    ));
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
+    settings_model::put("plugins.ExitSounds.soundGuildId", json!(""));
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc3"}"#);
+    assert!(matches!(
+        rig.before("equicord:out:VOICE_STATE_UPDATE", leave),
+        Some(Verdict::Replace(frame)) if frame == leave
+    ));
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
+    rig.pump();
+    assert!(rest.lock().unwrap().is_empty());
+    settings_model::put("plugins.ExitSounds.soundGuildId", json!("g1"));
     rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc1"}"#);
     rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
     rig.pump();
@@ -6318,6 +6338,7 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
         assert_eq!(calls[0]["method"], "POST");
         assert_eq!(calls[0]["path"], "/channels/vc1/send-soundboard-sound");
         assert_eq!(calls[0]["body"]["sound_id"], "55555");
+        assert_eq!(calls[0]["body"]["source_guild_id"], "g1");
     }
     rig.ui_action("ExitSounds", "soundId", "preview", None);
     assert!(
