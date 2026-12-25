@@ -464,7 +464,25 @@ fn icons(
     icons
 }
 
-unsafe fn draw(native: &Targets, status: *mut Child, icons: &[(Icon, &Value)], hide_text: bool, size: f32) {
+fn spotify_title(activities: &[Value]) -> Option<&str> {
+    let activity = activities.first()?;
+    if activity["type"] != 2
+        || (activity["name"] != "Spotify" && activity["id"] != "spotify:1")
+        || activities.iter().any(|other| other["type"] == 4)
+    {
+        return None;
+    }
+    activity["details"].as_str().filter(|title| !title.trim().is_empty())
+}
+
+unsafe fn draw(
+    native: &Targets,
+    status: *mut Child,
+    icons: &[(Icon, &Value)],
+    hide_text: bool,
+    size: f32,
+    title: Option<&str>,
+) {
     // SAFETY: the caller checked that `status` holds a child, which the new line takes over.
     unsafe {
         let element: extern "C-unwind" fn() -> usize = transmute(native.element);
@@ -495,14 +513,20 @@ unsafe fn draw(native: &Targets, status: *mut Child, icons: &[(Icon, &Value)], h
             list = native.push_element(list, rows::with_tooltip(item, &text));
         }
 
-        let text = native.styled(native.push(element(), &*status), |style| {
+        let mut content = native.push(element(), &*status);
+        if let Some(title) = title {
+            let original = native.styled(content, |style| style.put(style.layout.display, 3u8));
+            content = native.push_element(element(), original);
+            content = native.push(content, &Child::text(SharedString::owned(title)));
+        }
+        let text = native.styled(content, |style| {
             style.px::<1>(style.layout.min_size, 0.0);
             style.put(style.layout.overflow, [2u8; 2]);
             if hide_text {
                 style.px::<1>(style.layout.max_size, 0.0);
             }
         });
-        let gap = if hide_text { 0.0 } else { 5.0 };
+        let gap = if hide_text || icons.is_empty() { 0.0 } else { 5.0 };
         let line = native.styled(native.line(gap), |style| style.px::<1>(style.layout.min_size, 0.0));
         let line = native.push_element(native.push_element(line, text), list);
         status.write(Child::element(line));
@@ -514,10 +538,12 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
         return;
     };
     let on = |name: &str, default| settings_model::get_or(&format!("plugins.BetterActivities.{name}"), default);
-    if !on("enabled", false)
-        || !on("memberList", true)
+    let show_icons = on("enabled", false) && on("memberList", true);
+    let show_song = settings_model::get_or("plugins.ShowSongName.enabled", false);
+    if !(show_icons || show_song)
         || !gpui::is_ready()
-        || (on("hideTooltip", true) && self::native().is_some_and(|first| first.user_id != native.user_id))
+        || ((!show_icons || on("hideTooltip", true))
+            && self::native().is_some_and(|first| first.user_id != native.user_id))
     {
         return;
     }
@@ -533,22 +559,29 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
         return;
     }
     let activities = state::activities(user);
-    let icons = icons(
-        &activities,
-        on("renderGifs", true),
-        on("specialFirst", true),
-        application_icon,
-    );
-    if icons.is_empty() {
+    let title = show_song.then(|| spotify_title(&activities)).flatten();
+    let icons = if show_icons {
+        icons(
+            &activities,
+            on("renderGifs", true),
+            on("specialFirst", true),
+            application_icon,
+        )
+    } else {
+        Vec::new()
+    };
+    if icons.is_empty() && title.is_none() {
         return;
     }
-    let hide_text = on("removeGameActivityStatus", false) && !activities.iter().any(|a| a["type"].as_u64() == Some(4));
+    let hide_text = show_icons
+        && on("removeGameActivityStatus", false)
+        && !activities.iter().any(|a| a["type"].as_u64() == Some(4));
     let size = settings_model::value("plugins.BetterActivities.iconSize")
         .and_then(|size| size.as_f64())
         .unwrap_or(15.0)
         .clamp(1.0, 64.0) as f32;
     // SAFETY: `status` is a live child in the caller's props, which the row builder takes over.
-    unsafe { draw(native, status, &icons, hide_text, size) };
+    unsafe { draw(native, status, &icons, hide_text, size, title) };
 }
 
 fn activity_id(activity: &Value) -> &str {
@@ -862,6 +895,16 @@ mod tooltip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotify_titles_leave_custom_status_and_other_activities_alone() {
+        let song = json!({"type":2,"name":"Spotify","details":"Track","state":"Artist"});
+        assert_eq!(spotify_title(std::slice::from_ref(&song)), Some("Track"));
+        assert_eq!(song["state"], "Artist");
+        assert_eq!(spotify_title(&[song.clone(), json!({"type":4})]), None);
+        assert_eq!(spotify_title(&[json!({"type":0}), song]), None);
+        assert_eq!(spotify_title(&[json!({"type":2,"name":"Spotify","details":" "})]), None);
+    }
 
     #[test]
     fn locates_the_status_line_and_the_activity_art() {
