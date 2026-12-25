@@ -11796,6 +11796,57 @@ fn zip_preview_opens_a_deflated_text_entry() {
 }
 
 #[test]
+fn guild_picker_dumper_zips_proxy_assets_and_skips_failed_downloads() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name GuildPickerDumper\n"))
+        .unwrap();
+    settings_model::set("plugins.GuildPickerDumper.enabled", true);
+    rig.load("GuildPickerDumper", &[
+        "((equicord, fetch) => {\n", code,
+        r#"
+        })({
+            ...equicord,
+            stores: {...equicord.stores, guild: () => ({
+                name: "Lab/Test",
+                emojis: [{id:"4",name:"wave",animated:true}],
+                stickers: [{id:"1",name:"a",format_type:2},{id:"2",name:"b",format_type:3},{id:"3",name:"c",format_type:1}]
+            })},
+            files: {...equicord.files, saveBytes: (name,bytes) => equicord.storage.set(name,[...bytes])}
+        }, async url => ({
+            ok: url.startsWith("https://media.discordapp.net/") && !url.includes("3.png"),
+            headers: {get: () => url.includes("1.png") ? "text/plain" : "application/octet-stream"},
+            bytes: () => new Uint8Array([1,2])
+        }));"#,
+    ].concat());
+    rig.pump();
+    for (kind, names) in [("sticker", vec!["a_1.gif", "b_2.json"]), ("emoji", vec!["wave_4.gif"])] {
+        rig.before(
+            crate::plugin_api::context_menu::PATCH_EVENT,
+            r#"{"navId":"guild-context","navIds":["guild-context"],"guildId":"123","children":[]}"#,
+        );
+        rig.click(
+            "context_menu",
+            "GuildPickerDumper",
+            &format!("{kind}.download"),
+            json!({"target":"guild-context","guildId":"123"}),
+        );
+        let zip: Vec<u8> =
+            serde_json::from_value(rig.storage("GuildPickerDumper")[format!("Lab_Test-{kind}s.zip")].clone()).unwrap();
+        assert!(zip.starts_with(b"PK\x03\x04"));
+        assert_eq!(
+            u16::from_le_bytes([zip[zip.len() - 12], zip[zip.len() - 11]]) as usize,
+            names.len()
+        );
+        for name in names {
+            assert!(zip.windows(name.len()).any(|bytes| bytes == name.as_bytes()));
+        }
+    }
+    rig.disable("GuildPickerDumper");
+}
+
+#[test]
 fn zip_sync_builds_a_zip_from_named_bytes() {
     let mut rig = Rig::new();
     rig.load(
