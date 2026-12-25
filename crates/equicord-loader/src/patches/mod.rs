@@ -29,6 +29,7 @@ pub mod clickable_roles;
 pub mod color_sighted;
 #[cfg(windows)]
 pub mod ctrl_q;
+pub mod custom_folder_icons;
 pub mod declared;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod declutter;

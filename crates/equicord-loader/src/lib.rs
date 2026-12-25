@@ -250,6 +250,7 @@ fn on_attach() {
         status.push(patches::no_typing_animation::install(host));
         status.push(patches::gif_paste::install(host));
         status.push(patches::better_folders::install(host));
+        status.push(patches::custom_folder_icons::install(host));
         status.push(patches::middle_click_tweaks::install(host));
         #[cfg(any(target_os = "macos", target_arch = "aarch64"))]
         status.push(patches::middle_click_tweaks::install_keyboard(host));
