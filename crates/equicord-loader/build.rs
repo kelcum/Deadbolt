@@ -62,6 +62,17 @@ fn main() {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .unwrap_or_default();
     println!("cargo:rustc-env=EQUICORD_GIT_HASH={hash}");
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let timestamp = env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
+    println!("cargo:rustc-env=EQUICORD_BUILD_TIMESTAMP={timestamp}");
     println!(
         "cargo:rustc-env=EQUICORD_SOURCE_DIR={}",
         Path::new(&root).ancestors().nth(2).unwrap().display()

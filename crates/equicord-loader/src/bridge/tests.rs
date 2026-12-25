@@ -491,6 +491,46 @@ fn quick_reactions_use_session_counts_favorites_and_grid_limits() {
 }
 
 #[test]
+fn support_debug_reports_client_and_loader_builds() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name SupportHelper\n"))
+        .unwrap();
+    rig.load(
+        "SupportHelper",
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            stores: {...equicord.stores, me: () => ({id:"343383572805058560"})},
+            userSettings: {...equicord.userSettings, getSetting: () => false},
+            native: {...equicord.native, getDebugInfo: () => ({
+                equicordVersion:"2", buildTimestamp:1704067200, debugBuild:true,
+                buildChannel:"canary", clientVersion:"1.2", buildId:"123", userplugins:[]
+            })}
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    let info = rig.send("/equicord-debug");
+    for expected in [
+        "Discord Phoenix canary 1.2 123",
+        "2024-01-01",
+        "Debug Build",
+        "Over Two Weeks Old",
+        "Activity Sharing Disabled",
+        "Link Embeds Disabled",
+    ] {
+        assert!(info.contains(expected), "{info}");
+    }
+    assert!(!info.contains("/commit/"));
+}
+
+#[test]
 fn super_reaction_limit_keeps_burst_counts_intact() {
     let mut rig = Rig::new();
     let limit = "plugins.SuperReactionTweaks.superReactionPlayingLimit";

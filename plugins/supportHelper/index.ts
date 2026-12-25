@@ -24,11 +24,15 @@ function canUseCommands(ctx: Equicord.CommandContext) {
 
 function generateDebugInfoMessage() {
     const debug = getDebugInfo?.();
-    const hash = debug?.gitHash ?? "unknown";
+    const hash = debug?.gitHash;
+    const built = (debug?.buildTimestamp ?? 0) * 1000;
+    const version = [`v${debug?.equicordVersion ?? "unknown"}`];
+    if (hash) version.push(`[${hash.slice(0, 7)}](<https://github.com/Equicord/Equicord-2/commit/${hash}>)`);
+    if (built > 0 && built <= 8.64e15) version.push(new Date(built).toISOString().slice(0, 10));
 
     const info = {
-        Equicord: `v${debug?.equicordVersion ?? "unknown"} • [${hash.slice(0, 7)}](<https://github.com/Equicord/Equicord-2/commit/${hash}>)`,
-        Client: "Discord Phoenix",
+        Equicord: version.join(" • "),
+        Client: ["Discord Phoenix", debug?.buildChannel, debug?.clientVersion, debug?.buildId].filter(Boolean).join(" "),
         Platform: `${PLATFORM_NAMES[debug?.os ?? ""] ?? debug?.os ?? "Unknown"} (${debug?.arch ?? "unknown"})`,
     };
 
@@ -47,6 +51,8 @@ function generateDebugInfoMessage() {
     const commonIssues = {
         "Activity Sharing Disabled": ShowCurrentGame.getSetting() === false,
         "Link Embeds Disabled": ShowEmbeds.getSetting() === false,
+        "Equicord Debug Build": debug?.debugBuild,
+        "Build Over Two Weeks Old": built > 0 && Date.now() - built > 14 * 86400000,
         "Has UserPlugins": !!debug?.userplugins.length,
         [`Potentially Problematic Plugins: ${potentiallyProblematicPlugins.join(", ")}\n${potentiallyProblematicPluginsNote}`]: potentiallyProblematicPlugins.length,
     };

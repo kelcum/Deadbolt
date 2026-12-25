@@ -320,6 +320,8 @@ pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
     );
     Ok(serde_json::json!({
         "equicordVersion": version,
+        "buildTimestamp": env!("EQUICORD_BUILD_TIMESTAMP").parse::<u64>().ok(),
+        "debugBuild": cfg!(debug_assertions),
         "buildChannel": PHOENIX_PACKAGE["channel"],
         "clientVersion": PHOENIX_PACKAGE["version"],
         "buildId": PHOENIX_BUILD.get(),
