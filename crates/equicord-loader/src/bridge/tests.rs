@@ -14986,6 +14986,51 @@ fn draft_navigator_refreshes_channel_names_and_closes_on_account_switch() {
 }
 
 #[test]
+fn edit_users_passes_avatar_preferences_and_both_decoration_formats_to_member_rows() {
+    let mut rig = Rig::new();
+    let plugin = "EditUsers";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name EditUsers\n"))
+        .unwrap();
+    settings_model::set("plugins.EditUsers.enabled", true);
+    settings_model::put(
+        "plugins.EditUsers.users",
+        json!({
+            "42":{"avatarUrl":" https://example.test/me.png ", "decoration":"old hash"},
+            "43":{"avatarUrl":"https://example.test/other.png","flags":4,"decoration":{"asset":"blue","skuId":"9"}},
+            "44":{"avatarUrl":"https://example.test/other.png","flags":128},
+            "45":{"avatarUrl":"http://example.test/insecure"}
+        }),
+    );
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({...equicord,native:{...equicord.native,
+            setEditUserImages: images => equicord.storage.set("images", images),
+            setEditUserColors() {}, setEditUserBanners() {}
+        }});
+        "#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    let data = rig.storage(plugin);
+    let images = &data["images"];
+    assert_eq!(images["42"]["avatar"], "https://example.test/me.png");
+    assert!(images["42"]["decoration"].as_str().unwrap().contains("old%20hash.png"));
+    assert!(images["43"]["avatar"].is_null());
+    assert!(images["43"]["decoration"].as_str().unwrap().contains("blue.png"));
+    assert_eq!(images["44"]["avatar"], "https://cdn.discordapp.com/embed/avatars/0.png");
+    assert!(images["45"].is_null());
+    rig.disable(plugin);
+    settings_model::put("plugins.EditUsers.users", json!({}));
+}
+
+#[test]
 fn decor_previews_the_selected_frame_on_the_avatar_without_applying_it() {
     let mut rig = Rig::new();
     let plugin = "Decor";
