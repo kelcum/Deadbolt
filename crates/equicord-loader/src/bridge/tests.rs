@@ -17734,11 +17734,15 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
     crate::plugin_api::notifications::clear_log();
     rig.after(
         "MESSAGE_CREATE",
-        r#"{"id":"m1","channel_id":"dm1","author":{"id":"200","username":"alice","bot":false},"content":"before"}"#,
+        r#"{"id":"m1","channel_id":"dm1","author":{"id":"200","username":"alice","bot":false},"content":"before","embeds":[{"thumbnail":{}}]}"#,
     );
     rig.after(
         "MESSAGE_UPDATE",
         r#"{"id":"m1","channel_id":"dm1","content":"-# note (edited)\nafter"}"#,
+    );
+    rig.after(
+        "MESSAGE_UPDATE",
+        r#"{"id":"m1","channel_id":"dm1","embeds":[{"video":{}}]}"#,
     );
     rig.after("MESSAGE_DELETE", r#"{"id":"m1","channel_id":"dm1"}"#);
     rig.after("CALL_UPDATE", r#"{"channel_id":"dm1","ringing":["100"]}"#);
@@ -17749,6 +17753,9 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
         .clone();
     assert_eq!(mle_logs.len(), 2, "expected edit + delete entries: {mle_logs:?}");
     assert_eq!(mle_logs[0]["kind"], "edited");
+    assert_eq!(mle_logs[0]["hasEmbedImage"], true);
+    assert_eq!(mle_logs[1]["hasEmbedVideo"], true);
+    assert!(mle_logs[1]["hasEmbedImage"].is_null());
     assert_eq!(mle_logs[0]["content"], "before -> -# note (edited)\nafter");
     assert_eq!(mle_logs[1]["content"], "-# note (edited)\nafter");
     assert_eq!(mle_logs[1]["kind"], "deleted");
