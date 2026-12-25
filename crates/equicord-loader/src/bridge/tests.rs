@@ -316,6 +316,77 @@ fn gif_maker_offers_supported_images_and_respects_the_selected_attachment() {
 }
 
 #[test]
+fn more_stickers_pages_packs_and_preserves_drafts() {
+    let mut rig = Rig::new();
+    let plugin = "MoreStickers";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name MoreStickers\n"))
+        .unwrap();
+    settings_model::set("plugins.MoreStickers.enabled", true);
+    settings_model::set("plugins.MoreStickers.promptToUpload", false);
+    rig.load(plugin,&[
+        "((equicord,fetch) => {\n",code,r#"
+        })({
+            ...equicord,
+            stores: {...equicord.stores,activeChannelId: () => "41"},
+            composer: {getDraft: () => equicord.storage.get("inserted") ? "" : "typed",
+                insertText: text => equicord.storage.set("inserted",text)},
+            dataStore: {...equicord.dataStore,
+                get: async key => {
+                    if (key === "MoreStickers:Packs") return [{id:"p",title:"Test"}];
+                    if (key === "p") return {stickers:Array.from({length:21},(_,i) => ({
+                        id:String(i),title:String(i),image:"https://example.com/"+i+".png",stickerPackId:"p"
+                    }))};
+                    return [];
+                },
+                update: async (key,fn) => equicord.storage.set("recent",fn(equicord.storage.get("recent")))
+            },
+            images: {
+                decode: async () => [{width:20,height:10,delay:40},{width:20,height:10,delay:70}],
+                canvas: async (width,height,layers) => {
+                    equicord.storage.set("size",[width,height,layers[0].width,layers[0].height]);
+                    return {width,height};
+                },
+                encodeGif: async frames => new Uint8Array(frames.map(f => f.delay))
+            },
+            RestAPI: {post: async ({url,body}) => {
+                if (url.endsWith("/attachments")) return {ok:true,body:{attachments:[{upload_url:"https://example.com/local",upload_filename:"file"}]}};
+                equicord.storage.set("upload",[url,body.attachments[0].filename]);
+                return {ok:true};
+            }},
+            ui: {...equicord.ui,modals:{...equicord.ui.modals,open(options) {
+                Promise.resolve().then(async () => {
+                    await options.onAction("next");
+                    await options.onAction("sticker-20");
+                });
+                return {close:options.onClose,update:patch=>equicord.storage.set("page",patch.body)};
+            }}}
+        },async (url,opts) => {
+            if (opts?.method === "PUT") equicord.storage.set("bytes",[...opts.body]);
+            return {ok:true,bytes:async () => new Uint8Array([0])};
+        });
+        "#,
+    ].concat());
+    rig.pump();
+    rig.click("chat_button", plugin, "more-stickers", json!({"channelId":"41"}));
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_eq!(data["page"]["children"][1]["children"][0]["action"], "sticker-20");
+    assert_eq!(data["inserted"], " https://example.com/20.png");
+    assert!(data["upload"].is_null());
+    rig.click("chat_button", plugin, "more-stickers", json!({"channelId":"41"}));
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_eq!(data["size"], json!([160, 160, 160, 80]));
+    assert_eq!(data["bytes"], json!([40, 70]));
+    assert_eq!(data["upload"], json!(["/channels/41/messages", "sticker.gif"]));
+    assert_eq!(data["recent"].as_array().unwrap().len(), 1);
+    rig.disable(plugin);
+    settings_model::remove("plugins.MoreStickers.promptToUpload");
+}
+
+#[test]
 fn quick_reactions_use_session_counts_favorites_and_grid_limits() {
     let mut rig = Rig::new();
     let plugin = "MoreQuickReactions";
