@@ -13538,6 +13538,40 @@ fn a_context_menu_patch_moves_and_removes_rows_and_gets_the_clicks_of_rows_it_ad
 }
 
 #[test]
+fn keep_current_channel_restores_on_switch_and_waits_for_the_guild() {
+    use crate::api::state;
+
+    let mut rig = Rig::new();
+    static CHANNELS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    plugins::natives::register("openChannel", |args| {
+        CHANNELS.lock().unwrap().push(args.clone());
+        Ok(json!(true))
+    });
+    state::reset();
+    state::ingest("READY", r#"{"user":{"id":"100"}}"#);
+    rig.builtin("KeepCurrentChannel");
+    rig.pump();
+    rig.after("equicord:channel-select", r#"{"channelId":"21","guildId":"20"}"#);
+    let guild = r#"{"id":"20","channels":[{"id":"21","guild_id":"20","type":0}]}"#;
+    for account in ["100", "200", "200"] {
+        let ready = json!({"user":{"id":account},"guilds":[]}).to_string();
+        state::ingest("READY", &ready);
+        rig.after("READY", &ready);
+        state::ingest("GUILD_CREATE", guild);
+        rig.after("GUILD_CREATE", guild);
+    }
+    assert_eq!(CHANNELS.lock().unwrap().as_slice(), [json!(["21", "20"])]);
+    let ready = r#"{"user":{"id":"300"},"guilds":[]}"#;
+    state::ingest("READY", ready);
+    rig.after("READY", ready);
+    rig.after("equicord:channel-select", r#"{"channelId":"33","guildId":null}"#);
+    state::ingest("GUILD_CREATE", guild);
+    rig.after("GUILD_CREATE", guild);
+    assert_eq!(CHANNELS.lock().unwrap().len(), 1);
+    state::reset();
+}
+
+#[test]
 fn jump_to_top_skips_forum_posts_and_ignores_late_responses() {
     use crate::api::{rest, state};
     use crate::plugin_api::extensions;
