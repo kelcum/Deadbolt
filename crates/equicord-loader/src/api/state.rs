@@ -423,6 +423,9 @@ fn record_channel(state: &mut ClientState, ch: &Value, guild_id: Option<&str>) {
         .channels
         .get(id)
         .and_then(|(_, raw)| serde_json::from_str::<Value>(raw).ok());
+    if let Some(icon) = ch.get("icon").or_else(|| existing_ch.as_ref()?.get("icon")) {
+        entry["icon"] = icon.clone();
+    }
     if let Some(recipients) = ch.get("recipients").and_then(Value::as_array) {
         let mut ids = Vec::with_capacity(recipients.len());
         for u in recipients {
