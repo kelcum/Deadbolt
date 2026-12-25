@@ -89,7 +89,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | cursorBuddy | Supports Oneko colors and idle animations, directional sprites, gradual horse fading and idle roaming. Horse window shake is missing. Overlay rendering needs live checks on Windows arm64, Linux arm64 and Intel Mac. |
 | customFolderIcons | Edit an HTTPS image URL and size from a server in the folder. The native rail uses the folder color at 40% or full opacity, with a neutral fallback for solid icons. Direct folder menu support is missing. Live rendering needs verification. |
 | customIdle | Delays or disables auto-idle and can hold the idle status until confirmed. These changes preserve the phone notification flag. A shorter timeout cannot make Phoenix report idle earlier. |
-| customRPC | Includes toolbox actions and preview. Your own activity buttons appear in a profile section outside the native activity card. |
+| customRPC | Includes toolbox actions and preview. Disabled profile edits stay local. Late asset results only refresh the selected activity if it uses that image. Your own buttons appear in a profile section outside the native activity card. |
 | customStatusTimeouts | Adds sorted duration presets and Forever to the account menu. The native status picker is unchanged. |
 | customTimestamps | Formats compact and cozy times on cached messages. The clock shows a custom tooltip. Native accessibility labels and inline timestamp tooltips still use Phoenix formatting. |
 | customUserColors | Colors cached chat authors and adds a color picker. Member and DM lists use markers. Reply names still use native colors. |
