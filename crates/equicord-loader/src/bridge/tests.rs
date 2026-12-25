@@ -18098,7 +18098,7 @@ fn profile_collections_show_four_icons_when_no_overflow_tile_is_needed() {
                 if (path.includes("reviewdb")) data = { reviewCount: 28, reviews: [3, 0, 0, 0].map(type => ({ type, sender: { username: "nobody", discordID: "1" } })) };
                 else if (path.endsWith("/orgonly/orgs")) data = [{login:"team"}];
                 else if (path.includes("/users/orgonly/repos?")) data = [];
-                else if (path.includes("/orgs/team/repos?")) data = [{language:"Lua"}];
+                else if (path.includes("/orgs/team/repos?")) data = [{language:"Lua",name:"example",html_url:"https://github.com/team/example"}];
                 else if (path.includes("/repos?")) data = ["TypeScript", "Markdown", "TypeScript", "Rust"].map(language => ({ language }));
                 else if (path.endsWith("/thororen")) data = { login: "thororen", public_repos: 4 };
                 else if (path.includes("/api/data/")) data = Array(6).fill("https://open.spotify.com/track/example");
@@ -18144,6 +18144,14 @@ fn profile_collections_show_four_icons_when_no_overflow_tile_is_needed() {
         .unwrap();
     assert_eq!(github["count"], 1);
     assert_eq!(github["previews"][0]["text"], "L");
+    use crate::plugin_api::profile_sections::test_tabs;
+    test_tabs(org_user);
+    rig.pump();
+    let tabs = test_tabs(org_user).0;
+    let github = &tabs.iter().find(|(label, _)| label == "GitHub").unwrap().1;
+    assert_eq!(github["children"][0]["children"][1]["text"], "team/example");
+    assert_eq!(github["children"][0]["action"], "open:https://github.com/team/example");
+    assert_eq!(github["children"][1]["action"], ":orgonly");
     settings_model::write_quiet("plugins.SongSpotlight.collapseSongList", None);
 }
 
