@@ -6945,6 +6945,34 @@ fn message_searches_open_only_the_clicked_image_or_selection() {
         OPENED.lock().unwrap()[2],
         "https://search.brave.com/search?q=new%20selection"
     );
+    settings_model::put(key, json!("custom"));
+    settings_model::put("plugins.ReplaceGoogleSearch.customEngineName", json!("Lab"));
+    for (base, valid) in [("file:///tmp/", false), ("https://search.example/?q=", true)] {
+        settings_model::put("plugins.ReplaceGoogleSearch.customEngineURL", json!(base));
+        let Some(Verdict::Replace(data)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+            panic!("missing custom engine menu");
+        };
+        let patched: Value = serde_json::from_str(&data).unwrap();
+        let row = &patched["children"][0][0];
+        if valid {
+            assert_eq!(row["label"], "Search with Lab");
+            rig.click(
+                "context_menu",
+                "ReplaceGoogleSearch",
+                "vc-search-custom-engine",
+                json!({"target":"message"}),
+            );
+            assert_eq!(OPENED.lock().unwrap()[3], "https://search.example/?q=new%20selection");
+        } else {
+            let engines = row["children"].as_array().unwrap();
+            assert!(!engines.iter().any(|e| e["label"] == "Lab"));
+            assert!(engines.iter().any(|e| e["icon"] == "icons/GoogleNeutral.svg"));
+            assert!(engines.iter().any(|e| e["icon"] == "icons/RedditNeutral.svg"));
+        }
+    }
+    for option in ["customEngineURL", "customEngineName", "replacementEngine"] {
+        settings_model::remove(&format!("plugins.ReplaceGoogleSearch.{option}"));
+    }
     plugins::unregister("ReverseImageSearch");
     plugins::unregister("ReplaceGoogleSearch");
 }
