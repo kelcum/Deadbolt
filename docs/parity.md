@@ -133,7 +133,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | greetStickerPicker | The message menu opens a picker with six welcome stickers, greet mode and multi-greet. The native wave button is unchanged. |
 | hideAttachments | Reapplies saved choices when history loads. Restoring media outside the cached window may require fetching the original message. |
 | hideChatButtons | Detects disabled Send. Windows and Linux arm64 need live verification. Other native actions keep the toggle visible |
-| hideMessages | Hide DM does not remove the DM from the DM list, it drops new messages and typing in it instead; no show or hide hidden DMs toggle by the Direct Messages header; hidden messages remain as a [Hidden Message] placeholder instead of disappearing; Hide DM still shows on pinned DMs when PinDMs is on |
+| hideMessages | Skips pinned DMs when PinDMs is enabled. Hidden DMs stay in the list with new messages and typing suppressed. The header toggle is missing and hidden messages still have a placeholder. |
 | hideServers | hiding strips the guild from READY so it only applies after a reconnect and unloads the whole server instead of hiding its icon, unhiding also needs a reconnect; folder row shows on servers inside a folder since the menu context has no folder; server list indicator opens a text dialog without per server unhide buttons |
 | hopOn | your own matching messages never trigger the URL, upstream triggers on them |
 | iconViewer | no function search, preview modal or about component. Toolbox opens the tab in a modal |

@@ -7769,6 +7769,36 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
 }
 
 #[test]
+fn hide_messages_skips_dms_pinned_by_the_current_user() {
+    use crate::api::state;
+
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest("READY", r#"{"user":{"id":"100","username":"me"}}"#);
+    state::ingest("CHANNEL_CREATE", r#"{"id":"20","type":1,"recipient_ids":["200"]}"#);
+    rig.builtin("PinDMs");
+    rig.builtin("HideMessages");
+    rig.pump();
+    let menu = json!({
+        "navId":"user-context", "navIds":["user-context"], "channelId":"20", "userId":"200",
+        "children":[[{"id":"close-dm","native":0}]]
+    })
+    .to_string();
+    for (account, enabled, visible) in [("100", true, false), ("300", true, true), ("100", false, true)] {
+        settings_model::put(
+            "plugins.PinDMs.userBasedCategoryList",
+            json!({(account):[{"id":"cat","name":"Pinned","channels":["20"]}]}),
+        );
+        if !enabled {
+            rig.disable("PinDMs");
+        }
+        let shown = matches!(rig.before("equicord:context-menu-patch", &menu), Some(Verdict::Replace(rows)) if rows.contains("vc-hidemessages-dm"));
+        assert_eq!(shown, visible, "{account} enabled={enabled}");
+    }
+    state::reset();
+}
+
+#[test]
 fn hide_media_restores_saved_choices_on_history_pages() {
     use crate::api::state;
 
