@@ -17,8 +17,6 @@ const settings = definePluginSettings({
     },
 });
 
-let activeChannelId: string | null = null;
-
 function isBlockedUser(userId?: string): boolean {
     if (!userId) return false;
     const rel = RelationshipStore.getRelationship(userId);
@@ -33,39 +31,11 @@ definePlugin({
     tags: ["Fun"],
     settings,
 
-    stop() {
-        activeChannelId = null;
-    },
-
-    onBeforeMessageSend(channelId) {
-        if (channelId) activeChannelId = channelId;
-    },
-
-    onBeforeRestRequest(req) {
-        if (req.method === "GET") {
-            const m = req.url.match(/^\/channels\/(\d+)\/messages(?:\?|$)/);
-            if (m && !/[?&]limit=1(?:&|$)/.test(req.url)) activeChannelId = m[1];
-        } else if (req.method === "POST") {
-            const m = req.url.match(/^\/channels\/(\d+)\/(?:messages\/\d+\/ack|typing)(?:\?|$)/);
-            if (m) activeChannelId = m[1];
-        }
-    },
-
     gateway: {
-        // Retained as a test-compatible fallback; live Phoenix resolves active channel via stores.activeChannelId?.().
-        CHANNEL_SELECT(data: { channelId?: string; channel_id?: string; }) {
-            const cid = data?.channelId ?? data?.channel_id;
-            if (typeof cid === "string" && cid) activeChannelId = cid;
-        },
-        CHANNEL_DELETE(data: { id?: string; }) {
-            if (data?.id && String(data.id) === activeChannelId) activeChannelId = null;
-        },
         MESSAGE_CREATE(msg: { channel_id?: string; author?: { id?: string; }; content?: string; optimistic?: boolean; state?: string; }) {
             if (!msg?.content || typeof msg.content !== "string" || msg.optimistic || msg.state === "SENDING") return;
             const channelId = msg.channel_id ? String(msg.channel_id) : "";
-            const currentChannelId =
-                SelectedChannelStore.getChannelId() || activeChannelId;
-            if (!channelId || !currentChannelId || channelId !== currentChannelId) return;
+            if (!channelId || channelId !== SelectedChannelStore.getChannelId()) return;
             const authorId = msg.author?.id ? String(msg.author.id) : "";
             if (isBlockedUser(authorId)) return;
 
