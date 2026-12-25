@@ -18512,6 +18512,54 @@ fn profile_tabs_are_modal_only_and_keep_each_users_selection() {
 }
 
 #[test]
+fn reopening_a_profile_resets_only_its_tabs_and_discards_old_results() {
+    use crate::plugin_api::profile_sections::{reset_tabs, select_tab, test_tabs};
+    let mut rig = Rig::new();
+    rig.load(
+        "ReopenTab",
+        r#"
+        let finish;
+        equicord.definePlugin({
+            renderProfileTab: {
+                label: "Details",
+                render({ userId, isSelected }) {
+                    if (!isSelected) return "Ready";
+                    if (userId !== "848339671629299742") return "Other profile";
+                    return new Promise(resolve => {
+                        finish = () => resolve({ label: "Previous", content: "Old body" });
+                    });
+                }
+            },
+            gateway: { FINISH_OLD_TAB: () => finish() }
+        });
+        "#,
+    );
+    let user = 848339671629299742;
+    let other = user + 1;
+    test_tabs(user);
+    test_tabs(other);
+    rig.pump();
+    for id in [user, other] {
+        select_tab(id, Some(("ReopenTab", "ReopenTab")));
+    }
+    rig.pump();
+    assert_eq!(test_tabs(user).1, Some(0));
+    reset_tabs(user);
+    assert_eq!(test_tabs(user), (Vec::new(), None));
+    rig.pump();
+    rig.after("FINISH_OLD_TAB", "{}");
+    rig.pump();
+    let (tabs, selected) = test_tabs(user);
+    assert_eq!(selected, None);
+    assert_eq!(tabs[0].0, "Details");
+    assert_eq!(tabs[0].1["text"], "Ready");
+    let (tabs, selected) = test_tabs(other);
+    assert_eq!(selected, Some(0));
+    assert_eq!(tabs[0].1["text"], "Other profile");
+    rig.disable("ReopenTab");
+}
+
+#[test]
 fn profile_tabs_ignore_late_results_after_switching() {
     use crate::plugin_api::profile_sections::{select_tab, test_tabs};
     let mut rig = Rig::new();

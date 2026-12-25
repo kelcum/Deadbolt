@@ -4,6 +4,92 @@ use crate::utils::arguments;
 use crate::utils::image::Callees;
 
 static APPEND: AtomicUsize = AtomicUsize::new(0);
+static MODAL_KEY: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn install_open(image: &Image) -> Result<(), String> {
+    let (site, key) = modal_key_call(image)?;
+    crate::utils::hook::replace_direct_call(image, site, key, modal_key as *const () as usize, || {
+        MODAL_KEY.store(key, Ordering::Release);
+        Ok(())
+    })
+}
+
+extern "C-unwind" fn modal_key(out: *mut u8, user: u64, has_guild: u64, guild: u64) -> *mut u8 {
+    // SAFETY: modal_key_call checks the output pointer, user and optional guild before patching the call.
+    let original: extern "C-unwind" fn(*mut u8, u64, u64, u64) -> *mut u8 =
+        unsafe { core::mem::transmute(MODAL_KEY.load(Ordering::Acquire)) };
+    reset_tabs(user);
+    original(out, user, has_guild, guild)
+}
+
+fn modal_key_call(image: &Image) -> Result<(usize, usize), String> {
+    use crate::utils::flow::Holder;
+
+    let wrapper = crate::patches::always_expand_profiles::targets(image)?.modal;
+    let (start, end) = image.function_bounds(wrapper).ok_or("missing profile opener bounds")?;
+    let (call, open) = image
+        .branches(start, end, Callees::CODE_CALLS)
+        .last()
+        .copied()
+        .ok_or("missing profile opener")?;
+    let (open_start, open_end) = image.function_bounds(open).ok_or("missing profile request bounds")?;
+    let (site, key) = image
+        .branches(open_start, open_end, Callees::CODE_CALLS)
+        .first()
+        .copied()
+        .ok_or("missing profile key call")?;
+    let field = flow::walk_with_output(image, open_start, open_end, |insn, state| {
+        if insn.at == site
+            && matches!(state.argument(0), Value::Stack(_))
+            && let Value::Loaded {
+                from: Holder::Argument(1),
+                offset,
+                size: 8,
+            } = state.argument(1)
+            && [0, 8].into_iter().enumerate().all(|(i, offset)| {
+                state.argument(i + 2)
+                    == Value::Loaded {
+                        from: Holder::Argument(1),
+                        offset,
+                        size: 8,
+                    }
+            })
+        {
+            return ControlFlow::Break(offset);
+        }
+        ControlFlow::Continue(())
+    })
+    .ok_or("profile key does not read the request user and guild")?;
+    flow::walk_with_output(image, start, end, |insn, state| {
+        if insn.at == call
+            && let Value::Stack(request) = state.argument(2)
+            && state.pointee(Value::Stack(request + field)) == Value::Argument(1)
+            && state.pointee(Value::Stack(request)) == Value::Argument(2)
+            && state.pointee(Value::Stack(request + 8)) == Value::Argument(3)
+        {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })
+    .ok_or("profile opener does not forward the requested user and guild")?;
+    let (start, end) = image.function_bounds(key).ok_or("missing profile key builder bounds")?;
+    let marker = b"USER_PROFILE_MODAL_KEY:";
+    if !flow::addresses(image, start, end)
+        .iter()
+        .any(|&(_, at)| image.read(at + 1, marker.len()) == Some(marker))
+    {
+        return Err("missing profile modal key format".into());
+    }
+    arguments::forwards(image, key, 4).map_err(|e| e.describe("profile key builder"))?;
+    flow::walk_with_output(image, start, end, |insn, state| {
+        if insn.op == Op::Return && state.value(Reg(0)) == Value::Output {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })
+    .ok_or("profile key does not return the output pointer")?;
+    Ok((site, key))
+}
 
 pub(crate) fn install(image: &Image) -> Result<(), String> {
     let modal = function_using(image, b"profile_upsell.profile_modal")?;
@@ -295,5 +381,10 @@ fn locates_the_profile_tab_body_append() {
         pins.pin("leyline_body_call", Address(site - image.base));
         pins.pin("leyline_append", Address(append - image.base));
         pins.pin("leyline_drop_slow", Address(drop_slow - image.base));
+        if !image.arm64 {
+            let (site, key) = modal_key_call(&image).unwrap();
+            pins.pin("modal_key_call", Address(site - image.base));
+            pins.pin("modal_key", Address(key - image.base));
+        }
     }
 }
