@@ -651,6 +651,9 @@ fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str
         });
         if let Some(gid) = guild_id.or_else(|| vs.get("guild_id").and_then(Value::as_str)) {
             entry["guild_id"] = Value::String(gid.to_owned());
+            if let Some(nick) = vs["member"]["nick"].as_str() {
+                entry["member"] = json!({ "nick": nick });
+            }
         }
         state
             .voice_states

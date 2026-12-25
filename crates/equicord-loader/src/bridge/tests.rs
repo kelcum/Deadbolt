@@ -12116,8 +12116,14 @@ fn backend_user_settings_local_socket_and_debug_info() {
     // 3. Localhost RFC 6455 WebSocket test via real OrbolayBridge plugin
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback tcp");
     let ws_port = listener.local_addr().unwrap().port();
-    let got_reg = std::sync::Arc::new(Mutex::new(String::new()));
-    let got_reg_srv = got_reg.clone();
+    crate::api::state::ingest(
+        "VOICE_STATE_UPDATE",
+        r#"{"user_id":"100","channel_id":"30","guild_id":"40","member":{"nick":"Ace","user":{"id":"100","username":"me"}}}"#,
+    );
+    crate::api::state::ingest(
+        "VOICE_STATE_UPDATE",
+        r#"{"user_id":"300","channel_id":"30","guild_id":"40"}"#,
+    );
     let server_thread = std::thread::spawn(move || {
         use std::io::{Read, Write};
         let (mut stream, _) = listener.accept().expect("accept ws");
@@ -12128,18 +12134,24 @@ fn backend_user_settings_local_socket_and_debug_info() {
         let _ = stream.read(&mut req);
         let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dummy\r\n\r\n";
         stream.write_all(resp.as_bytes()).unwrap();
-        // Read first masked client text frame (REGISTER_CONFIG)
-        let mut h = [0u8; 2];
-        stream.read_exact(&mut h).unwrap();
-        let len = (h[1] & 0x7f) as usize;
-        let mut mask = [0u8; 4];
-        stream.read_exact(&mut mask).unwrap();
-        let mut body = vec![0u8; len];
-        stream.read_exact(&mut body).unwrap();
-        for (i, b) in body.iter_mut().enumerate() {
-            *b ^= mask[i & 3];
+        let mut frames = Vec::new();
+        for _ in 0..3 {
+            let mut h = [0u8; 2];
+            stream.read_exact(&mut h).unwrap();
+            let mut len = (h[1] & 0x7f) as usize;
+            if len == 126 {
+                stream.read_exact(&mut h).unwrap();
+                len = u16::from_be_bytes(h) as usize;
+            }
+            let mut mask = [0u8; 4];
+            stream.read_exact(&mut mask).unwrap();
+            let mut body = vec![0u8; len];
+            stream.read_exact(&mut body).unwrap();
+            for (i, b) in body.iter_mut().enumerate() {
+                *b ^= mask[i & 3];
+            }
+            frames.push(serde_json::from_slice::<Value>(&body).unwrap());
         }
-        *got_reg_srv.lock().unwrap() = String::from_utf8_lossy(&body).into_owned();
         // Send unmasked server text frame instructing OrbolayBridge to DISCONNECT
         let cmd = br#"{"cmd":"DISCONNECT"}"#;
         let mut frame = vec![0x81u8, cmd.len() as u8];
@@ -12147,19 +12159,39 @@ fn backend_user_settings_local_socket_and_debug_info() {
         stream.write_all(&frame).unwrap();
         stream.flush().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(120));
+        frames
     });
 
     settings_model::put("plugins.OrbolayBridge.port", json!(ws_port));
     rig.builtin("OrbolayBridge");
     // Pump incoming LocalWsEvent tasks until server finishes
-    for _ in 0..30 {
+    for i in 0..60 {
         rig.pump();
+        if i == 6 {
+            crate::api::state::ingest(
+                "VOICE_STATE_UPDATE",
+                r#"{"user_id":"300","channel_id":"30","guild_id":"40","member":{"user":{"id":"300","username":"Sam","avatar":"av"}}}"#,
+            );
+        }
+        if i >= 6 {
+            rig.engine.fire_all_timers();
+        }
+        if server_thread.is_finished() {
+            break;
+        }
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
-    server_thread.join().unwrap();
-    let reg_json: Value = serde_json::from_str(&got_reg.lock().unwrap()).expect("REGISTER_CONFIG JSON");
-    assert_eq!(reg_json["cmd"], "REGISTER_CONFIG");
-    assert_eq!(reg_json["userId"], "100");
+    let frames = server_thread.join().unwrap();
+    assert_eq!(frames[0]["cmd"], "REGISTER_CONFIG");
+    assert_eq!(frames[0]["userId"], "100");
+    assert_eq!(frames[2]["cmd"], "CHANNEL_JOINED");
+    let members = frames[2]["states"].as_array().unwrap();
+    assert!(members.iter().any(|m| m["userId"] == "100" && m["username"] == "Ace"));
+    assert!(
+        members
+            .iter()
+            .any(|m| m["userId"] == "300" && m["username"] == "Sam" && m["avatarUrl"] == "av")
+    );
     let gw_sent = crate::api::gateway::drain_queued_sends();
     assert!(
         gw_sent.iter().any(|s| {

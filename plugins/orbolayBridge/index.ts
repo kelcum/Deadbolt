@@ -130,11 +130,12 @@ async function customNameFor(guildId: string | null, userId: string): Promise<st
     return (await DataStore.get<Record<string, string>>("SMYNCustomNicknames"))?.[userId];
 }
 
-function resolveUsername(guildId: string | null, userId: string): string | undefined {
+function resolveUsername(guildId: string | null, userId: string, nick?: string): string | undefined {
     const rel = RelationshipStore.getRelationship(userId);
     const showFriendName = !guildId || smynInVoice() && !Settings.plugins.ShowMeYourName.friendNameOnlyInDirectMessages;
     if (showFriendName && typeof rel?.nickname === "string" && rel.nickname) return rel.nickname;
     if (guildId) {
+        if (nick) return nick;
         const guild = GuildStore.getGuild(guildId);
         const member = Array.isArray(guild?.members)
             ? guild.members.find((m: any) => m?.user?.id === userId || m?.user_id === userId)
@@ -147,10 +148,16 @@ function resolveUsername(guildId: string | null, userId: string): string | undef
 
 async function stateToPayload(guildId: string | null, state: Record<string, any>) {
     const userId = String(state.user_id ?? state.userId ?? "");
+    let username = await customNameFor(guildId, userId) || resolveUsername(guildId, userId, state.member?.nick);
+    const deadline = Date.now() + 3000;
+    while (!username && currentChannelId && wsOpen && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        username = resolveUsername(guildId, userId);
+    }
     const user = UserStore.getUser(userId);
     return {
         userId,
-        username: await customNameFor(guildId, userId) || resolveUsername(guildId, userId) || userId,
+        username: username || userId,
         avatarUrl: user?.avatar ?? null,
         channelId: state.channel_id ?? state.channelId ?? null,
         deaf: Boolean(state.deaf || state.self_deaf || state.selfDeaf),
@@ -237,10 +244,10 @@ function connectWebsocket() {
                 if (currentChannelId) {
                     const states = VoiceStateStore.getVoiceStatesForChannel(currentChannelId);
                     hydrateChannelMembers(currentChannelId, states);
-                    sendOrbolay({
-                        cmd: "CHANNEL_JOINED",
-                        states: await Promise.all(states.map(s => stateToPayload(currentGuildId, s))),
-                    });
+                    const channel = currentChannelId;
+                    const members = await Promise.all(states.map(s => stateToPayload(currentGuildId, s)));
+                    if (ws !== socket || currentChannelId !== channel) return;
+                    sendOrbolay({ cmd: "CHANNEL_JOINED", states: members });
                     sendSoundboardUpdate();
                 }
             },
@@ -387,6 +394,7 @@ definePlugin({
             if (currentChannelId) sendSoundboardUpdate();
         },
         async VOICE_STATE_UPDATE(data: Record<string, any>) {
+            const socket = ws;
             const me = UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : null;
             const uid = String(data?.user_id ?? "");
             if (!uid) return;
@@ -408,10 +416,9 @@ definePlugin({
                     const hasSelf = states.some(s => String(s?.user_id ?? "") === uid);
                     const allStates = hasSelf ? states : [...states, data];
                     hydrateChannelMembers(channelId, allStates);
-                    sendOrbolay({
-                        cmd: "CHANNEL_JOINED",
-                        states: await Promise.all(allStates.map(s => stateToPayload(guildId, s))),
-                    });
+                    const members = await Promise.all(allStates.map(s => stateToPayload(guildId, s)));
+                    if (ws !== socket || currentChannelId !== channelId) return;
+                    sendOrbolay({ cmd: "CHANNEL_JOINED", states: members });
                     sendSoundboardUpdate();
                     return;
                 }
@@ -422,10 +429,10 @@ definePlugin({
             }
 
             if (currentChannelId && (channelId === currentChannelId || oldChannelId === currentChannelId)) {
-                sendOrbolay({
-                    cmd: "VOICE_STATE_UPDATE",
-                    state: await stateToPayload(guildId, data),
-                });
+                const channel = currentChannelId;
+                const state = await stateToPayload(guildId, data);
+                if (ws !== socket || currentChannelId !== channel || userChannels.get(uid) !== channelId) return;
+                sendOrbolay({ cmd: "VOICE_STATE_UPDATE", state });
             }
         },
         "equicord:notification"({ channelId, messageId }: Equicord.MessageNotification) {
