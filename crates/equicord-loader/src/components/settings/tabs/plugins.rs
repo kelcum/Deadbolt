@@ -1193,6 +1193,10 @@ pub(crate) const MOST_NODE_CONTROLS: usize = 64;
 /// Hands out the element id of each next button or switch of an extension node, or `None` once its places run out.
 type NextPlace<'a> = &'a dyn Fn() -> Option<&'static str>;
 
+fn action_token(slot: &str, owner: &str, id: &str, action: &str) -> String {
+    format!("{slot}\x1f{owner}\x1f{id}\x1f{action}")
+}
+
 /// The id and the `slot\x1fowner\x1fid\x1faction` text of the next control. The control owns its text, so a
 /// control left at a reused place still sends its own action, and the id never carries the action.
 fn control(next: NextPlace, slot: &str, owner: &str, id: &str, action: &str) -> Option<(&'static str, String)> {
@@ -1206,7 +1210,7 @@ fn control(next: NextPlace, slot: &str, owner: &str, id: &str, action: &str) -> 
         }
         return None;
     };
-    Some((place, format!("{slot}\x1f{owner}\x1f{id}\x1f{action}")))
+    Some((place, action_token(slot, owner, id, action)))
 }
 
 /// Places for the controls of one entry's node, named by the entry and the control's index, so they come from a set
@@ -1371,6 +1375,17 @@ pub(crate) fn render_message_accessory_node(
     )
 }
 
+fn box_action(next: NextPlace, slot: &str, owner: &str, id: &str, node: &Value) -> Option<String> {
+    let action = node["action"].as_str().filter(|s| !s.is_empty())?;
+    if slot == "profile_tab" {
+        return Some(action_token(slot, owner, id, action));
+    }
+    if node["type"] != "row" {
+        return None;
+    }
+    control(next, slot, owner, id, action).map(|(_, token)| token)
+}
+
 fn square_image<'a>(slot: &str, node: &'a Value) -> Option<(&'a str, f32, f32)> {
     let src = node["src"].as_str()?;
     let (size, radius) = match slot {
@@ -1505,10 +1520,7 @@ fn render_extension_node_at(
                     render_extension_node_at(g, next, slot, owner, id, child, depth + 1),
                 );
             }
-            if (kind == "row" || slot == "profile_tab")
-                && let Some(action) = node["action"].as_str().filter(|action| !action.is_empty())
-                && let Some((_, token)) = control(next, slot, owner, id, action)
-            {
+            if let Some(token) = box_action(next, slot, owner, id, node) {
                 return g.attach_left_click_owned(container, &token, |token, _| ext_node_button(token));
             }
             container
@@ -2800,6 +2812,17 @@ mod tests {
         assert_eq!(tokens[0].0, "header_bar\x1fnobody\x1ftabs\x1f0");
         assert!(core::ptr::eq(tokens[0].0, tokens[19_999].0));
         assert_eq!(tokens[19_999].1, "header_bar\x1fnobody\x1ftabs\x1fvisit:19999");
+    }
+
+    #[test]
+    fn profile_tab_rows_leave_control_places_for_buttons() {
+        let next = super::entry_places("profile_tab", "Groups", "list");
+        for index in 0..=super::MOST_NODE_CONTROLS {
+            let row = serde_json::json!({"type":"row","action":index.to_string()});
+            let token = super::box_action(&next, "profile_tab", "Groups", "list", &row).unwrap();
+            assert_eq!(token, format!("profile_tab\x1fGroups\x1flist\x1f{index}"));
+        }
+        assert_eq!(next(), Some("profile_tab\x1fGroups\x1flist\x1f0"));
     }
 
     #[test]
