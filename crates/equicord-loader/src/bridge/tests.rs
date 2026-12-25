@@ -8679,6 +8679,65 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
 }
 
 #[test]
+fn direct_file_download_uses_the_selected_discord_attachment() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name DirectFileDownload\n"))
+        .unwrap();
+    rig.load(
+        "DirectFileDownload",
+        &[
+            "((equicord, fetch) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            files: { ...equicord.files, saveBytes: (name, bytes) => equicord.storage.set("saved", [name, ...bytes]) }
+        }, async url => ({ ok: true, bytes: () => new Uint8Array([url.endsWith("/b.txt") ? 2 : 1]) }));"#,
+        ]
+        .concat(),
+    );
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"m","channel_id":"1","attachments":[
+        {"id":"1","filename":"a.txt","url":"https://cdn.discordapp.com/attachments/1/1/a.txt"},
+        {"id":"2","filename":"b.txt","url":"https://media.discordapp.net/attachments/1/2/b.txt"},
+        {"id":"3","filename":"c.txt","url":"https://cdn.discordapp.com.example.org/c.txt"}
+    ]}"#,
+    );
+    let mut menu = json!({
+        "navId":"message","navIds":["message"],"channelId":"1","messageId":"m","attachmentId":"3",
+        "children":[[{"id":"download","native":0}]]
+    });
+    if let Some(Verdict::Replace(data)) = rig.before("equicord:context-menu-patch", &menu.to_string()) {
+        assert_eq!(
+            serde_json::from_str::<Value>(&data).unwrap()["children"],
+            menu["children"]
+        );
+    }
+    menu["attachmentId"] = json!("2");
+    let Some(Verdict::Replace(data)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+        panic!("missing download action");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&data).unwrap()["children"][0][0]["id"],
+        "download-file-2"
+    );
+    rig.click(
+        "context_menu",
+        "DirectFileDownload",
+        "download-file-2",
+        json!({"target":"message","channelId":"1","messageId":"m"}),
+    );
+    rig.pump();
+    assert_eq!(rig.storage("DirectFileDownload")["saved"], json!(["b.txt", 2]));
+    rig.disable("DirectFileDownload");
+    crate::api::state::reset();
+}
+
+#[test]
 fn channel_tabs_keep_bookmarks_without_a_second_tab_bar() {
     let mut rig = Rig::new();
     crate::api::state::reset();

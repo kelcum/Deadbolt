@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 97 are at parity, 190 are partial, 72 are stubs and 3 have no upstream.
+Of 362 plugins, 97 are at parity, 191 are partial, 71 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -95,6 +95,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | dearrow | Replaces titles and thumbnails in live messages and history. Each video has a toggle below the message. The native embed lacks an inline button. |
 | declutter | only profile cosmetics (decorations, nameplates, effects, frames, clan tags, name styles) stripped from gateway payloads and boost bar; not read: alwaysShowUsername, shop/quests/library/family center above DMs, billing settings, gift button, unavailable emoji picker categories, audio menus, account popout badges/orbs/invisible warning; button tooltips only removed for plugin user-area buttons; REST-loaded history and profiles not decluttered |
 | decor | Draws Decor assets over member list avatars. Other avatar surfaces, uploads and the in-app authorization flow are missing. |
+| directFileDownload | Downloads selected Discord attachments from the message and attachment menus. The inline download button still uses Phoenix's handler. Files over the fetch limit fall back to the browser. |
 | disableCameras | unclear match: upstream forces self_video false in the RTC connection identify, port rewrites other users gateway voice states to self_video false, so their cameras may be hidden entirely instead of off by default and cannot be opened |
 | downloadAllAttachments | attachments over the 32 MiB plugin fetch limit fail, and large ones can exceed the 256 MiB plugin heap long before upstream's 1 GiB cap |
 | draftNavigator | lists only drafts of channels whose chat input was drawn since Phoenix started, not on arm64, no button on the settings page |
@@ -240,7 +241,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 
 | Plugin | Missing |
 | --- | --- |
-| directFileDownload | metadata only, download links are not intercepted to save files directly (unclear whether Phoenix already does this natively) |
 | disableCallIdle | only keeps outgoing presence non-idle while in voice; the client-side 3 minute DM call idle timeout and the client idle move to the AFK channel are not disabled (unclear whether presence rewriting affects either) |
 | discordDevBanner | format editor and preview only, no developer banner is shown in the client; build channel, number and hash are placeholders instead of the real Phoenix build |
 | dragFavoriteEmotes | metadata only, favorite emotes cannot be reordered by dragging |
