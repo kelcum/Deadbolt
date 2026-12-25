@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 97 are at parity, 203 are partial, 61 are stubs and 3 have no upstream.
+Of 364 plugins, 97 are at parity, 204 are partial, 60 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -130,6 +130,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | gifMaker | Message and image menus support attachments and embedded images. Speech bubbles use sliders. Preview shows the first edited frame. Missing video, Google Fonts, GIF picker editing and direct sending. |
 | githubRepos | Linked profiles show language icons and open a repository browser with organization groups. No dedicated GitHub tab in the full profile. |
 | globalBadges | Custom endpoints require HTTPS. Client filters apply to cached badges without another request. Round icons, copy actions and the server invite still need live checks. |
+| greetStickerPicker | The message menu opens a picker with six welcome stickers, greet mode and multi-greet. The native wave button is unchanged. |
 | guildPickerDumper | emoji and Lottie sticker URLs use cdn.discordapp.com instead of the media proxy |
 | hideAttachments | hidden messages fetched from history after start are not re-hidden (only cached messages and MESSAGE_CREATE or UPDATE are stripped); messages outside the cached last 50 of a channel show the button even without media |
 | hideChatButtons | Detects disabled Send. Windows and Linux arm64 need live verification. Other native actions keep the toggle visible |
@@ -258,7 +259,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fixSpotifyEmbeds | volume is applied through the audio processor, which per equicord.d.ts covers plugin audio and Discord sounds, not Spotify embed playback; unclear whether Phoenix embed audio passes through it |
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
-| greetStickerPicker | no list of welcome stickers to pick from, the message menu item only sends the default Wumpus sticker or IDs from hidden settings; not attached to the Wave to say hi button; no greet mode radio or Unholy Multi-Greet checkbox submenu |
 | homeTyping | name only, home button never shows a typing indicator |
 | imageFilename | settings only, no filename or URL tooltip on images |
 | imageZoom | no magnifier lens on images, scroll zoom or shift scroll lens size; CSS for a lens class nothing renders; Zoom, Lens Size and Zoom Speed are rows that cycle values instead of sliders; invertScroll unused |
