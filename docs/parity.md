@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 101 are at parity, 225 are partial, 35 are stubs and 3 have no upstream.
+Of 364 plugins, 101 are at parity, 226 are partial, 34 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -220,6 +220,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | scheduledMessages | local phantom messages show scheduled times and store reactions. Missing attachment scheduling. Native display and reaction refresh need live verification |
 | searchFix | flips sort order and resets offsets above 5000 in the native search builder. Falls back to blocking oversized GETs if the hook misses. Live pagination needs verification |
 | sedEnhanced | targets the author's own reply target and rejects foreign or incomplete references. Without a reply or cached target it checks only the last 50 loaded messages |
+| sekaiStickers | chat button opens a sticker editor with 359 choices, curved and rotated captions, PNG preview, save and auto-close. Uses the system font, limits text to 256 characters and eight lines, and lacks attachment staging. Image hosting needs a live check |
 | sendTimestamps | plain text date input instead of a date picker |
 | serverInfo | no click to view the server icon or banner full size, user rows do not open profiles, mutual users tab shows no mutual server icons, owner avatar not clickable; no info icon on the server header menu row |
 | showAllMessageButtons | only forces the delete button and hides quick reacts, the rest of the shift-expanded hover bar is not forced (unclear), pin is a plugin popover button rather than the native pin button and shows without checking pin permission |
@@ -292,7 +293,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | profileSets | only lists stored presets in an alert from a profile button; no settings tab, cannot save, load, update, rename, delete, reorder, export or import presets, no server section picker, no toolbox action |
 | quoter | no implementation, no quote image creation from a message, settings not read |
 | reactErrorDecoder | no implementation; Phoenix has no React so there are no minified React errors to decode |
-| sekaiStickers | settings only, no chat bar button, no sticker maker modal, AutoCloseModal not read |
 | serverSearch | no implementation, no search button in the server list to open the quick switcher |
 | shikiCodeblocks | no Shiki syntax highlighting, no codeblock header with language name or devicon, no copy button; only registers CSS for theme background and foreground colors; tryDiscordHighlighter and ignoredLanguages not read |
 | sidebarChat | sidebar is only a header bar panel listing 8 recent messages as text, no real chat view, no sending or live updates; popout just navigates via a discord:// link instead of opening a separate window; popoutAlwaysOnTop not read; no popout header bar button for the current channel |

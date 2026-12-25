@@ -549,6 +549,72 @@ fn more_commands_resizes_gifs_and_builds_an_avatar_cloud() {
 }
 
 #[test]
+fn sekai_stickers_switch_poses_and_save_captioned_pngs() {
+    let mut rig = Rig::new();
+    let plugin = "SekaiStickers";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name SekaiStickers\n"))
+        .unwrap();
+    settings_model::set("plugins.SekaiStickers.enabled", true);
+    settings_model::set("plugins.SekaiStickers.AutoCloseModal", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord,fetch) => {\n",
+            code,
+            r#"
+        })({...equicord,
+            images:{
+                decode:async () => [{width:300,height:300}],
+                text:async (width,caption,{size,color}) => {
+                    equicord.storage.set("caption",[caption,size,color]);
+                    return {width,height:1,data:new Uint8Array(width*4).fill(255)};
+                },
+                canvas:async (w,h,layers) => {
+                    equicord.storage.set("frame",[w,h,layers[0].x,layers.length,layers.at(-1).image.data?.some(x=>x)]);
+                    return {};
+                },
+                encodePng:async () => new Uint8Array([1,2])
+            },
+            files:{...equicord.files,saveBytes:async (name,bytes) => {
+                equicord.storage.set("saved",[name,...bytes]);
+                return true;
+            }},
+            ui:{...equicord.ui,modals:{...equicord.ui.modals,open(opts) {
+                let started = false;
+                return {
+                    close() {equicord.storage.set("closed",true);opts.onClose();},
+                    update({body}) {
+                        if (started || body.children[1].type!=="image") return;
+                        started = true;
+                        opts.onAction("character","0");
+                        opts.onAction("pose","2");
+                        opts.onAction("caption","Test");
+                        opts.onAction("curve");
+                        opts.onAction("save");
+                    }
+                };
+            }}}
+        },async url=>{
+            equicord.storage.set("url",url);
+            return {ok:true,bytes:async()=>new Uint8Array([1])};
+        });
+    "#,
+        ]
+        .concat(),
+    );
+    rig.click("chat_button", plugin, "sekai-stickers", json!({"channelId":"41"}));
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_eq!(data["url"], "https://st.ayaka.one/img/airi/Airi_02.png");
+    assert_eq!(data["caption"], json!(["Test", 28, 0xfb8aacff_u32]));
+    assert_eq!(data["frame"], json!([296, 256, 20, 3, true]));
+    assert_eq!(data["saved"], json!(["Airi_02.png", 1, 2]));
+    assert_eq!(data["closed"], true);
+}
+
+#[test]
 fn remix_opens_the_selected_attachment_and_exports_the_rotated_crop() {
     let mut rig = Rig::new();
     let (_, code) = BUILTIN
