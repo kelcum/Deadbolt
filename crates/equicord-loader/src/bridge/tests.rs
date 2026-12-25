@@ -9731,6 +9731,21 @@ fn batch7_rest_and_navigation_plugins_husk_dms_and_newplugins() {
 }
 
 #[test]
+fn mpv_menu_only_offers_the_selected_video() {
+    let mut rig = Rig::new();
+    rig.builtin("OpenInMpv");
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"59","channel_id":"20","attachments":[{"id":"1","url":"https://cdn.discordapp.com/video.mp4"},{"id":"2","url":"https://cdn.discordapp.com/photo.png"}],"embeds":[{"video":{"url":"https://media.discordapp.net/clip.mp4"}}]}"#,
+    );
+    for (id, expected) in [("1", true), ("2", false), ("3", false)] {
+        let menu = json!({"navId":"attachment-link-context","navIds":["attachment-link-context"],"channelId":"20","messageId":"59","attachmentId":id,"children":[[{"id":"copy-native-link","native":0}]]});
+        let shown = matches!(rig.before("equicord:context-menu-patch",&menu.to_string()),Some(Verdict::Replace(rows)) if rows.contains("open-in-mpv"));
+        assert_eq!(shown, expected);
+    }
+}
+
+#[test]
 fn notification_titles_skip_focused_muted_and_disabled_alerts() {
     use crate::api::state;
     use crate::plugin_api::notifications::{CARDS, card};
