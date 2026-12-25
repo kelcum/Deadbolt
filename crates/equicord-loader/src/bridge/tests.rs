@@ -17970,8 +17970,27 @@ fn media_playback_speed_controls_only_start_on_play() {
     assert_valid_ui_node(&view, plugin);
     let rows = view["children"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0]["children"][3]["text"], "1.5x");
-    assert_eq!(rows[1]["children"][3]["text"], "0.75x");
+    assert_eq!(rows[0]["children"][3]["label"], "1.5x");
+    assert_eq!(rows[1]["children"][3]["label"], "0.75x");
+    rig.after(
+        "equicord:extension-action",
+        &json!({
+            "slot":"message_accessory","owner":plugin,"id":plugin,"messageId":"55","channelId":"42",
+            "action":rows[0]["children"][3]["action"]
+        })
+        .to_string(),
+    );
+    rig.pump();
+    let picker = rig.message_accessory(
+        plugin,
+        42,
+        55,
+        json!({"attachments":[{"id":"101","url":url},{"id":"102","url":audio}]}),
+    );
+    let options = picker["children"][1]["children"].as_array().unwrap();
+    assert_eq!(options.len(), 14);
+    assert_eq!(options[5]["active"], true);
+    assert_eq!(options[13]["action"], "rate:101:3.5");
     let mut click =
         |action: &str| {
             rig.after("equicord:extension-action",&json!({
@@ -17988,6 +18007,8 @@ fn media_playback_speed_controls_only_start_on_play() {
         [Op::Load(sound(url, 100.0, 1.75)), Op::Play { looping: false }]
     );
     assert_eq!(click("slower:101"), [Op::Set(sound(url, 100.0, 1.5))]);
+    assert!(click("rate:101:4.5").is_empty());
+    assert_eq!(click("rate:101:3.5"), [Op::Set(sound(url, 100.0, 3.5))]);
     assert_eq!(click("play:101"), [Op::Pause]);
     assert_eq!(click("play:101"), [Op::Play { looping: false }]);
     assert_eq!(
