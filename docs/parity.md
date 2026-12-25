@@ -269,7 +269,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | validUser | Resolves cached mentions in history and shows up to five separate hover or click icons for unknown users. Live messages still prefetch. Missing profile badge, banner, accent and premium updates. |
 | vcDoubleClick | Independent 500 ms windows for cached voice and stage channels at the native join check. No separate handling for invite auto-join or Active Now navigation. |
 | vcNarrator | Windows lists installed speech voices, groups large lists by language and warns about missing voices. Other platforms still use a text field. |
-| viewIcons | no click to open on profile avatars, banners and DM or group DM header icons; images show a link dialog instead of the image modal |
+| viewIcons | Opens image modals from profile buttons, DM and group DM toolbars and context menus. Native avatars, banners and header images are not directly clickable. |
 | viewRaw | code blocks have JSON colors and full copy buttons, but text cannot be selected |
 | voiceButtons | no local mute or local deafen for other users, only server mute with permission; muteSoundboard and disableVideo not read; buttons are a member list header row, not per user buttons in the voice list; Chat opens a discord.com URL externally; showButtonsSelf hide vs disable not distinguished |
 | voiceChannelLog | no play or download buttons on soundboard log entries, soundboardFileType and soundboardVolume not read |
