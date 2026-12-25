@@ -317,7 +317,7 @@ static WORKER: Mutex<Option<Sender<Command>>> = Mutex::new(None);
 #[cfg(test)]
 static TEST_OPS: Mutex<Vec<(String, u32, Op)>> = Mutex::new(Vec::new());
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub fn take_ops() -> Vec<(String, u32, Op)> {
     std::mem::take(&mut *TEST_OPS.lock().unwrap())
 }

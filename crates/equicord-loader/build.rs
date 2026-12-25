@@ -29,7 +29,12 @@ fn main() {
 
     // Strip blank lines, indentation, and full-line comments from the prelude to shrink binary size & JS parse time.
     let mut prelude_min = String::new();
-    for name in ["polyfills.js", "prelude.js"] {
+    let files: &[&str] = if cfg!(feature = "quickjs") {
+        &["polyfills.js", "prelude.js"]
+    } else {
+        &["prelude.js"]
+    };
+    for name in files {
         let path = Path::new(&root).join("src/bridge").join(name);
         println!("cargo:rerun-if-changed={}", path.display());
         for line in fs::read_to_string(&path).unwrap().lines() {

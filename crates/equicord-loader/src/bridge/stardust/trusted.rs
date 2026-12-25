@@ -1,4 +1,5 @@
-use super::{TASK_LIMIT, Worker, host};
+use super::super::host;
+use super::{TASK_LIMIT, Worker};
 use crate::api::{fetch::origin, rest::Response};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -90,7 +91,7 @@ impl Session {
                     if method != "host.fetch" || actual != &allowed || Instant::now() >= deadline {
                         return Err("unexpected public fetch request".into());
                     }
-                    host::fetch(actual, |_, url| allowed["path"] == url)
+                    host::public_fetch(actual, |_, url| allowed["path"] == url)
                 },
             )
             .map_err(|e| e.to_string())?;
