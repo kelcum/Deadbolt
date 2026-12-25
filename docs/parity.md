@@ -53,7 +53,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterBlockedUsers | Search by name or ID, copy names and open profiles from plugin settings. Native list search, profile prompt handling and merging hidden groups remain. |
 | betterCommands | autoFillArguments is unused. /refresh fetches the channel, guild and selected application or user indexes. Phoenix cache refresh is unverified. |
 | betterFolders | closeOthers, closeAllFolders, closeServerFolder and forceOpen use native folder actions. Expansion tracking starts when the hooks load. Missing sidebar, sidebarAnim, closeAllHomeButton, keepIcons and showFolderIcon. |
-| betterForwards | The footer links to the original message and shows the cached source server, channel and time. Missing dontFollowForwards, selfForward, the attachment and embed picker, and source server popouts. The resend hook only handles requests that reach it. |
+| betterForwards | Footer actions open the original message or a separate server preview using cached or public data. Missing native hover popouts, dontFollowForwards, selfForward and the attachment and embed picker. The resend hook only handles requests that reach it. |
 | betterGifAltText | Updates live and loaded messages, including forwards. GIFV embeds use titles. Native alt text in the image modal is unverified. |
 | betterImageEditor | Import originals and reopen crops in plugin settings. Zoom, position and quarter turns persist after export. Phoenix's own editor does not expose the original picture or shelf. |
 | betterInvites | Shows the inviter, expiry, server description, member counts and destination channel below the invite. Browsing server channels and integration into the native card remain. |

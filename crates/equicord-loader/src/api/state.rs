@@ -571,6 +571,7 @@ fn record_guild(state: &mut ClientState, guild: &Value, self_member: Option<Valu
     let summary = json!({
         "id": gid,
         "name": field("name").and_then(Value::as_str).unwrap_or_default(),
+        "description": field("description"),
         "icon": field("icon").cloned().unwrap_or(Value::Null),
         "owner_id": field("owner_id").cloned().unwrap_or(Value::Null),
         "rules_channel_id": field("rules_channel_id"),
