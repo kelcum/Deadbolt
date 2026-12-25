@@ -36,6 +36,7 @@ pub const MENU_OWNER: &str = "ChatInputButtonAPI";
 static APPEND: AtomicUsize = AtomicUsize::new(0);
 static COMPOSER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static COMPOSER_CHANNEL: AtomicU64 = AtomicU64::new(0);
+pub(crate) static COMPOSER_CX: AtomicUsize = AtomicUsize::new(0);
 pub static MAIN_CHANNEL: AtomicU64 = AtomicU64::new(0);
 
 fn on_chat_button_click(arg: &'static str) {
@@ -1151,10 +1152,13 @@ core::arch::global_asm!(
     "eq_composer_entry:",
     "    adrp x16, {channel}",
     "    str x1, [x16, :lo12:{channel}]",
+    "    adrp x16, {cx}",
+    "    str x4, [x16, :lo12:{cx}]",
     "    adrp x16, {tramp}",
     "    ldr x16, [x16, :lo12:{tramp}]",
     "    br x16",
     channel = sym COMPOSER_CHANNEL,
+    cx = sym COMPOSER_CX,
     tramp = sym COMPOSER_TRAMP,
 );
 
@@ -1165,10 +1169,13 @@ core::arch::global_asm!(
     "_eq_composer_entry:",
     "    adrp x16, {channel}@PAGE",
     "    str x1, [x16, {channel}@PAGEOFF]",
+    "    adrp x16, {cx}@PAGE",
+    "    str x4, [x16, {cx}@PAGEOFF]",
     "    adrp x16, {tramp}@PAGE",
     "    ldr x16, [x16, {tramp}@PAGEOFF]",
     "    br x16",
     channel = sym COMPOSER_CHANNEL,
+    cx = sym COMPOSER_CX,
     tramp = sym COMPOSER_TRAMP,
 );
 
@@ -1181,7 +1188,9 @@ extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b:
     COMPOSER_CHANNEL.store(channel, Ordering::Relaxed);
     // SAFETY: set before the entry is patched.
     let original: Compose = unsafe { std::mem::transmute(COMPOSER_TRAMP.load(Ordering::Acquire)) };
+    let previous_cx = COMPOSER_CX.swap(c, Ordering::Relaxed);
     let built = original(out, pane, channel, a, b, c);
+    COMPOSER_CX.store(previous_cx, Ordering::Relaxed);
     native::ELEMENTS.set(previous);
     // SAFETY: Phoenix built the composer from this pane and its Context, the last argument, on the main thread.
     let _ = std::panic::catch_unwind(|| unsafe { super::composer::remember(pane, channel, c) });
@@ -1310,6 +1319,9 @@ pub fn install(image: &Image) -> String {
         return format!("chat_bar: {err}");
     }
     std::mem::forget(hook);
+    if let Err(err) = crate::patches::better_upload_button::install_menu(image, row.render) {
+        crate::log(&format!("BetterUploadButton: {err}"));
+    }
     if row.children.is_none()
         && let Err(err) = native::install(image, &row)
     {
@@ -1409,6 +1421,8 @@ mod tests {
             let mut pins = Pins::open(&image, "chat_bar");
             pins.address("entry", row.render);
             pins.address("caller", row.caller);
+            let (attach, _) = crate::patches::better_upload_button::attach_row(&image, row.render).unwrap();
+            pins.address("attach_row", attach);
             pins.address("action_row", row.site);
             pins.address("append", row.append);
             if let Some(layout) = row.children {

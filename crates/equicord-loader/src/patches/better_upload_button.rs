@@ -6,9 +6,11 @@ use iced_x86::Mnemonic;
 
 use super::locate::{read_u32, x86_code, x86_entry, x86_has_immediate};
 use crate::api::settings_model;
+use crate::components::gpui::{self, Div, Gpui};
+use crate::patches::open_channel;
 use crate::utils::arm64::{self, Ins};
-use crate::utils::hook::Hook;
-use crate::utils::image::{Branch, Image};
+use crate::utils::hook::{Hook, replace_direct_call};
+use crate::utils::image::{Branch, Callees, Image};
 
 static UPLOAD_BTN_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -64,6 +66,82 @@ pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
             matches.len()
         )),
     }
+}
+
+pub(crate) fn attach_row(image: &Image, render: usize) -> Result<(usize, usize), String> {
+    let (_, end) = image.function_bounds(render).ok_or("composer bounds missing")?;
+    let marker = |key: &[u8]| {
+        let mut refs = image
+            .find(key)
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .filter(|site| (render..end).contains(site));
+        refs.next().filter(|_| refs.next().is_none())
+    };
+    let start = marker(b"attach-inner").ok_or("attach button missing")?;
+    let field = marker(b"composer-field")
+        .filter(|&site| site > start)
+        .ok_or("composer field missing")?;
+    let child = gpui::locate::basics(image)?.div_child;
+    let mut calls = image
+        .branches(start, field, Callees::DIRECT_AND_SLOT_CALLS)
+        .into_iter()
+        .filter(|&(_, target)| target == child);
+    calls
+        .next()
+        .filter(|_| calls.next().is_none())
+        .ok_or_else(|| "attach button row missing or ambiguous".to_owned())
+}
+
+fn open_menu(arg: &str, app: *mut c_void) {
+    let window = Gpui::main_window() as *mut c_void;
+    let target = UPLOAD_BTN_TRAMP.load(Ordering::Acquire);
+    if target == 0
+        || window.is_null()
+        || open_channel::update_entity().is_none()
+        || !settings_model::get_or("plugins.BetterUploadButton.enabled", false)
+    {
+        return;
+    }
+    let Ok(handle) = serde_json::from_str::<[u64; 4]>(arg) else {
+        return;
+    };
+    let name = "discord_desktop_chat::chat::pane::ChatPaneView";
+    // SAFETY: the trampoline takes the pane, click count, window and pane context.
+    let click: extern "C-unwind" fn(*mut c_void, usize, *mut c_void, *mut c_void) =
+        unsafe { std::mem::transmute(target) };
+    open_channel::update(app, handle, name, |pane, cx| click(pane, 1, window, cx));
+}
+
+static ATTACH_CHILD: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C-unwind" fn append_attach(parent: *mut Div, child: *mut Div) -> Div {
+    let cx = crate::plugin_api::chat_buttons::COMPOSER_CX.load(Ordering::Relaxed) as *const [u64; 5];
+    // SAFETY: this div_child call consumes both Divs inside the hooked composer render, while its Context is live.
+    unsafe {
+        if cx.is_null()
+            || !gpui::is_ready()
+            || UPLOAD_BTN_TRAMP.load(Ordering::Acquire) == 0
+            || !settings_model::get_or("plugins.BetterUploadButton.enabled", false)
+        {
+            let original: unsafe extern "C-unwind" fn(*mut Div, *mut Div) -> Div =
+                std::mem::transmute(ATTACH_CHILD.load(Ordering::Acquire));
+            return original(parent, child);
+        }
+        let [_, handle @ ..] = cx.read();
+        let g = Gpui;
+        let button = g.child(g.flex(g.div()), child.read());
+        let button = g.attach_right_click_owned(button, &serde_json::to_string(&handle).unwrap(), open_menu);
+        g.child(parent.read(), button)
+    }
+}
+
+pub(crate) fn install_menu(image: &Image, render: usize) -> Result<(), String> {
+    let (site, child) = attach_row(image, render)?;
+    replace_direct_call(image, site, child, append_attach as *const () as usize, || {
+        ATTACH_CHILD.store(child, Ordering::Release);
+        Ok(())
+    })
 }
 
 extern "C" fn upload_button_click_count(click_count: usize) -> usize {
