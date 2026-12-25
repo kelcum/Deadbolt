@@ -11716,6 +11716,45 @@ fn gateway_send_ui_extensions_notices_styles_and_message_updater_work_end_to_end
 }
 
 #[test]
+fn ignore_activities_toggles_current_apps_and_keeps_the_restore_action() {
+    let mut rig = Rig::new();
+    let plugin = "IgnoreActivities";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name IgnoreActivities\n"))
+        .unwrap();
+    settings_model::set("plugins.IgnoreActivities.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord)=>{\n",
+            code,
+            r#"
+    })({...equicord,
+        stores: {...equicord.stores, status: () => ({status:"online", activities:equicord.storage.get("visible", [
+            {application_id:"111",name:"Puzzle"}, {application_id:"111",name:"Puzzle"}, {type:4,name:"Custom Status"}
+        ])})},
+        gateway: {...equicord.gateway, send(_op, data) {equicord.storage.set("visible",data.activities);}}
+    });
+    "#,
+        ]
+        .concat(),
+    );
+    let menu = rig.render_ui(plugin, "idsList").unwrap();
+    assert_valid_ui_node(&menu, "IgnoreActivities.idsList");
+    assert_eq!(menu.to_string().matches("ignore:111").count(), 1);
+    rig.ui_action(plugin, "idsList", "ignore:111", None);
+    assert_eq!(
+        rig.storage(plugin)["visible"],
+        json!([{"type":4,"name":"Custom Status"}])
+    );
+    let menu = rig.render_ui(plugin, "idsList").unwrap().to_string();
+    assert!(menu.contains("unignore:111") && menu.contains("Puzzle"));
+    rig.ui_action(plugin, "idsList", "unignore:111", None);
+    assert!(!rig.render_ui(plugin, "idsList").unwrap().to_string().contains("Puzzle"));
+}
+
+#[test]
 fn ignore_activities_imports_the_selected_custom_rpc_profile() {
     let mut rig = Rig::new();
     rig.builtin("IgnoreActivities");
