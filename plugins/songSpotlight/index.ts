@@ -1,11 +1,12 @@
 import { playAudio } from "@api/AudioPlayer";
+import { openContextMenu } from "@api/ContextMenu";
 import { refreshProfileTab } from "@api/ProfileTabs";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { PresenceStore, UserStore } from "@api/Stores";
 import { copyToClipboard, readClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
-import { openModal } from "@utils/modal";
+import { confirmAction, openModal } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -43,6 +44,29 @@ function saveSongs(list: string[]) {
     Storage.set(SONGS_KEY, list.slice(0, SONG_LIMIT));
     const userId = UserStore.getCurrentUser()?.id;
     if (userId) refreshProfileTab(userId);
+}
+
+function canAddSong(list: string[], url: string) {
+    if (list.length >= SONG_LIMIT) {
+        showToast?.(`You can save at most ${SONG_LIMIT} songs.`, "warning");
+        return false;
+    }
+    if (list.includes(url)) {
+        showToast?.("Song is already in your Spotlight.", "warning");
+        return false;
+    }
+    return true;
+}
+
+function removeSong(list: string[], index: number) {
+    if (!Number.isInteger(index) || index < 0 || index >= list.length) return;
+    if (playingUrl === list[index]) stopPreview();
+    list.splice(index, 1);
+    saveSongs(list);
+}
+
+function editSongs() {
+    openModal({ title: "Song Spotlight", size: "lg", body: { type: "plugin_settings", name: "SongSpotlight" } });
 }
 
 function isValidSongUrl(input: string): boolean {
@@ -197,11 +221,14 @@ function spotifyActivity(userId: string) {
     return Array.isArray(activities) ? activities.find(a => a.name === "Spotify" || a.type === 2) : undefined;
 }
 
-async function songCards(songs: string[]): Promise<Equicord.UiNode[]> {
+async function songCards(songs: string[], inTab = false): Promise<Equicord.UiNode[]> {
     return Promise.all(songs.map(async (url, index): Promise<Equicord.UiNode> => {
         const { title, artist, cover, preview } = await trackInfo(url);
         const children: Equicord.UiNode[] = [];
-        if (cover?.startsWith("https://")) children.push({ type: "image", src: cover, size: 40, radius: 5 });
+        if (cover?.startsWith("https://")) {
+            const art: Equicord.UiNode = { type: "image", src: cover, size: 40, radius: 5 };
+            children.push(inTab ? { type: "stack", action: "open:" + url, children: [art] } : art);
+        }
         const details: Equicord.UiNode[] = [{ type: "text", text: title || labelForUrl(url), weight: 600, size: 13 }];
         if (artist) details.push({ type: "text", text: artist, size: 12, color: "muted" });
         children.push({ type: "stack", gap: 2, flexGrow: 1, children: details });
@@ -215,7 +242,7 @@ async function songCards(songs: string[]): Promise<Equicord.UiNode[]> {
             type: "button", id: "open-" + index, label: "", icon: "icons/LinkExternalSmall.svg", tooltip: "Open song",
             action: "open:" + url, size: "small", variant: "secondary",
         });
-        return { type: "row", align: "center", gap: 6, children };
+        return { type: "row", align: "center", gap: 6, contextAction: inTab ? "menu:" + url : undefined, children };
     }));
 }
 
@@ -394,14 +421,7 @@ const settings = definePluginSettings({
                     return;
                 }
                 const list = getSavedSongs();
-                if (list.length >= SONG_LIMIT) {
-                    showToast?.(`You can save at most ${SONG_LIMIT} songs.`, "warning");
-                    return;
-                }
-                if (list.includes(candidate)) {
-                    showToast?.("Song is already in your Spotlight.", "warning");
-                    return;
-                }
+                if (!canAddSong(list, candidate)) return;
                 list.push(candidate);
                 saveSongs(list);
                 draftUrl = "";
@@ -443,13 +463,7 @@ const settings = definePluginSettings({
                 return;
             }
             if (action.startsWith("remove:")) {
-                const idx = Number(action.slice(7));
-                const list = getSavedSongs();
-                if (idx >= 0 && idx < list.length) {
-                    if (playingUrl === list[idx]) stopPreview();
-                    list.splice(idx, 1);
-                    saveSongs(list);
-                }
+                removeSong(getSavedSongs(), Number(action.slice(7)));
                 return;
             }
             if (action === "copy") {
@@ -516,7 +530,7 @@ definePlugin({
                 ];
                 return { type: "text", text: "No spotlight songs.", color: "muted" };
             }
-            const children = await songCards(songs.slice(0, SONG_LIMIT));
+            const children = await songCards(songs.slice(0, SONG_LIMIT), true);
             return running && children.length ? { type: "stack", gap: 6, children } : null;
         },
     },
@@ -571,13 +585,50 @@ definePlugin({
     },
 
     gateway: {
-        async "equicord:extension-click"({ slot, owner, action, userId }: Equicord.UiClickEvent) {
+        async "equicord:extension-click"({ slot, owner, action, userId, pointer }: Equicord.UiClickEvent) {
             if (owner !== "SongSpotlight" || !action || !["profile_collection", "profile_section", "profile_tab"].includes(slot)) return;
+            if (slot === "profile_tab" && action.startsWith("menu:")) {
+                if (!pointer || !userId) return;
+                const url = action.slice(5);
+                const me = UserStore.getCurrentUser()?.id;
+                const own = userId === me;
+                const songs = own ? getSavedSongs() : remoteCache.get(userId)?.urls;
+                if (!isValidSongUrl(url) || !songs?.includes(url)) return;
+                const items: Equicord.UiMenuItem[] = [];
+                if (copyToClipboard) items.push({
+                    id: "copy-link", label: "Copy link",
+                    action() {
+                        if (copyToClipboard?.(url)) showToast?.("Copied song link.", "success");
+                        else showToast?.("Could not copy song link.", "critical");
+                    },
+                });
+                if (own) items.push({
+                    id: "remove-song", label: "Remove song",
+                    action() {
+                        confirmAction({
+                            title: "Remove song?", body: labelForUrl(url), confirmText: "Remove",
+                            onConfirm() {
+                                if (!running || UserStore.getCurrentUser()?.id !== me) return;
+                                const list = getSavedSongs();
+                                removeSong(list, list.indexOf(url));
+                            },
+                        });
+                    },
+                });
+                else if (me) items.push({
+                    id: "add-song", label: "Add to Song Spotlight",
+                    action() {
+                        if (!running || UserStore.getCurrentUser()?.id !== me || !canAddSong(getSavedSongs(), url)) return;
+                        draftUrl = url;
+                        editSongs();
+                    },
+                });
+                if (items.length) openContextMenu(pointer, "song-spotlight", items);
+                return;
+            }
             if (action.includes(":")) return songAction(action, slot === "profile_tab" ? userId : undefined);
             if (slot === "profile_tab") {
-                if (action === "edit" && userId && userId === UserStore.getCurrentUser()?.id) {
-                    openModal({ title: "Song Spotlight", size: "lg", body: { type: "plugin_settings", name: "SongSpotlight" } });
-                }
+                if (action === "edit" && userId && userId === UserStore.getCurrentUser()?.id) editSongs();
                 if (action === "retry" && userId && remoteCache.get(userId)?.failed) remoteCache.delete(userId);
                 return;
             }
