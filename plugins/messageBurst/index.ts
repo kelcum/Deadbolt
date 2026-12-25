@@ -2,6 +2,7 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -26,6 +27,7 @@ interface LastMessage {
     id: string;
     authorId: string;
     content: string;
+    pending?: string;
     hasAttachments: boolean;
     timestampMs: number;
     type?: number;
@@ -37,6 +39,7 @@ interface ChannelMeta {
 }
 
 let selfId: string | null = null;
+let session = 0;
 const lastByChannel = new Map<string, LastMessage>();
 const channelMeta = new Map<string, ChannelMeta>();
 
@@ -103,6 +106,7 @@ definePlugin({
     },
 
     stop() {
+        session++;
         lastByChannel.clear();
         channelMeta.clear();
         selfId = null;
@@ -110,6 +114,7 @@ definePlugin({
 
     gateway: {
         READY(data: { user?: { id?: string }; private_channels?: Record<string, any>[] }) {
+            session++;
             lastByChannel.clear();
             channelMeta.clear();
             selfId = data.user?.id ?? null;
@@ -176,21 +181,30 @@ definePlugin({
         if (Date.now() - last.timestampMs > windowMs) return;
 
         const separator = settings.store.useSpace ? " " : "\n";
-        const newContent = last.content + separator + message.content;
+        const newContent = (last.pending ?? last.content) + separator + message.content;
         const maxLength = UserStore.getCurrentUser()?.premium_type === 2 ? 4000 : 2000;
         if (newContent.length > maxLength) return;
 
-        const prevContent = last.content;
-        last.content = newContent;
+        const editing = last.pending !== undefined;
+        last.pending = newContent;
+        if (editing) return { cancel: true };
 
-        RestAPI.patch({
-            url: `/channels/${channelId}/messages/${last.id}`,
-            body: { content: newContent },
-        }).catch(() => {
-            if (lastByChannel.get(channelId) === last && last.content === newContent) {
-                last.content = prevContent;
+        const started = session;
+        void (async () => {
+            while (session === started && last.pending !== undefined) {
+                const content = last.pending;
+                try {
+                    await RestAPI.patch({
+                        url: `/channels/${channelId}/messages/${last.id}`,
+                        body: { content },
+                    });
+                    last.content = content;
+                } catch {
+                    if (session === started && last.pending === content) showToast?.("Could not merge the messages.", "danger");
+                }
+                if (last.pending === content) last.pending = undefined;
             }
-        });
+        })();
 
         return { cancel: true };
     },

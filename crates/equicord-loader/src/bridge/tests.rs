@@ -4940,6 +4940,76 @@ fn sticker_blocker_targets_the_selected_sticker_and_restores_history() {
 }
 
 #[test]
+fn message_burst_keeps_queued_text_when_an_earlier_edit_arrives() {
+    let mut rig = Rig::new();
+    let plugin = "MessageBurst";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name MessageBurst\n"))
+        .unwrap();
+    settings_model::set("plugins.MessageBurst.enabled", true);
+    settings_model::set("plugins.MessageBurst.useSpace", true);
+    rig.load(
+        plugin,
+        &[
+            r#"
+            const requests = [], edits = [];
+            equicord.gateway.on("test:finish", ({fail}) => {
+                const {resolve, reject} = requests.shift();
+                if (fail) reject(new Error("failed"));
+                else resolve({});
+            });
+            ((equicord) => {
+            "#,
+            code,
+            r#"
+            })({...equicord,
+                native: {...equicord.native, showToast(text) { equicord.storage.set("toast", text); }},
+                RestAPI: {patch({body}) {
+                    edits.push(body.content);
+                    equicord.storage.set("edits", edits);
+                    return new Promise((resolve, reject) => requests.push({resolve, reject}));
+                }}
+            });
+            "#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"id":"10","channel_id":"1","author":{"id":"100"},"content":"one"}"#,
+    );
+    for part in ["two", "three", "four"] {
+        if part == "four" {
+            rig.after("MESSAGE_UPDATE", r#"{"id":"10","channel_id":"1","content":"one two"}"#);
+        }
+        let message = json!({"channelId":"1","content":part}).to_string();
+        assert!(matches!(rig.before("equicord:send", &message), Some(Verdict::Drop)));
+        rig.pump();
+    }
+    assert_eq!(rig.storage(plugin)["edits"], json!(["one two"]));
+    rig.after("test:finish", "{}");
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["edits"], json!(["one two", "one two three four"]));
+    rig.after("test:finish", r#"{"fail":true}"#);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["toast"], "Could not merge the messages.");
+    for part in ["five", "six"] {
+        let message = json!({"channelId":"1","content":part}).to_string();
+        assert!(matches!(rig.before("equicord:send", &message), Some(Verdict::Drop)));
+    }
+    rig.after("READY", r#"{"user":{"id":"200"}}"#);
+    rig.after("test:finish", "{}");
+    rig.pump();
+    assert_eq!(
+        rig.storage(plugin)["edits"],
+        json!(["one two", "one two three four", "one two five"])
+    );
+}
+
+#[test]
 fn sticker_blocker_at_someone_sed_enhanced_and_message_burst() {
     let mut rig = Rig::new();
 
