@@ -1297,7 +1297,8 @@ declare namespace Equicord {
         readonly user: Record<string, any> & { readonly id: string; };
     }
 
-    type ProfileTabFactory = (props: ProfileTabProps) => ProfileSection | Promise<ProfileSection>;
+    type ProfileTabResult = ProfileSection | { label: string; content: ProfileSection; };
+    type ProfileTabFactory = (props: ProfileTabProps) => ProfileTabResult | Promise<ProfileTabResult>;
 
     interface ProfileTabRegistry {
         addProfileTab(id: string, label: string, render: ProfileTabFactory, priority?: number): void;

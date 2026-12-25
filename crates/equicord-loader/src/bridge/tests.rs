@@ -18288,6 +18288,53 @@ fn profile_tabs_are_modal_only_and_keep_each_users_selection() {
 }
 
 #[test]
+fn profile_tab_labels_follow_the_render_for_each_user() {
+    use crate::plugin_api::profile_sections::{select_tab, test_age_tabs, test_tabs};
+    let mut rig = Rig::new();
+    rig.load(
+        "TabNames",
+        r#"
+        let mode = 0;
+        equicord.definePlugin({
+            renderProfileTab: { label:"Default", async render({ userId }) {
+                const content = { type:"button", label:"Open", action:"open" };
+                if (mode === 1) return content;
+                if (mode === 2) return { label:"Hidden", content:null };
+                return { label:"  Profile " + userId + "  ", content };
+            }},
+            start() {
+                equicord.ui.profileTabs.addProfileTab("empty", "Empty", () => ({ label:" ", content:"bad" }));
+            },
+            gateway: { CHANGE_TAB:()=>mode++ }
+        });
+        "#,
+    );
+    let user = 848339671629299742;
+    test_tabs(user);
+    test_tabs(user + 1);
+    rig.pump();
+    let (tabs, _) = test_tabs(user);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].0, format!("Profile {user}"));
+    assert_eq!(tabs[0].1["label"], "Open");
+    select_tab(user, Some(("TabNames", "TabNames")));
+    rig.after("CHANGE_TAB", "{}");
+    test_age_tabs(user);
+    test_tabs(user);
+    rig.pump();
+    let (tabs, selected) = test_tabs(user);
+    assert_eq!(tabs[0].0, "Default");
+    assert_eq!(selected, Some(0));
+    assert_eq!(test_tabs(user + 1).0[0].0, format!("Profile {}", user + 1));
+    rig.after("CHANGE_TAB", "{}");
+    test_age_tabs(user);
+    test_tabs(user);
+    rig.pump();
+    assert_eq!(test_tabs(user), (Vec::new(), None));
+    rig.disable("TabNames");
+}
+
+#[test]
 fn profile_sections_render_per_user_and_side_in_priority_order() {
     use crate::plugin_api::profile_sections::{test_age_sections, test_sections};
 
