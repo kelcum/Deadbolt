@@ -330,11 +330,18 @@ fn on_attach() {
     let settings = host.as_ref().map(components::settings::install);
     #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
     if let Some(image) = host.as_ref() {
-        status.push(match crate::plugin_api::profile_sections::tabs::install(image) {
+        let gpui = crate::plugin_api::profile_sections::tabs::install(image);
+        let leyline = crate::plugin_api::profile_sections::leyline::install(image);
+        if (gpui.is_ok() || leyline.is_ok())
+            && let Err(err) = crate::plugin_api::profile_sections::tabs::install_open(image)
+        {
+            status.push(format!("profile_tabs: cannot reset tabs on open, {err}"));
+        }
+        status.push(match gpui {
             Ok(()) => "profile_tabs: hooked the GPUI tab body".into(),
             Err(err) => format!("profile_tabs: {err}"),
         });
-        status.push(match crate::plugin_api::profile_sections::leyline::install(image) {
+        status.push(match leyline {
             Ok(()) => "profile_tabs: hooked the Leyline tab body".into(),
             Err(err) => format!("profile_tabs: Leyline {err}"),
         });

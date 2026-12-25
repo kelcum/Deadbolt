@@ -984,6 +984,12 @@ enum Placement {
 }
 
 #[cfg(any(test, all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+pub(crate) fn reset_tabs(user: u64) {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    registry.profiles.remove(&(user, View::Tabs));
+}
+
+#[cfg(any(test, all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
 pub(crate) fn select_tab(user: u64, tab: Option<(&str, &str)>) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     let request = registry.next_request;
