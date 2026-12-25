@@ -2,6 +2,7 @@ import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { ChannelStore, MessageStore, SelectedChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { findAuthorMessage } from "@utils/messageSearch";
 import { openChannel, openExternal, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -80,15 +81,8 @@ async function jumpToMessageAuthor(event: Equicord.UiClickEvent, first: boolean)
     if (!authorId || !guildId) return;
 
     try {
-        const { body } = await RestAPI.get<{ messages?: { id: string; channel_id?: string; author?: { id?: string; }; hit?: boolean; }[][]; }>({
-            url: `/guilds/${guildId}/messages/search`,
-            query: { channel_id: channelId, author_id: authorId, sort_by: "timestamp", sort_order: first ? "asc" : "desc" },
-        });
-        const matches = body?.messages?.flat().filter(message => message.hit !== false
-            && (!message.channel_id || message.channel_id === channelId)
-            && message.author?.id === authorId);
-        const target = matches?.find(message => message.hit) ?? matches?.[0];
-        if (target?.id) openMessage(guildId, channelId, target.id);
+        const target = await findAuthorMessage(guildId, channelId, authorId, first ? "asc" : "desc");
+        if (target) openMessage(guildId, channelId, target);
         else showToast?.("No messages found from this user in this channel.", "critical");
     } catch {
         showToast?.("Failed to search for messages.", "critical");
