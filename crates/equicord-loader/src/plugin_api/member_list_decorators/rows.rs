@@ -176,8 +176,22 @@ extern "C-unwind" fn name_detour(
     let (Some(row), Some(native)) = (row, better_activities::native()) else {
         return element;
     };
+    if element == 0 {
+        return element;
+    }
+    let element = if let Some(color) = crate::patches::custom_user_colors::member_color(user) {
+        // SAFETY: the name builder returns an owned leyline element, as consumed by push_element below.
+        unsafe {
+            native.styled(element, |style| {
+                style.put(style.layout.text_color, 1u32);
+                style.put(style.layout.text_color + 4, color);
+            })
+        }
+    } else {
+        element
+    };
     let decorations = shown(row);
-    if element == 0 || decorations.is_empty() {
+    if decorations.is_empty() {
         return element;
     }
     // SAFETY: the name is an owned element, which the new line takes over and the row gets instead.

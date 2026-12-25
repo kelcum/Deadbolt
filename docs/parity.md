@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 99 are at parity, 206 are partial, 56 are stubs and 3 have no upstream.
+Of 364 plugins, 99 are at parity, 207 are partial, 55 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -148,6 +148,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | invisibleChat | Shows a hidden message indicator and Decrypt only for recognized content. The local encoding remains incompatible with upstream StegCloak. |
 | inviteDefaults | Fills missing fields and replaces the standard seven day, unlimited, permanent membership combination on submission. Cannot distinguish an explicit choice of that combination. The dialog still shows Phoenix defaults. |
 | iRememberYou | Groups users by server with avatars, profile actions and search. The list is in plugin settings. Initial member collection is limited to 1000 members per owned server. |
+| ircColors | Colors cached message authors and guild member names. Preserving role colors leaves all member rows unchanged. Native colors need live verification. |
 | jumpToTop | jumps by opening a discord:// link through the OS handler, which on Windows and Linux may open normal Discord instead of navigating Phoenix (unclear); button still shows on forum posts and only errors when clicked |
 | keepCurrentChannel | does not navigate back automatically, only shows a notice whose Jump button opens a discord:// link through the OS handler (unclear if it reaches Phoenix); current channel is guessed from REST requests instead of channel selection; account switch still goes home |
 | keywordNotify | no Keywords tab in the inbox popout, the match log is a text list in plugin settings instead of rendered messages; jump from the log goes through a link (unclear) |
@@ -262,7 +263,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
 | instantScreenshare | Uses native mute and deafen controls. Only requests stream creation. Desktop capture, source selection, keybind, audio and preview integration are still missing. |
-| ircColors | settings only, usernames in chat and member list are never recolored |
 | keyboardNavigation | settings only, the hotkey is never listened for and there is no command palette or any of its actions |
 | loadingQuotes | settings only, loading screen quotes are never replaced |
 | markdownTables | settings only, tables are never rendered and there is no Table or Raw toggle |

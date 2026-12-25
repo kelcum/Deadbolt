@@ -23,6 +23,7 @@ export const setLocalActivity = equicord.native.setLocalActivity?.bind(equicord.
 export const setMemberBanners = equicord.native.setMemberBanners?.bind(equicord.native);
 export const setEditUserBanners = equicord.native.setEditUserBanners?.bind(equicord.native);
 export const setCustomUserColors = equicord.native.setCustomUserColors?.bind(equicord.native);
+export const setIrcColors = equicord.native.setIrcColors?.bind(equicord.native);
 export const setEditUserColors = equicord.native.setEditUserColors?.bind(equicord.native);
 export const setUsrbgBanners = equicord.native.setUsrbgBanners?.bind(equicord.native);
 export const profileBanners = equicord.native.profileBanners?.bind(equicord.native);
