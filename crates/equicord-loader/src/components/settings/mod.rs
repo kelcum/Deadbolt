@@ -511,9 +511,7 @@ fn render_page(g: &gpui::Gpui, page: usize, scroll: Option<(f32, f32)>) -> gpui:
         Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(g, name, tabs::updater::render),
         Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(g, name, tabs::changelog::render),
         Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => render_when_ready(g, name, tabs::cloud::render),
-        Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
-            render_when_ready(g, name, tabs::backup_restore::render)
-        }
+        Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => render_when_ready(g, name, tabs::backup_restore::render),
         Some(&(name, ..)) => render_tab(g, name, scroll),
         _ => g.div(),
     }
