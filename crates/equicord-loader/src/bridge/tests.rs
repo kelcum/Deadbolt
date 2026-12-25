@@ -11169,6 +11169,80 @@ fn download_all_attachments_only_offers_original_urls_when_enabled() {
 }
 
 #[test]
+fn find_reply_checks_uncached_targets_and_discards_late_jumps() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{POPOVER, resolve_nodes};
+
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let plugin = "FindReply";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name FindReply\n"))
+        .unwrap();
+    settings_model::set("plugins.FindReply.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            r#"
+        let finish;
+        equicord.gateway.on("test:reply", data => finish({body:[data]}));
+        ((equicord) => {
+        "#,
+            code,
+            r#"
+        })({...equicord,
+            native: {...equicord.native, openChannel: (...args) => equicord.storage.set("jump", args)},
+            RestAPI: {get({query}) {
+                equicord.storage.set("after", query.after);
+                return new Promise(resolve => {finish = resolve;});
+            }}
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"14","channel_id":"50","message_reference":{"message_id":"10"}}"#,
+    );
+    let render = |id| resolve_nodes(POPOVER, 50, id, visible_for_slot(POPOVER));
+    render(10);
+    render(11);
+    rig.pump();
+    assert_eq!(render(10)[0].meta["label"], "Jump to Reply");
+    assert!(render(11).is_empty());
+    rig.click(
+        POPOVER,
+        plugin,
+        plugin,
+        json!({"channelId":"50","messageId":"10","guildId":"9"}),
+    );
+    assert_eq!(rig.storage(plugin)["jump"], json!(["50", "9", "14"]));
+    let key = "plugins.FindReply.hideButtonIfNoReply";
+    settings_model::set(key, false);
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    render(12);
+    rig.pump();
+    rig.click(
+        POPOVER,
+        plugin,
+        plugin,
+        json!({"channelId":"50","messageId":"12","guildId":"9"}),
+    );
+    assert_eq!(rig.storage(plugin)["after"], "12");
+    rig.after("equicord:channel-select", r#"{"channelId":"51"}"#);
+    rig.after(
+        "test:reply",
+        r#"{"id":"15","channel_id":"50","message_reference":{"message_id":"12"}}"#,
+    );
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["jump"], json!(["50", "9", "14"]));
+    settings_model::remove(key);
+    crate::api::state::reset();
+}
+
+#[test]
 fn message_popover_factories_click_the_latest_item_of_their_message_and_follow_the_ui_switch() {
     use crate::plugin_api::extensions::visible_for_slot;
     use crate::plugin_api::message_accessories::{POPOVER, invalidate_slot, resolve_nodes};
