@@ -142,6 +142,7 @@ impl std::fmt::Display for ElementId {
 pub(crate) struct PointerTarget {
     pub id: ElementId,
     pub native_id: String,
+    pub native_key: Option<u64>,
     pub suppresses_hitbox: bool,
     pub hover_actor: bool,
     pub surface: &'static str,

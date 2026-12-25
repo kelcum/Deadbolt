@@ -8679,6 +8679,55 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
 }
 
 #[test]
+fn dragify_inserts_only_on_a_drop_in_the_same_chat() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name Dragify\n"))
+        .unwrap();
+    rig.load("Dragify", &[
+        "((equicord) => {\n", code,
+        r#"
+        })({
+            ...equicord,
+            stores: {
+                ...equicord.stores,
+                activeChannelId: () => equicord.storage.get("channel") || "123",
+                channel: id => ({ id, guild_id: "123" }),
+                user: id => ({ id }),
+            },
+            composer: { insertText: text => equicord.storage.set("inserted", text) },
+            SurfaceClasses: {
+                ...equicord.SurfaceClasses,
+                addSurfacePropsProvider(_, get) {
+                    const {onMouseDownCapture, onMouseMoveCapture} = get();
+                    const rect = () => ({left:0,top:0,right:200,bottom:200});
+                    equicord.gateway.on("test-drag", ({kind}) => {
+                        const row = {nativeId:kind, nativeKey:"123456789012345678", getBoundingClientRect:rect};
+                        onMouseDownCapture({button:0, clientX:5, clientY:5, composedPath:()=>[row,{nativeId:"member-list"}]});
+                        onMouseMoveCapture({buttons:1,composedPath:()=>[{nativeId:"composer-area", getBoundingClientRect:rect}]});
+                    });
+                    equicord.gateway.on("test-switch", () => equicord.storage.set("channel","456"));
+                    return () => {};
+                }
+            }
+        });"#,
+    ].concat());
+    rig.pump();
+    rig.after("test-drag", r#"{"kind":"member"}"#);
+    rig.after("equicord:mouseup", r#"{"button":0,"clientX":300,"clientY":15}"#);
+    assert!(rig.storage("Dragify")["inserted"].is_null());
+    rig.after("test-drag", r#"{"kind":"ch"}"#);
+    rig.after("equicord:mouseup", r#"{"button":0,"clientX":80,"clientY":15}"#);
+    assert_eq!(rig.storage("Dragify")["inserted"], "<#123456789012345678>");
+    rig.after("test-drag", r#"{"kind":"member"}"#);
+    rig.after("test-switch", "{}");
+    rig.after("equicord:mouseup", r#"{"button":0,"clientX":80,"clientY":15}"#);
+    assert_eq!(rig.storage("Dragify")["inserted"], "<#123456789012345678>");
+    rig.disable("Dragify");
+}
+
+#[test]
 fn direct_file_download_uses_the_selected_discord_attachment() {
     let mut rig = Rig::new();
     crate::api::state::reset();

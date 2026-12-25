@@ -58,7 +58,7 @@ pub(super) mod surface {
     use crate::plugin_api::surface_classes::{self, FocusTarget, PointerTarget, SurfaceEvent};
 
     pub(in super::super) fn target(value: PointerTarget) -> Value {
-        let snapshot = |node: &PointerTarget| json!({"id":node.id.to_string(),"surface":node.surface,"nativeId":node.native_id,"bounds":node.bounds});
+        let snapshot = |node: &PointerTarget| json!({"id":node.id.to_string(),"surface":node.surface,"nativeId":node.native_id,"nativeKey":node.native_key.map(|key|key.to_string()),"bounds":node.bounds});
         let mut data = snapshot(&value);
         data["parents"] = Value::Array(value.ancestors().map(snapshot).collect());
         data
