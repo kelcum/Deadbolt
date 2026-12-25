@@ -158,11 +158,12 @@ function recordOwnSessions(sessions: unknown, selfId?: string): void {
         }
     }
     recordClientStatus(uid, ownStatus);
+    if (!platforms.has(uid)) platforms.set(uid, {});
 }
 
 function getClientStatus(userId: string): Record<string, string> | undefined {
     const cached = platforms.get(userId);
-    if (cached && Object.keys(cached).length > 0) return cached;
+    if (cached) return cached;
     const storePresence = PresenceStore.getPresence(userId);
     if (storePresence?.client_status && typeof storePresence.client_status === "object") {
         recordClientStatus(userId, storePresence.client_status);
@@ -229,9 +230,7 @@ definePlugin({
             merged_presences?: { friends?: any[]; guilds?: any[][] };
             guilds?: { presences?: { user?: { id?: string }; user_id?: string; client_status?: Record<string, unknown> }[] }[];
         }) {
-            if (Array.isArray(data?.sessions)) {
-                recordOwnSessions(data.sessions, data.user?.id);
-            }
+            platforms.clear();
             if (Array.isArray(data?.presences)) {
                 for (const p of data.presences) recordClientStatus(p?.user?.id ?? p?.user_id, p?.client_status);
             }
@@ -242,6 +241,8 @@ definePlugin({
                     for (const p of g.presences) recordClientStatus(p?.user?.id ?? p?.user_id, p?.client_status);
                 }
             }
+            recordOwnSessions(data?.sessions, data?.user?.id);
+            refreshMemberListDecorators();
             refreshMessageDecorations();
         },
         READY_SUPPLEMENTAL(data: {
@@ -270,10 +271,10 @@ definePlugin({
             }
             refreshMessageDecorations();
         },
-        PRESENCE_UPDATE(p: { user?: { id?: string }; user_id?: string; client_status?: Record<string, unknown> }) {
+        PRESENCE_UPDATE(p: { user?: { id?: string }; user_id?: string; status?: string; client_status?: Record<string, unknown> }) {
             const uid = p?.user?.id ?? p?.user_id;
-            recordClientStatus(uid, p?.client_status);
             if (typeof uid !== "string") return;
+            recordClientStatus(uid, p.status === "offline" ? {} : p.client_status);
             refreshMemberListDecorators(uid);
             refreshMessageDecorations(uid);
         },
@@ -284,6 +285,7 @@ definePlugin({
         },
         SESSIONS_REPLACE(sessions: unknown[]) {
             recordOwnSessions(sessions);
+            refreshMemberListDecorators(UserStore.getCurrentUser()?.id);
             refreshMessageDecorations();
         },
     },

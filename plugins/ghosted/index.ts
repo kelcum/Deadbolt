@@ -24,6 +24,7 @@ interface GhostEntry {
 let ghostedDms: Record<string, GhostEntry> = {};
 const clearedChannels = new Map<string, string>();
 let removeIndicator: (() => void) | null = null;
+let expiryTimer = 0;
 const ghost = "equicord/ghost.svg";
 let started = false;
 
@@ -118,7 +119,7 @@ function isActive(id: string, info: GhostEntry): boolean {
     if (settings.store.ignoreBots && (info.isBot || UserStore.getUser(info.authorId)?.bot)) return false;
     if (settings.store.ignoreGroupDms && (info.group || Number(ChannelStore.getChannel(id)?.type) === 3)) return false;
     const maxAge = Number(settings.store.maxInactiveTimeMs);
-    return !maxAge || Date.now() - info.lastMessageAt <= maxAge;
+    return !maxAge || Date.now() - info.lastMessageAt < maxAge;
 }
 
 function getActiveGhostedEntries(): [string, GhostEntry][] {
@@ -139,7 +140,7 @@ function clearChannelFromGhost(channelId: string): boolean {
 
 function findDmChannelForUser(userId: string): string | undefined {
     for (const [cid, info] of Object.entries(ghostedDms)) {
-        if (info.authorId === userId && Number(ChannelStore.getChannel(cid)?.type) !== 3) return cid;
+        if (info.authorId === userId && !info.group && Number(ChannelStore.getChannel(cid)?.type) !== 3) return cid;
     }
     for (const ch of ChannelStore.getChannels()) {
         if (Number(ch?.type) !== 1 || !Array.isArray(ch?.recipients)) continue;
@@ -273,6 +274,7 @@ function scanCachedDms(): void {
                 lastMessageId: messageId,
                 hasQuestion: typeof last.content === "string" && last.content.includes("?"),
                 isBot: Boolean(last.author?.bot),
+                group: type === 3,
             };
             changed = true;
         }
@@ -281,9 +283,15 @@ function scanCachedDms(): void {
 }
 
 function refreshGhostedBadge(): void {
+    clearTimeout(expiryTimer);
+    const entries = getActiveGhostedEntries();
+    const oldest = entries.at(-1)?.[1];
+    const maxAge = Number(settings.store.maxInactiveTimeMs);
+    if (started && oldest && maxAge > 0) {
+        expiryTimer = setTimeout(refreshGhostedBadge, Math.min(2147483647, Math.max(1, oldest.lastMessageAt + maxAge - Date.now())));
+    }
     refreshMemberListDecorators();
     if (!removeIndicator) return;
-    const entries = getActiveGhostedEntries();
     const count = entries.length;
     updateServerListElement("ghosted-counter", {
         tooltip: getTooltipText(entries),
@@ -339,7 +347,8 @@ definePlugin({
 
     renderNicknameIcon({ userId }) {
         if (!settings.store.showDmIcons) return null;
-        const entry = getActiveGhostedEntries().find(([, info]) => info.authorId === userId);
+        const entry = getActiveGhostedEntries().find(([id, info]) =>
+            info.authorId === userId && !info.group && Number(ChannelStore.getChannel(id)?.type) !== 3);
         return entry && ghostIcon(entry[1]);
     },
 
@@ -356,6 +365,7 @@ definePlugin({
 
     stop() {
         started = false;
+        clearTimeout(expiryTimer);
         removeIndicator?.();
         removeIndicator = null;
         ghostedDms = {};
@@ -402,10 +412,8 @@ definePlugin({
                 return;
             }
 
-            if (isExempt(channelId)) return;
-            if (settings.store.ignoreBots && data?.author?.bot) return;
             const ch = ChannelStore.getChannel(channelId);
-            if (settings.store.ignoreGroupDms && Number(ch?.type) === 3) return;
+            if (ch?.guild_id) return;
 
             const ts = data.timestamp ? Date.parse(String(data.timestamp)) : NaN;
             ghostedDms[channelId] = {
@@ -414,6 +422,7 @@ definePlugin({
                 lastMessageId: messageId,
                 hasQuestion: typeof data.content === "string" && data.content.includes("?"),
                 isBot: Boolean(data?.author?.bot),
+                group: Number(ch?.type) === 3,
             };
             void DataStore.set(STORE_KEY, ghostedDms);
             refreshGhostedBadge();

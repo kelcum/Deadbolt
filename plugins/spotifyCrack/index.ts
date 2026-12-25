@@ -18,6 +18,11 @@ const settings = definePluginSettings({
     },
 });
 
+interface Session {
+    activities?: unknown;
+    status?: string;
+}
+
 let lastSpotifyActivity: Record<string, any> | null = null;
 let selfId: string | null = null;
 
@@ -25,15 +30,15 @@ function isSpotifyActivity(a: any): boolean {
     return Boolean(a && a.type === 2 && (String(a.name ?? "").toLowerCase() === "spotify" || a.id === "spotify:1"));
 }
 
-function captureSpotify(activities: unknown): void {
+function captureSpotify(activities: unknown, idle = false): void {
     if (!Array.isArray(activities)) return;
     const found = activities.find(isSpotifyActivity);
-    if (found) lastSpotifyActivity = found;
+    if (found || !idle) lastSpotifyActivity = found ?? null;
 }
 
 definePlugin({
     name: "SpotifyCrack",
-    description: "Free listen along, no auto-pausing in voice chat, and allows activity to continue playing when idling",
+    description: "Keeps Spotify activity visible while idle and filters automatic pause requests.",
     tags: ["Media", "Utility", "Activity"],
     authors: [Devs.Cyn, Devs.Nuckyz],
     isVencord: true,
@@ -50,27 +55,30 @@ definePlugin({
     },
 
     gateway: {
-        READY(data: { user?: { id?: string }; sessions?: { activities?: unknown }[] }) {
-            if (typeof data?.user?.id === "string") selfId = data.user.id;
-            if (Array.isArray(data?.sessions)) {
-                for (const s of data.sessions) captureSpotify(s?.activities);
-            }
+        READY(data: { user?: { id?: string }; sessions?: Session[] }) {
+            selfId = data?.user?.id ?? null;
+            lastSpotifyActivity = null;
+            if (Array.isArray(data?.sessions)) captureSpotify(data.sessions.flatMap(s => s?.activities ?? []));
         },
-        SESSIONS_REPLACE(data: { activities?: unknown }[] | { sessions?: { activities?: unknown }[] }) {
+        SESSIONS_REPLACE(data: Session[] | { sessions?: Session[] }) {
             const sessions = Array.isArray(data) ? data : data?.sessions;
             if (Array.isArray(sessions)) {
-                for (const s of sessions) captureSpotify(s?.activities);
+                captureSpotify(sessions.flatMap(s => s?.activities ?? []), sessions.some(s => s?.status === "idle"));
             }
         },
-        PRESENCE_UPDATE(data: { user?: { id?: string }; activities?: unknown }) {
+        PRESENCE_UPDATE(data: Session & { user?: { id?: string } }) {
             const me = selfId ?? UserStore.getCurrentUser()?.id ?? null;
-            if (me && data?.user?.id === me) captureSpotify(data.activities);
+            if (me && data?.user?.id === me) captureSpotify(data.activities, data.status === "idle");
         },
     },
 
     gatewaySendBefore: {
         PRESENCE_UPDATE(d: Record<string, any>) {
             if (!d || typeof d !== "object") return;
+            if (d.status === "offline" || d.status === "invisible") {
+                lastSpotifyActivity = null;
+                return;
+            }
             const acts: any[] = Array.isArray(d.activities) ? d.activities : [];
             const spotify = acts.find(isSpotifyActivity);
             if (spotify) {
@@ -78,6 +86,8 @@ definePlugin({
                 return;
             }
             const isIdle = d.status === "idle" || d.afk === true;
+            const end = lastSpotifyActivity?.timestamps?.end;
+            if (typeof end === "number" && end <= Date.now()) lastSpotifyActivity = null;
             if (settings.store.keepSpotifyActivityOnIdle && lastSpotifyActivity && isIdle) {
                 d.activities = [...acts, lastSpotifyActivity];
                 return d;

@@ -71,14 +71,8 @@ function isValidSnowflake(v: string): boolean {
 
 function parseField(text: string, original: Record<string, any>): string {
     if (text === "null") return "";
-    return text
-        .replaceAll(":name:", String(original.name ?? ""))
-        .replaceAll(":details:", String(original.details ?? ""))
-        .replaceAll(":state:", String(original.state ?? ""))
-        .replaceAll(":large_image:", String(original.assets?.large_image ?? ""))
-        .replaceAll(":large_text:", String(original.assets?.large_text ?? ""))
-        .replaceAll(":small_image:", String(original.assets?.small_image ?? ""))
-        .replaceAll(":small_text:", String(original.assets?.small_text ?? ""));
+    return text.replace(/:(name|details|state|large_image|large_text|small_image|small_text):/g, (_, key) =>
+        String((key.includes("_") ? original.assets : original)?.[key] ?? ""));
 }
 
 let running = false;
@@ -88,28 +82,31 @@ function persistRules() {
     void DataStore.set(APP_IDS_KEY, rules);
 }
 
-function patchActivity(activity: Record<string, any>): boolean {
-    if (!activity || !rules.length) return false;
+function patchActivities(presence?: Record<string, any>): boolean {
+    if (!Array.isArray(presence?.activities) || !rules.length) return false;
     let changed = false;
-    for (const app of rules) {
-        if (!app.enabled || !app.appId || String(activity.application_id) !== app.appId.trim()) continue;
-        const oldActivity = {
-            ...activity,
-            assets: activity.assets ? { ...activity.assets } : undefined,
-        };
-        activity.type = app.newActivityType;
-        if (app.newName) activity.name = parseField(app.newName, oldActivity);
-        if (app.newActivityType === 1 && app.newStreamUrl) activity.url = app.newStreamUrl;
-        if (app.newDetails) activity.details = parseField(app.newDetails, oldActivity);
-        if (app.newState) activity.state = parseField(app.newState, oldActivity);
-        if (!activity.assets) activity.assets = {};
-        if (app.newLargeImageText) activity.assets.large_text = parseField(app.newLargeImageText, oldActivity);
-        if (app.newLargeImageUrl) activity.assets.large_image = parseField(app.newLargeImageUrl, oldActivity);
-        if (app.newSmallImageText) activity.assets.small_text = parseField(app.newSmallImageText, oldActivity);
-        if (app.newSmallImageUrl) activity.assets.small_image = parseField(app.newSmallImageUrl, oldActivity);
-        if (app.disableAssets) activity.assets = {};
-        if (app.disableTimestamps) activity.timestamps = {};
-        changed = true;
+    for (const activity of presence.activities) {
+        if (!activity || typeof activity !== "object" || activity.application_id == null) continue;
+        for (const app of rules) {
+            if (!app.enabled || !app.appId || String(activity.application_id) !== app.appId.trim()) continue;
+            const oldActivity = {
+                ...activity,
+                assets: activity.assets ? { ...activity.assets } : undefined,
+            };
+            activity.type = app.newActivityType;
+            if (app.newName) activity.name = parseField(app.newName, oldActivity);
+            if (app.newActivityType === 1 && app.newStreamUrl) activity.url = app.newStreamUrl;
+            if (app.newDetails) activity.details = parseField(app.newDetails, oldActivity);
+            if (app.newState) activity.state = parseField(app.newState, oldActivity);
+            if (!activity.assets) activity.assets = {};
+            if (app.newLargeImageText) activity.assets.large_text = parseField(app.newLargeImageText, oldActivity);
+            if (app.newLargeImageUrl) activity.assets.large_image = parseField(app.newLargeImageUrl, oldActivity);
+            if (app.newSmallImageText) activity.assets.small_text = parseField(app.newSmallImageText, oldActivity);
+            if (app.newSmallImageUrl) activity.assets.small_image = parseField(app.newSmallImageUrl, oldActivity);
+            if (app.disableAssets) activity.assets = {};
+            if (app.disableTimestamps) activity.timestamps = {};
+            changed = true;
+        }
     }
     return changed;
 }
@@ -274,7 +271,7 @@ definePlugin({
         running = true;
         const saved = await DataStore.get<any[]>(APP_IDS_KEY);
         if (!running) return;
-        if (Array.isArray(saved) && saved.length > 0) {
+        if (Array.isArray(saved)) {
             rules = saved.map(normalizeRule);
         } else {
             const legacy = await DataStore.get<any[]>(LEGACY_PORT_KEY);
@@ -289,13 +286,11 @@ definePlugin({
     },
 
     gatewaySendBefore: {
+        IDENTIFY(d: Record<string, any>) {
+            if (patchActivities(d?.presence)) return d;
+        },
         PRESENCE_UPDATE(d: Record<string, any>) {
-            if (!Array.isArray(d?.activities) || rules.length === 0) return;
-            let changed = false;
-            for (const act of d.activities) {
-                if (patchActivity(act)) changed = true;
-            }
-            if (changed) return d;
+            if (patchActivities(d)) return d;
         },
     },
 });

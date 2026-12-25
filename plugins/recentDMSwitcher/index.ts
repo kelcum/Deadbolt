@@ -1,5 +1,6 @@
 import * as DataStore from "@api/DataStore";
 import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
+import { showNotification } from "@api/Notifications";
 import { draw, viewport } from "@api/Overlay";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
@@ -71,6 +72,8 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action === "clear") {
+                isCyclingSessionActive = false;
+                draw([]);
                 recentDmIds = [];
                 cycleSnapshot = [];
                 cycleIndex = -1;
@@ -120,7 +123,7 @@ function beginCycleSession() {
     cycleIndex = 0;
 }
 
-function stepCycle(direction: 1 | -1) {
+function stepCycle(direction: 1 | -1 | 0) {
     if (!isCyclingSessionActive || cycleSnapshot.length === 0) return;
     const total = cycleSnapshot.length;
     if (total <= 1) return;
@@ -129,19 +132,25 @@ function stepCycle(direction: 1 | -1) {
     const targetId = cycleSnapshot[cycleIndex];
     if (!targetId || !ChannelStore.getChannel(targetId)) return;
 
-    if (settings.store.visualStyle === "toast") showToast?.(`Switching to: ${getDisplayName(targetId)}`);
+    if (direction && settings.store.visualStyle === "toast") {
+        showNotification({
+            body: `Switching to: ${getDisplayName(targetId)}`,
+            noPersist: true,
+            toast: { timeout: settings.store.toastDurationMs },
+        });
+    }
     if (settings.store.visualStyle !== "overlay") return;
     const view = viewport();
     if (!view) return;
     const length = settings.store.overlayMode === "current" ? 1 : Math.max(3, Math.min(7, settings.store.overlayRowLength));
     const start = Math.floor(cycleIndex / length) * length;
     const page = cycleSnapshot.slice(start, start + length);
-    const size = Math.min(116, Math.floor(view.width / page.length) - 8);
+    const size = Math.min(116, Math.floor(view.width / page.length) - 8, view.height - 40);
     if (size < 20) return;
     const items: Equicord.OverlayItem[] = [];
     const y = (view.height - size) / 2;
     for (const [i, id] of page.entries()) {
-        const x = (view.width - page.length * (size + 8)) / 2 + i * (size + 8);
+        const x = (view.width - page.length * (size + 8) + 8) / 2 + i * (size + 8);
         if (targetId === id) items.push({ x: x - 2, y: y - 2, size: size + 4, color: "#5865f2" });
         items.push({ x, y, size, color: "#202225" });
         const channel = ChannelStore.getChannel(id);
@@ -157,6 +166,15 @@ function stepCycle(direction: 1 | -1) {
         });
         items.push({ x: x + 5, y: y + size * (avatar ? 0.72 : 0.4), size: 12, text: getDisplayName(id).slice(0, Math.floor((size - 10) / 8)) });
     }
+    const pages = Math.ceil(total / length);
+    if (pages > 1 && settings.store.overlayMode === "row") {
+        for (let i = 0; i < pages; i++) {
+            items.push({
+                x: (view.width - 10 * pages) / 2 + i * 10 + 2, y: y + size + 10, size: 6, round: true,
+                color: i * length === start ? "#5865f2" : "#80848e",
+            });
+        }
+    }
     draw(items);
 }
 
@@ -167,7 +185,7 @@ function endCycleSession() {
 
     if (cycleIndex >= 0 && cycleIndex < cycleSnapshot.length) {
         const selected = cycleSnapshot[cycleIndex];
-        if (selected) {
+        if (selected && isDmChannel(ChannelStore.getChannel(selected))) {
             openChannel?.(selected);
             touchDm(selected);
         }
@@ -198,7 +216,7 @@ function getDisplayName(id: string): string {
     if (ch.type === 1) {
         const recipient = ch.recipients?.[0] ?? ch.recipient_ids?.[0];
         const uid = typeof recipient === "string" ? recipient : recipient?.id;
-        const user = uid ? UserStore.getUser(uid) : undefined;
+        const user = (uid && UserStore.getUser(uid)) || recipient;
         const friendNick = uid ? RelationshipStore.getRelationship(uid)?.nickname : null;
         return friendNick ?? user?.global_name ?? user?.username ?? "DM";
     }
@@ -248,10 +266,22 @@ definePlugin({
         CHANNEL_DELETE(data: Record<string, any>) {
             const id = typeof data?.id === "string" ? data.id : "";
             if (!id) return;
+            const removed = cycleSnapshot.indexOf(id);
+            if (removed >= 0) {
+                cycleSnapshot.splice(removed, 1);
+                if (cycleSnapshot.length <= 1 || removed === cycleIndex) {
+                    isCyclingSessionActive = false;
+                    cycleSnapshot = [];
+                    cycleIndex = -1;
+                    draw([]);
+                } else {
+                    if (removed < cycleIndex) cycleIndex--;
+                    stepCycle(0);
+                }
+            }
             const next = recentDmIds.filter(x => x !== id);
             if (next.length !== recentDmIds.length) {
                 recentDmIds = next;
-                if (cycleIndex >= recentDmIds.length) cycleIndex = -1;
                 void DataStore.set(STORAGE_KEY, recentDmIds);
             }
         },

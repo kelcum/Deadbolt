@@ -1,3 +1,5 @@
+import { updateMessage } from "@api/MessageUpdater";
+import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -7,11 +9,11 @@ function clearSpammerFlag(user: any): boolean {
     if (!user || typeof user !== "object") return false;
     let changed = false;
     if (typeof user.flags === "number" && (user.flags & LIKELY_SPAMMER_FLAG) !== 0) {
-        user.flags &= ~LIKELY_SPAMMER_FLAG;
+        user.flags -= LIKELY_SPAMMER_FLAG;
         changed = true;
     }
     if (typeof user.public_flags === "number" && (user.public_flags & LIKELY_SPAMMER_FLAG) !== 0) {
-        user.public_flags &= ~LIKELY_SPAMMER_FLAG;
+        user.public_flags -= LIKELY_SPAMMER_FLAG;
         changed = true;
     }
     return changed;
@@ -63,6 +65,19 @@ definePlugin({
     authors: [Devs.botato, Devs.Nyako],
     isVencord: true,
     tags: ["Utility", "Chat"],
+
+    gateway: {
+        "equicord:messages-loaded"({ channelId }: { channelId: string; }) {
+            if (!channelId) return;
+            for (const msg of MessageStore.getMessages(channelId, 256)) {
+                if (!msg?.id || !scrubMessage(msg)) continue;
+                const { author, member, interaction, interaction_metadata, referenced_message, mentions, message_snapshots } = msg;
+                updateMessage(channelId, msg.id, {
+                    author, member, interaction, interaction_metadata, referenced_message, mentions, message_snapshots,
+                });
+            }
+        },
+    },
 
     gatewayBefore: {
         MESSAGE_CREATE(data: any) {

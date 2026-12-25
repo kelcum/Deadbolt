@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use serde_json::Value;
@@ -746,6 +746,14 @@ pub(crate) fn new_plugin_card(g: &Gpui, name: &str, is_new: bool) -> Div {
     );
     controls = g.child(controls, settings);
     let toggle = g.switch_with(plugin.name, "", "", plugin.enabled(), plugin.required, set_in_modal);
+    let toggle = if plugin.required {
+        g.child(
+            toggle,
+            g.cover_button_owned(plugin.name, "", "Required by Equicord", 0, |_| {}),
+        )
+    } else {
+        toggle
+    };
     controls = g.child(controls, toggle);
     card_content(g, plugin, controls, 90.0, false)
 }
@@ -1135,6 +1143,19 @@ fn component_switch(token: &'static str, checked: bool) {
 }
 
 fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: Option<&str>) {
+    if slot == "profile_tab"
+        && let Ok((user, id)) = serde_json::from_str::<(u64, String)>(id)
+    {
+        let mut payload = serde_json::json!({
+            "slot": slot, "owner": owner, "id": id, "action": action, "userId": user.to_string(),
+        });
+        if let Some(value) = value {
+            payload["value"] = Value::String(value.to_owned());
+        }
+        bridge::dispatch_event("equicord:extension-action", payload.clone());
+        bridge::dispatch_event("equicord:extension-click", payload);
+        return;
+    }
     if slot == "message_accessory"
         && let Ok((id, channel, message, target)) = serde_json::from_str::<(String, u64, u64, String)>(id)
     {
@@ -1199,7 +1220,7 @@ fn control(next: NextPlace, slot: &str, owner: &str, id: &str, action: &str) -> 
 
 /// Places for the controls of one entry's node, named by the entry and the control's index, so they come from a set
 /// as small as the installed entries however the node builds its actions.
-fn entry_places<'a>(slot: &'a str, owner: &'a str, id: &'a str) -> impl Fn() -> Option<&'static str> + 'a {
+pub(crate) fn entry_places<'a>(slot: &'a str, owner: &'a str, id: &'a str) -> impl Fn() -> Option<&'static str> + 'a {
     let controls = Cell::new(0);
     move || {
         let control = controls.replace(controls.get() + 1);
@@ -1401,8 +1422,9 @@ fn render_extension_node_at(
                 style.px::<1>(style.layout.size + 8, 24.0);
             });
             let previews = node["previews"].as_array().map_or(&[][..], Vec::as_slice);
-            let shown = previews.len().min(3);
-            let remaining = node["count"].as_u64().unwrap_or_default().saturating_sub(shown as u64);
+            let count = node["count"].as_u64().unwrap_or_default();
+            let shown = previews.len().min(if count == 4 { 4 } else { 3 });
+            let remaining = count.saturating_sub(shown as u64);
             let more = serde_json::json!({ "text": format!("+{remaining}") });
             for preview in previews.iter().take(shown).chain((remaining > 0).then_some(&more)) {
                 let background = crate::components::plugin_modal::parse_color(
@@ -1457,11 +1479,19 @@ fn render_extension_node_at(
             let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
             let justify = match node["justify"].as_str() {
                 Some("between") => SPACE_BETWEEN,
+                Some("center") => CENTER,
                 Some("end") => FLEX_END,
                 _ => START,
             };
             let wrap = node["wrap"].as_bool().unwrap_or(false);
             let mut container = row(g, gap, justify);
+            if let Some(width) = node["width"].as_f64() {
+                container = g.style(container, |style| {
+                    style.px::<1>(style.layout.size, width.clamp(0.0, 4096.0) as f32);
+                    style.px::<1>(style.layout.min_size, 0.0);
+                    style.flex_shrink(1.0);
+                });
+            }
             if wrap {
                 container = g.style(container, |style| style.put(style.layout.flex_wrap, 1u8));
             }
@@ -1478,7 +1508,35 @@ fn render_extension_node_at(
             }
             container
         }
-        "avatar" | "badge" => crate::components::plugin_modal::render_node(g, node, depth),
+        "avatar" | "badge" | "dot" => crate::components::plugin_modal::render_node(g, node, depth),
+        "image" if slot == "message_decoration" => {
+            let Some(src) = node["src"].as_str().filter(|url| url.starts_with("https://")) else {
+                return g.div();
+            };
+            let size = node["size"].as_f64().unwrap_or(20.0).clamp(1.0, 128.0) as f32;
+            let image = g.raster_image(src, size, 0.0);
+            if let Some(tooltip) = node["tooltip"].as_str().filter(|s| !s.is_empty())
+                && let Some(place) = next()
+            {
+                g.slot_glyph_button_owned(place, "", tooltip, image, size, 0.0, None, |_| {})
+            } else {
+                image
+            }
+        }
+        "image" if slot == "message_accessory" => {
+            let src = node["src"].as_str().unwrap_or_default();
+            if !src.starts_with("https://cdn.discordapp.com/attachments/")
+                && !src.starts_with("https://media.discordapp.net/")
+            {
+                return g.div();
+            }
+            let Some((asset, ratio)) = crate::plugin_api::notifications::loaded_image(src) else {
+                return g.div();
+            };
+            let width = node["width"].as_f64().unwrap_or(240.0).clamp(1.0, 480.0) as f32;
+            let width = width.min(240.0 / ratio);
+            g.wide_image(asset, width, width * ratio)
+        }
         "card" => {
             let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
             let padding = node["padding"].as_f64().unwrap_or(8.0) as f32;
@@ -1498,10 +1556,50 @@ fn render_extension_node_at(
                 let size = node["size"].as_f64().unwrap_or(16.0) as f32;
                 let (color, hover, _) = Gpui::slot_icon_colors(node);
                 let icon = g.hover_icon(icon_path, size, color, hover);
-                if let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty())
+                let icon = if let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty())
                     && let Some(place) = next()
                 {
                     g.child(icon, g.cover_button_owned(place, "", tooltip, 0, |_| {}))
+                } else {
+                    icon
+                };
+                if slot == "message_accessory"
+                    && let Some(target) = node["hoverMessageId"].as_str().and_then(|id| id.parse().ok())
+                {
+                    if owner == "ValidReply" {
+                        static REPLY: AtomicU64 = AtomicU64::new(0);
+                        return g.attach_hover_id(icon, target, &REPLY, |message, entered, _| {
+                            if entered {
+                                bridge::dispatch_event(
+                                    "equicord:reply-hover",
+                                    serde_json::json!({"messageId": message.to_string()}),
+                                );
+                            }
+                        });
+                    }
+                    if owner == "ValidUser" {
+                        static MENTION: AtomicU64 = AtomicU64::new(0);
+                        return g.attach_hover_id(icon, target, &MENTION, |user, entered, _| {
+                            if entered {
+                                bridge::dispatch_event(
+                                    "equicord:mention-hover",
+                                    serde_json::json!({"userId": user.to_string()}),
+                                );
+                            }
+                        });
+                    }
+                    if owner != "MessageLinkTooltip" {
+                        return icon;
+                    }
+                    static HOVERED: AtomicU64 = AtomicU64::new(0);
+                    g.attach_hover_id(icon, target, &HOVERED, |message, entered, _| {
+                        if entered {
+                            bridge::dispatch_event(
+                                "equicord:message-link-hover",
+                                serde_json::json!({"messageId": message.to_string()}),
+                            );
+                        }
+                    })
                 } else {
                     icon
                 }
@@ -1522,7 +1620,15 @@ fn render_extension_node_at(
             let size = node["size"].as_f64().unwrap_or(12.0) as f32;
             let weight = node["weight"].as_f64().unwrap_or(0.0) as f32;
             let color = crate::components::plugin_modal::parse_color(node["color"].as_str(), TEXT);
-            g.text(text, size, weight, color)
+            let label = g.text(text, size, weight, color);
+            if let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty())
+                && let Some(place) = next()
+            {
+                let wrapper = g.child(g.div(), label);
+                g.child(wrapper, g.cover_button(place, tooltip, 2, |_| {}))
+            } else {
+                label
+            }
         }
         "notice" => {
             let text = node["text"].as_str().unwrap_or_default();
@@ -1534,6 +1640,51 @@ fn render_extension_node_at(
             let icon = g.valid_icon(node).unwrap_or(icon);
             let content = g.rich_text(&[(text, None)], 12.0, color, |_| {});
             g.notice(icon, color, content)
+        }
+        "slider" => {
+            let action = node["action"].as_str().unwrap_or("slider");
+            let Some((_, token)) = control(next, slot, owner, id, action) else {
+                return g.div();
+            };
+            let markers: Vec<_> = node["markers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_f64)
+                .take(256)
+                .collect();
+            let marks: Vec<_> = markers
+                .iter()
+                .map(|&marker| (marker as f32, marker.to_string()))
+                .collect();
+            let joined = markers.iter().map(f64::to_string).collect::<Vec<_>>().join(",");
+            let stick = node["stickToMarkers"] != false;
+            let arg = format!("{stick}\x1f{joined}\x1f{token}");
+            let value = node["value"].as_f64().unwrap_or_default();
+            g.slider(
+                value as f32,
+                &marks,
+                node["disabled"] == true,
+                &value.to_string(),
+                &arg,
+                |arg, fraction, _| {
+                    let mut parts = arg.splitn(6, '\x1f');
+                    let (Some(stick), Some(markers), Some(slot), Some(owner), Some(id), Some(action)) = (
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                    ) else {
+                        return;
+                    };
+                    let markers: Vec<f64> = markers.split(',').filter_map(|s| s.parse().ok()).collect();
+                    if let Some(value) = slider_value(&markers, stick == "true", fraction) {
+                        dispatch_ext_action(slot, owner, id, action, Some(&value.to_string()));
+                    }
+                },
+            )
         }
         "switch" => {
             let action = node["action"].as_str().unwrap_or("toggle");
@@ -1639,6 +1790,7 @@ pub(in crate::components::settings) fn render_ui_node(
             container
         }
         "divider" => g.divider(),
+        "avatar" => crate::components::plugin_modal::render_node(g, node, depth),
         "icon" => {
             if let Some(icon_path) = g.valid_icon(node) {
                 let size = node["size"].as_f64().unwrap_or(16.0) as f32;

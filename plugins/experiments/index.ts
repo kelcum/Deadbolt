@@ -1,14 +1,14 @@
 import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { showToast, toggleDevTools } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     toolbarDevMenu: {
         type: OptionType.BOOLEAN,
-        description: "Change the Help (?) toolbar button (top right in chat) to Discord's developer menu",
+        description: "Show a developer menu button in the header bar",
         default: false,
-        restartNeeded: true,
     },
 });
 
@@ -20,6 +20,59 @@ definePlugin({
     isVencord: true,
     isModified: true,
     settings,
+
+    headerBarButton: {
+        icon: "icons/Wrench.svg",
+        render: () => settings.store.toolbarDevMenu ? {
+            icon: "icons/Wrench.svg",
+            label: "Developer Menu",
+            tooltip: "Toggle Phoenix DevTools",
+            onClick() {
+                if (!toggleDevTools?.()) {
+                    showToast?.("DevTools plugin must be enabled to toggle Phoenix DevTools.", "warning");
+                }
+            },
+        } : null,
+    },
+
+    settingsAboutComponent() {
+        return {
+            type: "stack",
+            gap: 8,
+            children: [
+                {
+                    type: "notice",
+                    color: "danger",
+                    text: "Hold on! Experiments are unreleased Discord features. They might not work, break your client, or risk your account. Only change experiments if you know what you are doing.",
+                },
+                {
+                    type: "text",
+                    text: "Press Ctrl+Shift+I or use the button below to toggle Phoenix DevTools.",
+                    color: "muted",
+                },
+                {
+                    type: "row",
+                    gap: 8,
+                    children: [
+                        {
+                            type: "button",
+                            id: "open-devtools",
+                            label: "Toggle DevTools",
+                            icon: "icons/Wrench.svg",
+                            variant: "secondary",
+                            action: "toggle-devtools",
+                        },
+                    ],
+                },
+            ],
+        };
+    },
+
+    onAboutAction(action) {
+        if (action === "toggle-devtools" && !toggleDevTools?.()) {
+            showToast?.("DevTools plugin must be enabled to toggle Phoenix DevTools.", "warning");
+        }
+    },
 
     gatewayBefore: {
         READY(data: Record<string, any>) {

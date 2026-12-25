@@ -3,7 +3,7 @@ import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
-import { openExternal } from "@utils/native";
+import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 type ListType = "BlackList" | "Whitelist";
@@ -440,8 +440,8 @@ function handleAction(action: string, value?: string): void {
         const id = action.slice("jumpLog:".length);
         const item = loadLog().find(l => l.id === id);
         if (item?.channelId) {
-            const guild = item.guildId || ChannelStore.getChannel(item.channelId)?.guild_id || "@me";
-            openExternal?.(`discord://-/channels/${guild}/${item.channelId}/${item.id}`);
+            const guild = item.guildId || ChannelStore.getChannel(item.channelId)?.guild_id || null;
+            if (!openChannel?.(item.channelId, guild, item.id)) showToast?.("Could not open the matched message.", "danger");
         }
         return;
     }

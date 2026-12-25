@@ -26,6 +26,7 @@ const COVER: u8 = 0;
 
 static ROWS: OnceLock<Vec<Row>> = OnceLock::new();
 static BANNERS: RwLock<Option<HashMap<u64, String>>> = RwLock::new(None);
+static EDIT_BANNERS: RwLock<Option<HashMap<u64, String>>> = RwLock::new(None);
 static USRBG: RwLock<Option<Usrbg>> = RwLock::new(None);
 static PICTURE: OnceLock<Picture> = OnceLock::new();
 static PUSH_IMAGE: AtomicUsize = AtomicUsize::new(0);
@@ -267,15 +268,31 @@ fn by_user(texts: &Map<String, Value>) -> HashMap<u64, String> {
         .collect()
 }
 
+fn edit_banner(user: u64) -> Option<String> {
+    if !settings_model::get_or("plugins.EditUsers.enabled", false) {
+        return None;
+    }
+    let banners = EDIT_BANNERS.read().unwrap_or_else(|err| err.into_inner());
+    banners.as_ref()?.get(&user).cloned()
+}
+
 fn banner(user: u64) -> Option<String> {
+    if let Some(url) = edit_banner(user) {
+        return Some(url);
+    }
+    if !on("enabled") {
+        return None;
+    }
+    let banners = BANNERS.read().unwrap_or_else(|err| err.into_inner());
+    let native = banners.as_ref().and_then(|map| map.get(&user));
     if settings_model::get_or("plugins.USRBG.enabled", false)
+        && (native.is_none() || !settings_model::get_or("plugins.USRBG.nitroFirst", true))
         && let Some(usrbg) = &*USRBG.read().unwrap_or_else(|err| err.into_inner())
         && let Some(etag) = usrbg.etags.get(&user)
     {
         return Some(format!("{}{user}?{etag}", usrbg.base));
     }
-    let banners = BANNERS.read().unwrap_or_else(|err| err.into_inner());
-    let url = banners.as_ref()?.get(&user)?;
+    let url = native?;
     Some(if on("animate") {
         url.clone()
     } else {
@@ -322,7 +339,8 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
     let Some(row) = ROWS.get().and_then(|rows| rows.get(row)).filter(|_| !props.is_null()) else {
         return;
     };
-    if !on("enabled") {
+    let edit_users_on = settings_model::get_or("plugins.EditUsers.enabled", false);
+    if !on("enabled") && !edit_users_on {
         return;
     }
     // SAFETY: the user id and the nameplate option were read out of the row builders.
@@ -332,12 +350,16 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
             props.add(row.nameplate),
         )
     };
-    // SAFETY: as above, the option's tag is the palette's.
-    let has_plate = unsafe { plate.add(PALETTE).read() } != NONE;
-    if has_plate && on("preferNameplate") {
+    let edit_override = edit_banner(user);
+    if !on("enabled") && edit_override.is_none() {
         return;
     }
-    let url = banner(user);
+    // SAFETY: as above, the option's tag is the palette's.
+    let has_plate = unsafe { plate.add(PALETTE).read() } != NONE;
+    if has_plate && edit_override.is_none() && on("preferNameplate") {
+        return;
+    }
+    let url = edit_override.or_else(|| banner(user));
     // SAFETY: the row builder takes over the plate in the caller's props, and it drops only the strings of a plate.
     unsafe {
         if has_plate {
@@ -393,7 +415,30 @@ pub fn install(image: &Image) -> String {
         crate::components::gpui::redraw_workspace();
         Ok(Value::Bool(true))
     });
+    natives::register("setEditUserBanners", |args| {
+        let banners = match &args[0] {
+            Value::Null => None,
+            Value::Object(banners) => Some(
+                banners
+                    .iter()
+                    .filter_map(|(user, text)| {
+                        let url = text.as_str().filter(|url| url.starts_with("https://"))?;
+                        Some((user.parse().ok()?, url.to_owned()))
+                    })
+                    .collect(),
+            ),
+            _ => return Err("setEditUserBanners expects an object or null".into()),
+        };
+        *EDIT_BANNERS.write().unwrap_or_else(|err| err.into_inner()) = banners;
+        crate::components::gpui::redraw_workspace();
+        Ok(Value::Bool(true))
+    });
     natives::register("setUsrbgBanners", |args| {
+        if args[0].is_null() {
+            *USRBG.write().unwrap_or_else(|err| err.into_inner()) = None;
+            crate::components::gpui::redraw_workspace();
+            return Ok(Value::Bool(true));
+        }
         let list = args[0]
             .as_str()
             .ok_or("setUsrbgBanners expects the list as JSON text")?;

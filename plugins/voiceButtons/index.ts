@@ -1,4 +1,4 @@
-import { addMemberListItem, updateMemberListItem } from "@api/MemberList";
+import { refreshMemberListDecorators } from "@api/MemberListDecorators";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, PermissionStore, UserStore, VoiceActions, VoiceStateStore } from "@api/Stores";
@@ -41,115 +41,105 @@ const settings = definePluginSettings({
             { label: "Left", value: "left", default: true },
             { label: "Right", value: "right" },
         ],
-        onChange(value) {
-            if (removeSlot) updateMemberListItem("voice-buttons", { buttonPosition: value });
-        },
+        hidden: true,
     },
 });
 
-let removeSlot: (() => void) | null = null;
-
 definePlugin({
     name: "VoiceButtons",
-    description: "Quickly DM, mute, or deafen any user right from the voice-call panel.",
+    description: "Adds chat, mute and deafen buttons to voice participants in member and DM lists.",
     tags: ["Servers", "Utility", "Voice"],
     authors: [EquicordDevs.nicola02nb, EquicordDevs.omaw],
     settings,
 
-    start() {
-        const buttons: Equicord.UiNode[] = [];
-        if (settings.store.showChatButton) {
-            buttons.push({ type: "button", id: "chat", label: "Chat", tooltip: "Open DMs", icon: "icons/Chat.svg", variant: "secondary", size: "small", action: "chat" });
-        }
-        if (settings.store.showMuteButton) {
-            buttons.push({ type: "button", id: "mute", label: "Mute", tooltip: "Mute / Unmute", icon: "icons/MicrophoneSlash.svg", variant: "secondary", size: "small", action: "mute" });
-        }
-        if (settings.store.showDeafenButton) {
-            buttons.push({ type: "button", id: "deafen", label: "Deafen", tooltip: "Deafen / Undeafen", icon: "icons/HeadphonesSlash.svg", variant: "secondary", size: "small", action: "deafen" });
-        }
-        if (!buttons.length) return;
-        removeSlot = addMemberListItem("voice-buttons", {
-            header: true,
-            icon: "icons/Microphone.svg",
-            label: "Voice Actions",
-            tooltip: "Quickly DM, mute, or deafen voice participants",
-            buttonPosition: settings.store.buttonPosition,
-            node: { type: "row", gap: 4, wrap: true, children: buttons },
-            async onClick(event) {
-                const me = UserStore.getCurrentUser();
-                const targetId = event.userId;
-                if (!targetId) {
-                    showToast?.("Select a voice participant first.", "info");
-                    return;
-                }
-                const self = targetId === me?.id;
-                if (self && settings.store.showButtonsSelf !== "display") return;
-                const user = UserStore.getUser(targetId);
-                const globalName = user?.global_name;
-                const username = user?.username;
-                const handle = username ? `@${username}` : targetId;
-                const displayName = settings.store.whichNameToShow === "global"
-                    ? globalName || handle
-                    : settings.store.whichNameToShow === "both" && globalName
-                        ? `${globalName} / ${handle}`
-                        : handle;
+    renderMemberListDecorator({ user, guildId }) {
+        const targetId = user?.id;
+        if (!targetId) return null;
+        const voice = VoiceStateStore.getVoiceStateForUser(targetId);
+        if (!voice?.channel_id || (guildId && voice.guild_id !== guildId)) return null;
+        const channelId = voice.channel_id;
+        const self = targetId === UserStore.getCurrentUser()?.id;
+        const options = settings.store;
+        if (self && options.showButtonsSelf === "hide") return null;
+        const disabled = self && options.showButtonsSelf === "disable";
+        const handle = user.username ? "@" + user.username : targetId;
+        const displayName = options.whichNameToShow === "global" ? user.global_name || handle
+            : options.whichNameToShow === "both" && user.global_name ? user.global_name + " / " + handle : handle;
 
-                if (event.action === "chat") {
-                    if (self) {
-                        openExternal?.("https://discord.com/channels/@me");
-                        return;
-                    }
-                    try {
-                        const { body } = await RestAPI.post<{ id: string }>({
-                            url: "/users/@me/channels",
-                            body: { recipient_id: targetId },
-                        });
-                        if (body?.id) openChannel?.(body.id);
-                    } catch {
-                        showToast?.(`Could not open a DM with ${displayName}.`, "danger");
-                    }
+        async function run(action: "chat" | "mute" | "deafen") {
+            const state = VoiceStateStore.getVoiceStateForUser(targetId);
+            if (disabled || !state || state.channel_id !== channelId) return;
+            if (action === "chat") {
+                if (self) {
+                    openExternal?.("https://discord.com/channels/@me");
                     return;
                 }
-                if (event.action !== "mute" && event.action !== "deafen") return;
-                const state = VoiceStateStore.getVoiceStateForUser(targetId);
-                if (!state?.channel_id) {
-                    showToast?.(`${displayName} is not in a tracked voice channel.`, "info");
+                const dm = ChannelStore.getChannels().find(ch => ch.type === 1 && (
+                    ch.recipient_ids?.includes(targetId) || ch.recipients?.some((r: any) => (r?.id ?? r) === targetId)
+                ));
+                if (dm) {
+                    openChannel?.(dm.id);
                     return;
                 }
+                try {
+                    const { body } = await RestAPI.post<{ id: string }>({
+                        url: "/users/@me/channels",
+                        body: { recipient_id: targetId },
+                    });
+                    if (body?.id) openChannel?.(body.id);
+                } catch {
+                    showToast?.(`Could not open a DM with ${displayName}.`, "danger");
+                }
+                return;
+            }
+            const deafen = action === "deafen";
+            const channel = ChannelStore.getChannel(state.channel_id);
+            const guildId = state.guild_id || channel?.guild_id;
+            const canUseServer = Boolean(guildId && settings.store.useServer && PermissionStore.can(deafen ? PermissionsBits.DEAFEN_MEMBERS : PermissionsBits.MUTE_MEMBERS, channel) && (!self || settings.store.serverSelf));
+            if (self && !canUseServer) {
+                if (deafen) VoiceActions.toggleSelfDeaf();
+                else VoiceActions.toggleSelfMute();
+                return;
+            }
 
-                const deafen = event.action === "deafen";
-                const channel = ChannelStore.getChannel(state.channel_id);
-                const guildId = state.guild_id || channel?.guild_id;
-                const canUseServer = Boolean(guildId && settings.store.useServer && PermissionStore.can(deafen ? PermissionsBits.DEAFEN_MEMBERS : PermissionsBits.MUTE_MEMBERS, channel) && (!self || settings.store.serverSelf));
-                if (self && !canUseServer) {
-                    if (deafen) VoiceActions.toggleSelfDeaf();
-                    else VoiceActions.toggleSelfMute();
-                    return;
-                }
+            if (!canUseServer || !guildId) {
+                showToast?.("Local participant audio controls are available in Discord's voice menu.", "info");
+                return;
+            }
+            const next = !(deafen ? state.deaf : state.mute);
+            const verb = deafen ? (next ? "Deafen" : "Undeafen") : (next ? "Mute" : "Unmute");
+            confirmAction({
+                title: `Server ${verb}`,
+                body: displayName,
+                confirmText: verb,
+                onConfirm() {
+                    void RestAPI.patch({
+                        url: `/guilds/${guildId}/members/${targetId}`,
+                        body: deafen ? { deaf: next } : { mute: next },
+                    }).catch(() => showToast?.(`Could not update voice state for ${displayName}.`, "danger"));
+                },
+            });
+        }
 
-                if (!canUseServer || !guildId) {
-                    showToast?.("Local participant audio controls are available in Discord's voice menu.", "info");
-                    return;
-                }
-                const next = !(deafen ? state.deaf : state.mute);
-                const verb = deafen ? (next ? "Deafen" : "Undeafen") : (next ? "Mute" : "Unmute");
-                confirmAction({
-                    title: `Server ${verb}`,
-                    body: displayName,
-                    confirmText: verb,
-                    onConfirm() {
-                        void RestAPI.patch({
-                            url: `/guilds/${guildId}/members/${targetId}`,
-                            body: deafen ? { deaf: next } : { mute: next },
-                        }).catch(() => showToast?.(`Could not update voice state for ${displayName}.`, "danger"));
-                    },
-                });
-            },
-        });
+        const buttons: Equicord.MemberListDecoration[] = [];
+        for (const [action, enabled, icon, label] of [
+            ["chat", options.showChatButton, "Chat", "Message"],
+            ["mute", options.showMuteButton, "MicrophoneSlash", "Mute / Unmute"],
+            ["deafen", options.showDeafenButton, "HeadphonesSlash", "Deafen / Undeafen"],
+        ] as const) {
+            if (!enabled) continue;
+            buttons.push({
+                icon: "icons/" + icon + ".svg", size: 16, color: disabled ? "muted" : "default",
+                tooltip: disabled ? undefined : label + " " + displayName,
+                onClick: disabled ? undefined : () => void run(action),
+            });
+        }
+        return buttons;
     },
 
-    stop() {
-        removeSlot?.();
-        removeSlot = null;
+    gateway: {
+        VOICE_STATE_UPDATE({ user_id }: { user_id: string; }) {
+            refreshMemberListDecorators(user_id);
+        },
     },
 });

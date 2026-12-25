@@ -47,6 +47,7 @@ const result = await build({
     write: false,
     format: "iife",
     target: "es2023",
+    define: { EQUICORD_TIME_ZONES: JSON.stringify(Intl.supportedValuesOf("timeZone").join("|")) },
     charset: "utf8",
     logLevel: "warning",
 });

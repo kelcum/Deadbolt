@@ -171,82 +171,244 @@ function finalizeUrl(rawUrl: string): string {
 
 type UploadSource = string | { name: string; bytes: Uint8Array };
 
+const SUPPORTED_SERVICES = new Set([
+    "catbox", "litterbox", "0x0", "tmpfiles", "tempsh", "gofile",
+    "zipline", "nest", "ezhost", "pixeldrain", "buzzheavier", "filebin", "sharex",
+]);
+
+function buildMultipart(
+    fields: Record<string, string>,
+    fileField: string,
+    filename: string,
+    bytes: Uint8Array,
+): { body: Uint8Array; contentType: string; } {
+    const boundary = `----Equicord${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+    const encoder = new TextEncoder();
+    const safeName = filename.replace(/["\r\n]/g, "_");
+    let header = "";
+    for (const [key, value] of Object.entries(fields)) {
+        header += `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`;
+    }
+    const prefix = encoder.encode(
+        header + `--${boundary}\r\nContent-Disposition: form-data; name="${fileField}"; filename="${safeName}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+    );
+    const suffix = encoder.encode(`\r\n--${boundary}--\r\n`);
+    const body = new Uint8Array(prefix.length + bytes.length + suffix.length);
+    body.set(prefix);
+    body.set(bytes, prefix.length);
+    body.set(suffix, prefix.length + bytes.length);
+    return { body, contentType: `multipart/form-data; boundary=${boundary}` };
+}
+
+async function resolveFileBytes(source: UploadSource): Promise<{ name: string; bytes: Uint8Array; }> {
+    if (typeof source !== "string") {
+        const name = settings.store.preserveOriginalFilename
+            ? source.name
+            : `upload.${getUrlExtension(source.name) ?? "bin"}`;
+        return { name, bytes: source.bytes };
+    }
+    const res = await fetch(source);
+    if (!res.ok) throw new Error(`Failed to fetch source file (HTTP ${res.status})`);
+    const bytes = await res.bytes();
+    const rawName = URL.parse(source)?.pathname.split("/").pop() || "upload.bin";
+    const name = settings.store.preserveOriginalFilename
+        ? rawName
+        : `upload.${getUrlExtension(rawName) ?? "bin"}`;
+    return { name, bytes };
+}
+
 async function tryUploadViaService(service: string, source: UploadSource): Promise<string> {
-    if (service === "sharex" && typeof source === "string") {
-        const sourceUrl = source;
+    if (service === "sharex") {
         const cfg = parseShareXConfig(settings.store.sharexConfig || "");
-        const bodyType = (cfg.Body || "").toLowerCase();
-        if (bodyType !== "json") {
-            throw new Error("ShareX URL re-host requires Body: JSON");
+        const bodyType = (cfg.Body || "MultipartFormData").toLowerCase();
+        const method = (cfg.RequestMethod || "POST").toUpperCase() as Equicord.FetchInit["method"];
+        if (bodyType === "json" && typeof source === "string") {
+            const filename = URL.parse(source)?.pathname.split("/").pop() || "upload";
+            const resolveVal = (v: string | number | boolean) =>
+                String(v).replace(/\$filename\$|\{filename\}/g, filename).replace(/\$input\$|\{input\}/g, source);
+            const headers: Record<string, string> = { "Content-Type": "application/json" };
+            for (const [k, v] of Object.entries(cfg.Headers || {})) headers[k] = resolveVal(v);
+            const payload: Record<string, string> = {};
+            for (const [k, v] of Object.entries(cfg.Arguments || {})) payload[k] = resolveVal(v);
+            const res = await fetch(toProxiedUrl(cfg.RequestURL!.trim()), { method, headers, body: JSON.stringify(payload) });
+            const text = await res.text();
+            let json: unknown = null;
+            try { json = text ? JSON.parse(text) : null; } catch {}
+            if (!res.ok) throw new Error(resolveShareXTemplate(cfg.ErrorMessage, text, json) || `HTTP ${res.status}`);
+            const resolved = resolveShareXTemplate(cfg.URL, text, json)?.trim()
+                || (json && typeof json === "object" && "url" in json ? String((json as any).url || "") : text.trim());
+            if (!resolved) throw new Error("No URL returned from ShareX uploader");
+            return resolved;
         }
-        const filename = URL.parse(sourceUrl)?.pathname.split("/").pop() || "upload";
-        const resolveVal = (v: string | number | boolean) =>
-            String(v).replace(/\$filename\$|\{filename\}/g, filename).replace(/\$input\$|\{input\}/g, sourceUrl);
-        const headers: Record<string, string> = { "Content-Type": "application/json" };
-        for (const [k, v] of Object.entries(cfg.Headers || {})) headers[k] = resolveVal(v);
-        const payload: Record<string, string> = {};
-        for (const [k, v] of Object.entries(cfg.Arguments || {})) payload[k] = resolveVal(v);
-        const res = await fetch(toProxiedUrl(cfg.RequestURL!.trim()), {
-            method: (cfg.RequestMethod || "POST").toUpperCase() as Equicord.FetchInit["method"],
-            headers,
-            body: JSON.stringify(payload),
-        });
+        const file = await resolveFileBytes(source);
+        const fields: Record<string, string> = {};
+        for (const [k, v] of Object.entries(cfg.Arguments || {})) fields[k] = String(v);
+        const { body, contentType } = buildMultipart(fields, cfg.FileFormName || "file", file.name, file.bytes);
+        const headers: Record<string, string> = { "Content-Type": contentType };
+        for (const [k, v] of Object.entries(cfg.Headers || {})) headers[k] = String(v);
+        const res = await fetch(toProxiedUrl(cfg.RequestURL!.trim()), { method, headers, body });
         const text = await res.text();
         let json: unknown = null;
         try { json = text ? JSON.parse(text) : null; } catch {}
-        if (!res.ok) {
-            throw new Error(resolveShareXTemplate(cfg.ErrorMessage, text, json) || `HTTP ${res.status}`);
-        }
+        if (!res.ok) throw new Error(resolveShareXTemplate(cfg.ErrorMessage, text, json) || `HTTP ${res.status}`);
         const resolved = resolveShareXTemplate(cfg.URL, text, json)?.trim()
             || (json && typeof json === "object" && "url" in json ? String((json as any).url || "") : text.trim());
         if (!resolved) throw new Error("No URL returned from ShareX uploader");
         return resolved;
     }
 
-    if (service !== "catbox" && service !== "litterbox") {
-        throw new Error(`${getServiceLabel(service)} URL re-hosting is not implemented`);
+    if (service === "catbox" || service === "litterbox") {
+        const useLitterbox = service === "litterbox";
+        const endpoint = useLitterbox
+            ? "https://litterbox.catbox.moe/resources/internals/api.php"
+            : "https://catbox.moe/user/api.php";
+        const fields: Record<string, string> = {};
+        if (useLitterbox) fields.time = String(settings.store.litterboxExpiry || "24h");
+        else if (settings.store.catboxUserhash) fields.userhash = settings.store.catboxUserhash;
+
+        let body: string | Uint8Array;
+        let contentType: string;
+        if (typeof source === "string") {
+            const params = new URLSearchParams({ ...fields, reqtype: "urlupload", url: source });
+            contentType = "application/x-www-form-urlencoded";
+            body = params.toString();
+        } else {
+            const file = await resolveFileBytes(source);
+            ({ body, contentType } = buildMultipart({ ...fields, reqtype: "fileupload" }, "fileToUpload", file.name, file.bytes));
+        }
+        const res = await fetch(toProxiedUrl(endpoint), { method: "POST", headers: { "Content-Type": contentType }, body });
+        const cleaned = (await res.text()).trim();
+        if (!res.ok || !cleaned.startsWith("https://")) {
+            throw new Error(cleaned.slice(0, 80) || `HTTP ${res.status}`);
+        }
+        return cleaned;
     }
 
-    const useLitterbox = service === "litterbox";
-    const endpoint = useLitterbox
-        ? "https://litterbox.catbox.moe/resources/internals/api.php"
-        : "https://catbox.moe/user/api.php";
+    if (service === "0x0" || service === "tempsh") {
+        const file = await resolveFileBytes(source);
+        const endpoint = service === "0x0" ? "https://0x0.st" : "https://temp.sh/upload";
+        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
+        const res = await fetch(toProxiedUrl(endpoint), { method: "POST", headers: { "Content-Type": contentType }, body });
+        const cleaned = (await res.text()).trim();
+        if (!res.ok || !/^https?:\/\//i.test(cleaned)) throw new Error(cleaned.slice(0, 80) || `HTTP ${res.status}`);
+        return cleaned;
+    }
 
-    const fields = new URLSearchParams();
-    if (useLitterbox) fields.set("time", String(settings.store.litterboxExpiry || "24h"));
-    else if (settings.store.catboxUserhash) fields.set("userhash", settings.store.catboxUserhash);
-
-    let body: string | Uint8Array;
-    let contentType: string;
-    if (typeof source === "string") {
-        fields.set("reqtype", "urlupload");
-        fields.set("url", source);
-        contentType = "application/x-www-form-urlencoded";
-        body = fields.toString();
-    } else {
-        fields.set("reqtype", "fileupload");
-        const boundary = `----Equicord${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
-        const encoder = new TextEncoder();
-        const filename = settings.store.preserveOriginalFilename ? source.name : `upload.${getUrlExtension(source.name) ?? "bin"}`;
-        const name = filename.replace(/["\r\n]/g, "_");
-        let header = "";
-        fields.forEach((value, key) => {
-            header += `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`;
+    if (service === "tmpfiles") {
+        const file = await resolveFileBytes(source);
+        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
+        const res = await fetch(toProxiedUrl("https://tmpfiles.org/api/v1/upload"), {
+            method: "POST",
+            headers: { "Content-Type": contentType },
+            body,
         });
-        const prefix = encoder.encode(header + `--${boundary}\r\nContent-Disposition: form-data; name="fileToUpload"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`);
-        const suffix = encoder.encode(`\r\n--${boundary}--\r\n`);
-        body = new Uint8Array(prefix.length + source.bytes.length + suffix.length);
-        body.set(prefix);
-        body.set(source.bytes, prefix.length);
-        body.set(suffix, prefix.length + source.bytes.length);
-        contentType = `multipart/form-data; boundary=${boundary}`;
+        const data = await res.json<any>().catch(() => null);
+        const url = data?.data?.url;
+        if (!res.ok || typeof url !== "string") throw new Error(data?.message || `HTTP ${res.status}`);
+        return url.replace(/^http:\/\//i, "https://");
     }
-    const res = await fetch(toProxiedUrl(endpoint), { method: "POST", headers: { "Content-Type": contentType }, body });
-    const cleaned = (await res.text()).trim();
-    if (!res.ok || !cleaned.startsWith("https://")) {
-        throw new Error(cleaned.slice(0, 80) || `HTTP ${res.status}`);
+
+    if (service === "gofile") {
+        const file = await resolveFileBytes(source);
+        const srvRes = await fetch("https://api.gofile.io/servers");
+        const srvJson = await srvRes.json<any>().catch(() => null);
+        const server = srvJson?.data?.servers?.[0]?.name || "store1";
+        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
+        const headers: Record<string, string> = { "Content-Type": contentType };
+        if (settings.store.gofileToken) headers.Authorization = `Bearer ${settings.store.gofileToken}`;
+        const res = await fetch(toProxiedUrl(`https://${server}.gofile.io/contents/uploadfile`), { method: "POST", headers, body });
+        const data = await res.json<any>().catch(() => null);
+        const url = data?.data?.downloadPage;
+        if (!res.ok || typeof url !== "string") throw new Error(data?.status || `HTTP ${res.status}`);
+        return url;
     }
-    return cleaned;
+
+    if (service === "zipline") {
+        const base = (settings.store.serviceUrl || "").trim().replace(/\/+$/, "");
+        const token = (settings.store.ziplineToken || "").trim();
+        if (!base || !token) throw new Error("Zipline URL and auth token are required");
+        const file = await resolveFileBytes(source);
+        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
+        const headers: Record<string, string> = { "Content-Type": contentType, Authorization: token };
+        if (settings.store.folderId) headers["x-zipline-folder"] = settings.store.folderId;
+        if (settings.store.ziplineOriginalName) headers["x-zipline-original-name"] = "true";
+        const res = await fetch(toProxiedUrl(`${base}/api/upload`), { method: "POST", headers, body });
+        const data = await res.json<any>().catch(() => null);
+        const first = Array.isArray(data?.files) ? data.files[0] : undefined;
+        let url = typeof first === "string" ? first : first?.url;
+        if (!res.ok || typeof url !== "string") throw new Error(data?.error || `HTTP ${res.status}`);
+        if (settings.store.ziplineStripExtension) url = url.replace(/\.[a-z0-9]{1,8}$/i, "");
+        return url;
+    }
+
+    if (service === "nest") {
+        const token = (settings.store.nestToken || "").trim();
+        if (!token) throw new Error("Nest API token is required");
+        const file = await resolveFileBytes(source);
+        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
+        const res = await fetch(toProxiedUrl("https://nest.rip/api/files/upload"), {
+            method: "POST",
+            headers: { "Content-Type": contentType, Authorization: token },
+            body,
+        });
+        const data = await res.json<any>().catch(() => null);
+        const url = data?.fileURL || data?.url;
+        if (!res.ok || typeof url !== "string") throw new Error(data?.message || `HTTP ${res.status}`);
+        return url;
+    }
+
+    if (service === "ezhost") {
+        const key = (settings.store.ezHostKey || "").trim();
+        if (!key) throw new Error("E-Z Host API key is required");
+        const file = await resolveFileBytes(source);
+        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
+        const res = await fetch(toProxiedUrl("https://api.e-z.host/files"), {
+            method: "POST",
+            headers: { "Content-Type": contentType, key },
+            body,
+        });
+        const data = await res.json<any>().catch(() => null);
+        const url = data?.imageUrl || data?.url;
+        if (!res.ok || typeof url !== "string") throw new Error(data?.error || `HTTP ${res.status}`);
+        return url;
+    }
+
+    if (service === "pixeldrain") {
+        const file = await resolveFileBytes(source);
+        const headers: Record<string, string> = {};
+        if (settings.store.pixelDrainKey) headers.Authorization = `Basic ${btoa(`:${settings.store.pixelDrainKey}`)}`;
+        const res = await fetch(toProxiedUrl(`https://pixeldrain.com/api/file/${encodeURIComponent(file.name)}`), {
+            method: "PUT",
+            headers,
+            body: file.bytes,
+        });
+        const data = await res.json<any>().catch(() => null);
+        if (!res.ok || !data?.id) throw new Error(data?.message || `HTTP ${res.status}`);
+        return `https://pixeldrain.com/u/${data.id}`;
+    }
+
+    if (service === "buzzheavier") {
+        const file = await resolveFileBytes(source);
+        const res = await fetch(toProxiedUrl(`https://w.buzzheavier.com/${encodeURIComponent(file.name)}`), {
+            method: "PUT",
+            body: file.bytes,
+        });
+        const data = await res.json<any>().catch(() => null);
+        const id = data?.data?.id || data?.id;
+        if (!res.ok || !id) throw new Error(data?.message || `HTTP ${res.status}`);
+        return `https://buzzheavier.com/${id}`;
+    }
+
+    if (service === "filebin") {
+        const file = await resolveFileBytes(source);
+        const bin = `eq${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        const url = `https://filebin.net/${bin}/${encodeURIComponent(file.name)}`;
+        const res = await fetch(toProxiedUrl(url), { method: "POST", body: file.bytes });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return url;
+    }
+
+    throw new Error(`${getServiceLabel(service)} is not implemented`);
 }
 
 async function upload(source: UploadSource): Promise<string | null> {
@@ -261,11 +423,7 @@ async function upload(source: UploadSource): Promise<string | null> {
     }
 
     const selected = String(settings.store.serviceType || "catbox");
-    if (typeof source !== "string" && selected !== "catbox" && selected !== "litterbox") {
-        showToast?.("Choose Catbox or Litterbox to upload a local file.", "critical");
-        return null;
-    }
-    const isImplemented = selected === "catbox" || selected === "litterbox" || selected === "sharex";
+    const isImplemented = SUPPORTED_SERVICES.has(selected);
 
     const candidates: string[] = [];
     if (isImplemented) {
@@ -275,7 +433,7 @@ async function upload(source: UploadSource): Promise<string | null> {
         const order = (settings.store.fallbackOrder || DEFAULT_FALLBACK_ORDER)
             .split(/[\n,]/)
             .map(s => s.trim())
-            .filter(s => s === "catbox" || s === "litterbox");
+            .filter(s => SUPPORTED_SERVICES.has(s) && s !== "sharex");
         for (const svc of order) {
             if (!candidates.includes(svc)) candidates.push(svc);
         }
@@ -283,7 +441,7 @@ async function upload(source: UploadSource): Promise<string | null> {
 
     if (candidates.length === 0) {
         showToast?.(
-            `FileUpload: ${getServiceLabel(selected)} is not implemented for URL uploads. Select Catbox, Litterbox, or ShareX instead.`,
+            `FileUpload: ${getServiceLabel(selected)} is not implemented yet. Choose another host in FileUpload settings.`,
             "critical",
         );
         return null;

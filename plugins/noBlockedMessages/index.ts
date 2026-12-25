@@ -1,5 +1,6 @@
-import { definePluginSettings } from "@api/Settings";
-import { MessageStore, RelationshipStore } from "@api/Stores";
+import { definePluginSettings, Settings } from "@api/Settings";
+import { MessageStore, RelationshipStore, UserStore } from "@api/Stores";
+import { containsBlockedKeywords } from "@utils/blockedKeywords";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -137,13 +138,17 @@ function evaluateMessage(msg: Record<string, any>): { suppressed: boolean; hide:
         prefixCmdAuthorId = resolveReferenceAuthorId(msg);
     }
 
+    const keywords = Settings.plugins.BlockKeywords;
+    const blockedContent = keywords?.enabled && keywords.ignoreBlockedMessages !== false
+        && authorId !== UserStore.getCurrentUser()?.id && containsBlockedKeywords(msg, keywords);
+    const blockedAuthor = blockedContent || isUserSuppressed(authorId);
     const suppressed =
-        isUserSuppressed(authorId) ||
+        blockedAuthor ||
         isUserSuppressed(interactionUserId) ||
         isUserSuppressed(prefixCmdAuthorId);
 
     const hide =
-        (isUserSuppressed(authorId) && !keepSuppressedMessage(authorId!)) ||
+        (blockedAuthor && !keepSuppressedMessage(authorId ?? "")) ||
         (isUserSuppressed(interactionUserId) && !keepSuppressedMessage(interactionUserId!)) ||
         (isUserSuppressed(prefixCmdAuthorId) && !keepSuppressedMessage(prefixCmdAuthorId!));
 
@@ -240,6 +245,10 @@ definePlugin({
         MESSAGE_DELETE(data: { id?: string }) {
             if (typeof data?.id === "string") messageAuthors.delete(data.id);
         },
+    },
+
+    renderMessageAccessory({ message }) {
+        if (shouldHideMessage(message, false)) return { type: "hide_message" };
     },
 
     gatewayBefore: {

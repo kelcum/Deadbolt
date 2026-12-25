@@ -1,9 +1,230 @@
+import { RestAPI } from "@api/RestAPI";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { confirmAction, openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
+
+interface FriendInvite {
+    code: string;
+    expires_at?: string;
+    uses: number;
+    max_uses: number;
+}
+
+let invites: FriendInvite[] = [];
+let loading = false;
+let loadedOnce = false;
+let errorText = "";
+
+function formatExpiry(expiresAt?: string): string {
+    const ms = expiresAt ? Date.parse(expiresAt) : NaN;
+    return Number.isFinite(ms) ? `<t:${Math.floor(ms / 1000)}:R>` : "unknown";
+}
+
+function buildPanelBody(): Equicord.UiNode {
+    const children: Equicord.UiNode[] = [
+        {
+            type: "row",
+            gap: 8,
+            justify: "between",
+            align: "center",
+            children: [
+                { type: "heading", title: `Friend Codes (${invites.length})` },
+                {
+                    type: "row",
+                    gap: 6,
+                    children: [
+                        { type: "button", id: "fc-refresh", label: "Refresh", icon: "icons/Refresh.svg", variant: "secondary", size: "small", disabled: loading, action: "refresh" },
+                        { type: "button", id: "fc-create", label: "Create Friend Code", icon: "icons/PlusSmall.svg", variant: "positive", size: "small", disabled: loading, action: "create" },
+                        { type: "button", id: "fc-revoke", label: "Revoke All", icon: "icons/Trash.svg", variant: "critical-primary", size: "small", disabled: loading || invites.length === 0, action: "revoke" },
+                    ],
+                },
+            ],
+        },
+    ];
+
+    if (errorText) {
+        children.push({ type: "notice", color: "danger", text: errorText });
+    }
+
+    if (loading && !invites.length) {
+        children.push({ type: "text", text: "Loading friend codes...", color: "muted" });
+    } else if (!invites.length) {
+        children.push({ type: "text", text: "You don't have any friend codes yet.", color: "muted" });
+    } else {
+        for (const invite of invites) {
+            children.push({
+                type: "card",
+                padding: 10,
+                bordered: true,
+                children: [
+                    {
+                        type: "row",
+                        gap: 8,
+                        justify: "between",
+                        align: "center",
+                        children: [
+                            {
+                                type: "stack",
+                                gap: 2,
+                                flexGrow: 1,
+                                children: [
+                                    { type: "text", text: invite.code, weight: 600 },
+                                    {
+                                        type: "markdown",
+                                        text: `Expires ${formatExpiry(invite.expires_at)} · ${invite.uses ?? 0}/${invite.max_uses ?? "?"} uses`,
+                                        size: 12,
+                                        color: "muted",
+                                    },
+                                ],
+                            },
+                            {
+                                type: "button",
+                                id: `fc-copy-${invite.code}`,
+                                label: "Copy",
+                                icon: "icons/Copy.svg",
+                                variant: "primary",
+                                size: "small",
+                                action: `copy:${invite.code}`,
+                            },
+                        ],
+                    },
+                ],
+            });
+        }
+    }
+
+    return { type: "stack", gap: 10, children };
+}
+
+async function loadInvites(onUpdate?: () => void): Promise<void> {
+    loading = true;
+    errorText = "";
+    onUpdate?.();
+    try {
+        const res = await RestAPI.get<FriendInvite[]>({ url: "/users/@me/invites" });
+        invites = Array.isArray(res.body) ? res.body : [];
+        loadedOnce = true;
+    } catch {
+        errorText = "Failed to load friend codes.";
+    } finally {
+        loading = false;
+        onUpdate?.();
+    }
+}
+
+async function createInvite(onUpdate?: () => void): Promise<void> {
+    loading = true;
+    errorText = "";
+    onUpdate?.();
+    try {
+        const res = await RestAPI.post<FriendInvite>({ url: "/users/@me/invites", body: {} });
+        if (res.body?.code) {
+            invites = [...invites, res.body];
+            showToast?.(`Created friend code ${res.body.code}.`, "success");
+        }
+    } catch {
+        errorText = "Failed to create a friend code.";
+    } finally {
+        loading = false;
+        onUpdate?.();
+    }
+}
+
+function revokeAllInvites(onUpdate?: () => void): void {
+    confirmAction({
+        title: "Revoke All Friend Codes",
+        body: "Revoke every active friend code on your account?",
+        confirmText: "Revoke All",
+        async onConfirm() {
+            loading = true;
+            errorText = "";
+            onUpdate?.();
+            try {
+                await RestAPI.del({ url: "/users/@me/invites" });
+                invites = [];
+                showToast?.("Revoked all friend codes.", "success");
+            } catch {
+                errorText = "Failed to revoke friend codes.";
+            } finally {
+                loading = false;
+                onUpdate?.();
+            }
+        },
+    });
+}
+
+function handleAction(action: string, onUpdate?: () => void): void {
+    if (action === "refresh") {
+        void loadInvites(onUpdate);
+    } else if (action === "create") {
+        void createInvite(onUpdate);
+    } else if (action === "revoke") {
+        revokeAllInvites(onUpdate);
+    } else if (action.startsWith("copy:")) {
+        const code = action.slice(5);
+        if (copyToClipboard?.(`https://discord.gg/${code}`)) {
+            showToast?.("Copied friend code link!", "success");
+        }
+    }
+}
+
+function openFriendCodesModal(): void {
+    let closed = false;
+    const modal = openModal({
+        title: "Your Friend Codes",
+        size: "md",
+        body: buildPanelBody(),
+        onAction(action) {
+            handleAction(action, () => {
+                if (!closed) modal.update({ body: buildPanelBody() });
+            });
+        },
+        onClose() {
+            closed = true;
+        },
+    });
+    void loadInvites(() => {
+        if (!closed) modal.update({ body: buildPanelBody() });
+    });
+}
 
 definePlugin({
     name: "FriendCodes",
     description: "Generate FriendCodes to easily add friends",
     tags: ["Friends", "Utility"],
     authors: [Devs.HypedDomi],
+
+    toolboxActions: {
+        "Manage Friend Codes": () => openFriendCodesModal(),
+    },
+
+    headerBarButton: {
+        icon: "icons/UserPlus.svg",
+        render: () => ({
+            icon: "icons/UserPlus.svg",
+            label: "Friend Codes",
+            tooltip: "Manage Friend Codes",
+            onClick: openFriendCodesModal,
+        }),
+    },
+
+    settingsAboutComponent() {
+        if (!loadedOnce && !loading) {
+            void loadInvites(() => equicord.refreshSettingsTab());
+        }
+        return buildPanelBody();
+    },
+
+    onAboutAction(action) {
+        handleAction(action, () => equicord.refreshSettingsTab());
+    },
+
+    stop() {
+        invites = [];
+        loading = false;
+        loadedOnce = false;
+        errorText = "";
+    },
 });

@@ -1,9 +1,8 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { sendGatewayPayload } from "@api/Gateway";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, Settings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { PresenceStore } from "@api/Stores";
-import { readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -106,20 +105,6 @@ function recalculateActivities(): void {
     }
 }
 
-function findCustomRpcCandidateId(): string | null {
-    const activities = PresenceStore.getStatus()?.activities;
-    if (Array.isArray(activities)) {
-        for (const act of activities) {
-            if (typeof act?.application_id === "string" && /^\d{17,20}$/.test(act.application_id)) {
-                return act.application_id;
-            }
-        }
-    }
-    const clip = (readClipboard?.() ?? "").trim();
-    if (/^\d{17,20}$/.test(clip)) return clip;
-    return null;
-}
-
 const settings = definePluginSettings({
     importCustomRPC: {
         type: OptionType.COMPONENT,
@@ -142,8 +127,12 @@ const settings = definePluginSettings({
         },
         onAction(action: string) {
             if (action === "import") {
-                const id = findCustomRpcCandidateId();
-                if (!id) {
+                const rpc = Settings.plugins.CustomRPC;
+                const profiles = rpc?.profiles;
+                const selected = rpc?.selectedProfileId;
+                const profile = Array.isArray(profiles) ? profiles.find(p => p?.id === selected) ?? profiles[0] : undefined;
+                const id = profile?.appID;
+                if (typeof id !== "string" || !/^\d{16,21}$/.test(id)) {
                     showToast?.("CustomRPC application ID is not set.", "critical");
                     return;
                 }

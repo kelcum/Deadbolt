@@ -1,9 +1,12 @@
 import { addContextMenuItem } from "@api/ContextMenu";
+import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, PermissionStore } from "@api/Stores";
+import { addSurfacePropsProvider } from "@api/SurfaceClasses";
 import { Devs, PermissionsBits } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const VALID_KEYCODES = new Set([
@@ -41,6 +44,46 @@ const settings = definePluginSettings({
 });
 
 const cleanups: (() => void)[] = [];
+let armed = false;
+
+function matchesBind(e: KeyboardEvent): boolean {
+    const { keyBind, reqCtrl, reqShift, reqAlt } = settings.store;
+    return e.code === keyBind
+        && (!reqCtrl || e.ctrlKey)
+        && (!reqShift || e.shiftKey)
+        && (!reqAlt || e.altKey);
+}
+
+function handleKeydown(e: KeyboardEvent): void {
+    if (e.textInputFocused) {
+        armed = false;
+        return;
+    }
+    if (matchesBind(e)) armed = true;
+}
+
+function handleKeyup(e: KeyboardEvent): void {
+    const { keyBind, reqCtrl, reqShift, reqAlt } = settings.store;
+    if (
+        e.code === keyBind
+        || (reqCtrl && !e.ctrlKey)
+        || (reqShift && !e.shiftKey)
+        || (reqAlt && !e.altKey)
+    ) {
+        armed = false;
+    }
+}
+
+function channelAt(path: Equicord.SurfaceElement[], x: number, y: number): Record<string, any> | undefined {
+    for (const node of path) {
+        if (node.nativeId !== "ch" || !node.nativeKey || !/^\d{16,20}$/.test(node.nativeKey)) continue;
+        const rect = node.getBoundingClientRect();
+        if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue;
+        const ch = ChannelStore.getChannel(node.nativeKey);
+        if (ch?.guild_id) return ch;
+    }
+    return undefined;
+}
 
 function handleDeleteContext(event: Equicord.UiClickEvent): void {
     const channelId = event.channelId;
@@ -65,6 +108,29 @@ definePlugin({
     settings,
 
     start() {
+        armed = false;
+        addKeyListener("keydown", handleKeydown, { passive: true });
+        addKeyListener("keyup", handleKeyup, { passive: true });
+        cleanups.push(
+            addSurfacePropsProvider("base", () => ({
+                onMouseDownCapture(event) {
+                    if (!armed || event.button !== 0 || event.defaultPrevented) return;
+                    const { reqCtrl, reqShift, reqAlt } = settings.store;
+                    if ((reqCtrl && !event.ctrlKey) || (reqShift && !event.shiftKey) || (reqAlt && !event.altKey)) {
+                        armed = false;
+                        return;
+                    }
+                    const ch = channelAt(event.composedPath(), event.clientX, event.clientY);
+                    if (!ch || !PermissionStore.can(PermissionsBits.MANAGE_CHANNELS, ch)) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void RestAPI.del(`/channels/${ch.id}`)
+                        .then(() => showToast?.(`Deleted #${ch.name ?? ch.id}.`, "success"))
+                        .catch(() => showToast?.(`Failed to delete #${ch.name ?? ch.id}.`, "critical"));
+                },
+            })),
+        );
+
         const menuItem = {
             icon: "icons/Trash.svg",
             id: "vc-fast-delete-channel",
@@ -84,6 +150,9 @@ definePlugin({
     },
 
     stop() {
+        armed = false;
+        removeKeyListener("keydown", handleKeydown);
+        removeKeyListener("keyup", handleKeyup);
         while (cleanups.length) cleanups.pop()?.();
     },
 });

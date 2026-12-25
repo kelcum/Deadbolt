@@ -4207,7 +4207,21 @@ impl Gpui {
     pub fn user_mention(&self, id: &'static str, name: &str, user: u64) -> Option<Div> {
         PROFILE.get()?;
         let (action, callback) = profile_action(user);
-        Some(self.any_button(self.div(), id, &format!("@{name}"), 1, action, callback))
+        let enabled = crate::api::settings_model::get("plugins.MentionAvatars.enabled");
+        let mut parent = self.div();
+        if enabled && let Some(avatar) = self.native_avatar(user, name, 0) {
+            parent = self.style(self.flex(parent), |style| {
+                style.put(style.layout.align_items, 4u8);
+                style.px::<2>(style.layout.gap, 3.0);
+            });
+            parent = self.child(parent, avatar);
+        }
+        let prefix = if enabled && !crate::api::settings_model::get_or("plugins.MentionAvatars.showAtSymbol", true) {
+            ""
+        } else {
+            "@"
+        };
+        Some(self.any_button(parent, id, &format!("{prefix}{name}"), 1, action, callback))
     }
 
     // Shows the user's name as a tooltip and opens their profile on click.

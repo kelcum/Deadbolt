@@ -11,12 +11,19 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Enable yellow/red colouring as you get closer to the character limit",
         default: true,
-        onChange: () => syncCounter(),
+        onChange: refreshCounter,
     },
 });
 
+let selection = 0;
+
+function refreshCounter() {
+    syncCounter(SelectedChannelStore.getChannelId(), undefined, selection);
+}
+
 function syncCounter(channelId = SelectedChannelStore.getChannelId(), length?: number, selected = 0) {
     length ??= channelId ? DraftStore.getDraft(channelId, DraftType.ChannelMessage).length : 0;
+    selection = Math.min(selected, length);
     if (!length) {
         removeChatBarButton(BUTTON_ID);
         return;
@@ -26,7 +33,7 @@ function syncCounter(channelId = SelectedChannelStore.getChannelId(), length?: n
     const color = !settings.store.colorEffects || percentage < 50 ? "muted" : percentage < 75 ? "warn" : percentage < 90 ? "#f57731" : "danger";
     addChatBarButton(BUTTON_ID, {
         chat: "main",
-        node: { type: "text", text: `${selected ? selected + "/" : ""}${length}/${charMax}`, size: 12, color },
+        node: { type: "text", text: `${selection ? selection + "/" : ""}${length}/${charMax}`, size: 12, color },
     });
 }
 
@@ -53,9 +60,7 @@ definePlugin({
     gateway: {
         "equicord:draft-change": updateCounter,
         "equicord:draft-selection": updateCounter,
-        USER_UPDATE() {
-            syncCounter();
-        },
+        USER_UPDATE: refreshCounter,
         "equicord:channel-select"({ channelId }: { channelId: string; }) {
             syncCounter(channelId);
         },

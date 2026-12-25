@@ -229,16 +229,21 @@ function onKeyDown(event: KeyboardEvent) {
             section: "Discord",
             keywords: "status online idle dnd invisible presence",
             label: "Set Status",
-            page: () => ({
-                placeholder: "Search statuses...",
-                items: statuses.map(([value, label]) => ({
-                    label,
-                    async run() {
-                        await getUserSettingLazy<string>("status", "status").updateSetting(value);
-                        showToast?.("Status set to " + label + ".", "success");
-                    },
-                })),
-            }),
+            page: () => {
+                const status = getUserSettingLazy<string>("status", "status");
+                const current = status.getSetting();
+                return {
+                    placeholder: "Search statuses...",
+                    items: statuses.map(([value, label]) => ({
+                        label,
+                        sublabel: value === current ? "Current" : undefined,
+                        async run() {
+                            await status.updateSetting(value);
+                            showToast?.("Status set to " + label + ".", "success");
+                        },
+                    })),
+                };
+            },
         },
         {
             id: "discord.toggleTheme",
@@ -448,7 +453,7 @@ function onKeyDown(event: KeyboardEvent) {
                 results.length ? {
                     type: "scroll",
                     maxHeight: 360,
-                    children: results.map(({ id, label, plugin, answer, section }, index): Equicord.UiNode => {
+                    children: results.map(({ id, label, sublabel, plugin, answer, section }, index): Equicord.UiNode => {
                         if (answer) return {
                             type: "row", gap: 6, wrap: true, align: "center",
                             children: [
@@ -460,12 +465,13 @@ function onKeyDown(event: KeyboardEvent) {
                         };
                         if (!plugin) {
                             const button: Equicord.UiNode = { type: "button", id: String(index), action: String(index), active: selected === index, label, variant: "secondary" };
-                            if (!id) return button;
+                            if (!id && (!sublabel || sublabel === label)) return button;
                             const children: Equicord.UiNode[] = [];
                             if (section && results[index - 1]?.section !== section) children.push({ type: "text", text: section, weight: 600 });
                             children.push(button);
-                            if (aliases[id]) children.push({ type: "text", text: aliases[id], color: "muted" });
-                            if (hotkeys[id]) children.push({ type: "text", text: hotkeys[id].join("+"), color: "muted" });
+                            if (sublabel && sublabel !== label) children.push({ type: "text", text: sublabel, color: "muted" });
+                            if (id && aliases[id]) children.push({ type: "text", text: aliases[id], color: "muted" });
+                            if (id && hotkeys[id]) children.push({ type: "text", text: hotkeys[id].join("+"), color: "muted" });
                             return { type: "stack", gap: 4, children };
                         }
                         return {

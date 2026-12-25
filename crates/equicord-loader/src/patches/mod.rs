@@ -49,6 +49,7 @@ pub mod global_shortcuts;
 #[cfg(windows)]
 pub mod krisp;
 pub mod limitless_screenshare;
+pub mod loading_quotes;
 pub(crate) mod locate;
 #[cfg(target_os = "macos")]
 pub mod macos_appkit;
@@ -60,10 +61,13 @@ pub mod middle_click_tweaks;
 pub mod native_audio;
 pub mod never_pause_previews;
 pub mod no_mosaic;
+#[cfg(target_arch = "x86_64")]
+pub mod no_pending_count;
 pub mod no_role_headers;
 pub mod no_rpc;
 pub mod no_typing_animation;
 pub mod open_channel;
+pub mod picture_in_picture;
 pub mod plain_folder_icon;
 pub mod relaunch;
 pub mod repatch;

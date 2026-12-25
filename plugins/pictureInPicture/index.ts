@@ -13,7 +13,7 @@ const settings = definePluginSettings({
 
 definePlugin({
     name: "PictureInPicture",
-    description: "Adds picture in picture to videos (next to the Download button)",
+    description: "Keeps media playing in a floating player when you scroll away or switch channels.",
     tags: ["Media", "Utility"],
     authors: [Devs.Lumap],
     isVencord: true,

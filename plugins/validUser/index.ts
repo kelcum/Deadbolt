@@ -1,3 +1,4 @@
+import { addMessageAccessory, refreshMessageAccessories, removeMessageAccessory } from "@api/MessageAccessories";
 import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { MessageStore, UserStore } from "@api/Stores";
@@ -14,10 +15,24 @@ const retryCounts = new Map<string, number>();
 const waiters = new Map<string, Array<{ channelId: string; messageId: string }>>();
 const retryTimers = new Set<number>();
 const MAX_RETRIES = 3;
-let running = false;
+const sources = new Map<string, Map<string, string>>();
+let generation = 0;
+
+function reset() {
+    generation++;
+    for (const timer of retryTimers) clearTimeout(timer);
+    retryTimers.clear();
+    sources.clear();
+    userCache.clear();
+    missingUsers.clear();
+    inFlight.clear();
+    retryPending.clear();
+    retryCounts.clear();
+    waiters.clear();
+}
 
 function cacheUser(user: Record<string, any>): void {
-    if (!user || typeof user.id !== "string") return;
+    if (!user?.username || typeof user.id !== "string") return;
     missingUsers.delete(user.id);
     if (userCache.size >= 1000) {
         const oldest = userCache.keys().next().value;
@@ -30,9 +45,9 @@ function resolveCachedUser(id: string): Record<string, any> | undefined {
     const cached = userCache.get(id);
     if (cached) return cached;
     const fromStore = UserStore.getUser(id);
-    if (fromStore) return fromStore;
+    if (fromStore?.username) return fromStore;
     const nativeUser = getCachedUser(id);
-    if (nativeUser) {
+    if (nativeUser?.username) {
         return {
             id: nativeUser.id,
             username: nativeUser.username,
@@ -57,28 +72,31 @@ function fetchUser(id: string, channelId?: string, messageId?: string): void {
     addWaiter(id, channelId, messageId);
     if (inFlight.has(id) || retryPending.has(id)) return;
     inFlight.add(id);
+    const run = generation;
     RestAPI.get<Record<string, any>>({ url: `/users/${id}` })
         .then(res => {
-            if (!running) return;
+            if (run !== generation) return;
             retryCounts.delete(id);
-            if (res.body && typeof res.body.id === "string") {
+            if (res.body?.id === id && res.body.username) {
                 cacheUser(res.body);
                 const pending = waiters.get(id);
                 if (pending) {
                     for (const w of pending) {
                         const existingMsg = MessageStore.getMessage(w.channelId, w.messageId);
+                        if (!existingMsg?.content?.includes(`<@${id}>`) && !existingMsg?.content?.includes(`<@!${id}>`)) continue;
                         const existingMentions = Array.isArray(existingMsg?.mentions) ? [...existingMsg.mentions] : [];
-                        if (!existingMentions.some((u: any) => u?.id === id)) {
-                            existingMentions.push(res.body);
-                            updateMessage(w.channelId, w.messageId, { mentions: existingMentions });
-                        }
+                        const index = existingMentions.findIndex(u => u?.id === id);
+                        if (index >= 0 && existingMentions[index].username) continue;
+                        if (index >= 0) existingMentions[index] = res.body;
+                        else existingMentions.push(res.body);
+                        updateMessage(w.channelId, w.messageId, { mentions: existingMentions });
                     }
                 }
             }
             waiters.delete(id);
         })
         .catch((err: any) => {
-            if (!running) return;
+            if (run !== generation) return;
             if (err?.status === 429) {
                 const attempts = (retryCounts.get(id) ?? 0) + 1;
                 if (attempts <= MAX_RETRIES) {
@@ -88,7 +106,7 @@ function fetchUser(id: string, channelId?: string, messageId?: string): void {
                     const timer = setTimeout(() => {
                         retryTimers.delete(timer);
                         retryPending.delete(id);
-                        if (running) fetchUser(id);
+                        if (run === generation) fetchUser(id);
                     }, delayMs);
                     retryTimers.add(timer);
                     return;
@@ -100,19 +118,22 @@ function fetchUser(id: string, channelId?: string, messageId?: string): void {
                     if (oldest !== undefined) missingUsers.delete(oldest);
                 }
                 missingUsers.add(id);
+                for (const w of waiters.get(id) ?? []) refreshMessageAccessories(w.messageId);
             }
             retryCounts.delete(id);
             waiters.delete(id);
         })
-        .finally(() => inFlight.delete(id));
+        .finally(() => {
+            if (run === generation) inFlight.delete(id);
+        });
 }
 
-function hydrateMentions(msg: Record<string, any>): boolean {
+function hydrateMentions(msg: Record<string, any>, unresolved?: Set<string>): boolean {
     if (typeof msg?.content !== "string" || !msg.content.includes("<@")) return false;
     const existing = new Set<string>();
     if (Array.isArray(msg.mentions)) {
         for (const u of msg.mentions) {
-            if (typeof u?.id === "string") {
+            if (typeof u?.id === "string" && u.username) {
                 existing.add(u.id);
                 cacheUser(u);
             }
@@ -127,9 +148,13 @@ function hydrateMentions(msg: Record<string, any>): boolean {
         const cached = resolveCachedUser(id);
         if (cached) {
             if (!Array.isArray(msg.mentions)) msg.mentions = [];
-            msg.mentions.push(cached);
+            const index = msg.mentions.findIndex((u: any) => u?.id === id);
+            if (index >= 0) msg.mentions[index] = cached;
+            else msg.mentions.push(cached);
             existing.add(id);
             changed = true;
+        } else if (unresolved) {
+            if (!missingUsers.has(id)) unresolved.add(id);
         } else {
             fetchUser(id, typeof msg.channel_id === "string" ? msg.channel_id : undefined, typeof msg.id === "string" ? msg.id : undefined);
         }
@@ -137,30 +162,57 @@ function hydrateMentions(msg: Record<string, any>): boolean {
     return changed;
 }
 
+function loadMention(id: string) {
+    const messages = sources.get(id);
+    if (!messages) return;
+    const cached = resolveCachedUser(id);
+    for (const [messageId, channelId] of messages) {
+        if (cached) refreshMessageAccessories(messageId);
+        else fetchUser(id, channelId, messageId);
+    }
+}
+
 definePlugin({
     name: "ValidUser",
-    description: "Fix mentions for unknown users showing up as '@unknown-user' (hover over a mention to fix it)",
+    description: "Resolves unknown mentions from cache or by hovering over the mention icon.",
     authors: [Devs.Ven, Devs.Dolfies],
     isVencord: true,
     tags: ["Chat", "Utility"],
 
     start() {
-        running = true;
+        addMessageAccessory("ValidUser", ({ message, channelId, messageId }) => {
+            if (!message.content?.includes("<@")) return null;
+            const copy = { ...message, mentions: Array.isArray(message.mentions) ? [...message.mentions] : [] };
+            const unresolved = new Set<string>();
+            if (hydrateMentions(copy, unresolved)) updateMessage(channelId, messageId, { mentions: copy.mentions });
+            if (!unresolved.size) return null;
+            const children: Equicord.UiNode[] = [];
+            for (const id of unresolved) {
+                const messages = sources.get(id) ?? new Map<string, string>();
+                if (messages.size >= 100) messages.delete(messages.keys().next().value!);
+                messages.set(messageId, channelId);
+                if (sources.size >= 500) sources.delete(sources.keys().next().value!);
+                sources.set(id, messages);
+                children.push({
+                    type: "row", action: id,
+                    children: [{ type: "icon", icon: "icons/At.svg", size: 16, tooltip: "Load user " + id, hoverMessageId: id }],
+                });
+                if (children.length === 5) break;
+            }
+            return { type: "row", gap: 4, children };
+        }, undefined, ({ action }) => {
+            if (action) loadMention(action);
+        });
     },
 
     stop() {
-        running = false;
-        for (const t of retryTimers) clearTimeout(t);
-        retryTimers.clear();
-        userCache.clear();
-        missingUsers.clear();
-        inFlight.clear();
-        retryPending.clear();
-        retryCounts.clear();
-        waiters.clear();
+        removeMessageAccessory("ValidUser");
+        reset();
     },
 
     gateway: {
+        READY: reset,
+        "equicord:mention-hover"({ userId }: { userId: string; }) { loadMention(userId); },
         USER_UPDATE(u: Record<string, any>) {
             if (u && typeof u.id === "string") cacheUser(u);
         },

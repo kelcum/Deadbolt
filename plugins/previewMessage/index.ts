@@ -5,6 +5,7 @@ import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
 let removeBtn: (() => void) | undefined;
+let activeChannel: string | undefined;
 
 function preview(channelId?: string) {
     const content = channelId && DraftStore.getDraft(channelId, DraftType.ChannelMessage);
@@ -28,6 +29,11 @@ function setVisible(visible: boolean) {
     });
 }
 
+function selectChannel(channelId?: string) {
+    activeChannel = channelId;
+    setVisible(!!channelId && DraftStore.getDraft(channelId, DraftType.ChannelMessage).length > 0);
+}
+
 definePlugin({
     name: "PreviewMessage",
     description: "Lets you preview your message before sending it.",
@@ -36,8 +42,7 @@ definePlugin({
     isVencord: true,
 
     start() {
-        const channelId = SelectedChannelStore.getChannelId();
-        setVisible(!!channelId && DraftStore.getDraft(channelId, DraftType.ChannelMessage).length > 0);
+        selectChannel(SelectedChannelStore.getChannelId() ?? undefined);
     },
 
     stop() {
@@ -45,7 +50,11 @@ definePlugin({
     },
 
     gateway: {
-        "equicord:draft-change"({ draft }: { draft: string; }) {
+        "equicord:channel-select"({ channelId }: { channelId?: string; }) {
+            selectChannel(channelId);
+        },
+        "equicord:draft-change"({ channelId, draft }: { channelId: string; draft: string; }) {
+            if (activeChannel && activeChannel !== channelId) return;
             setVisible(draft.length > 0);
         },
     },

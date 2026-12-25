@@ -5,6 +5,7 @@ import * as Storage from "@api/Storage";
 import { PresenceStore } from "@api/Stores";
 import { registerStyle, setStyleEnabled } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import { getSpotifyState, openExternal, setExternalMusicState, setMusicLyrics, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -203,6 +204,8 @@ let tidalReconnectDelay = 5000;
 let tidalTrack: ActiveTrack | null = null;
 let tidalRepeat: 0 | 1 | 2 = 0;
 let tidalShuffle = false;
+let tidalVolume: number | undefined;
+let trackInfo: Equicord.CustomModalHandle | undefined;
 let removeHoverStyle: (() => void) | null = null;
 let overrideProvider: ProviderKey | null = null;
 let lyricsSyncTimer: number | undefined;
@@ -232,6 +235,7 @@ function syncTidalConnection(): void {
 }
 
 function disconnectTidalWs(): void {
+    tidalVolume = undefined;
     if (tidalReconnectTimer !== undefined) {
         clearTimeout(tidalReconnectTimer);
         tidalReconnectTimer = undefined;
@@ -283,6 +287,7 @@ function connectTidalWs(): void {
                         }
                         if (f.repeatMode !== undefined) tidalRepeat = f.repeatMode;
                         if (f.shuffle !== undefined) tidalShuffle = Boolean(f.shuffle);
+                        if (Number.isFinite(f.volume)) tidalVolume = Math.max(0, Math.min(100, f.volume));
                         syncExternalPlayerState();
                     } else if (msg?.type === "update" && !msg.all && typeof msg.field === "string") {
                         if (msg.field === "currentTime" && tidalTrack) {
@@ -296,6 +301,8 @@ function connectTidalWs(): void {
                             tidalRepeat = msg.value;
                         } else if (msg.field === "shuffle") {
                             tidalShuffle = Boolean(msg.value);
+                        } else if (msg.field === "volume" && Number.isFinite(msg.value)) {
+                            tidalVolume = Math.max(0, Math.min(100, msg.value));
                         }
                         syncExternalPlayerState();
                     }
@@ -305,6 +312,7 @@ function connectTidalWs(): void {
             },
             onClose() {
                 tidalConnected = false;
+                tidalVolume = undefined;
                 tidalWs = null;
                 tidalTrack = null;
                 syncExternalPlayerState();
@@ -750,6 +758,8 @@ definePlugin({
 
     stop() {
         tidalDestroyed = true;
+        trackInfo?.close();
+        trackInfo = undefined;
         if (lyricsSyncTimer !== undefined) {
             clearInterval(lyricsSyncTimer);
             lyricsSyncTimer = undefined;
@@ -771,8 +781,52 @@ definePlugin({
         READY() { syncExternalPlayerState(); },
         SESSIONS_REPLACE() { syncExternalPlayerState(); },
         PRESENCE_UPDATE() { syncExternalPlayerState(); },
+        "equicord:music-info"(data: { service: string; title: string; artist?: string; album?: string; link?: string; cover?: string; }) {
+            if (tidalDestroyed || !data.title) return;
+            const children: Equicord.UiNode[] = [];
+            if (data.cover?.startsWith("equicord/music/art-"))
+                children.push({ type: "image", src: data.cover, width: 240, height: 240 });
+            const values = new Map<string, string>();
+            for (const [key, value] of Object.entries({ Track: data.title, Artist: data.artist, Album: data.album, Link: data.link })) {
+                if (!value) continue;
+                values.set(key, value);
+                children.push({
+                    type: "row", align: "center", gap: 8, children: [
+                        { type: "text", text: key === "Link" ? "Track link" : value, flexGrow: 1 },
+                        { type: "button", id: key, label: "Copy", tooltip: "Copy " + key.toLowerCase(), size: "small", action: key },
+                    ],
+                });
+            }
+            if (data.service === "Tidal" && tidalConnected && tidalVolume !== undefined) {
+                children.push({ type: "text", text: "Volume" }, {
+                    type: "slider", id: "volume", action: "volume", value: tidalVolume,
+                    markers: [0, 25, 50, 75, 100], stickToMarkers: false,
+                });
+            }
+            trackInfo?.close();
+            const modal = trackInfo = openModal({
+                title: "Now Playing", size: "sm", body: { type: "stack", gap: 8, children },
+                onAction(action, value) {
+                    if (modal !== trackInfo) return;
+                    if (action === "volume" && data.service === "Tidal") {
+                        const volume = Number(value);
+                        if (Number.isFinite(volume) && volume >= 0 && volume <= 100 && sendTidalAction({ action: "volume", volume }))
+                            tidalVolume = volume;
+                        return;
+                    }
+                    const text = values.get(action);
+                    if (text && equicord.native.copyToClipboard?.(text)) showToast?.("Copied", "success");
+                },
+                onClose() { if (trackInfo === modal) trackInfo = undefined; },
+            });
+        },
         "equicord:music-action"(payload: { action?: string }) {
             const act = String(payload?.action || "");
+            if (act === "open" && !tidalTrack) {
+                const link = getPresenceTrack()?.link;
+                if (link) openExternal?.(link);
+                return;
+            }
             if (!act || !tidalConnected) return;
             if (act === "playpause") sendTidalAction({ action: "toggle" });
             else if (act === "next") sendTidalAction({ action: "next" });

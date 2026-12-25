@@ -254,7 +254,7 @@ fn parse_variant(raw: Option<&str>) -> u8 {
     }
 }
 
-fn dispatch_modal_action(action: &str, value: Option<&str>) {
+fn dispatch_modal_action(action: &str, value: Option<&str>, pointer: Option<[f32; 2]>) {
     let snapshot = ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(modal) = snapshot else {
         return;
@@ -272,6 +272,9 @@ fn dispatch_modal_action(action: &str, value: Option<&str>) {
             });
             if let Some(v) = value {
                 payload["value"] = json!(v);
+            }
+            if let Some([x, y]) = pointer {
+                payload["pointer"] = json!({ "clientX": x, "clientY": y });
             }
             crate::bridge::dispatch_event("equicord:modal-action", payload);
         }
@@ -292,7 +295,7 @@ fn dispatch_modal_action(action: &str, value: Option<&str>) {
 }
 
 fn on_modal_button(action: &str) {
-    dispatch_modal_action(action, None);
+    dispatch_modal_action(action, None, None);
 }
 
 fn on_modal_slide(arg: &str, fraction: f32, _: *mut c_void) {
@@ -302,17 +305,17 @@ fn on_modal_slide(arg: &str, fraction: f32, _: *mut c_void) {
     };
     let markers: Vec<f64> = markers.split(',').filter_map(|marker| marker.parse().ok()).collect();
     if let Some(value) = slider_value(&markers, stick == "true", fraction) {
-        dispatch_modal_action(action, Some(&value.to_string()));
+        dispatch_modal_action(action, Some(&value.to_string()), None);
     }
 }
 
 pub(super) fn on_modal_click(token: &str, _app: *mut c_void) {
-    dispatch_modal_action(token, None);
+    dispatch_modal_action(token, None, None);
 }
 
 fn on_modal_input(place: &'static str, value: &str) {
     if let Some(action) = input_action(place) {
-        dispatch_modal_action(&action, Some(value));
+        dispatch_modal_action(&action, Some(value), None);
     }
 }
 
@@ -782,6 +785,12 @@ fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> Div {
     }
     if let Some(action) = node["action"].as_str().filter(|s| !s.is_empty()) {
         div = g.attach_left_click_owned(div, action, on_modal_click);
+    }
+    if let Some(action) = node["contextAction"].as_str().filter(|s| !s.is_empty()) {
+        div = g.attach_right_click_owned(div, action, |token, _| {
+            let press = *super::gpui::LAST_PRESS.lock().unwrap_or_else(|err| err.into_inner());
+            dispatch_modal_action(token, None, press.map(|(point, ..)| point));
+        });
     }
     div
 }
@@ -1336,7 +1345,15 @@ pub(super) fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                 _ => MEDIUM,
             };
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            if let Some((image, box_size)) = g.button_image(node, 28.0) {
+            let image = g.button_image(node, 28.0).or_else(|| {
+                let url = node["image"]
+                    .as_str()
+                    .filter(|url| !disabled && url.starts_with("https://"))?;
+                let size = node["imageSize"].as_f64().unwrap_or(28.0).clamp(12.0, 128.0) as f32;
+                let (asset, _) = crate::plugin_api::notifications::loaded_image(url)?;
+                Some((g.raster_image(asset, size, 4.0), size))
+            });
+            if let Some((image, box_size)) = image {
                 let tooltip = node["tooltip"].as_str().unwrap_or(label);
                 let (_, _, bg) = Gpui::slot_icon_colors(node);
                 return g.slot_glyph_button_owned(place, action, tooltip, image, box_size, 4.0, bg, on_modal_button);

@@ -19,16 +19,32 @@ let removeBtn: (() => void) | null = null;
 
 const FORMATS = ["R", "t", "T", "d", "s", "S", "D", "f", "F"] as const;
 
-function formatTimestamp(value: string, format: string): string {
-    return `<t:${Math.round((new Date(value).getTime() || Date.now()) / 1000)}:${format}>`;
+function formatTimestamp(value: Date, format: string): string {
+    return `<t:${Math.round(value.getTime() / 1000)}:${format}>`;
 }
 
-function pickerBody(value: string, format: string): Equicord.UiNode {
+function pickerBody(value: Date, format: string): Equicord.UiNode {
+    const year = value.getFullYear(), month = value.getMonth();
+    const days = new Date(year, month + 1, 0).getDate();
+    const fields: Equicord.UiNode[] = [];
+    for (const [id, current, start, count] of [
+        ["year", year, 1970, 131], ["month", month + 1, 1, 12], ["day", value.getDate(), 1, days],
+        ["hour", value.getHours(), 0, 24], ["minute", value.getMinutes(), 0, 60],
+    ] as const) {
+        fields.push({
+            type: "select", id, action: id, value: String(current),
+            options: Array.from({ length: count }, (_, i) => ({
+                label: id === "month" ? new Date(year, i, 1).toDateString().split(" ")[1] : String(start + i).padStart(2, "0"),
+                value: String(start + i),
+            })),
+        });
+    }
     return {
         type: "stack",
         gap: 12,
         children: [
-            { type: "input", id: "timestamp-date", value, placeholder: "YYYY-MM-DDTHH:MM", action: "date" },
+            { type: "row", gap: 6, children: fields.slice(0, 3) },
+            { type: "row", gap: 6, children: [fields[3], { type: "text", text: ":" }, fields[4]] },
             { type: "heading", title: "Format" },
             {
                 type: "row",
@@ -84,7 +100,8 @@ definePlugin({
             icon: "icons/Calendar.svg",
             tooltip: "Insert Timestamp",
             onClick() {
-                let value = "";
+                const value = new Date();
+                value.setSeconds(0, 0);
                 let format = "f";
                 const modal = openModal({
                     title: "Timestamp Picker",
@@ -103,8 +120,19 @@ definePlugin({
                             modal.close();
                             return;
                         }
-                        if (action === "date") value = next ?? "";
-                        else if (action.startsWith("format:")) format = action.slice(7);
+                        if (action.startsWith("format:")) format = action.slice(7);
+                        else {
+                            const n = Number(next);
+                            if (!Number.isInteger(n)) return;
+                            if (action === "year" || action === "month") {
+                                const year = action === "year" ? n : value.getFullYear();
+                                const month = action === "month" ? n - 1 : value.getMonth();
+                                const last = new Date(year, month + 1, 0).getDate();
+                                value.setFullYear(year, month, Math.min(value.getDate(), last));
+                            } else if (action === "day") value.setDate(n);
+                            else if (action === "hour") value.setHours(n);
+                            else if (action === "minute") value.setMinutes(n);
+                        }
                         modal.update({ body: pickerBody(value, format) });
                     },
                 });

@@ -201,7 +201,23 @@ The API is Equicord's: `userProfileBadges: [badge]` in the manifest, or `addProf
 
 ## Profile sections
 
-The API is Equicord's: `renderProfileSection: { render, priority }` in the manifest, or `addProfileSection(id, render, priority)` and `removeProfileSection(id)` from `@api/ProfileSections`. `render({ userId, isSideBar })` returns a UiNode, text or an array of them, or a promise of one, and its answer shows from the next frame on. Sections go under Member Since in the profile popout and the DM sidebar, higher priorities first, and not in the full profile. `isSideBar` is true in the DM sidebar. A render that throws is logged and skipped. `addProfileSection(id, meta, target)` with an object instead of a function adds a button to the profile like the other UI slots.
+Use `renderProfileSection: { render, priority }` in the manifest, or `addProfileSection(id, render, priority)` and `removeProfileSection(id)` from `@api/ProfileSections`. `render({ userId, isSideBar, isModal })` returns a UiNode, text or an array of them, or a promise of one, and its answer shows from the next frame on. Sections go under Member Since in the profile popout and the DM sidebar, higher priorities first. Set `includeModal: true` to include the full profile. `isSideBar` is true in the DM sidebar. A render that throws is logged and skipped. `addProfileSection(id, meta, target)` with an object instead of a function adds a button to the profile like the other UI slots.
+
+### Full profile tabs
+
+On Windows and Linux x86-64, plugin tabs share a row under Member Since in the full profile. Higher priorities come first. Return `null` to hide the tab for that user. The selected tab shows its content inline.
+
+```ts
+renderProfileTab: {
+    label: "Details",
+    priority: 1,
+    render({ user }) {
+        return user.bot ? null : { type: "text", text: user.username ?? user.id };
+    },
+},
+```
+
+For multiple tabs use `addProfileTab(id, label, render, priority)` and `removeProfileTab(id)` from `@api/ProfileTabs`. IDs belong to the plugin. Manifest tabs use the plugin name as their ID. Actions fire `equicord:extension-click` with slot `profile_tab`, the plugin owner, tab ID, profile user ID and action. Cache network results since renders can repeat.
 
 ## Member list decorators
 

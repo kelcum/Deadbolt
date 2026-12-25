@@ -1,5 +1,4 @@
 import { definePluginSettings } from "@api/Settings";
-import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -9,16 +8,16 @@ let activeBurstTimestamps: number[] = [];
 const settings = definePluginSettings({
     superReactByDefault: {
         type: OptionType.BOOLEAN,
-        description: "Reaction picker will default to Super Reactions",
+        description: "Default to Super Reactions in MoreQuickReactions",
         default: true,
     },
     unlimitedSuperReactionPlaying: {
         type: OptionType.BOOLEAN,
-        description: "Remove the limit on Super Reactions playing at once",
+        description: "Show all incoming Super Reaction colors",
         default: false,
     },
     superReactionPlayingLimit: {
-        description: "Max Super Reactions to play at once. 0 to disable playing Super Reactions",
+        description: "Max colored Super Reactions per 3 seconds",
         type: OptionType.SLIDER,
         default: 20,
         markers: [0, 5, 10, 20, 40, 60, 80, 100],
@@ -26,20 +25,9 @@ const settings = definePluginSettings({
     },
 });
 
-function shouldPlayBurstReaction(playingCount: number): boolean {
-    if (settings.store.unlimitedSuperReactionPlaying) return true;
-    if (settings.store.superReactionPlayingLimit > playingCount) return true;
-    return false;
-}
-
-function shouldSuperReactByDefault(): boolean {
-    const me = UserStore.getCurrentUser();
-    return settings.store.superReactByDefault && (me?.premium_type != null && Number(me.premium_type) > 0);
-}
-
 definePlugin({
     name: "SuperReactionTweaks",
-    description: "Customize the limit of Super Reactions playing at once, and super react by default",
+    description: "Set the Quick Reactions default and limit incoming Super Reaction colors",
     tags: ["Reactions", "Emotes"],
     authors: [Devs.FieryFlames, Devs.ant0n],
     isVencord: true,
@@ -55,40 +43,16 @@ definePlugin({
 
     gatewayBefore: {
         MESSAGE_REACTION_ADD(data: any) {
-            if (!data || (!data.burst && data.type !== 1)) return;
+            if ((!data?.burst && data?.type !== 1) || !data.burst_colors?.length || settings.store.unlimitedSuperReactionPlaying) return;
             const now = Date.now();
             activeBurstTimestamps = activeBurstTimestamps.filter(ts => now - ts < BURST_ANIMATION_MS);
-            if (!shouldPlayBurstReaction(activeBurstTimestamps.length)) {
-                const next = { ...data, burst: false, type: 0 };
-                delete next.burst_colors;
-                return next;
+            if (activeBurstTimestamps.length < settings.store.superReactionPlayingLimit) {
+                activeBurstTimestamps.push(now);
+                return;
             }
-            activeBurstTimestamps.push(now);
+            const next = { ...data };
+            delete next.burst_colors;
+            return next;
         },
-        MESSAGE_CREATE(data: any) {
-            if (!data || !Array.isArray(data.reactions)) return;
-            if (!settings.store.unlimitedSuperReactionPlaying && settings.store.superReactionPlayingLimit === 0) {
-                let changed = false;
-                const reactions = data.reactions.map((r: any) => {
-                    if (r?.burst_colors?.length) {
-                        changed = true;
-                        const copy = { ...r };
-                        delete copy.burst_colors;
-                        return copy;
-                    }
-                    return r;
-                });
-                if (changed) return { ...data, reactions };
-            }
-        },
-    },
-
-    onBeforeRestRequest(request) {
-        if (request.method !== "PUT" || !request.url.includes("/reactions/")) return;
-        if (!shouldSuperReactByDefault()) return;
-        // Discord uses type=1 for burst/super reactions when body/params support it.
-        if (request.body && typeof request.body === "object" && request.body.type === 0) {
-            request.body.type = 1;
-        }
     },
 });
