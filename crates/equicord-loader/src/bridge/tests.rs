@@ -15136,14 +15136,14 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
             .meta["node"]["text"]
             .clone()
     };
-    assert_eq!(banner(), "stable 123456 (abc12345) | Equicord 1.2.3 (012345678)");
+    assert_eq!(banner(), "◆ Equicord 1.2.3 (012345678)");
     rig.ui_action(
         "DiscordDevBanner",
         "format",
         "set-format",
-        Some("Phoenix {equicordVersion}"),
+        Some("{buildChannel} {buildNumber} ({buildHash}){newline}{clientName} {clientVersion}"),
     );
-    assert_eq!(banner(), "Phoenix 1.2.3");
+    assert_eq!(banner(), "Stable 123456 (abc12345)\nDiscord Phoenix v2.0.123456");
     plugins::natives::register("getDebugInfo", plugins::natives::get_debug_info);
 
     crate::api::state::reset();

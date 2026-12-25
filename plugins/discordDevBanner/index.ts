@@ -4,7 +4,7 @@ import { Devs, EquicordDevs } from "@utils/constants";
 import { getDebugInfo } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const DEFAULT_FMT = "{buildChannel} {buildNumber} ({buildHash}) | {equicordName} {equicordVersion} ({equicordHash})";
+const DEFAULT_FMT = "{equicordIcon} Equicord {equicordVersion} ({equicordHash})";
 
 let formatError: string | null = null;
 let removeBanner: (() => void) | undefined;
@@ -12,6 +12,7 @@ let removeBanner: (() => void) | undefined;
 function formatBanner(template: string): string {
     const info = getDebugInfo?.();
     const shortHash = info?.gitHash ? info.gitHash.slice(0, 9) : "unknown";
+    const channel = info?.buildChannel || "Phoenix";
     return template
         .replace(/\{discordIcon\}/g, "◈")
         .replace(/\{devbannerIcon\}/g, "⚙")
@@ -19,15 +20,15 @@ function formatBanner(template: string): string {
         .replace(/\{clientIcon\}/g, "▣")
         .replace(/\{electronIcon\}/g, "⚛")
         .replace(/\{chromiumIcon\}/g, "◎")
-        .replace(/\{buildChannel\}/g, info?.buildChannel || "Phoenix")
+        .replace(/\{buildChannel\}/g, channel === "ptb" ? "PTB" : channel[0].toUpperCase() + channel.slice(1))
         .replace(/\{buildNumber\}/g, info?.clientVersion?.split(".").pop() || "Unknown")
-        .replace(/\{buildHash\}/g, info?.buildId?.split("-")[0] || "Unknown")
+        .replace(/\{buildHash\}/g, info?.buildId?.split("-")[0].slice(0, 9) || "Unknown")
         .replace(/\{equicordName\}/g, "Equicord")
         .replace(/\{equicordVersion\}/g, info?.equicordVersion || "dev")
         .replace(/\{equicordHash\}/g, shortHash)
         .replace(/\{equicordPlatform\}/g, info ? `${info.os}/${info.arch}` : "Phoenix")
         .replace(/\{clientName\}/g, "Discord Phoenix")
-        .replace(/\{clientVersion\}/g, info?.clientVersion || "Unknown")
+        .replace(/\{clientVersion\}/g, info?.clientVersion ? `v${info.clientVersion}` : "Unknown")
         .replace(/\{equibopHash\}/g, "Not Supported")
         .replace(/\{equibopPlatform\}/g, "Phoenix")
         .replace(/\{electronVersion\}/g, "N/A (GPUI)")
@@ -93,7 +94,7 @@ const settings = definePluginSettings({
                         type: "input",
                         id: "dev-banner-fmt",
                         value: current,
-                        placeholder: "{buildChannel} {buildNumber} ({buildHash}) | {equicordName} {equicordVersion} ({equicordHash})",
+                        placeholder: DEFAULT_FMT,
                         action: "set-format",
                     },
                     ...(formatError
