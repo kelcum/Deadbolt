@@ -1,3 +1,4 @@
+import { addChannelToolbarButton } from "@api/HeaderBar";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore } from "@api/Stores";
@@ -26,6 +27,82 @@ const settings = definePluginSettings({
         restartNeeded: true,
     },
 });
+
+interface ReplySession {
+    channelId: string;
+    guildId: string | null;
+    replies: Record<string, any>[];
+    index: number;
+}
+
+let session: ReplySession | null = null;
+const barCleanups: (() => void)[] = [];
+
+function clearNavigator(): void {
+    session = null;
+    while (barCleanups.length) barCleanups.pop()?.();
+}
+
+function jumpToCurrent(): void {
+    if (!session) return;
+    const reply = session.replies[session.index];
+    if (!reply?.id) return;
+    openChannel?.(reply.channel_id || session.channelId, session.guildId, reply.id);
+}
+
+function mountNavigator(next: ReplySession): void {
+    clearNavigator();
+    session = next;
+    barCleanups.push(
+        addChannelToolbarButton("find-reply-prev", () => {
+            if (!session || session.replies.length <= 1) return null;
+            return {
+                icon: "icons/ChevronSmallLeft.svg",
+                label: "Previous reply",
+                tooltip: "Jump to previous reply",
+                disabled: session.index <= 0,
+                onClick() {
+                    if (!session || session.index <= 0) return;
+                    session.index--;
+                    jumpToCurrent();
+                },
+            };
+        }, 200),
+        addChannelToolbarButton("find-reply-count", () => {
+            if (!session || session.replies.length <= 1) return null;
+            return {
+                icon: "icons/ChatArrowRight.svg",
+                label: `${session.index + 1}/${session.replies.length}`,
+                showLabel: true,
+                tooltip: "Jump to current reply",
+                onClick: jumpToCurrent,
+            };
+        }, 201),
+        addChannelToolbarButton("find-reply-next", () => {
+            if (!session || session.replies.length <= 1) return null;
+            return {
+                icon: "icons/ChevronSmallRight.svg",
+                label: "Next reply",
+                tooltip: "Jump to next reply",
+                disabled: session.index >= session.replies.length - 1,
+                onClick() {
+                    if (!session || session.index >= session.replies.length - 1) return;
+                    session.index++;
+                    jumpToCurrent();
+                },
+            };
+        }, 202),
+        addChannelToolbarButton("find-reply-close", () => {
+            if (!session || session.replies.length <= 1) return null;
+            return {
+                icon: "icons/XSmall.svg",
+                label: "Close reply navigator",
+                tooltip: "Close reply navigator",
+                onClick: clearNavigator,
+            };
+        }, 203),
+    );
+}
 
 function compareSnowflakes(a: string, b: string): number {
     if (a.length !== b.length) return a.length - b.length;
@@ -88,6 +165,18 @@ definePlugin({
     authors: [Devs.newwares],
     settings,
 
+    stop() {
+        clearNavigator();
+    },
+
+    gateway: {
+        "equicord:channel-select"(data: { channelId?: string; }) {
+            if (session && data?.channelId && data.channelId !== session.channelId) {
+                clearNavigator();
+            }
+        },
+    },
+
     messagePopoverButton: {
         icon: "icons/ChatArrowRight.svg",
         render(message) {
@@ -114,11 +203,18 @@ definePlugin({
                         }
                     }
                     if (!replies.length) {
+                        clearNavigator();
                         showToast?.("Couldn't find a reply.", "critical");
                         return;
                     }
-                    const guildId = event.guildId || ChannelStore.getChannel(event.channelId)?.guild_id || "@me";
-                    openChannel?.(replies[0].channel_id || event.channelId, guildId === "@me" ? null : guildId, replies[0].id);
+                    const rawGuild = event.guildId || ChannelStore.getChannel(event.channelId)?.guild_id || null;
+                    const guildId = rawGuild === "@me" ? null : rawGuild;
+                    if (replies.length > 1) {
+                        mountNavigator({ channelId: event.channelId, guildId, replies, index: 0 });
+                    } else {
+                        clearNavigator();
+                    }
+                    openChannel?.(replies[0].channel_id || event.channelId, guildId, replies[0].id);
                 },
             };
         },
