@@ -184,7 +184,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | noF1 | Keyboard dispatch cancels plain F1 and keeps modified shortcuts. AppKit also checks modifiers. Needs live confirmation on Windows, Linux and macOS. |
 | noMaskedUrlPaste | On x64 a single HTTP or HTTPS link replaces selected chat text through the plain paste path. Preserves authored Markdown. Needs live confirmation and arm64 editor support. |
 | noMiddleClickPaste | Included only in Linux builds. Cancels middle button release like upstream. Needs live verification of primary selection paste timing. |
-| noMosaic | inlineVideo only registers web class CSS, unclear it has any effect on Phoenix, videos not played inline |
+| noMosaic | The native layout stacks attachments and limits their widths to the chat column. The inlineVideo option is unused. |
 | noPendingCount | hides the incoming friend requests themselves (dropped from READY and RELATIONSHIP_ADD) instead of only the count; message requests are turned into normal DMs instead of keeping the requests tab and hiding only the badge |
 | noReplyMention | applied at send by rewriting allowed_mentions, so the reply mention toggle does not show the default and a manual toggle is overridden; dmMentionToggle not read |
 | noRoleHeaders | native header hook is refused on the current canary build because the row renderer signature changed, so headers likely still show there; the CSS fallback targets web classes |
