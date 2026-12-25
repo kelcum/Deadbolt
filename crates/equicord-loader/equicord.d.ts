@@ -1628,6 +1628,7 @@ declare const equicord: {
         reorderFavoriteEmojis(order: string[]): Promise<void>;
         /** The `/users/{id}/profile` response Phoenix last fetched and cached, for the guild when one is given. */
         profile(userId: string, guildId?: string): Record<string, any> | undefined;
+        profilePronouns(): Record<string, string>;
     };
     /** Slash commands. They show in Phoenix's command picker, and a command name is taken by the first plugin to register it. */
     readonly commands: {

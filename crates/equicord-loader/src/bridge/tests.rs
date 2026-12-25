@@ -7835,16 +7835,6 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         "GIF - cat jump"
     );
     rig.after("MESSAGE_CREATE", &out);
-    let decos = crate::plugin_api::extensions::list(Some("message_decoration"), Some("m_batch4"));
-    let label = |id: &str| {
-        decos
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| e["id"] == id)
-            .map(|e| e["meta"]["label"].clone())
-    };
-    assert_eq!(label("user-messages-pronouns-m_batch4"), Some(json!("they/them")));
     let decorations = || {
         let entries = crate::plugin_api::extensions::visible_for_slot("message_decoration");
         crate::plugin_api::message_accessories::resolve_nodes("message_decoration", 103, 104, entries)
@@ -7852,6 +7842,11 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     decorations();
     crate::plugin_api::nickname_icons::test_icons(200);
     rig.pump();
+    let pronouns = decorations()
+        .into_iter()
+        .find(|e| e.owner == "UserMessagesPronouns")
+        .unwrap();
+    assert_eq!(pronouns.meta["node"]["text"], "they/them");
     let clock = decorations()
         .into_iter()
         .find(|e| e.owner == "ShowTimeoutDuration")
@@ -9576,6 +9571,45 @@ fn message_accessory_factories_render_per_message_and_refresh_on_updater_calls()
     assert_eq!(node_text(&render(OTHER)), vec![json!("Refreshed received edit")]);
     rig.disable("TestMessageAccessoryFactory");
     assert!(render(MESSAGE).is_empty());
+}
+
+#[test]
+fn pronouns_use_cached_guild_profiles_for_history_and_skip_bots_and_self() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
+    let mut rig = Rig::new();
+    let plugin = "UserMessagesPronouns";
+    let key = "plugins.UserMessagesPronouns.showSelf";
+    settings_model::put(key, json!(false));
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name UserMessagesPronouns\n"))
+        .unwrap();
+    rig.load(plugin, &["((equicord)=>{\n", code, r#"
+        })({...equicord,stores:{...equicord.stores,profilePronouns:()=>({"10:200":"She/Her","200":"They/Them","100":"Me"})}});
+    "#].concat());
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    let render = |id| resolve_nodes(DECORATION, 901, id, visible_for_slot(DECORATION));
+    for (id, user, guild, bot) in [
+        (902, "200", "10", false),
+        (903, "200", "11", false),
+        (904, "200", "10", true),
+        (905, "100", "10", false),
+    ] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({"id":id.to_string(),"channel_id":"901","guild_id":guild,"author":{"id":user,"bot":bot}})
+                .to_string(),
+        );
+        render(id);
+    }
+    rig.pump();
+    assert_eq!(render(902)[0].meta["node"]["text"], "she/her");
+    assert_eq!(render(903)[0].meta["node"]["text"], "they/them");
+    assert!(render(904).is_empty());
+    assert!(render(905).is_empty());
+    settings_model::remove(key);
+    crate::api::state::reset();
 }
 
 #[test]
