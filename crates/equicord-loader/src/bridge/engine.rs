@@ -1087,6 +1087,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         payload["id"].as_str().unwrap_or_default(),
                         priority,
                         payload["isCollection"].as_bool() == Some(true),
+                        payload["includeModal"].as_bool() == Some(true),
                     );
                     json!({ "ok": true })
                 }

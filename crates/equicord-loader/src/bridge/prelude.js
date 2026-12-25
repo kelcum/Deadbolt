@@ -2438,7 +2438,7 @@
             const profileSectionFactories = new Map();
             const profileCollectionFactories = new Map();
             let stopRenderingProfileSections;
-            function answerProfileSections({ userId, isSideBar, request, factories }) {
+            function answerProfileSections({ userId, isSideBar, isModal = false, request, factories }) {
                 for (const [owner, id, isCollection] of factories) {
                     if (owner !== manifest.name) continue;
                     const render = (isCollection ? profileCollectionFactories : profileSectionFactories).get(id);
@@ -2446,12 +2446,12 @@
                     void (async () => {
                         let node = null;
                         try {
-                            const props = isCollection ? { user: stores.user(userId) ?? { id: userId }, isSideBar } : { userId, isSideBar };
+                            const props = isCollection ? { user: stores.user(userId) ?? { id: userId }, isSideBar } : { userId, isSideBar, isModal };
                             node = JSON.stringify(toUiNode(await render(props)));
                         } catch (error) {
                             log.error(`Failed to render profile ${isCollection ? "collection" : "section"}: ${id}`, error);
                         }
-                        host.extensionOp("profileSectionResult", JSON.stringify({ userId, isSideBar, isCollection, request, id, node: node ? JSON.parse(node) : null }));
+                        host.extensionOp("profileSectionResult", JSON.stringify({ userId, isSideBar, isModal, isCollection, request, id, node: node ? JSON.parse(node) : null }));
                     })();
                 }
             }
@@ -2463,13 +2463,13 @@
             const profileSectionSlot = makeSlot("profile_section");
             const profileSections = Object.freeze({
                 ...profileSectionSlot,
-                addProfileSection(id, render, priority = 0) {
+                addProfileSection(id, render, priority = 0, includeModal = false) {
                     if (typeof render !== "function") return profileSectionSlot.add(...arguments);
                     id = String(id);
                     profileSectionFactories.set(id, render);
                     stopRenderingProfileSections ??= listen("after")("equicord:render-profile-sections", answerProfileSections);
                     const encodedPriority = Math.abs(priority) === Infinity ? String(priority) : priority;
-                    host.extensionOp("addProfileSection", JSON.stringify({ id, priority: encodedPriority }));
+                    host.extensionOp("addProfileSection", JSON.stringify({ id, priority: encodedPriority, includeModal }));
                 },
                 removeProfileSection(id, target) {
                     id = String(id);
@@ -3503,8 +3503,8 @@
                 equicord.ui.nicknameIcons.addNicknameIcon(manifest.name, plugin.renderNicknameIcon.bind(plugin));
             }
             if (plugin.renderProfileSection) {
-                const { render, priority } = plugin.renderProfileSection;
-                equicord.ui.profileSections.addProfileSection(manifest.name, render.bind(plugin), priority);
+                const { render, priority, includeModal } = plugin.renderProfileSection;
+                equicord.ui.profileSections.addProfileSection(manifest.name, render.bind(plugin), priority, includeModal);
             }
             if (plugin.renderProfileCollection) {
                 const { render, priority } = plugin.renderProfileCollection;

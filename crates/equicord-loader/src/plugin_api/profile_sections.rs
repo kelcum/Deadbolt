@@ -23,6 +23,8 @@ static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MODAL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CARD_USER: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+static MODAL_DATES: AtomicBool = AtomicBool::new(false);
 static ROLES_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SCOPE_USER: AtomicU64 = AtomicU64::new(0);
 static SCOPE_APP: AtomicUsize = AtomicUsize::new(0);
@@ -60,6 +62,7 @@ struct Factory {
     id: String,
     priority: f64,
     collection: bool,
+    modal: bool,
 }
 
 struct Profile {
@@ -72,7 +75,7 @@ struct Profile {
 
 struct Registry {
     factories: Vec<Factory>,
-    profiles: HashMap<(u64, bool), Profile>,
+    profiles: HashMap<(u64, bool, bool), Profile>,
     next_request: u64,
 }
 
@@ -84,13 +87,14 @@ static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
     })
 });
 
-pub fn register(owner: &str, id: &str, priority: f64, collection: bool) {
+pub fn register(owner: &str, id: &str, priority: f64, collection: bool, modal: bool) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     let factory = Factory {
         owner: owner.to_owned(),
         id: id.to_owned(),
         priority,
         collection,
+        modal,
     };
     if let Some(existing) = registry
         .factories
@@ -133,6 +137,7 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
         return false;
     };
     let side_bar = payload["isSideBar"].as_bool() == Some(true);
+    let modal = payload["isModal"].as_bool() == Some(true);
     let key = (payload["isCollection"].as_bool() == Some(true), id.to_owned());
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     if !registry
@@ -142,7 +147,7 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
     {
         return false;
     }
-    let Some(profile) = registry.profiles.get_mut(&(user, side_bar)) else {
+    let Some(profile) = registry.profiles.get_mut(&(user, side_bar, modal)) else {
         return false;
     };
     if profile.pending.get(&key) != Some(&request) {
@@ -162,17 +167,21 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
     true
 }
 
-fn resolve(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
+fn resolve(user: u64, side_bar: bool, modal: bool) -> Vec<(String, String, Json, bool)> {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     if registry.factories.is_empty() || !crate::plugin_api::extensions::is_snowflake(user) {
         return Vec::new();
     }
-    let key = (user, side_bar);
+    let key = (user, side_bar, modal);
     let profile = registry.profiles.get(&key);
-    let mut factories: Vec<_> = registry.factories.iter().collect();
+    let mut factories: Vec<_> = registry
+        .factories
+        .iter()
+        .filter(|factory| !modal || factory.modal)
+        .collect();
     factories.sort_by(|a, b| a.collection.cmp(&b.collection).then(b.priority.total_cmp(&a.priority)));
     let sections = factories
-        .into_iter()
+        .iter()
         .filter_map(|factory| {
             let node = profile?.nodes.get(&(factory.collection, factory.id.clone()))?.clone();
             Some((factory.owner.clone(), factory.id.clone(), node, factory.collection))
@@ -182,9 +191,8 @@ fn resolve(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
         return sections;
     }
 
-    let factories: Vec<_> = registry
-        .factories
-        .iter()
+    let factories: Vec<_> = factories
+        .into_iter()
         .filter(|factory| {
             profile.is_none_or(|profile| !profile.pending.contains_key(&(factory.collection, factory.id.clone())))
         })
@@ -227,6 +235,7 @@ fn resolve(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
     let event = json!({
         "userId": user.to_string(),
         "isSideBar": side_bar,
+        "isModal": modal,
         "request": request.to_string(),
         "factories": factories,
     });
@@ -387,6 +396,7 @@ pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
 pub struct MemberSince {
     pub modal: usize,
     pub dates: usize,
+    pub modal_app: bool,
 }
 
 pub fn locate_member_since(image: &Image, card_body: usize) -> Result<MemberSince, String> {
@@ -416,7 +426,30 @@ pub fn locate_member_since(image: &Image, card_body: usize) -> Result<MemberSinc
             Err(refusal) => return Err(refusal.describe(what)),
         }
     }
-    Ok(MemberSince { modal, dates })
+    let sites = image.callers(dates);
+    let modal_app = !image.arm64
+        && sites.len() == 2
+        && image.function_bounds(modal).is_some_and(|(start, end)| {
+            flow::walk(image, start, end, |insn, state| {
+                if sites.contains(&insn.at) {
+                    return ControlFlow::Break(
+                        state.argument(5)
+                            == Value::Loaded {
+                                from: flow::Holder::Argument(7),
+                                offset: 0,
+                                size: 8,
+                            },
+                    );
+                }
+                ControlFlow::Continue(())
+            })
+            .unwrap_or(false)
+        });
+    Ok(MemberSince {
+        modal,
+        dates,
+        modal_app,
+    })
 }
 
 fn on_profile_section_click(arg: &'static str) {
@@ -793,11 +826,13 @@ enum Placement {
     BeforeContent,
     All,
     Activity,
+    Modal,
 }
 
 fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Placement) -> Option<Div> {
     let collections = matches!(placement, Placement::Collections | Placement::BeforeContent);
-    let mut card = if collections {
+    let modal = placement == Placement::Modal;
+    let mut card = if collections || modal {
         None
     } else {
         build_profile_sections_div(g, &visible_profile_sections())
@@ -810,6 +845,7 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     let native_activity = false;
     if !collections
+        && !modal
         && !native_activity
         && let Some(activities) = crate::patches::better_activities::profile(g, user_id, side_bar, None, || {
             light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id)
@@ -820,7 +856,7 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
             None => activities,
         });
     }
-    let mut sections = std::panic::catch_unwind(|| resolve(user_id, side_bar)).unwrap_or_default();
+    let mut sections = std::panic::catch_unwind(|| resolve(user_id, side_bar, modal)).unwrap_or_default();
     #[cfg(all(windows, target_arch = "x86_64"))]
     if BANNER.load(Ordering::Acquire) != 0 {
         sections.retain(|(owner, _, _, collection)| owner != "Timezones" || *collection);
@@ -887,7 +923,7 @@ extern "C" fn eq_profile_popout_post(out: *mut [u64; 4], user_id: u64) {
         eq_profile_any_post(out, user_id, side_bar, placement);
     }
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(profile) = registry.profiles.get_mut(&(user_id, side_bar))
+    if let Some(profile) = registry.profiles.get_mut(&(user_id, side_bar, false))
         && profile.has_activity != activity
     {
         profile.has_activity = activity;
@@ -923,7 +959,7 @@ fn had_activity(user: u64, side_bar: bool) -> bool {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .profiles
-        .get(&(user, side_bar))
+        .get(&(user, side_bar, false))
         .is_some_and(|profile| profile.has_activity)
 }
 
@@ -1058,7 +1094,7 @@ extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: u
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .profiles
-        .get(&(user, side_bar))
+        .get(&(user, side_bar, false))
         .and_then(|profile| profile.nodes.get(&(false, "timezones-profile".to_owned())))
         .and_then(|node| Some((node["text"].as_str()?.to_owned(), node["tooltip"].as_str()?.to_owned())));
     let Some((text, tooltip)) = label else {
@@ -1193,6 +1229,10 @@ fn collection_placement(activities: &Json) -> Placement {
 }
 
 extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bool, placement: Placement) -> bool {
+    append_sections(out, user_id, side_bar, placement, SCOPE_APP.load(Ordering::Relaxed))
+}
+
+fn append_sections(out: *mut [u64; 4], user_id: u64, side_bar: bool, placement: Placement, app: usize) -> bool {
     if crate::plugin_api::extensions::is_snowflake(user_id) {
         crate::plugin_api::extensions::record_profile_user(user_id);
     }
@@ -1205,7 +1245,7 @@ extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64, side_bar: bo
         return false;
     }
     let g = Gpui;
-    let app = SCOPE_APP.load(Ordering::Relaxed) as *mut core::ffi::c_void;
+    let app = app as *mut core::ffi::c_void;
     if placement == Placement::Activity {
         let Some(card) = gpui::render_with_app(app, || {
             crate::patches::better_activities::profile(&g, user_id, side_bar, Some(orig), || {
@@ -1467,6 +1507,14 @@ extern "C-unwind" fn member_since_detour(out: *mut u8, a: usize, b: usize, c: us
     // SAFETY: set before the entry is patched.
     let original: Dates = unsafe { core::mem::transmute(MEMBER_SINCE_TRAMP.load(Ordering::Acquire)) };
     let result = original(out, a, b, c, d, e);
+    #[cfg(any(windows, target_os = "linux"))]
+    if SCOPE_USER.load(Ordering::Relaxed) == 0 && MODAL_DATES.load(Ordering::Acquire) && e >= 0x10000 {
+        let user = super::nickname_icons::RENDERING_USER.get();
+        if super::extensions::is_snowflake(user) {
+            append_sections(out.cast(), user, false, Placement::Modal, e);
+        }
+        return result;
+    }
     eq_member_since_post(out.cast());
     result
 }
@@ -1530,6 +1578,8 @@ pub fn install(image: &Image) -> String {
     );
     let member_since = locate_member_since(image, bodies.popout_any);
     if let Ok(found) = member_since {
+        #[cfg(any(windows, target_os = "linux"))]
+        MODAL_DATES.store(found.modal_app, Ordering::Release);
         targets.push((
             found.dates,
             member_since_detour as *const () as usize,
@@ -1604,12 +1654,21 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 pub(crate) fn test_age_sections(user: u64, side_bar: bool, age: Duration) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-    registry.profiles.get_mut(&(user, side_bar)).unwrap().requested_at -= age;
+    registry
+        .profiles
+        .get_mut(&(user, side_bar, false))
+        .unwrap()
+        .requested_at -= age;
 }
 
 #[cfg(test)]
 pub(crate) fn test_sections(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
-    resolve(user, side_bar)
+    resolve(user, side_bar, false)
+}
+
+#[cfg(test)]
+pub(crate) fn test_modal_sections(user: u64) -> Vec<(String, String, Json, bool)> {
+    resolve(user, false, true)
 }
 
 #[cfg(test)]
@@ -1732,6 +1791,7 @@ mod tests {
             if let Some(found) = found
                 && !image.arm64
             {
+                assert!(found.modal_app, "{variable} missing modal app argument");
                 assert_eq!(
                     crate::utils::arguments::forwards(&image, found.modal, 8),
                     Ok(()),

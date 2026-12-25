@@ -316,7 +316,7 @@ mod native {
     static CARD_LAST: AtomicBool = AtomicBool::new(false);
     static APPEND_NAME: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 
-    thread_local! { static PROFILE: Cell<u64> = const { Cell::new(0) }; }
+    thread_local! { pub(crate) static PROFILE: Cell<u64> = const { Cell::new(0) }; }
 
     fn references(image: &Image, label: &[u8], prefix: usize) -> BTreeSet<usize> {
         image
@@ -756,6 +756,9 @@ mod native {
         }
     }
 }
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub(super) use native::PROFILE as RENDERING_USER;
 
 #[cfg(test)]
 pub(crate) fn test_age_profile(user: u64, age: Duration) {
