@@ -80,7 +80,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | commandPalette | Supports navigation, Discord actions, plugin controls, calculator, custom commands and DMs. Shows the current status and distinguishes friends by username. Settings shortcuts target Equicord pages. Native Discord settings routes and live navigation need verification. |
 | consoleJanitor | Filters plugin console levels, named loggers and noisy messages. Phoenix and host logs are unchanged. |
 | consoleShortcuts | Uses the selected channel, guild and message stores and supports store lookup. Browser debugging and Webpack helpers are unavailable. |
-| contentWarning | Covers whole native rows, including media and history, with hover or click reveal. Uses a placeholder instead of a blur. The first render can precede filtering. |
+| contentWarning | Checks text, reply previews, polls, embeds, attachment names and descriptions, and forwards. Covers whole rows with a hover or click placeholder. Native blur is missing and the first render can precede filtering. |
 | copyEmojiMarkdown | Uses the Phoenix emoji table for selected Unicode and shortcode text. Custom emoji require a cached ID and picker menus may lack selected text. |
 | copyFileContents | Adds per-file buttons and a file picker for messages with several text files, including forwards. The native preview modal lacks a copy button. |
 | copyStatusUrls | Adds links to user and activity menus and requests missing button URLs on click. Right click on the activity button itself is missing. |

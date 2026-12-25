@@ -12389,14 +12389,29 @@ fn batch8_content_warning_ghosted_drafts_and_collections_plugins() {
 
     rig.ui_action("ContentWarning", "flagged", "word:0", Some("spider"));
     use crate::plugin_api::{extensions, message_accessories};
-    for (id, click, text) in [(31, false, "huge spider ahead"), (32, true, "")] {
+    for (id, click, text, mut row) in [
+        (31, false, "huge spider ahead", json!({})),
+        (32, true, "", json!({"attachments":[{"filename":"spider.png"}]})),
+        (33, true, "", json!({"referenced_message":{"content":"spider"}})),
+        (
+            34,
+            false,
+            "",
+            json!({"poll":{"answers":[{"poll_media":{"text":"spider"}}]}}),
+        ),
+        (
+            35,
+            true,
+            "",
+            json!({"message_snapshots":[{"message":{"embeds":[{"fields":[{"value":"spider"}]}]}}]}),
+        ),
+    ] {
         let key = "plugins.ContentWarning.onClick";
         settings_model::set(key, click);
         rig.engine.handle(Task::Setting(key.to_owned()));
-        let row = json!({
-            "id": id.to_string(), "channel_id": "30", "content": text,
-            "attachments": [{"filename": if click { "spider.png" } else { "photo.png" }}]
-        });
+        row["id"] = json!(id.to_string());
+        row["channel_id"] = json!("30");
+        row["content"] = json!(text);
         crate::api::state::ingest("MESSAGE_CREATE", &row.to_string());
         let entries = extensions::visible_for_slot("message_accessory");
         message_accessories::resolve(30, id, entries, || None);
