@@ -56,7 +56,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterForwards | Footer actions open the original message or a separate server preview using cached or public data. Missing native hover popouts, dontFollowForwards, selfForward and the attachment and embed picker. The resend hook only handles requests that reach it. |
 | betterGifAltText | Updates live and loaded messages, including forwards. GIFV embeds use titles. Native alt text in the image modal is unverified. |
 | betterImageEditor | Import originals and reopen crops in plugin settings. Zoom, position and quarter turns persist after export. Phoenix's own editor does not expose the original picture or shelf. |
-| betterInvites | Shows the inviter, expiry, server description, member counts and destination channel below the invite. Browsing server channels and integration into the native card remain. |
+| betterInvites | Shows the inviter, relative expiry tooltip, server details and accessible cached channels. Missing non-member browsing of discoverable servers and integration into the native invite card. |
 | betterMutualServers | Requests missing members and adds the join date, two highest roles and remaining count to the native server name. Role colors and the overflow tooltip are missing. |
 | betterPlusReacts | Resolves custom emoji and Phoenix Unicode shortcodes on send. Autocomplete after multiple plus signs is unverified. |
 | betterPollDetails | Enables the native vote count renderer before voting. Falls back to accessory counts and percentages when the hook is unavailable. Native percentages and the extra results action still need checking. |
