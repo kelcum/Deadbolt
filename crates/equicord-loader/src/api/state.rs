@@ -1303,6 +1303,21 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         .unwrap_or_else(|| "[]".to_owned()),
         "presence" => with_state(|s| s.presences.get(arg1).map_or("null", |v| v.as_ref()).to_owned())
             .unwrap_or_else(|| "null".to_owned()),
+        "presenceByActivity" if !arg1.is_empty() => with_state(|s| {
+            let needle = format!("\"id\":{}", json!(arg1));
+            let mut matches = s.presences.values().filter(|raw| {
+                raw.contains(&needle)
+                    && serde_json::from_str::<Value>(raw).is_ok_and(|presence| {
+                        presence["activities"]
+                            .as_array()
+                            .is_some_and(|activities| activities.iter().any(|activity| activity["id"] == arg1))
+                    })
+            });
+            let first = matches.next()?;
+            matches.next().is_none().then(|| first.to_string())
+        })
+        .flatten()
+        .unwrap_or_else(|| "null".to_owned()),
         "messages" => {
             let limit: usize = arg2.parse().ok().unwrap_or(MAX_MESSAGES_PER_CHANNEL);
             let live: Vec<(String, Box<str>)> = with_state(|s| {

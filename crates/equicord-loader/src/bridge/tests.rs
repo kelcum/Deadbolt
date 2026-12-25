@@ -8849,6 +8849,112 @@ fn show_hidden_channels_forgets_a_voice_channel_the_filter_skips_on_update() {
 }
 
 #[test]
+fn copy_status_urls_matches_the_activity_and_original_button_index() {
+    use crate::api::state;
+
+    let mut rig = Rig::new();
+    let plugin = "CopyStatusUrls";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name CopyStatusUrls\n"))
+        .unwrap();
+    settings_model::set("plugins.CopyStatusUrls.enabled", true);
+    state::reset();
+    state::ingest(
+        "PRESENCE_UPDATE",
+        &json!({
+            "user":{"id":"848339671629299742"},
+            "activities":[
+                {"name":"Other","id":"other","metadata":{"button_urls":["https://example.org/other"]}},
+                {"name":"Test","id":"test-app","session_id":"s1","buttons":["First","Second"],
+                    "metadata":{"button_urls":["https://example.org/first"]}}
+            ]
+        })
+        .to_string(),
+    );
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+            })({...equicord,
+                native:{...equicord.native, showToast(){}, copyToClipboard(url) {
+                    equicord.storage.set("copies",[...(equicord.storage.get("copies") ?? []),url]);
+                    return true;
+                }},
+                RestAPI:{async get({url}) {
+                    equicord.storage.set("request",url);
+                    return {body:{button_urls:["https://example.org/wrong","https://example.org/second"]}};
+                }},
+                SurfaceClasses:{...equicord.SurfaceClasses, addSurfacePropsProvider(surface,get) {
+                    const {onMouseDownCapture} = get();
+                    return equicord.gateway.on("test:press", ({nativeId,button=2,x=5}) => {
+                        const target = {nativeId,getBoundingClientRect:()=>({left:0,top:0,right:10,bottom:10})};
+                        let handled = false;
+                        onMouseDownCapture({button,clientX:x,clientY:2,composedPath:()=>[target],
+                            preventDefault(){ handled = true; },stopPropagation(){}});
+                        equicord.storage.set("handled",handled);
+                    });
+                }}
+            });
+            "#,
+        ]
+        .concat(),
+    );
+    for event in [
+        json!({"nativeId":"activity-button-test-app-0","button":0}),
+        json!({"nativeId":"activity-button-test-app-0","x":10}),
+        json!({"nativeId":"activity-button-test-app-2"}),
+        json!({"nativeId":"activity-button-stale-0"}),
+        json!({"nativeId":"activity-button"}),
+    ] {
+        rig.after("test:press", &event.to_string());
+        assert_eq!(rig.storage(plugin)["handled"], false);
+    }
+    rig.after("test:press", r#"{"nativeId":"activity-button-test-app-0"}"#);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["handled"], true);
+    assert_eq!(rig.storage(plugin)["copies"], json!(["https://example.org/first"]));
+    assert!(rig.storage(plugin)["request"].is_null());
+    rig.after("test:press", r#"{"nativeId":"mh.kactivity-button-test-app-1.0"}"#);
+    rig.pump();
+    assert_eq!(
+        rig.storage(plugin)["request"],
+        "/users/848339671629299742/sessions/s1/activities/test-app/metadata"
+    );
+    assert_eq!(
+        rig.storage(plugin)["copies"],
+        json!(["https://example.org/first", "https://example.org/second"])
+    );
+    state::ingest(
+        "PRESENCE_UPDATE",
+        r#"{"user":{"id":"1"},"activities":[{"id":"test-app"}]}"#,
+    );
+    rig.after("test:press", r#"{"nativeId":"activity-button-test-app-0"}"#);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["handled"], false);
+    assert_eq!(rig.storage(plugin)["copies"].as_array().unwrap().len(), 2);
+    let menu = json!({
+        "navId":"activity-context","navIds":["activity-context"],"activityId":"other",
+        "children":[[{"id":"copy-activity-id","native":0}]]
+    });
+    let Some(Verdict::Replace(data)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+        panic!("missing activity menu");
+    };
+    assert!(data.contains("copy-status-url"));
+    rig.click(
+        "context_menu",
+        plugin,
+        "copy-status-url",
+        json!({"target":"activity-context"}),
+    );
+    assert_eq!(rig.storage(plugin)["copies"][2], "https://example.org/other");
+    rig.disable(plugin);
+    state::reset();
+}
+
+#[test]
 fn copy_file_contents_tracks_each_attachment_until_its_own_timer_expires() {
     let mut rig = Rig::new();
     let plugin = "CopyFileContents";
