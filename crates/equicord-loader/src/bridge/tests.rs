@@ -13076,6 +13076,45 @@ fn ghosted_rechecks_filtered_dms_without_waiting_for_another_message() {
 }
 
 #[test]
+fn favorite_anything_stars_only_the_selected_forwarded_embed() {
+    let mut rig = Rig::new();
+    let plugin = "FavoriteAnything";
+    rig.builtin(plugin);
+    rig.pump();
+    let rest = rig.record_rest();
+    let message = json!({"message_snapshots":[{"message":{"embeds":[
+        {"image":{"url":"https://example.invalid/a.png"}},
+        {"video":{"url":"https://example.invalid/b.mp4"}},
+        {"image":{"url":"https://example.invalid/a.png"}},
+        {"thumbnail":{"url":"file:///ignore"}}
+    ]}}]});
+    let node = rig.message_accessory(plugin, 31, 32, message.clone());
+    assert_valid_ui_node(&node, plugin);
+    assert_eq!(node["children"].as_array().unwrap().len(), 2);
+    for selected in [true, false] {
+        let row = rig.message_accessory(plugin, 31, 32, message.clone());
+        rig.after(
+            "equicord:extension-action",
+            &json!({
+                "slot":"message_accessory","owner":plugin,"id":plugin,"messageId":"32","channelId":"31",
+                "action":row["children"][1]["action"]
+            })
+            .to_string(),
+        );
+        rig.pump();
+        let entries = crate::plugin_api::extensions::visible_for_slot("expression_picker");
+        let picker = entries.iter().find(|entry| entry.owner == plugin).unwrap();
+        let items = picker.meta["items"].as_array().unwrap();
+        assert_eq!(items.len(), usize::from(selected));
+        if selected {
+            assert_eq!(items[0]["id"], "https://example.invalid/b.mp4");
+        }
+    }
+    assert!(rest.lock().unwrap().is_empty());
+    crate::api::state::reset();
+}
+
+#[test]
 fn batch8_content_warning_ghosted_drafts_and_collections_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
