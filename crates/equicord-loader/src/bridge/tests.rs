@@ -13422,15 +13422,36 @@ fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
     assert_eq!(presence["activities"][0]["name"], "$&:state: / Map");
     assert_eq!(presence["activities"][1], initial["d"]["presence"]["activities"][1]);
 
-    for action in ["mute", "deafen"] {
-        rig.click(
-            "member_list",
-            "VoiceButtons",
-            "voice-buttons",
-            json!({ "userId": "100", "action": action }),
-        );
+    use crate::plugin_api::member_list_decorators::{Row, for_row};
+    crate::api::state::ingest(
+        "VOICE_STATE_UPDATE",
+        r#"{"user_id":"100","channel_id":"77","guild_id":"55"}"#,
+    );
+    let row = Row::Member {
+        guild: 55,
+        user: 100,
+        owner: false,
+    };
+    let payload =
+        json!({"rows":[{"type":"guild","guildId":"55","userId":"100","channelId":"","isOwner":false}]}).to_string();
+    assert!(for_row(row).is_empty());
+    rig.after("equicord:member-decorators", &payload);
+    let buttons = for_row(row);
+    assert_eq!(buttons.len(), 3);
+    for button in &buttons[1..] {
+        rig.after("equicord:member-decorator-click", button.click.as_deref().unwrap());
     }
     assert_eq!(*VOICE_ACTIONS.lock().unwrap(), ["mute", "deafen"]);
+    for (mode, count) in [("disable", 3), ("hide", 0)] {
+        let key = "plugins.VoiceButtons.showButtonsSelf";
+        settings_model::put(key, json!(mode));
+        rig.engine.handle(Task::Setting(key.to_owned()));
+        rig.after("equicord:member-decorators", &payload);
+        let buttons = for_row(row);
+        assert_eq!(buttons.len(), count);
+        assert!(buttons.iter().all(|button| button.click.is_none()));
+    }
+    settings_model::remove("plugins.VoiceButtons.showButtonsSelf");
     assert!(crate::api::gateway::drain_queued_sends().is_empty());
     crate::api::state::reset();
 }

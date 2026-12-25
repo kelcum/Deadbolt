@@ -271,7 +271,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | vcNarrator | Windows lists installed speech voices, groups large lists by language and warns about missing voices. Other platforms still use a text field. |
 | viewIcons | Opens image modals from profile buttons, DM and group DM toolbars and context menus. Native avatars, banners and header images are not directly clickable. |
 | viewRaw | code blocks have JSON colors and full copy buttons, but text cannot be selected |
-| voiceButtons | no local mute or local deafen for other users, only server mute with permission; muteSoundboard and disableVideo not read; buttons are a member list header row, not per user buttons in the voice list; Chat opens a discord.com URL externally; showButtonsSelf hide vs disable not distinguished |
+| voiceButtons | Per-user member and DM list actions for voice participants, including separate hide and disable modes. Missing voice panel placement, position control, local controls for others, soundboard and video toggles. Self chat opens the DM page externally. |
 | voiceChannelLog | no play or download buttons on soundboard log entries, soundboardFileType and soundboardVolume not read |
 | voiceMessagesInBackground | native voice message player is not kept playing across chats, playback starts from a separate popover button; mini player has only play and pause, no seek bar, speed cycle or stop button; playback rate not synced from Discord |
 | voiceRejoin | rejoin only queues a raw op 4 voice state on the gateway, whether Phoenix then connects voice audio is unclear |
