@@ -11146,6 +11146,63 @@ fn better_audio_analyzes_only_the_selected_attachment_and_stops_on_disable() {
 }
 
 #[test]
+fn media_playback_speed_controls_only_start_on_play() {
+    use crate::plugin_api::audio_player::{Op, take_ops};
+    let mut rig = Rig::new();
+    let plugin = "MediaPlaybackSpeed";
+    settings_model::put("plugins.MediaPlaybackSpeed.defaultVoiceMessageSpeed", json!(1.5));
+    settings_model::put("plugins.MediaPlaybackSpeed.defaultAudioSpeed", json!(0.75));
+    rig.builtin(plugin);
+    take_ops();
+    let url = "https://cdn.discordapp.com/attachments/42/101/voice-message.ogg?ex=123";
+    let audio = "https://media.discordapp.net/attachments/42/102/song.mp3";
+    let view = rig.message_accessory(
+        plugin,
+        42,
+        55,
+        json!({"attachments":[
+            {"id":"101","filename":"voice-message.ogg","url":url},
+            {"id":"102","filename":"song.mp3","url":audio},
+            {"id":"103","filename":"image.png","url":"https://cdn.discordapp.com/attachments/42/103/image.png"},
+            {"id":"104","filename":"bad.mp3","url":"https://example.com/bad.mp3"}
+        ]}),
+    );
+    assert_valid_ui_node(&view, plugin);
+    let rows = view["children"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["children"][3]["text"], "1.5x");
+    assert_eq!(rows[1]["children"][3]["text"], "0.75x");
+    let mut click =
+        |action: &str| {
+            rig.after("equicord:extension-action",&json!({
+            "slot":"message_accessory","owner":plugin,"id":plugin,"messageId":"55","channelId":"42","action":action
+        }).to_string());
+            rig.pump();
+            take_ops().into_iter().map(|(_, _, op)| op).collect::<Vec<_>>()
+        };
+    assert!(take_ops().is_empty());
+    assert!(click("play:104").is_empty());
+    assert!(click("faster:101").is_empty());
+    assert_eq!(
+        click("play:101"),
+        [Op::Load(sound(url, 100.0, 1.75)), Op::Play { looping: false }]
+    );
+    assert_eq!(click("slower:101"), [Op::Set(sound(url, 100.0, 1.5))]);
+    assert_eq!(click("play:101"), [Op::Pause]);
+    assert_eq!(click("play:101"), [Op::Play { looping: false }]);
+    assert_eq!(
+        click("play:102"),
+        [
+            Op::Delete,
+            Op::Load(sound(audio, 100.0, 0.75)),
+            Op::Play { looping: false }
+        ]
+    );
+    rig.disable(plugin);
+    assert!(take_ops().contains(&(plugin.to_owned(), 0, Op::Clear)));
+}
+
+#[test]
 fn audio_processors_of_every_plugin_see_a_sound_and_its_events_reach_the_player() {
     use crate::plugin_api::audio_player::Op;
     let mut rig = Rig::new();
