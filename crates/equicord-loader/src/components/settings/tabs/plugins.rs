@@ -1884,7 +1884,7 @@ pub(in crate::components::settings) fn render_ui_node(
             container
         }
         "divider" => g.divider(),
-        "avatar" => crate::components::plugin_modal::render_node(g, node, depth),
+        "avatar" | "markdown" => crate::components::plugin_modal::render_node(g, node, depth),
         "icon" => {
             if let Some(icon_path) = g.valid_icon(node) {
                 let size = node["size"].as_f64().unwrap_or(16.0) as f32;
