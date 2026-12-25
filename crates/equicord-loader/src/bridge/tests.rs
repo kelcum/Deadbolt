@@ -12680,6 +12680,75 @@ fn batch6_rest_action_plugins_repeat_embeds_and_last_active() {
 }
 
 #[test]
+fn global_badges_filter_cached_clients_and_keep_endpoints_separate() {
+    let mut rig = Rig::new();
+    let plugin = "GlobalBadges";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name GlobalBadges\n"))
+        .unwrap();
+    settings_model::set("plugins.GlobalBadges.enabled", true);
+    crate::api::datastore::set(
+        None,
+        "global-badges-cache".into(),
+        json!({"700":[
+            {"badge":"https://example.invalid/blocked.png","mod":"Equicord"},
+            {"badge":"https://example.invalid/missing.png"},
+            {"badge":"https://example.invalid/aero.png","mod":"aero","tooltip":"Saved"}
+        ]}),
+    )
+    .unwrap();
+    rig.load(
+        plugin,
+        &[
+            "((fetch) => {\n",
+            code,
+            r#"
+        })(async url => {
+            equicord.storage.set("url", url);
+            if (!url.includes("other.invalid")) throw Error("offline");
+            return {ok:true, json:async () => ({users:{"700":[
+                {mod:"vencord", badge:"https://example.invalid/no.png"},
+                {mod:"reviewdb", badge:"https://example.invalid/r.png", tooltip:"Fresh"}
+            ]}})};
+        });"#,
+        ]
+        .concat(),
+    );
+    let key = "plugins.GlobalBadges.apiUrl";
+    for (base, endpoint, description) in [
+        (
+            "https://badges.equicord.org/",
+            "https://badges.equicord.org/users",
+            Some("Saved"),
+        ),
+        (
+            "https://other.invalid/api?lang=en",
+            "https://other.invalid/api/users?lang=en",
+            Some("Fresh"),
+        ),
+        ("https://offline.invalid", "https://offline.invalid/users", None),
+        (
+            "https://badges.equicord.org",
+            "https://badges.equicord.org/users",
+            Some("Saved"),
+        ),
+    ] {
+        settings_model::put(key, json!(base));
+        rig.engine.handle(Task::Setting(key.to_owned()));
+        rig.pump();
+        assert_eq!(rig.storage(plugin)["url"], endpoint);
+        rig.after("equicord:badges", r#"{"userId":"700","guildId":""}"#);
+        let badges = crate::plugin_api::badges::get_for_user("700", "");
+        let rows = badges.as_array().unwrap();
+        assert_eq!(rows.len(), usize::from(description.is_some()), "{base} {badges}");
+        assert_eq!(rows.first().and_then(|b| b["description"].as_str()), description);
+    }
+    settings_model::remove(key);
+    rig.disable(plugin);
+}
+
+#[test]
 fn batch6_badges_timezones_voice_and_profile_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
@@ -12687,7 +12756,7 @@ fn batch6_badges_timezones_voice_and_profile_plugins() {
     crate::api::datastore::set(
         None,
         "global-badges-cache".to_owned(),
-        json!({ "200": [{ "tooltip": "Equicord Contributor", "badge": "https://cdn.example/b.png", "mod": "equicord" }] }),
+        json!({ "200": [{ "tooltip": "Aero Contributor", "badge": "https://cdn.example/b.png", "mod": "aero" }] }),
     )
     .unwrap();
     crate::api::state::ingest(
