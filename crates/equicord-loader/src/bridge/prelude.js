@@ -2860,7 +2860,7 @@
                                     if (!payload || payload.owner !== manifest.name || payload.id !== id) return;
                                     guard(`modal:${id}:action`, async () => {
                                         try {
-                                            await handler(String(payload.action ?? ""), payload.value);
+                                            await handler(String(payload.action ?? ""), payload.value, payload.pointer);
                                         } catch (error) {
                                             host.modalOp("actionFailed", JSON.stringify({ id }));
                                             throw error;

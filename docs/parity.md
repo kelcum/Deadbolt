@@ -195,7 +195,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | openInMpv | targets the selected attachment when the menu supplies its ID, otherwise uses the first video. Missing openOnClick and the video hover button |
 | orbolayBridge | uses voice member nicknames and waits for late user records. Disconnect still sends a gateway voice state update without invoking Phoenix's native leave action |
 | partyMode | typing confetti and a fading combo counter use a local timeout. Printable keys still count when text focus is unknown. Missing sounds and screen shake. Needs live verification on Windows arm64, Linux arm64 and Intel Mac |
-| permissionsViewer | no right-click menu on roles and users in the modal (copy role ID, view as role, copy user ID); profile button opens the roles modal instead of the per-permission popout showing which role grants each permission, with its sort toggle and role details |
+| permissionsViewer | right-click role and user ID copying needs live verification. Profile permissions include granting roles, sort and details in a modal. Missing View as Role |
 | pictureInPicture | no picture in picture; the button opens the video in the external browser and copies its URL, loop not applied, button sits in the message popover instead of next to the video download button |
 | pinIcon | icon only for pinned messages seen over the gateway or cached at start (50 per channel, 200 total); messages loaded later from history get no icon (unclear) |
 | platformIndicators | icons in messages and profiles have no tooltip, colorMobileIndicator does not make the avatar mobile status follow the user status |

@@ -15375,6 +15375,61 @@ fn modal_plugins_open_code_image_and_markdown_nodes() {
 }
 
 #[test]
+fn permission_rows_copy_the_clicked_role_or_member_id() {
+    use crate::api::state;
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"10","roles":[{"id":"11","name":"Mod","position":1,"permissions":"8"}],"channels":[{"id":"20","type":0,"name":"chat","permission_overwrites":[{"id":"11","type":0,"allow":"8","deny":"0"},{"id":"12","type":1,"allow":"4","deny":"0"}]}]}"#,
+    );
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name PermissionsViewer\n"))
+        .unwrap();
+    settings_model::set("plugins.PermissionsViewer.enabled", true);
+    rig.load(
+        "PermissionsViewer",
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+    })({
+        ...equicord,
+        native: {...equicord.native, copyToClipboard(text) { equicord.storage.set("copied", text); }},
+        ui: {...equicord.ui,
+            modals: {...equicord.ui.modals, open(options) {
+                for (const row of options.body.children[0].children) {
+                    options.onAction(row.contextAction, undefined, {clientX:30,clientY:40});
+                }
+                return { update() {}, close() {} };
+            }},
+            contextMenus: {...equicord.ui.contextMenus, open(pointer, id, items) {
+                items[0].action();
+                equicord.storage.set(items[0].id, [pointer, equicord.storage.get("copied")]);
+            }},
+        },
+    });"#,
+        ]
+        .concat(),
+    );
+    let menu = json!({"navId":"channel-context","navIds":["channel-context"],"channelId":"20","guildId":"10","children":[[{"id":"mute-channel","native":0}]]});
+    rig.before("equicord:context-menu-patch", &menu.to_string());
+    rig.click(
+        "context_menu",
+        "PermissionsViewer",
+        "perm-viewer-permissions",
+        json!({"target":"channel-context","channelId":"20","guildId":"10"}),
+    );
+    rig.pump();
+    let modal = rig.storage("PermissionsViewer");
+    let point = json!({"clientX":30,"clientY":40});
+    assert_eq!(modal["copy-role-id"], json!([point, "11"]));
+    assert_eq!(modal["copy-user-id"], json!([point, "12"]));
+    state::reset();
+}
+
+#[test]
 fn party_mode_shows_combos_for_typing_at_each_intensity() {
     let mut rig = Rig::new();
     let (_, code) = BUILTIN
