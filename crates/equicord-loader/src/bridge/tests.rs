@@ -8265,6 +8265,35 @@ fn command_palette_runs_settings_shortcuts_and_releases_them_on_stop() {
 }
 
 #[test]
+fn better_blocked_users_searches_only_blocks_and_opens_the_selected_profile() {
+    let mut rig = Rig::new();
+    plugins::natives::register("openUserProfile", |args| {
+        settings_model::set("test.openedBlock", args[0] == "200");
+        Ok(Value::Null)
+    });
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": {"id":"100","username":"me"},
+            "users": [{"id":"200","username":"alice","global_name":"Allie"}, {"id":"300","username":"bob"}],
+            "relationships": [{"id":"200","type":2},{"id":"300","type":1}]
+        })
+        .to_string(),
+    );
+    let owner = "BetterBlockedUsers";
+    let key = "blockedUsers";
+    rig.builtin(owner);
+    rig.ui_action(owner, key, "search", Some("ALICE"));
+    let rows = rig.render_ui(owner, key).unwrap();
+    assert_valid_ui_node(&rows, owner);
+    assert!(rows.to_string().contains("profile:200"));
+    rig.ui_action(owner, key, "search", Some("bob"));
+    assert!(!rig.render_ui(owner, key).unwrap().to_string().contains("profile:"));
+    rig.ui_action(owner, key, "profile:200", None);
+    assert!(settings_model::get("test.openedBlock"));
+}
+
+#[test]
 fn batch8_tools_palette_themes_search_and_media_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
