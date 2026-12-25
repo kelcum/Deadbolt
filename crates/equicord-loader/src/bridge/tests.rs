@@ -3213,6 +3213,56 @@ fn split_large_messages_splits_on_boundaries_and_respects_slowmode() {
 }
 
 #[test]
+fn muted_server_badges_follow_voice_and_mute_changes() {
+    use crate::api::state;
+    use crate::plugin_api::extensions;
+
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "READY",
+        &json!({
+            "user":{"id":"100"},
+            "user_guild_settings":{"entries":[
+                {"guild_id":"1","muted":true},
+                {"guild_id":"2","muted":true,"mute_config":{"end_time":"2020-01-01T00:00:00Z"}}
+            ]},
+            "guilds":[
+                {"id":"1","voice_states":[{"user_id":"11","channel_id":"111"},{"user_id":"12","channel_id":"111"}]},
+                {"id":"2","voice_states":[{"user_id":"22","channel_id":"222"}]}
+            ]
+        })
+        .to_string(),
+    );
+    state::ingest("USER_GUILD_SETTINGS_UPDATE", r#"{"guild_id":"1","flags":32}"#);
+    rig.builtin("MutedServersActivityBadge");
+    let badges = || {
+        extensions::visible_for_slot("server_list")
+            .into_iter()
+            .filter(|entry| entry.owner == "MutedServersActivityBadge" && entry.meta["position"] == "guild")
+            .map(|entry| entry.target)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(badges(), ["1"]);
+    rig.after(
+        "VOICE_STATE_UPDATE",
+        r#"{"user_id":"11","channel_id":null,"guild_id":"1"}"#,
+    );
+    assert_eq!(badges(), ["1"]);
+    rig.after(
+        "VOICE_STATE_UPDATE",
+        r#"{"user_id":"12","channel_id":"222","guild_id":"2"}"#,
+    );
+    assert!(badges().is_empty());
+    rig.after("USER_GUILD_SETTINGS_UPDATE", r#"{"guild_id":"2","muted":true}"#);
+    assert_eq!(badges(), ["2"]);
+    rig.after("USER_GUILD_SETTINGS_UPDATE", r#"{"guild_id":"2","muted":false}"#);
+    assert!(badges().is_empty());
+    rig.disable("MutedServersActivityBadge");
+    state::reset();
+}
+
+#[test]
 fn new_guild_settings_ignores_existing_guilds_and_handles_new_join() {
     let mut rig = Rig::new();
     let rest = rig.record_rest();

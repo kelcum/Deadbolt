@@ -117,6 +117,7 @@ struct ClientState {
     users: HashMap<String, Box<str>>,
     user_order: VecDeque<String>,
     guilds: HashMap<String, Box<str>>,
+    guild_settings: HashMap<String, Box<str>>,
     guild_owners: HashMap<u64, u64>,
     channels: HashMap<String, (Option<String>, Box<str>)>,
     read_states: ReadStates,
@@ -182,6 +183,7 @@ impl Default for ClientState {
             users: HashMap::new(),
             user_order: VecDeque::new(),
             guilds: HashMap::new(),
+            guild_settings: HashMap::new(),
             guild_owners: HashMap::new(),
             channels: HashMap::new(),
             read_states: ReadStates::default(),
@@ -325,6 +327,7 @@ pub fn interested(event: &str) -> bool {
             | "READY_SUPPLEMENTAL"
             | "USER_UPDATE"
             | "USER_SETTINGS_UPDATE"
+            | "USER_GUILD_SETTINGS_UPDATE"
             | "USER_SETTINGS_PROTO_UPDATE"
             | "SESSIONS_REPLACE"
             | "GUILD_CREATE"
@@ -612,6 +615,21 @@ fn ready_self_member(ready: &Value, guild_index: usize, me_id: &str) -> Option<V
     Some(member)
 }
 
+fn record_guild_settings(state: &mut ClientState, settings: &Value) {
+    let Some(id) = settings["guild_id"].as_str() else {
+        return;
+    };
+    if let Some(previous) = state.guild_settings.get_mut(id)
+        && let Ok(Value::Object(mut fields)) = serde_json::from_str(previous)
+        && let Some(update) = settings.as_object()
+    {
+        fields.extend(update.clone());
+        *previous = compact(&Value::Object(fields));
+        return;
+    }
+    state.guild_settings.insert(id.to_owned(), compact(settings));
+}
+
 fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str>) {
     let Some(uid) = vs.get("user_id").and_then(Value::as_str) else {
         return;
@@ -736,6 +754,13 @@ pub fn ingest(event: &str, data_json: &str) {
             state.users.clear();
             state.user_order.clear();
             state.guilds.clear();
+            state.guild_settings.clear();
+            let settings = &data["user_guild_settings"];
+            if let Some(entries) = settings.as_array().or_else(|| settings["entries"].as_array()) {
+                for entry in entries {
+                    record_guild_settings(state, entry);
+                }
+            }
             state.guild_owners.clear();
             state.channels.clear();
             state.relationships.clear();
@@ -925,11 +950,15 @@ pub fn ingest(event: &str, data_json: &str) {
                 }
             }
         }
+        "USER_GUILD_SETTINGS_UPDATE" => record_guild_settings(state, &data),
         "GUILD_CREATE" | "GUILD_UPDATE" => record_guild(state, &data, None),
         "GUILD_DELETE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
                 state.read_states.remove_guild(id);
                 state.guilds.remove(id);
+                if data["unavailable"] != true {
+                    state.guild_settings.remove(id);
+                }
                 if let Ok(id) = id.parse() {
                     state.guild_owners.remove(&id);
                 }
@@ -1151,6 +1180,8 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         }
         "guild" => with_state(|s| s.guilds.get(arg1).map_or("null", |v| v.as_ref()).to_owned())
             .unwrap_or_else(|| "null".to_owned()),
+        "guildSettings" => with_state(|s| join_json_array(s.guild_settings.values().map(|v| v.as_ref())))
+            .unwrap_or_else(|| "[]".to_owned()),
         "guilds" => {
             with_state(|s| join_json_array(s.guilds.values().map(|v| v.as_ref()))).unwrap_or_else(|| "[]".to_owned())
         }
@@ -1225,6 +1256,8 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         .unwrap_or_else(|| "[]".to_owned()),
         "voiceState" => with_state(|s| s.voice_states.get(arg1).map_or("null", |(_, v)| v.as_ref()).to_owned())
             .unwrap_or_else(|| "null".to_owned()),
+        "voiceStates" => with_state(|s| join_json_array(s.voice_states.values().map(|(_, v)| v.as_ref())))
+            .unwrap_or_else(|| "[]".to_owned()),
         "voiceChannelUsers" => with_state(|s| {
             join_json_array(
                 s.voice_states
