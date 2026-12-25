@@ -241,28 +241,58 @@ fn send(task: Task) -> bool {
 }
 
 #[cfg(windows)]
+type ToolboxRow = (&'static str, Option<bool>);
+
+#[cfg(windows)]
 struct ToolboxActions {
     owner: &'static plugins::Plugin,
-    labels: Arc<[&'static str]>,
+    rows: Arc<[ToolboxRow]>,
 }
 
 #[cfg(windows)]
 static TOOLBOX: Mutex<BTreeMap<&'static str, ToolboxActions>> = Mutex::new(BTreeMap::new());
 
 #[cfg(windows)]
-pub(crate) fn toolbox_labels(plugin: &plugins::Plugin) -> Arc<[&'static str]> {
+fn update_toolbox(owner: &'static plugins::Plugin, data: &str) {
+    let Ok(items) = serde_json::from_str::<Vec<(String, Option<bool>)>>(data) else {
+        return;
+    };
+    let rows: Arc<[ToolboxRow]> = items
+        .into_iter()
+        .filter_map(|(label, checked)| Some((crate::components::gpui::interned(&label).ok()?, checked)))
+        .collect();
+    let mut toolbox = TOOLBOX.lock().unwrap_or_else(|error| error.into_inner());
+    if toolbox
+        .get(owner.name)
+        .filter(|actions| std::ptr::eq(actions.owner, owner))
+        .map_or(&[][..], |actions| &actions.rows[..])
+        == &rows[..]
+    {
+        return;
+    }
+    if rows.is_empty() {
+        toolbox.remove(owner.name);
+    } else {
+        toolbox.insert(owner.name, ToolboxActions { owner, rows });
+    }
+    drop(toolbox);
+    let _ = crate::plugin_api::notifications::on_app(crate::components::gpui::Gpui::notify_current_view);
+}
+
+#[cfg(windows)]
+pub(crate) fn toolbox_rows(plugin: &plugins::Plugin) -> Arc<[ToolboxRow]> {
     TOOLBOX
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(plugin.name)
         .filter(|actions| std::ptr::eq(actions.owner, plugin) && plugin.enabled())
-        .map(|actions| actions.labels.clone())
+        .map(|actions| actions.rows.clone())
         .unwrap_or_default()
 }
 
 #[cfg(windows)]
 pub(crate) fn toolbox_click(owner: &'static plugins::Plugin, label: &'static str) {
-    if toolbox_labels(owner).contains(&label) {
+    if toolbox_rows(owner).iter().any(|row| row.0 == label) {
         send(Task::ToolboxClick { owner, label });
     }
 }

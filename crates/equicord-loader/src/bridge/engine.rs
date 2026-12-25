@@ -916,38 +916,15 @@ impl Engine {
 
     #[cfg(windows)]
     fn refresh_toolbox(&mut self, index: usize) {
-        let labels = self.call(index, TASK_LIMIT, |_, bridge| {
-            bridge.get::<_, Function>("toolboxLabels")?.call::<_, Vec<String>>(())
+        let rows = self.call(index, TASK_LIMIT, |_, bridge| {
+            bridge.get::<_, Function>("toolboxRows")?.call::<_, String>(())
         });
         let loaded = &self.loaded[index];
-        let Some(labels) = labels.filter(|_| loaded.running) else {
-            return;
-        };
-        let labels: std::sync::Arc<[&'static str]> = labels
-            .iter()
-            .filter_map(|label| crate::components::gpui::interned(label).ok())
-            .collect();
-        let mut toolbox = super::TOOLBOX.lock().unwrap_or_else(|error| error.into_inner());
-        if toolbox
-            .get(loaded.plugin.name)
-            .map_or(&[][..], |actions| &actions.labels[..])
-            == &labels[..]
+        if loaded.running
+            && let Some(data) = rows
         {
-            return;
+            super::update_toolbox(loaded.plugin, &data);
         }
-        if labels.is_empty() {
-            toolbox.remove(loaded.plugin.name);
-        } else {
-            toolbox.insert(
-                loaded.plugin.name,
-                super::ToolboxActions {
-                    owner: loaded.plugin,
-                    labels,
-                },
-            );
-        }
-        drop(toolbox);
-        let _ = crate::plugin_api::notifications::on_app(crate::components::gpui::Gpui::notify_current_view);
     }
 
     fn listeners(&self, kind: &str, event: &str) -> Vec<usize> {

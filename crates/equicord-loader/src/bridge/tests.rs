@@ -1235,7 +1235,7 @@ fn settings_tabs_follow_plugin_lifetimes_and_route_actions() {
         #[cfg(windows)]
         {
             let plugin = plugins::all().into_iter().find(|plugin| plugin.name == name).unwrap();
-            assert_eq!(&*toolbox_labels(plugin), labels);
+            assert_eq!(toolbox_rows(plugin).iter().map(|row| row.0).collect::<Vec<_>>(), labels);
         }
         #[cfg(not(windows))]
         let _ = labels;
@@ -1279,20 +1279,20 @@ fn toolbox_labels_from_a_function_are_read_again_after_a_click_and_on_refresh() 
         .into_iter()
         .find(|plugin| plugin.name == "TestToolbox")
         .unwrap();
-    assert_eq!(&*toolbox_labels(plugin), ["Disable"]);
+    assert_eq!(&*toolbox_rows(plugin), [("Disable", None)]);
 
     toolbox_click(plugin, "Disable");
     rig.pump();
-    assert_eq!(&*toolbox_labels(plugin), ["Enable"]);
+    assert_eq!(&*toolbox_rows(plugin), [("Enable", None)]);
 
     toolbox_click(plugin, "Disable");
     rig.pump();
-    assert_eq!(&*toolbox_labels(plugin), ["Enable"]);
+    assert_eq!(&*toolbox_rows(plugin), [("Enable", None)]);
 
     rig.after("TEST_TOOLBOX_FLIP", "{}");
-    assert_eq!(&*toolbox_labels(plugin), ["Enable"]);
+    assert_eq!(&*toolbox_rows(plugin), [("Enable", None)]);
     rig.engine.handle(Task::ToolboxRefresh);
-    assert_eq!(&*toolbox_labels(plugin), ["Disable"]);
+    assert_eq!(&*toolbox_rows(plugin), [("Disable", None)]);
 
     rig.load(
         "TestToolboxStatic",
@@ -1302,7 +1302,7 @@ fn toolbox_labels_from_a_function_are_read_again_after_a_click_and_on_refresh() 
         .into_iter()
         .find(|plugin| plugin.name == "TestToolboxStatic")
         .unwrap();
-    assert_eq!(&*toolbox_labels(fixed), ["Run"]);
+    assert_eq!(&*toolbox_rows(fixed), [("Run", None)]);
 }
 
 #[test]
@@ -11901,32 +11901,35 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
         crate::plugin_api::user_settings::get_setting("status", "showCurrentGame"),
         false
     );
-    let activity = plugins::all()
-        .into_iter()
-        .find(|p| p.name == "GameActivityToggle")
-        .unwrap();
-    assert!(toolbox_labels(activity).is_empty());
-    let key = "plugins.GameActivityToggle.location";
-    settings_model::put(key, json!("TOOLBOX"));
-    rig.engine.handle(Task::Setting(key.to_owned()));
-    rig.engine.handle(Task::ToolboxRefresh);
-    assert_eq!(&*toolbox_labels(activity), ["Enable Game Activity"]);
-    assert!(
-        !crate::plugin_api::extensions::list(Some("user_area"), None)
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["id"] == "game-activity-toggle")
-    );
-    toolbox_click(activity, "Enable Game Activity");
-    rig.pump();
-    assert_eq!(
-        crate::plugin_api::user_settings::get_setting("status", "showCurrentGame"),
-        true
-    );
-    rig.engine.handle(Task::ToolboxRefresh);
-    assert_eq!(&*toolbox_labels(activity), ["Disable Game Activity"]);
-    settings_model::put(key, json!("PANEL"));
+    #[cfg(windows)]
+    {
+        let activity = plugins::all()
+            .into_iter()
+            .find(|p| p.name == "GameActivityToggle")
+            .unwrap();
+        assert!(toolbox_rows(activity).is_empty());
+        let key = "plugins.GameActivityToggle.location";
+        settings_model::put(key, json!("TOOLBOX"));
+        rig.engine.handle(Task::Setting(key.to_owned()));
+        rig.engine.handle(Task::ToolboxRefresh);
+        assert_eq!(&*toolbox_rows(activity), [("Enable Game Activity", Some(false))]);
+        assert!(
+            !crate::plugin_api::extensions::list(Some("user_area"), None)
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["id"] == "game-activity-toggle")
+        );
+        toolbox_click(activity, "Enable Game Activity");
+        rig.pump();
+        assert_eq!(
+            crate::plugin_api::user_settings::get_setting("status", "showCurrentGame"),
+            true
+        );
+        rig.engine.handle(Task::ToolboxRefresh);
+        assert_eq!(&*toolbox_rows(activity), [("Enable Game Activity", Some(true))]);
+        settings_model::put(key, json!("PANEL"));
+    }
     rig.disable("GameActivityToggle");
     crate::api::state::reset();
 }

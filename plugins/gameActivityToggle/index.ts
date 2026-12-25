@@ -114,8 +114,8 @@ definePlugin({
     settings,
 
     toolboxActions() {
-        if (settings.store.location !== "TOOLBOX") return {};
-        return { [ShowCurrentGame.getSetting() === false ? "Enable Game Activity" : "Disable Game Activity"]: toggleActivity };
+        if (settings.store.location !== "TOOLBOX") return null;
+        return { "Enable Game Activity": { checked: ShowCurrentGame.getSetting() !== false, action: toggleActivity } };
     },
 
     start() {

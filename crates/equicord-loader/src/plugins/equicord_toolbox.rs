@@ -187,17 +187,23 @@ fn column(g: &Gpui, panel: Div, offset: f32) -> Div {
 }
 
 fn actions(g: &Gpui, mut body: Div, plugin: &Plugin, hover: Option<fn(&'static str)>) -> Div {
-    let bridge_labels = crate::bridge::toolbox_labels(plugin);
-    let labels = plugin
+    let bridge_rows = crate::bridge::toolbox_rows(plugin);
+    let rows = plugin
         .toolbox_actions
         .iter()
-        .map(|action| action.label)
-        .chain(bridge_labels.iter().copied());
-    for label in labels {
+        .map(|action| (action.label, None))
+        .chain(bridge_rows.iter().copied());
+    for (label, checked) in rows {
         let Ok(id) = interned(&format!("{}:{label}", plugin.name)) else {
             continue;
         };
-        let item = g.menu_row(id, label, MenuMark::None, false, run_action);
+        let item = g.menu_row(
+            id,
+            label,
+            checked.map_or(MenuMark::None, MenuMark::Checkbox),
+            false,
+            run_action,
+        );
         let item = match hover {
             Some(hover) => g.on_menu_hover(item, id, hover),
             None => item,
@@ -534,7 +540,7 @@ fn menu(g: &Gpui) -> Div {
     let contributors: Vec<_> = enabled
         .iter()
         .copied()
-        .filter(|plugin| !plugin.toolbox_actions.is_empty() || !crate::bridge::toolbox_labels(plugin).is_empty())
+        .filter(|plugin| !plugin.toolbox_actions.is_empty() || !crate::bridge::toolbox_rows(plugin).is_empty())
         .collect();
     if contributors.len() > 5 {
         main = g.child(main, separator(g));

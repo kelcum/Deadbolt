@@ -125,7 +125,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | frequentQuickSwitcher | Ranks up to 20 matching channels by synced usage counts with local visits for missing entries. Ctrl+K and Ctrl+Shift+K outside text inputs open the plugin modal. The header button and toolbox also open it. Native result rows are unchanged. |
 | friendCodes | Lists, creates and revokes friend codes in settings and a modal opened from the header or toolbox. Open panels share updates and show copy confirmation on the selected code. The native Add Friend tab has no embedded panel. |
 | friendTags | Search &tags in FrequentQuickSwitcher or the standalone tag picker. Results include friends and DM contacts. The standalone picker also opens profiles. Phoenix's native switcher has no tag filter. |
-| gameActivityToggle | Both the user area and toolbox update the synced game activity setting. The toolbox shows the next action instead of a checkbox. |
+| gameActivityToggle | The user area button and Windows toolbox checkbox reflect and update the synced game activity setting. Right-click the panel button for Spotify accounts. |
 | ghosted | DM decorators and the counter use the same filters. The list opens DMs and clears individual entries or all entries. Group DM placement still needs a live check. |
 | gifCollections | The GIF picker and toolbox open a collection browser with sending, rename, move, copy, remove and delete. Previews use images and lack video playback. No inline collection context menus. |
 | gifMaker | Message and image menus support attachments and embedded images. Speech bubbles use sliders. Preview shows the first edited frame. Missing video, Google Fonts, GIF picker editing and direct sending. |

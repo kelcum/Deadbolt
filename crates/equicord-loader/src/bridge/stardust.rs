@@ -373,41 +373,13 @@ impl Engine {
 
     #[cfg(windows)]
     fn refresh_toolbox(&mut self, index: usize) {
-        let Some(value) = self.call_worker(index, "toolboxLabels", &[], TASK_LIMIT) else {
-            return;
-        };
+        let rows = self.call_worker(index, "toolboxRows", &[], TASK_LIMIT);
         let loaded = &self.loaded[index];
-        if !loaded.running {
-            return;
-        }
-        let labels: std::sync::Arc<[&'static str]> = value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter_map(|label| crate::components::gpui::interned(label).ok())
-            .collect();
-        let mut toolbox = super::TOOLBOX.lock().unwrap_or_else(|error| error.into_inner());
-        if toolbox
-            .get(loaded.plugin.name)
-            .map_or(&[][..], |actions| &actions.labels[..])
-            == &labels[..]
+        if loaded.running
+            && let Some(data) = rows.as_ref().and_then(Value::as_str)
         {
-            return;
+            super::update_toolbox(loaded.plugin, data);
         }
-        if labels.is_empty() {
-            toolbox.remove(loaded.plugin.name);
-        } else {
-            toolbox.insert(
-                loaded.plugin.name,
-                super::ToolboxActions {
-                    owner: loaded.plugin,
-                    labels,
-                },
-            );
-        }
-        drop(toolbox);
-        let _ = crate::plugin_api::notifications::on_app(crate::components::gpui::Gpui::notify_current_view);
     }
 
     fn listeners(&self, kind: &str, event: &str) -> Vec<usize> {
@@ -1342,8 +1314,12 @@ mod tests {
                 count: { type: "number", default: 1, onChange(value) { settings.store.changed = value; } },
             });
             let timerFired = false;
+            let checked = false;
             equicord.definePlugin({
                 settings,
+                toolboxActions() {
+                    return { Toggle: { checked, action() { checked = !checked; } }, Run() {} };
+                },
                 commands: [{
                     name: "ping",
                     description: "test command",
@@ -1373,6 +1349,19 @@ mod tests {
         )
         .unwrap();
         engine.load(plugin);
+        #[cfg(windows)]
+        {
+            let owner = engine.loaded[0].plugin;
+            assert_eq!(
+                &*super::super::toolbox_rows(owner),
+                [("Toggle", Some(false)), ("Run", None)]
+            );
+            engine.handle(Task::ToolboxClick { owner, label: "Toggle" });
+            assert_eq!(
+                &*super::super::toolbox_rows(owner),
+                [("Toggle", Some(true)), ("Run", None)]
+            );
+        }
         engine.fire_all_timers();
         let key = "plugins.SharedApiTest.count".to_owned();
         settings_model::put(&key, json!(7));
