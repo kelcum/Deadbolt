@@ -5250,6 +5250,64 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
 }
 
 #[test]
+fn image_zoom_clips_the_selected_attachment_and_respects_session_settings() {
+    use crate::api::state;
+
+    let mut rig = Rig::new();
+    state::reset();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ImageZoom\n"))
+        .unwrap();
+    settings_model::set("plugins.ImageZoom.enabled", true);
+    settings_model::set("plugins.ImageZoom.saveZoomValues", false);
+    settings_model::put("plugins.ImageZoom.zoom", json!(2));
+    rig.load(
+        "ImageZoom",
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                Promise.resolve().then(() => {
+                    options.onAction("zoom", "3");
+                    options.onAction("size", "150");
+                    options.onAction("right");
+                });
+                return {update({body}) { equicord.storage.set("lens", body.children[0].children[0]); }};
+            }}}
+        });"#,
+        ]
+        .concat(),
+    );
+    state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"1","channel_id":"2","attachments":[{"id":"3","filename":"a.png","url":"https://example.invalid/a.png"},{"id":"4","filename":"b.png","url":"https://example.invalid/b.png","width":400,"height":200}]}"#,
+    );
+    rig.before(crate::plugin_api::context_menu::PATCH_EVENT, r#"{"navId":"image-context","navIds":["image-context"],"channelId":"2","messageId":"1","attachmentId":"4","children":[]}"#);
+    rig.click(
+        "context_menu",
+        "ImageZoom",
+        "vc-zoom",
+        json!({"target":"image-context","channelId":"2","messageId":"1","attachmentId":"4"}),
+    );
+    rig.pump();
+    let lens = &rig.storage("ImageZoom")["lens"];
+    assert_eq!(lens["overflowHidden"], true);
+    assert_eq!(lens["align"], "end");
+    assert_eq!(lens["width"], 150);
+    let image = &lens["children"][0]["children"][0];
+    assert_eq!(image["src"], "https://example.invalid/b.png");
+    assert_eq!(image["width"], 900);
+    assert_eq!(image["height"], 450);
+    assert_eq!(settings_model::value("plugins.ImageZoom.zoom"), Some(json!(2)));
+    settings_model::set("plugins.ImageZoom.saveZoomValues", true);
+    state::reset();
+}
+
+#[test]
 fn image_link_applies_once_to_cached_media_links() {
     use crate::api::state;
 
