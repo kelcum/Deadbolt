@@ -205,7 +205,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | recentDMSwitcher | Ctrl+Tab cycles a paged row or a single card with optional avatars. Timed toasts use a bottom corner. Missing macOS Command+Tab and guild selection handling while cycling |
 | relationshipNotifier | friend and request cards open profiles. Role loss alerts need a previous member snapshot. Startup checks use REST and can miss changes before the snapshot loads |
 | replaceGoogleSearch | selected text replaces the native search row in bridge tests. Only Google and Reddit have native engine icons. Live menu placement unverified |
-| reverseImageSearch | searches the message first image (or last channel image or clipboard) instead of the clicked image, so other images in a multi-image message cannot be searched; no engine favicons |
+| reverseImageSearch | resolves clicked attachment IDs in messages and cached channel images. Multiple images need an attachment ID, standalone URLs need message context. Only Google has a native engine icon |
 | reviewDB | no authorize flow (authorize setting renders nothing, token never set), cannot write reviews, no delete, report, vote or block buttons on reviews, no pagination past first page, no User Reviews card in profiles (needs ProfileCollections), blocked users list is read-only (no unblock), ban notification has no Appeal button |
 | richMagnetLinks | adds an extra non-clickable embed instead of an inline clickable magnet chip, only applied to live gateway messages so history loaded from the API is not decorated, dn name not plus-decoded |
 | richPresence | no migration of old per-plugin settings |
