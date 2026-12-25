@@ -4315,6 +4315,15 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
     );
     rig.after(
         "MESSAGE_CREATE",
+        r#"{"channel_id":"c1","author":{"id":"100"},"content":"hop on fn","optimistic":true}"#,
+    );
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"channel_id":"c1","author":{"id":"100"},"content":"hop on fn","state":"SENDING"}"#,
+    );
+    assert!(OPENED.lock().unwrap().is_empty());
+    rig.after(
+        "MESSAGE_CREATE",
         r#"{"channel_id":"c1","author":{"id":"100"},"content":"hop on fn"}"#,
     );
     rig.after(
