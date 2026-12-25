@@ -64,7 +64,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterRoleDot | Copies profile dot colors when either option is on. bothStyles adds a clickable member list dot for cached roles. Does not force name colors or handle standalone accessibility dots elsewhere. |
 | betterSearch | Translates ten filters in native guild and channel search parameters. Missing search bar suggestions and filter chips. The separate POST search path is unchanged. |
 | betterSessions | Shows local timestamps in Devices. The separate dialog includes custom names, NEW labels, device icons and timestamp tooltips. Missing native rename controls and platform-specific brand badges. |
-| betterSettings | Groups recognized English settings rows with separators and moves Log Out last. Nested menus and fade controls are missing. Preloading reads user settings and themes only. |
+| betterSettings | The cog menu has submenus for active plugin settings, QuickCSS and local themes. Native English rows stay grouped by separators with Log Out last. Missing native section submenus and fade controls. Preloading reads user settings and themes only. |
 | betterTimeMention | The chat bar clock offers seven formats for the last duration or zoned time on clients with composer edits. Native autocomplete rows are missing. Send and edit still use default formats for unconverted expressions. |
 | betterYoutubeEmbeds | Rewrites YouTube player URLs on live and loaded messages and expands each video description separately below the message. Ad filtering, Watch Together and blocked player recovery are missing. |
 | blockKeywords | Filters gateway messages and hides matching history rows after content loads. The blocked message count and unread bar behavior are missing. |

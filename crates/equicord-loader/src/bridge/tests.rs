@@ -14406,7 +14406,16 @@ fn call_timer_tracks_the_active_voice_session() {
 #[test]
 fn better_settings_groups_native_rows_and_keeps_other_actions() {
     let mut rig = Rig::new();
-    rig.builtin("BetterSettings");
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name BetterSettings\n"))
+        .unwrap();
+    settings_model::set("plugins.BetterSettings.enabled", true);
+    rig.load("BetterSettings",&["((equicord)=>{\n",code,r#"
+    })({...equicord,
+        PluginManager:{...equicord.PluginManager,plugins:{MusicControls:{started:true},HiddenAPI:{started:true},Inactive:{started:false}}},
+        styles:{...equicord.styles,listThemes:()=>["source.theme.css","Night.theme.css","notes.txt"]}
+    });"#].concat());
     let menu = json!({
         "navId": "user-settings-cog",
         "navIds": ["user-settings-cog"],
@@ -14420,9 +14429,29 @@ fn better_settings_groups_native_rows_and_keeps_other_actions() {
         panic!("missing settings menu");
     };
     let rows = &menu["children"];
+    let result: Value = serde_json::from_str(&data).unwrap();
+    let shortcuts = &result["children"][3];
+    assert_eq!(shortcuts[0]["children"].as_array().unwrap().len(), 1);
+    assert_eq!(shortcuts[0]["children"][0]["label"], "MusicControls");
+    let themes = shortcuts.as_array().unwrap().last().unwrap();
+    assert_eq!(themes["id"], "better-settings-themes");
+    assert_eq!(themes["children"].as_array().unwrap().len(), 2);
+    assert_eq!(themes["children"][1]["label"], "Night");
+    let quick = &themes["children"][0];
+    assert_eq!(quick["id"], "quick-css");
+    let before = settings_model::get("useQuickCss");
+    assert_eq!(quick["checked"], before);
+    rig.click(
+        "context_menu",
+        "BetterSettings",
+        "quick-css",
+        json!({"target":"user-settings-cog"}),
+    );
+    assert_eq!(settings_model::get("useQuickCss"), !before);
+    settings_model::set("useQuickCss", before);
     assert_eq!(
-        serde_json::from_str::<Value>(&data).unwrap()["children"],
-        json!([[rows[1][0]], [rows[0][0], rows[1][1]], rows[2], [rows[0][1]]])
+        result["children"],
+        json!([[rows[1][0]], [rows[0][0], rows[1][1]], rows[2], shortcuts, [rows[0][1]]])
     );
     let key = "plugins.BetterSettings.organizeMenu";
     settings_model::put(key, json!(false));
