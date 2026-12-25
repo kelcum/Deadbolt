@@ -1,5 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
 import { registerStyle, unregisterStyle } from "@api/Styles";
+import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -11,7 +12,22 @@ const dirMap = {
     y: "1.2s wiggle-wavy-y linear infinite",
 };
 
+const examples = ["<~left and right~>", "^~up and down~^", ")~in a circle~("];
+
 const settings = definePluginSettings({
+    examples: {
+        type: OptionType.COMPONENT,
+        description: "Examples",
+        render: () => ({
+            type: "stack", gap: 6,
+            children: examples.map((label, i): Equicord.UiNode => ({
+                type: "button", id: `wiggle-${i}`, label, action: label, icon: "icons/Copy.svg", tooltip: "Copy",
+            })),
+        }),
+        onAction(action) {
+            if (examples.includes(action)) copyToClipboard?.(action);
+        },
+    },
     intensity: {
         type: OptionType.SLIDER,
         description: "Animation intensity in px",

@@ -12522,7 +12522,15 @@ fn batch9_server_profile_tone_color_and_quote_plugins() {
     }
     rig.pump();
 
-    // WigglyText registers keyframe stylesheet
+    let examples = rig.render_ui("WigglyText", "examples").unwrap();
+    assert_valid_ui_node(&examples, "WigglyText");
+    for (i, text) in ["<~left and right~>", "^~up and down~^", ")~in a circle~("]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(examples["children"][i]["label"], *text);
+        assert_eq!(examples["children"][i]["action"], *text);
+    }
     assert!(
         crate::api::styles::list_styles()
             .as_array()
