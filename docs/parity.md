@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 99 are at parity, 207 are partial, 55 are stubs and 3 have no upstream.
+Of 364 plugins, 99 are at parity, 208 are partial, 54 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -151,6 +151,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | ircColors | Colors cached message authors and guild member names. Preserving role colors leaves all member rows unchanged. Native colors need live verification. |
 | jumpToTop | Uses native Phoenix navigation and skips forum posts. Requests the first message before jumping. The fallback to the channel ID still needs live verification. |
 | keepCurrentChannel | Restores the last selected channel on startup and account change, including guilds loaded after READY. Favorites fallback and live account switching need verification. |
+| keyboardNavigation | The hotkey opens a searchable palette with native settings pages and Quick CSS. Missing server navigation, settings folder and update checks. |
 | keywordNotify | no Keywords tab in the inbox popout, the match log is a text list in plugin settings instead of rendered messages; jump from the log goes through a link (unclear) |
 | lastActive | Check channel, thread and user menu labels on hover and at rest for `#aa6746` |
 | limitlessScreenshare | only unlocks the stream quality check; no resolution or FPS slider and no custom presets in the stream option or stream settings menus, so maxFPS, maxResolution, roundResolution and the preset lists are edited but never used |
@@ -263,7 +264,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
 | instantScreenshare | Uses native mute and deafen controls. Only requests stream creation. Desktop capture, source selection, keybind, audio and preview integration are still missing. |
-| keyboardNavigation | settings only, the hotkey is never listened for and there is no command palette or any of its actions |
 | loadingQuotes | settings only, loading screen quotes are never replaced |
 | markdownTables | settings only, tables are never rendered and there is no Table or Raw toggle |
 | mediaPlaybackSpeed | no playback speed button on voice messages, audio or video embeds; default speeds only go through the audio processor, which covers plugin players and Phoenix sounds, unclear whether any media embed is affected |
