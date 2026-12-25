@@ -38,9 +38,10 @@ function getGroupDMName(channel: Record<string, any>): string {
     return recipientIds(channel)
         .map(id => {
             const user = UserStore.getUser(id) ?? rawRecipients.find(r => typeof r === "object" && String(r?.id) === id);
-            return RelationshipStore.getRelationship(id)?.nickname || user?.global_name || user?.globalName || user?.username || id;
+            return RelationshipStore.getRelationship(id)?.nickname || user?.global_name || user?.globalName || user?.username;
         })
-        .join(", ");
+        .filter(Boolean)
+        .join(", ") || "Group DM";
 }
 
 function groupCountLabel(count: number) {
@@ -57,7 +58,7 @@ function groupRows(groups: Record<string, any>[]): Equicord.UiNode[] {
         return {
             type: "row", align: "center", action: channel.id, hover: true, gap: 10, padding: 6,
             children: [
-                { type: "avatar", size: 32, name, src: groupIcon(channel) },
+                { type: "avatar", size: 40, name, src: groupIcon(channel) },
                 { type: "stack", gap: 2, children: [
                     { type: "text", text: name, weight: 600 },
                     { type: "text", text: `${recipientIds(channel).length + 1} Members`, size: 12, color: "muted" },
@@ -81,9 +82,8 @@ definePlugin({
         render({ user }) {
             if (user.bot || user.id === UserStore.getCurrentUser()?.id) return null;
             const groups = findMutualGroupDMs(user.id);
-            const rows = groupRows(groups.length > 64 ? groups.slice(0, 63) : groups);
+            const rows = groupRows(groups);
             if (!rows.length) rows.push({ type: "text", text: "You don't have any group chats in common.", color: "muted" });
-            if (groups.length > rows.length) rows.push({ type: "button", id: "all", label: "View All Groups", action: "all" });
             return { label: groupCountLabel(groups.length), content: rows };
         },
     },
@@ -110,7 +110,7 @@ definePlugin({
             if (owner !== "MutualGroupDMs" || !action || (slot !== "profile_collection" && slot !== "profile_tab")) return;
             const userId = slot === "profile_tab" ? profileId : action;
             if (!userId) return;
-            if (slot === "profile_tab" && action !== "all") {
+            if (slot === "profile_tab") {
                 const channel = ChannelStore.getChannel(action);
                 if (channel?.type === 3 && recipientIds(channel).includes(userId)) openChannel?.(action);
                 return;

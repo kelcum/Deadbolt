@@ -178,7 +178,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | moreUserTags | Uses custom badges, saved tag labels and message roles when guild membership is uncached. APP hiding and BOT replacement target message headers only. Native visibility still needs a live check. |
 | musicControls | Right-click the track for metadata, link copying, cached artwork and Tidal volume. Spotify playback controls require macOS. Missing Spotify volume, artist and album links and lyrics menus. |
 | mutedServersActivityBadge | Adds a voice icon to muted guild tiles with connected users. Uses cached voice states. Native rendering and stream-specific badges still need checking. |
-| mutualGroupDMs | The full profile tab shows the shared group count and opens chats directly. Above 64 groups, the last control opens the full list. The popout collection opens the same dialog. |
+| mutualGroupDMs | The full profile tab lists every shared chat, including groups past the first 64. Each row checks membership again before opening the chat. The popout collection opens a separate dialog. Closing the native profile on navigation needs a live check. |
 | newGuildSettings | Apply defaults to a folder from a member server's menu. Missing the folder's own menu and automatic voice name hiding. |
 | newPluginsManager | Groups required plugins separately with a tooltip on their locked switches. Continue does not restart the client after changes that need it. |
 | noBlockedMessages | Filters gateway events and rendered history, including replies and BlockKeywords matches. Missing thread starter regrouping and cleanup of trailing dividers. |
