@@ -15186,7 +15186,7 @@ fn channel_badges_read_the_current_thread_state() {
 #[test]
 fn preview_message_shows_its_button_only_while_the_draft_has_text() {
     let mut rig = Rig::new();
-    plugins::natives::register("getDraft", |_| Ok(json!("")));
+    plugins::natives::register("getDraft", |args| Ok(json!(if args[0] == "3" { "saved" } else { "" })));
     rig.builtin("PreviewMessage");
     rig.builtin("DraftNavigator");
     rig.pump();
@@ -15197,10 +15197,20 @@ fn preview_message_shows_its_button_only_while_the_draft_has_text() {
     };
     assert!(!shown("PreviewMessage"));
     assert!(shown("DraftNavigator"));
+    rig.after("equicord:channel-select", r#"{"channelId":"1"}"#);
     rig.after("equicord:draft-change", r#"{"channelId":"1","draft":"hello"}"#);
     rig.pump();
     assert!(shown("PreviewMessage"));
     rig.after("equicord:draft-change", r#"{"channelId":"2","draft":""}"#);
+    rig.pump();
+    assert!(shown("PreviewMessage"));
+    rig.after("equicord:channel-select", r#"{"channelId":"2"}"#);
+    rig.pump();
+    assert!(!shown("PreviewMessage"));
+    rig.after("equicord:channel-select", r#"{"channelId":"3"}"#);
+    rig.pump();
+    assert!(shown("PreviewMessage"));
+    rig.after("equicord:draft-change", r#"{"channelId":"3","draft":""}"#);
     rig.pump();
     assert!(!shown("PreviewMessage"));
     rig.disable("PreviewMessage");
