@@ -229,6 +229,8 @@ For square cover art, return an `image` node with an HTTPS `src`. The default si
 
 Only the selected tab can send control events. Actions fire `equicord:extension-action` and then `equicord:extension-click` with slot `profile_tab`, the plugin owner, tab ID, profile user ID and action. The selected tab renders again after the click handler, so update its state before awaiting other work. Cache network results since renders can repeat.
 
+Call `refreshProfileTab(userId, id)` from `@api/ProfileTabs` when an asynchronous update finishes. Omit `id` for the manifest tab. Only your selected tab on that profile renders again. Refreshing does not send a click event.
+
 ## Member list decorators
 
 The API is Equicord's: `renderMemberListDecorator(props)` in the manifest, or `addMemberListDecorator(identifier, render, onlyIn)` and `removeMemberListDecorator(identifier)` from `@api/MemberListDecorators`. `onlyIn` is `"guilds"` or `"dms"`. `props` has the `type` of the list (`"guild"` or `"dm"`), the `user`, the `channel` in the DM list and `isOwner` in a member list, as raw payloads, and `guildId`.
