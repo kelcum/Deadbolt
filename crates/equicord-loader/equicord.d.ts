@@ -152,6 +152,7 @@ declare namespace Equicord {
         overflowHidden?: boolean;
         active?: boolean;
         hover?: boolean;
+        pressAction?: string;
         action?: string;
         contextAction?: string;
     }

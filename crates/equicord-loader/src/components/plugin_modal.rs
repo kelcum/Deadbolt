@@ -794,6 +794,9 @@ pub(super) fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> (Div, Opt
 
 fn modal_box(g: &Gpui, div: Div, node: &Value) -> Div {
     let (mut div, _) = apply_box_style(g, div, node);
+    if let Some(action) = node["pressAction"].as_str().filter(|s| !s.is_empty()) {
+        div = g.attach_left_press_owned(div, action, on_modal_click);
+    }
     if let Some(action) = node["action"].as_str().filter(|s| !s.is_empty()) {
         div = g.attach_left_click_owned(div, action, on_modal_click);
     }

@@ -14046,7 +14046,7 @@ fn export_messages_respects_the_open_text_setting() {
 }
 
 #[test]
-fn favorite_emote_slider_moves_the_selected_item_before_saving() {
+fn favorite_emotes_accept_row_drops_and_slider_moves_before_saving() {
     let mut rig = Rig::new();
     let (_, code) = BUILTIN
         .iter()
@@ -14066,13 +14066,24 @@ fn favorite_emote_slider_moves_the_selected_item_before_saving() {
                 loadFrecency: async () => ({favoriteEmojis:{emojis:["wave","heart","fire"]}}),
                 reorderFavoriteEmojis: order => equicord.storage.set("order",order)
             },
+            native: {...equicord.native, emojiForShortcode: () => undefined},
             ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
                 Promise.resolve().then(async () => {
+                    const rows = options.body.children[2].children;
+                    await options.onAction(rows[2].action);
+                    await options.onAction(rows[0].pressAction);
+                    await options.onAction(rows[2].action);
+                    equicord.storage.set("forward", equicord.storage.get("labels"));
+                    await options.onAction(rows[2].pressAction);
+                    await options.onAction(rows[0].action);
+                    equicord.storage.set("backward", equicord.storage.get("labels"));
                     await options.onAction("pick-1");
                     await options.onAction("move","3");
                     await options.onAction("save");
                 });
-                return { update() {}, close: options.onClose };
+                return { update({body}) {
+                    equicord.storage.set("labels", body.children[2].children.map(row => row.children[1].label));
+                }, close: options.onClose };
             }}}
         });"#,
         ]
@@ -14081,10 +14092,10 @@ fn favorite_emote_slider_moves_the_selected_item_before_saving() {
     rig.pump();
     rig.ui_action("DragFavoriteEmotes", "", "reorder", None);
     rig.pump();
-    assert_eq!(
-        rig.storage("DragFavoriteEmotes")["order"],
-        json!(["wave", "fire", "heart"])
-    );
+    let saved = rig.storage("DragFavoriteEmotes");
+    assert_eq!(saved["forward"], json!([":heart:", ":wave:", ":fire:"]));
+    assert_eq!(saved["backward"], json!([":fire:", ":heart:", ":wave:"]));
+    assert_eq!(saved["order"], json!(["fire", "wave", "heart"]));
     rig.disable("DragFavoriteEmotes");
 }
 
