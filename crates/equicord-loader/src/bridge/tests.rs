@@ -8650,6 +8650,41 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
 }
 
 #[test]
+fn channel_tabs_show_typing_until_the_last_author_sends() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest("READY", r#"{"user":{"id":"100"}}"#);
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"123","type":1,"recipient_ids":["200"]}"#);
+    crate::api::state::ingest(
+        "PRESENCE_UPDATE",
+        r#"{"user":{"id":"200"},"status":"online","client_status":{"mobile":"online"}}"#,
+    );
+    rig.builtin("ChannelTabs");
+    rig.pump();
+    rig.after("equicord:channel-select", r#"{"channelId":"123"}"#);
+    let tab = |rig: &mut Rig| {
+        rig.after("equicord:render-header-bar", "{}");
+        crate::plugin_api::extensions::all_entries()
+            .into_iter()
+            .find(|entry| entry.owner == "ChannelTabs" && entry.id == "channel-tabs")
+            .unwrap()
+            .meta["node"]["children"]
+            .to_string()
+    };
+    rig.after("TYPING_START", r#"{"channel_id":"123","user_id":"100"}"#);
+    assert!(tab(&mut rig).contains("(mobile)"));
+    for id in ["200", "300"] {
+        rig.after("TYPING_START", &json!({"channel_id":"123","user_id":id}).to_string());
+    }
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"123","author":{"id":"200"}}"#);
+    assert!(tab(&mut rig).contains("(typing)"));
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"123","author":{"id":"300"}}"#);
+    assert!(tab(&mut rig).contains("(mobile)"));
+    rig.disable("ChannelTabs");
+    crate::api::state::reset();
+}
+
+#[test]
 fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
     static VOICE_ACTIONS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();

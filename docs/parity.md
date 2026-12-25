@@ -72,7 +72,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | blurNsfw | Applies spoiler filenames to loaded and live media and uses native obscuring. Reveal requires a click. The configured amount only toggles the blur. |
 | callTimer | Shows your connection time in the user area and optional timers on member rows and profiles. Native voice rows, hover cards and extra guild subscriptions are missing. |
 | channelBadges | Shows configured type, thread, NSFW and rules badges in the active channel toolbar. Channel list badges are missing. |
-| channelTabs | Shows nearby tabs and bookmarks in the header with navigation, compact mode and reordering controls. Dragging, status indicators, animations and bottom placement are missing. |
+| channelTabs | Shows nearby tabs and bookmarks in the header with navigation, compact mode, reordering, typing and DM status. Dragging, animations and bottom placement are missing. |
 | characterCounter | Shows the selection length, draft length and account limit with color thresholds in the main composer. Selection counts require the editor hook. The native upsell is unchanged. |
 | cleanChannelName | Keep Original Name can refresh cached channels. The edit dialog shows the cleaned name. Saving it unchanged preserves the original when the original payload is known. |
 | clientSideBlock | Hides blocked history rows and removes blocked reply media. Voice filtering drops the voice state. The channel, mutual friends and blocked count bar can remain visible. |
