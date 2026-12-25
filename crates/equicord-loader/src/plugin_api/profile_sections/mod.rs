@@ -19,6 +19,9 @@ use crate::utils::flow::{self, Value};
 use crate::utils::image::{Chosen, Image, Survivors, choose};
 use crate::utils::ops::{Mem, Op, Reg};
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) mod tabs;
+
 static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MODAL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CARD_USER: AtomicUsize = AtomicUsize::new(0);
@@ -78,6 +81,14 @@ struct Factory {
     label: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum View {
+    Card(bool),
+    Modal,
+    Tabs,
+}
+
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 struct Tab {
     key: Key,
     label: String,
@@ -88,7 +99,7 @@ struct Tab {
 struct Resolved {
     sections: Vec<(String, String, Json, bool)>,
     tabs: Vec<Tab>,
-    selected: usize,
+    selected: Option<usize>,
 }
 
 struct Profile {
@@ -102,7 +113,7 @@ struct Profile {
 
 struct Registry {
     factories: Vec<Factory>,
-    profiles: HashMap<(u64, bool, bool), Profile>,
+    profiles: HashMap<(u64, View), Profile>,
     next_request: u64,
 }
 
@@ -180,7 +191,14 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
         kind: kind(payload),
     };
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(profile) = registry.profiles.get_mut(&(user, side_bar, modal)) else {
+    let view = if !modal {
+        View::Card(side_bar)
+    } else if key.kind == Kind::Tab {
+        View::Tabs
+    } else {
+        View::Modal
+    };
+    let Some(profile) = registry.profiles.get_mut(&(user, view)) else {
         return false;
     };
     if profile.pending.get(&key) != Some(&request) {
@@ -203,22 +221,20 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
     true
 }
 
-fn resolve(user: u64, side_bar: bool, modal: bool) -> Resolved {
+fn resolve(user: u64, view: View) -> Resolved {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     if registry.factories.is_empty() || !crate::plugin_api::extensions::is_snowflake(user) {
         return Resolved::default();
     }
-    let key = (user, side_bar, modal);
+    let key = (user, view);
     let profile = registry.profiles.get(&key);
     let mut factories: Vec<_> = registry
         .factories
         .iter()
-        .filter(|factory| {
-            if modal {
-                factory.modal || factory.key.kind == Kind::Tab
-            } else {
-                factory.key.kind != Kind::Tab
-            }
+        .filter(|factory| match view {
+            View::Tabs => factory.key.kind == Kind::Tab,
+            View::Modal => factory.modal && factory.key.kind != Kind::Tab,
+            View::Card(_) => factory.key.kind != Kind::Tab,
         })
         .collect();
     factories.sort_by(|a, b| {
@@ -233,7 +249,7 @@ fn resolve(user: u64, side_bar: bool, modal: bool) -> Resolved {
             let Some(node) = profile.nodes.get(key) else { continue };
             if key.kind == Kind::Tab {
                 if profile.selected.as_ref() == Some(key) {
-                    result.selected = result.tabs.len();
+                    result.selected = Some(result.tabs.len());
                 }
                 result.tabs.push(Tab {
                     key: key.clone(),
@@ -297,8 +313,8 @@ fn resolve(user: u64, side_bar: bool, modal: bool) -> Resolved {
 
     let event = json!({
         "userId": user.to_string(),
-        "isSideBar": side_bar,
-        "isModal": modal,
+        "isSideBar": view == View::Card(true),
+        "isModal": !matches!(view, View::Card(_)),
         "request": request.to_string(),
         "factories": factories,
     });
@@ -892,20 +908,21 @@ enum Placement {
     Modal,
 }
 
-pub(crate) fn select_tab(user: u64, owner: &str, id: &str) {
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+pub(crate) fn select_tab(user: u64, tab: Option<(&str, &str)>) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(profile) = registry.profiles.get_mut(&(user, false, true)) else {
+    let Some(profile) = registry.profiles.get_mut(&(user, View::Tabs)) else {
         return;
     };
-    let key = Key {
+    let key = tab.map(|(owner, id)| Key {
         owner: owner.to_owned(),
         id: id.to_owned(),
         kind: Kind::Tab,
-    };
-    if !profile.nodes.contains_key(&key) || profile.selected.as_ref() == Some(&key) {
+    });
+    if key.as_ref().is_some_and(|key| !profile.nodes.contains_key(key)) || profile.selected == key {
         return;
     }
-    profile.selected = Some(key);
+    profile.selected = key;
     drop(registry);
     gpui::redraw_workspace();
 }
@@ -937,68 +954,22 @@ fn profile_sections_div(g: &Gpui, user_id: u64, side_bar: bool, placement: Place
             None => activities,
         });
     }
-    let Resolved {
-        mut sections,
-        tabs,
-        selected,
-    } = std::panic::catch_unwind(|| resolve(user_id, side_bar, modal)).unwrap_or_default();
+    let view = if modal { View::Modal } else { View::Card(side_bar) };
+    let mut sections = std::panic::catch_unwind(|| resolve(user_id, view))
+        .unwrap_or_default()
+        .sections;
     #[cfg(all(windows, target_arch = "x86_64"))]
     if BANNER.load(Ordering::Acquire) != 0 {
         sections.retain(|(owner, _, _, collection)| owner != "Timezones" || *collection);
     }
     sections.retain(|(_, _, _, collection)| placement == Placement::All || *collection == collections);
-    if sections.is_empty() && tabs.is_empty() {
+    if sections.is_empty() {
         return card;
     }
     let mut column = g.style(g.flex_col(g.flex(g.div())), |style| {
         style.width(1.0);
         style.px::<2>(style.layout.gap, 8.0);
     });
-    if let Some(active) = tabs.get(selected) {
-        let mut strip = g.style(g.flex(g.div()), |style| {
-            style.width(1.0);
-            style.put(style.layout.flex_wrap, 1u8);
-            style.px::<2>(style.layout.gap, 4.0);
-        });
-        let light = light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id);
-        for (index, tab) in tabs.iter().enumerate() {
-            let button = g.style(g.div(), |style| {
-                style.px::<4>(style.layout.padding, 6.0);
-                style.px::<4>(style.layout.corner_radii, 6.0);
-                if index == selected {
-                    style.background([0.0, 0.0, if light { 0.0 } else { 1.0 }, 0.14]);
-                }
-            });
-            let color = [
-                0.0,
-                0.0,
-                if light { 0.1 } else { 1.0 },
-                if index == selected { 1.0 } else { 0.75 },
-            ];
-            let button = g.child(button, g.text(&tab.label, 13.0, 600.0, color));
-            let token = json!([user_id, tab.key.owner, tab.key.id]).to_string();
-            strip = g.child(
-                strip,
-                g.attach_left_click_owned(button, &token, |token, _| {
-                    if let Ok((user, owner, id)) = serde_json::from_str::<(u64, String, String)>(token) {
-                        select_tab(user, &owner, &id);
-                    }
-                }),
-            );
-        }
-        column = g.child(column, strip);
-        use crate::components::settings::tabs::plugins::{entry_places, render_placed_extension_node};
-        let id = json!([user_id, active.key.id]).to_string();
-        let content = render_placed_extension_node(
-            g,
-            "profile_tab",
-            &active.key.owner,
-            &id,
-            &active.node,
-            &entry_places("profile_tab", &active.key.owner, &active.key.id),
-        );
-        column = g.child(column, content);
-    }
     for (owner, id, node, collection) in &mut sections {
         let slot = if *collection {
             node["light"] = light_profile(user_id, crate::plugin_api::extensions::live_context().guild_id).into();
@@ -1053,7 +1024,7 @@ extern "C" fn eq_profile_popout_post(out: *mut [u64; 4], user_id: u64) {
         eq_profile_any_post(out, user_id, side_bar, placement);
     }
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(profile) = registry.profiles.get_mut(&(user_id, side_bar, false))
+    if let Some(profile) = registry.profiles.get_mut(&(user_id, View::Card(side_bar)))
         && profile.has_activity != activity
     {
         profile.has_activity = activity;
@@ -1089,7 +1060,7 @@ fn had_activity(user: u64, side_bar: bool) -> bool {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .profiles
-        .get(&(user, side_bar, false))
+        .get(&(user, View::Card(side_bar)))
         .is_some_and(|profile| profile.has_activity)
 }
 
@@ -1224,7 +1195,7 @@ extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: u
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .profiles
-        .get(&(user, side_bar, false))
+        .get(&(user, View::Card(side_bar)))
         .and_then(|profile| {
             profile.nodes.get(&Key {
                 owner: "Timezones".to_owned(),
@@ -1792,24 +1763,24 @@ pub(crate) fn test_age_sections(user: u64, side_bar: bool, age: Duration) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     registry
         .profiles
-        .get_mut(&(user, side_bar, false))
+        .get_mut(&(user, View::Card(side_bar)))
         .unwrap()
         .requested_at -= age;
 }
 
 #[cfg(test)]
 pub(crate) fn test_sections(user: u64, side_bar: bool) -> Vec<(String, String, Json, bool)> {
-    resolve(user, side_bar, false).sections
+    resolve(user, View::Card(side_bar)).sections
 }
 
 #[cfg(test)]
 pub(crate) fn test_modal_sections(user: u64) -> Vec<(String, String, Json, bool)> {
-    resolve(user, false, true).sections
+    resolve(user, View::Modal).sections
 }
 
 #[cfg(test)]
-pub(crate) fn test_tabs(user: u64) -> (Vec<(String, Json)>, usize) {
-    let result = resolve(user, false, true);
+pub(crate) fn test_tabs(user: u64) -> (Vec<(String, Json)>, Option<usize>) {
+    let result = resolve(user, View::Tabs);
     (
         result.tabs.into_iter().map(|tab| (tab.label, tab.node)).collect(),
         result.selected,

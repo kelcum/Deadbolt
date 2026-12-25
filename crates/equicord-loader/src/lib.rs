@@ -330,6 +330,13 @@ fn on_attach() {
     let settings = host.as_ref().map(components::settings::install);
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(image) = host.as_ref() {
+        status.push(match crate::plugin_api::profile_sections::tabs::install(image) {
+            Ok(()) => "profile_tabs: hooked the full profile tab body".into(),
+            Err(err) => format!("profile_tabs: {err}"),
+        });
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some(image) = host.as_ref() {
         status.push(components::gpui::surface_hooks::install_draw(image));
         status.push(match components::gpui::surface_hooks::install_surface_styles(image) {
             Ok(()) => "surface classes: native style resolver installed".to_owned(),

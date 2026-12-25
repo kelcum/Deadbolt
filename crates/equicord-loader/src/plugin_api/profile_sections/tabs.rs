@@ -1,0 +1,200 @@
+use super::*;
+use crate::components::gpui::locate;
+use crate::utils::arguments;
+
+static APPEND: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn install(image: &Image) -> Result<(), String> {
+    let modal = function_using(image, b"profile_upsell.profile_modal")?;
+    let basics = locate::BASICS.get().ok_or("GPUI builders unavailable")?;
+    let (site, append) = body_call(image, modal, basics)?;
+    crate::utils::hook::replace_direct_call(image, site, append, append_body as *const () as usize, || {
+        APPEND.store(append, Ordering::Release);
+        Ok(())
+    })
+}
+
+type Append = extern "C-unwind" fn(*mut Div, *mut Div, *mut u8) -> *mut Div;
+
+extern "C-unwind" fn append_body(out: *mut Div, header: *mut Div, body: *mut u8) -> *mut Div {
+    // SAFETY: body_call verifies the three arguments and the Div return before installing this call.
+    let original: Append = unsafe { core::mem::transmute(APPEND.load(Ordering::Acquire)) };
+    let user = crate::plugin_api::nickname_icons::RENDERING_USER.get();
+    if !gpui::is_ready() || !crate::plugin_api::extensions::is_snowflake(user) {
+        return original(out, header, body);
+    }
+    let g = Gpui;
+    let prepared = std::panic::catch_unwind(|| {
+        let Resolved { tabs, selected, .. } = resolve(user, View::Tabs);
+        if tabs.is_empty() {
+            return None;
+        }
+        let light = light_profile(user, crate::plugin_api::extensions::live_context().guild_id);
+        let mut strip = g.style(g.flex(g.div()), |style| {
+            style.px::<2>(style.layout.gap, 4.0);
+            style.flex_shrink(0.0);
+        });
+        for (index, tab) in tabs.iter().enumerate() {
+            let active = selected == Some(index);
+            let button = g.style(g.div(), |style| {
+                style.px::<4>(style.layout.padding, 6.0);
+                style.px::<4>(style.layout.corner_radii, 6.0);
+                if active {
+                    style.background([0.0, 0.0, if light { 0.0 } else { 1.0 }, 0.14]);
+                }
+            });
+            let color = [0.0, 0.0, if light { 0.1 } else { 1.0 }, if active { 1.0 } else { 0.75 }];
+            let button = g.child(button, g.text(&tab.label, 13.0, 600.0, color));
+            let token = json!([user, tab.key.owner, tab.key.id]).to_string();
+            strip = g.child(
+                strip,
+                g.attach_left_click_owned(button, &token, |token, _| {
+                    if let Ok((user, owner, id)) = serde_json::from_str::<(u64, String, String)>(token) {
+                        Gpui.reset_menu_scroll("equicord-profile-tab-body");
+                        select_tab(user, Some((&owner, &id)));
+                    }
+                }),
+            );
+        }
+        let content = selected.and_then(|index| tabs.get(index)).map(|tab| {
+            use crate::components::settings::tabs::plugins::{entry_places, render_placed_extension_node};
+            let id = json!([user, tab.key.id]).to_string();
+            let content = render_placed_extension_node(
+                &g,
+                "profile_tab",
+                &tab.key.owner,
+                &id,
+                &tab.node,
+                &entry_places("profile_tab", &tab.key.owner, &tab.key.id),
+            );
+            g.menu_scroll(content, "equicord-profile-tab-body", 320.0)
+        });
+        let row = g.style(g.flex(g.div()), |style| {
+            style.width(1.0);
+            style.put(style.layout.flex_wrap, 1u8);
+            style.flex_shrink(0.0);
+        });
+        let native = g.style(g.div(), |style| {
+            style.flex_grow(1.0);
+            style.flex_shrink(1.0);
+            style.px::<1>(style.layout.min_size, 0.0);
+        });
+        let native = g.attach_left_click_owned(native, &user.to_string(), |user, _| {
+            if let Ok(user) = user.parse() {
+                select_tab(user, None);
+            }
+        });
+        let column = g.style(g.flex_col(g.flex(g.div())), |style| {
+            style.width(1.0);
+            style.flex_grow(1.0);
+            style.px::<1>(style.layout.min_size + 8, 0.0);
+        });
+        Some((column, row, native, strip, content))
+    });
+    let Ok(Some((column, row, native, strip, content))) = prepared else {
+        return original(out, header, body);
+    };
+    // SAFETY: the first append returned the complete header Div consumed by this second append.
+    let native = g.child(native, unsafe { header.read() });
+    let row = g.child(g.child(row, native), strip);
+    let mut parent = g.child(column, row);
+    let Some(content) = content else {
+        return original(out, &mut parent, body);
+    };
+    let mut hidden = g.style(g.div(), |style| {
+        style.px::<2>(style.layout.size, 0.0);
+        style.px::<2>(style.layout.max_size, 0.0);
+        style.put(style.layout.overflow, [2u8; 2]);
+    });
+    let result = original(out, &mut hidden, body);
+    // SAFETY: move the initialized native body into the tree so Phoenix still owns and drops it.
+    unsafe { out.write(g.child(g.child(parent, content), out.read())) };
+    result
+}
+
+fn body_call(image: &Image, modal: usize, basics: &locate::Basics) -> Result<(usize, usize), String> {
+    let (start, end) = image.function_bounds(modal).ok_or("missing profile modal bounds")?;
+    let labels = image.find(b"profile-tab-list");
+    let bars = image.find(b"profile-tabs");
+    let refs = flow::addresses(image, start, end);
+    let [list] = refs
+        .iter()
+        .filter_map(|&(at, addr)| labels.contains(&addr).then_some(at))
+        .collect::<Vec<_>>()[..]
+    else {
+        return Err("profile tab list not unique".into());
+    };
+    let bar = refs
+        .iter()
+        .find_map(|&(at, addr)| (at > list && bars.contains(&addr)).then_some(at))
+        .ok_or("missing profile tab bar")?;
+    let calls: HashMap<_, _> = image.calls_in(start, end).into_iter().collect();
+    let mut builders = Vec::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if insn.at > bar
+            && let Some(&target) = calls.get(&insn.at)
+        {
+            builders.push((insn.at, target, state.argument(0), state.argument(1), state.argument(2)));
+        }
+        ControlFlow::Continue(())
+    });
+    let mut candidates = Vec::new();
+    for (i, &(_, target, column, source, _)) in builders.iter().enumerate() {
+        if target != basics.flex_col || !matches!(column, Value::Stack(_)) || !matches!(source, Value::Stack(_)) {
+            continue;
+        }
+        if i == 0 || builders[i - 1].1 != basics.div_flex || builders[i - 1].2 != source {
+            continue;
+        }
+        let Some((j, &(_, append, header, _, child))) = builders
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .find(|(_, call)| call.3 == column)
+        else {
+            continue;
+        };
+        if !matches!(header, Value::Stack(_)) || !matches!(child, Value::Stack(_)) {
+            continue;
+        }
+        let Some(&(site, next, out, _, body)) = builders[j + 1..].iter().find(|call| call.3 == header) else {
+            continue;
+        };
+        if next == append && out == column && matches!(body, Value::Stack(_)) {
+            candidates.push((site, next));
+        }
+    }
+    let [(site, append)] = candidates[..] else {
+        return Err(format!("profile tab body not unique ({} matches)", candidates.len()));
+    };
+    arguments::forwards(image, append, 3).map_err(|e| e.describe("profile tab child"))?;
+    let (_, end) = image.function_bounds(append).ok_or("missing tab child bounds")?;
+    flow::walk(image, append, end, |insn, state| {
+        if matches!(insn.op, Op::Call(_))
+            && state.argument(0) == Value::Argument(0)
+            && state.argument(1) == Value::Argument(1)
+            && state.argument(2) == Value::Constant(size_of::<Div>() as u64)
+        {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })
+    .ok_or("profile tab child does not return its parent div")?;
+    Ok((site, append))
+}
+
+#[cfg(test)]
+#[test]
+fn locates_the_profile_tab_body_append() {
+    use crate::utils::image::testing::load;
+    use crate::utils::pins::{Address, Pins};
+    let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+        return;
+    };
+    let modal = function_using(&image, b"profile_upsell.profile_modal").unwrap();
+    let basics = locate::basics(&image).unwrap();
+    let (site, append) = body_call(&image, modal, &basics).unwrap();
+    let mut pins = Pins::open(&image, "profile_tabs");
+    pins.pin("body_call", Address(site - image.base));
+    pins.pin("append", Address(append - image.base));
+}
