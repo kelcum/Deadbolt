@@ -5291,6 +5291,9 @@ fn no_reply_mention_and_invite_defaults_mutate_rest_requests() {
     for body in [
         json!({"max_age":0,"max_uses":1,"temporary":false}),
         json!({"target_type":2,"target_application_id":"123"}),
+        json!({"target_application_id":"123"}),
+        json!({"guild_scheduled_event_id":"44"}),
+        json!({"flags":1,"max_age":604800,"max_uses":0,"temporary":false}),
     ] {
         let request = json!({"method":"POST","url":"/channels/10/invites","body":body});
         match rig.before("equicord:rest-before", &request.to_string()) {

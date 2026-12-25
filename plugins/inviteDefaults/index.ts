@@ -47,7 +47,9 @@ definePlugin({
         if (req.method !== "POST" || !/^\/channels\/\d+\/invites(?:\?|$)/.test(req.url)) return;
         req.body ??= {};
         const body = req.body;
-        if (typeof body !== "object" || Array.isArray(body) || body.target_type != null || body.target_user_id != null) return;
+        if (typeof body !== "object" || Array.isArray(body)) return;
+        if (body.target_type != null || body.target_user_id != null || body.target_application_id != null
+            || body.guild_scheduled_event_id != null || body.flags) return;
         const defaults = body.max_age === 604800 && body.max_uses === 0 && body.temporary === false;
         if (defaults || body.max_age == null) body.max_age = Number(settings.store.inviteDuration);
         if (defaults || body.max_uses == null) body.max_uses = Number(settings.store.maxUses);
