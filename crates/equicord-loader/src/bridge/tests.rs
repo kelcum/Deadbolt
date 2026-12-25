@@ -16015,6 +16015,25 @@ fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() 
 }
 
 #[test]
+fn full_vc_pfp_registers_native_tile_styles() {
+    let mut rig = Rig::new();
+    rig.builtin("FullVCPFP");
+    let styles = crate::api::styles::list_styles();
+    let style = styles
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["owner"] == "FullVCPFP")
+        .unwrap();
+    let css = style["css"].as_str().unwrap();
+    assert!(css.contains("#call-tile-avatar-*") && css.contains("#tile-avatar-leaf::image"));
+    let issues = crate::components::gpui::surface_css::diagnostics(css);
+    assert!(issues.is_empty(), "{issues:?}");
+    rig.disable("FullVCPFP");
+    assert!(!crate::api::styles::list_styles().to_string().contains("full-vc-pfp"));
+}
+
+#[test]
 fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
     let mut rig = Rig::new();
     crate::api::state::reset();
