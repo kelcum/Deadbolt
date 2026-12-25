@@ -180,7 +180,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | mutualGroupDMs | A profile collection shows the count and group icons. Every mutual group opens from a scrollable dialog. Missing the dedicated profile tab. |
 | newGuildSettings | Apply defaults to a folder from a member server's menu. Missing the folder's own menu and automatic voice name hiding. |
 | newPluginsManager | Groups required plugins separately with a tooltip on their locked switches. Continue does not restart the client after changes that need it. |
-| noBlockedMessages | only gateway MESSAGE_CREATE and MESSAGE_UPDATE are filtered, messages loaded from history are not hidden; thread starter regrouping not done; BlockKeywords ignoreBlockedMessages integration missing |
+| noBlockedMessages | Filters gateway events and rendered history, including replies and BlockKeywords matches. Missing thread starter regrouping and cleanup of trailing dividers. |
 | noF1 | F1 is only suppressed on macOS through the AppKit sendEvent hook, not on Windows or Linux |
 | noMaskedUrlPaste | does not change paste over selected text; only unmasks links whose label is itself a URL on send and edit, a masked link with plain selected text as label is kept |
 | noMiddleClickPaste | keeps the middle button release from Phoenix like upstream, unclear whether Phoenix pastes the primary selection on middle click at all, and if it does on press, keeping the release does not stop it; not hidden on Windows and macOS |
