@@ -1,7 +1,8 @@
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { updateMessage } from "@api/MessageUpdater";
-import { definePluginSettings } from "@api/Settings";
-import { ChannelStore } from "@api/Stores";
+import { isPluginEnabled } from "@api/PluginManager";
+import { definePluginSettings, Settings } from "@api/Settings";
+import { ChannelStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -64,6 +65,11 @@ const userCtxPatch: NavContextMenuPatchCallback = (children, { channelId, userId
     const group = findGroupChildrenByChildId("close-dm", children);
     if (!group) return;
     const dmId = String(dm.id);
+    if (isPluginEnabled("PinDMs")) {
+        const account = UserStore.getCurrentUser()?.id || "default";
+        const categories = Settings.plugins.PinDMs.userBasedCategoryList?.[account];
+        if (Array.isArray(categories) && categories.some(category => category?.channels?.includes(dmId))) return;
+    }
     group.splice(group.findIndex(row => row.id === "close-dm"), 0, {
         id: "vc-hidemessages-dm",
         label: hiddenChannels.has(dmId) ? "Unhide DM" : "Hide DM",

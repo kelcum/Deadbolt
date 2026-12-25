@@ -60,8 +60,8 @@ definePlugin({
         CHANNEL_DELETE(data: { id?: string; }) {
             if (data?.id && String(data.id) === activeChannelId) activeChannelId = null;
         },
-        MESSAGE_CREATE(msg: { channel_id?: string; author?: { id?: string; bot?: boolean; }; content?: string; }) {
-            if (!msg?.content || typeof msg.content !== "string") return;
+        MESSAGE_CREATE(msg: { channel_id?: string; author?: { id?: string; }; content?: string; optimistic?: boolean; state?: string; }) {
+            if (!msg?.content || typeof msg.content !== "string" || msg.optimistic || msg.state === "SENDING") return;
             const channelId = msg.channel_id ? String(msg.channel_id) : "";
             const currentChannelId =
                 SelectedChannelStore.getChannelId() || activeChannelId;

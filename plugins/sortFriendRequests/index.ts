@@ -1,31 +1,12 @@
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { registerStyle } from "@api/Styles";
+import { RelationshipStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "SortFriendRequests_receivedAt";
-const SORT_FRIENDS_CSS = `
-.vc-sortFriends-wrapper {
-    display: flex;
-    flex-direction: row;
-    justify-content: space-between;
-    align-items: center;
-    width: 100%;
-    margin-right: 0.5em;
-}
-.vc-sortFriends-tooltip {
-    max-width: none;
-    white-space: nowrap;
-}
-.vc-sortFriends-date {
-    color: var(--text-muted);
-    font-family: var(--font-code);
-}
-`;
 
 let running = false;
-let disposeStyle: (() => void) | null = null;
 let receivedAt: Record<string, number> = {};
 
 const settings = definePluginSettings({
@@ -33,17 +14,38 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show dates on friend requests",
         default: false,
-        restartNeeded: true,
     },
 });
 
 function parseSince(since: unknown): number | null {
-    if (typeof since === "number" && Number.isFinite(since)) return since;
+    if (typeof since === "number" && Number.isFinite(new Date(since).getTime())) return since;
     if (typeof since === "string" && since) {
         const ms = Date.parse(since);
         if (Number.isFinite(ms)) return ms;
     }
     return null;
+}
+
+function isPending(rel?: Record<string, any>) {
+    const type = Number(rel?.type);
+    return type === 3 || type === 4;
+}
+
+function requestTime(rel: Record<string, any>) {
+    return parseSince(rel.since) ?? receivedAt[rel.id ?? rel.user_id] ?? 0;
+}
+
+function newestFirst(a: Record<string, any>, b: Record<string, any>) {
+    return requestTime(b) - requestTime(a);
+}
+
+function requestLabel(rel: Record<string, any>) {
+    const direction = Number(rel.type) === 3 ? "Incoming" : "Outgoing";
+    const since = parseSince(rel.since);
+    const time = requestTime(rel);
+    if (!settings.store.showDates || !time || !Number.isFinite(new Date(time).getTime())) return direction;
+    const date = new Date(time).toLocaleDateString();
+    return since === null ? `${direction}, first seen ${date}` : `${direction}, ${date}`;
 }
 
 definePlugin({
@@ -57,7 +59,6 @@ definePlugin({
 
     async start() {
         running = true;
-        disposeStyle = registerStyle("sort-friend-requests", SORT_FRIENDS_CSS);
         const saved = await DataStore.get<Record<string, number>>(STORE_KEY);
         if (running && saved && typeof saved === "object") {
             receivedAt = { ...saved, ...receivedAt };
@@ -66,28 +67,44 @@ definePlugin({
 
     stop() {
         running = false;
-        disposeStyle?.();
-        disposeStyle = null;
         receivedAt = {};
+    },
+
+    settingsAboutComponent(): Equicord.UiNode {
+        const requests = RelationshipStore.getPendingRequests().sort(newestFirst);
+        const children: Equicord.UiNode[] = [{ type: "heading", title: `Pending requests (${requests.length})` }];
+        for (const request of requests) {
+            const id = request.id ?? request.user_id;
+            const user = request.user ?? UserStore.getUser(id);
+            children.push({
+                type: "row", gap: 8, align: "center",
+                children: [
+                    { type: "text", text: user?.global_name || user?.username || id, weight: 600 },
+                    { type: "text", text: requestLabel(request), color: "muted", size: 12 },
+                ],
+            });
+        }
+        return { type: "stack", gap: 6, children };
+    },
+
+    renderProfileSection: {
+        includeModal: true,
+        render({ userId }) {
+            if (!settings.store.showDates) return null;
+            const rel = RelationshipStore.getRelationship(userId);
+            if (!rel || !isPending(rel) || !requestTime(rel)) return null;
+            return { type: "text", text: "Friend request: " + requestLabel(rel), size: 12, color: "muted" };
+        },
     },
 
     gatewayBefore: {
         READY(data: Record<string, any>) {
-            if (!Array.isArray(data?.relationships) || data.relationships.length < 2) return;
-            const pending: any[] = [];
-            const others: any[] = [];
-            for (const rel of data.relationships) {
-                const t = Number(rel?.type);
-                if (t === 3 || t === 4) pending.push(rel);
-                else others.push(rel);
-            }
+            if (!Array.isArray(data?.relationships)) return;
+            const pending = data.relationships.filter(isPending);
             if (pending.length < 2) return;
-            pending.sort((a, b) => {
-                const ta = parseSince(a?.since) ?? receivedAt[String(a?.id ?? a?.user_id ?? "")] ?? 0;
-                const tb = parseSince(b?.since) ?? receivedAt[String(b?.id ?? b?.user_id ?? "")] ?? 0;
-                return tb - ta;
-            });
-            data.relationships = [...others, ...pending];
+            pending.sort(newestFirst);
+            let next = 0;
+            data.relationships = data.relationships.map(rel => isPending(rel) ? pending[next++] : rel);
             return data;
         },
     },

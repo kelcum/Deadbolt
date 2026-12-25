@@ -1990,11 +1990,11 @@ impl Gpui {
     /// # Safety
     /// On the main thread, with the live App that an app task or a click handler gets, or 0.
     pub unsafe fn app_clipboard_text(app: usize) -> Option<String> {
-        let &(read, text, item_drops, text_drops) = CLIPBOARD.get()?;
+        let &(read, _, item_drops, _) = CLIPBOARD.get()?;
         if app == 0 {
             return None;
         }
-        let (mut item, mut string) = ([0usize; 3], [0usize; 3]);
+        let mut item = [0usize; 3];
         // SAFETY: the calls Phoenix's text input pastes with. Both write an Option whose
         // None is a first word of usize::MAX. Phoenix's own drops free the item and text,
         // since only Phoenix's allocator can.
@@ -2009,10 +2009,23 @@ impl Gpui {
             if item[0] == usize::MAX {
                 return None;
             }
+            let pasted = Self::clipboard_item_text(&item);
+            for drop in item_drops {
+                transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut item);
+            }
+            pasted
+        }
+    }
+
+    pub(crate) unsafe fn clipboard_item_text(item: &[usize; 3]) -> Option<String> {
+        let &(_, text, _, text_drops) = CLIPBOARD.get()?;
+        let mut string = [0usize; 3];
+        // SAFETY: the caller lends a live ClipboardItem. Phoenix owns and drops the returned text.
+        unsafe {
             #[cfg(not(target_arch = "aarch64"))]
             {
                 let text: extern "C" fn(*mut [usize; 3], *const [usize; 3]) = transmute(text);
-                text(&mut string, &item);
+                text(&mut string, item);
             }
             #[cfg(target_arch = "aarch64")]
             arm64::call_sret(
@@ -2020,18 +2033,14 @@ impl Gpui {
                 string.as_mut_ptr().cast(),
                 [item.as_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
             );
-            let pasted = (string[0] != usize::MAX).then(|| {
+            (string[0] != usize::MAX).then(|| {
                 let pasted =
                     String::from_utf8_lossy(std::slice::from_raw_parts(string[1] as *const u8, string[2])).into_owned();
                 for drop in text_drops {
                     transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut string);
                 }
                 pasted
-            });
-            for drop in item_drops {
-                transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut item);
-            }
-            pasted
+            })
         }
     }
 

@@ -1,9 +1,8 @@
-import { addMessageDecoration } from "@api/MessageDecorations";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import { GuildStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
-import { getContextMessage } from "../viewRaw/messageContext";
 
 const DisplayStyle = {
     Tooltip: "tooltip",
@@ -14,6 +13,7 @@ const settings = definePluginSettings({
     displayStyle: {
         description: "How to display the timeout duration",
         type: OptionType.SELECT,
+        onChange: () => refreshMessageDecorations(),
         options: [
             { label: "In the Tooltip", value: DisplayStyle.Tooltip },
             { label: "Next to the timeout icon", value: DisplayStyle.Inline, default: true },
@@ -21,23 +21,19 @@ const settings = definePluginSettings({
     },
 });
 
-const MAX_TRACKED = 500;
-
-const timeouts = new Map<string, number>(); // guildId:userId -> epoch ms
-const decorations = new Map<string, () => void>();
+const timeouts = new Map<string, number>();
+const timers = new Map<string, number>();
 
 function recordMember(guildId: string, m: Record<string, any>): void {
     const uid = m?.user?.id ?? m?.user_id;
-    if (typeof uid !== "string" || !uid) return;
+    if (!uid || !("communication_disabled_until" in m)) return;
     const key = `${guildId}:${uid}`;
-    if (typeof m.communication_disabled_until === "string") {
-        const until = Date.parse(m.communication_disabled_until);
-        if (Number.isFinite(until) && until > Date.now()) {
-            timeouts.set(key, until);
-            return;
-        }
-    }
-    timeouts.delete(key);
+    const until = Date.parse(m.communication_disabled_until) || 0;
+    const old = timeouts.get(key);
+    if (old === until) return;
+    if (timeouts.size >= 4096) timeouts.delete(timeouts.keys().next().value!);
+    timeouts.set(key, until);
+    if (old || until > Date.now()) refreshMessageDecorations(uid);
 }
 
 function hydrateFromStores(): void {
@@ -60,36 +56,6 @@ function formatRemaining(ms: number): string {
     return `${s}s`;
 }
 
-function enrichMessage(msg: Record<string, any>): void {
-    if (typeof msg?.id !== "string" || typeof msg?.guild_id !== "string" || typeof msg?.author?.id !== "string") return;
-    const key = `${msg.guild_id}:${msg.author.id}`;
-    if (msg.member && typeof msg.member === "object" && "communication_disabled_until" in msg.member) {
-        recordMember(msg.guild_id, { ...msg.member, user: msg.author });
-    }
-    if (settings.store.displayStyle === DisplayStyle.Tooltip) return;
-    const until = timeouts.get(key);
-    if (!until) return;
-    const rem = until - Date.now();
-    if (rem <= 0) {
-        timeouts.delete(key);
-        return;
-    }
-    if (decorations.size >= MAX_TRACKED) {
-        const oldest = decorations.keys().next().value;
-        if (oldest !== undefined) {
-            decorations.get(oldest)?.();
-            decorations.delete(oldest);
-        }
-    }
-    decorations.get(msg.id)?.();
-    decorations.set(msg.id, addMessageDecoration(`show-timeout-duration-${msg.id}`, {
-        label: `${formatRemaining(rem)} timeout remaining`,
-        color: "danger",
-        messageId: msg.id,
-        channelId: typeof msg.channel_id === "string" ? msg.channel_id : undefined,
-    }, msg.id));
-}
-
 definePlugin({
     name: "ShowTimeoutDuration",
     description: "Shows how much longer a user's timeout will last, either in the timeout icon tooltip or next to it",
@@ -103,9 +69,31 @@ definePlugin({
     },
 
     stop() {
-        for (const dispose of decorations.values()) dispose();
-        decorations.clear();
+        for (const timer of timers.values()) clearTimeout(timer);
+        timers.clear();
         timeouts.clear();
+    },
+
+    renderMessageDecoration({ message, channel }) {
+        const user = message.author?.id;
+        const guild = message.guild_id ?? channel?.guild_id;
+        if (!user || !guild) return null;
+        const until = timeouts.get(`${guild}:${user}`) ?? Date.parse(message.member?.communication_disabled_until);
+        const remaining = until - Date.now();
+        if (!(remaining > 0)) return null;
+        if (!timers.has(user)) {
+            timers.set(user, setTimeout(() => {
+                timers.delete(user);
+                refreshMessageDecorations(user);
+            }, Math.min(remaining, 1000)));
+        }
+        const text = `${formatRemaining(remaining)} timeout remaining`;
+        const icon = { type: "icon", icon: "icons/Clock.svg", size: 16, color: "danger", tooltip: text } as const;
+        if (settings.store.displayStyle === DisplayStyle.Tooltip) return icon;
+        return {
+            type: "row", align: "center", gap: 4,
+            children: [icon, { type: "text", text, color: "danger", size: 12 }],
+        };
     },
 
     gateway: {
@@ -131,7 +119,7 @@ definePlugin({
         GUILD_MEMBER_REMOVE(m: Record<string, any>) {
             const guildId = typeof m?.guild_id === "string" ? m.guild_id : "";
             const uid = m?.user?.id ?? m?.user_id;
-            if (guildId && typeof uid === "string") timeouts.delete(`${guildId}:${uid}`);
+            if (guildId && uid) recordMember(guildId, { user_id: uid, communication_disabled_until: null });
         },
         GUILD_DELETE(g: Record<string, any>) {
             const guildId = typeof g?.id === "string" ? g.id : "";
@@ -158,7 +146,5 @@ definePlugin({
                 }
             }
         },
-        MESSAGE_CREATE: enrichMessage,
-        MESSAGE_UPDATE: enrichMessage,
     },
 });

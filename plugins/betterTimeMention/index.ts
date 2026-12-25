@@ -60,6 +60,7 @@ interface Mention {
     unix: number;
     style: string;
     today?: number;
+    hasSeconds?: boolean;
 }
 
 function parseZonedTime(query: string, nowMs: number): Mention | null {
@@ -114,8 +115,10 @@ function parseTimeExpr(expr: string, nowMs = Date.now()): Mention | null {
     const match = DURATION_RE.exec(trimmed);
     if (match) {
         let seconds = 0;
+        let hasSeconds = false;
         for (const [, amount, unit] of match[2].matchAll(PART_RE)) {
             const key = unit[0].toLowerCase();
+            if (key === "s") hasSeconds = true;
             const mult = UNIT_SECONDS[key];
             const val = Number(amount);
             if (!Number.isFinite(val) || !mult) return null;
@@ -123,7 +126,7 @@ function parseTimeExpr(expr: string, nowMs = Date.now()): Mention | null {
         }
         const ms = nowMs + (match[1] === "-" ? -seconds : seconds) * 1000;
         if (Math.abs(ms) >= MAX_MS) return null;
-        return { unix: Math.round(ms / 1000), style: "R" };
+        return { unix: Math.round(ms / 1000), style: "R", hasSeconds };
     }
 
     return parseZonedTime(trimmed, nowMs);
@@ -171,26 +174,34 @@ function syncButton(channelId = SelectedChannelStore.getChannelId(), draft?: str
             const mention = lastMention(draft);
             if (!mention) return;
 
-            const { unix, today, text } = mention;
+            const { unix, today, text, hasSeconds } = mention;
             const formats = [
+                hasSeconds ? ["S", "Short date and time with seconds"] : ["s", "Short date and time"],
                 ["t", "Time"], ["T", "Time with seconds"], ["d", "Short date"], ["D", "Long date"],
                 ["f", "Date and time"], ["F", "Day, date and time"], ["R", "Relative time"],
             ];
             const times = today !== undefined && today !== unix ? [unix, today] : [unix];
+            const midnight = new Date().setHours(0, 0, 0, 0);
             const choices = new Set<string>();
             const modal = openModal({
                 title: text,
                 body: {
                     type: "scroll",
                     maxHeight: 400,
-                    children: times.flatMap((time): Equicord.UiNode[] => [
-                        { type: "text", text: new Date(time * 1000).toLocaleString(), weight: 600 },
-                        ...formats.map(([style, label]): Equicord.UiNode => {
-                            const action = `<t:${time}:${style}>`;
-                            choices.add(action);
-                            return { type: "button", id: action, label, action };
-                        }),
-                    ]),
+                    children: times.flatMap((time): Equicord.UiNode[] => {
+                        const date = new Date(time * 1000);
+                        const stamp = date.toLocaleString();
+                        const days = Math.round((date.setHours(0, 0, 0, 0) - midnight) / DAY_MS);
+                        const day = ["Yesterday", "Today", "Tomorrow"][days + 1];
+                        return [
+                            { type: "text", text: day ? `${day} · ${stamp}` : stamp, weight: 600 },
+                            ...formats.map(([style, label]): Equicord.UiNode => {
+                                const action = `<t:${time}:${style}>`;
+                                choices.add(action);
+                                return { type: "button", id: action, label, action };
+                            }),
+                        ];
+                    }),
                 },
                 onAction(action) {
                     if (choices.has(action) && SelectedChannelStore.getChannelId() === channelId) {

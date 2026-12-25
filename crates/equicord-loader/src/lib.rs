@@ -246,6 +246,7 @@ fn on_attach() {
         status.push(patches::unlimited_accounts::install(host));
         status.push(patches::bypass_pin_prompt::install(host));
         status.push(patches::limitless_screenshare::install(host));
+        status.push(patches::loading_quotes::install(host));
         status.push(patches::streaming_codec_disabler::install(host));
         status.push(patches::no_rpc::install(host));
         status.push(patches::volume_booster::install(host));
@@ -274,6 +275,7 @@ fn on_attach() {
         status.push(patches::channel_tabs::install(host));
         #[cfg(all(windows, target_arch = "x86_64"))]
         status.push(patches::declutter::install(host));
+        status.push(patches::picture_in_picture::install(host));
         status.push(patches::plain_folder_icon::install(host));
         status.push(patches::color_sighted::install(host));
         status.push(patches::custom_user_colors::install(host));
@@ -404,6 +406,7 @@ fn on_attach() {
             timings.run(StartupStep::WindowsPatches, || {
                 log(&patches::krisp::install());
                 patches::ctrl_q::install();
+                taskbar_icon::title::install();
                 taskbar_icon::start();
             });
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

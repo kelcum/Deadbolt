@@ -1,5 +1,7 @@
+import { refreshMessageAccessories, removeMessageAccessory } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
+import { addMentionAccessory } from "@utils/mentionAccessory";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -7,7 +9,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: true,
         description: "Show role colors in chat mentions (including in the message box)",
-        restartNeeded: true,
+        onChange: () => refreshMessageAccessories(),
     },
     memberList: {
         type: OptionType.BOOLEAN,
@@ -54,4 +56,14 @@ definePlugin({
     authors: [Devs.KingFish, Devs.lewisakura, Devs.AutumnVN, Devs.Kyuuhachi, Devs.jamesbt365],
     isVencord: true,
     settings,
+
+    start() {
+        addMentionAccessory("RoleColorEverywhere");
+        refreshMessageAccessories();
+    },
+
+    stop() {
+        removeMessageAccessory("RoleColorEverywhere");
+        refreshMessageAccessories();
+    },
 });

@@ -728,7 +728,8 @@ interface StructuredEditLine {
 }
 
 function buildStructuredEditLines(entry: CachedMessage): StructuredEditLine[] {
-    if (!settings.store.inlineEdits || entry.history.length === 0) return [];
+    if (entry.history.length === 0) return [];
+    if (!settings.store.inlineEdits) return [{ segments: [], suffix: "(edited)" }];
     const diffActive = settings.store.showEditDiffs && !disabledDiffMessages.has(entry.id);
 
     if (diffActive && settings.store.separatedDiffs) {

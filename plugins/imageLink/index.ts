@@ -1,3 +1,4 @@
+import { updateMessage } from "@api/MessageUpdater";
 import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
@@ -35,6 +36,17 @@ definePlugin({
     authors: [Devs.Kyuuhachi, Devs.Sqaaakoi],
     isVencord: true,
     tags: ["Media", "Appearance"],
+
+    gateway: {
+        "equicord:messages-loaded"({ channelId }: { channelId: string; }) {
+            if (!channelId) return;
+            for (const msg of MessageStore.getMessages(channelId, 256)) {
+                if (msg?.id && keepImageLinkVisible(msg, false)) {
+                    updateMessage(channelId, msg.id, { content: msg.content });
+                }
+            }
+        },
+    },
 
     gatewayBefore: {
         MESSAGE_CREATE(msg: Record<string, any>) {

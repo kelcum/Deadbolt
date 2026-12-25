@@ -46,6 +46,7 @@ struct Fields {
 #[derive(Debug)]
 struct Edits {
     replace: usize,
+    paste_plain: bool,
     marked_tag: usize,
     marked: usize,
     selection: usize,
@@ -230,6 +231,7 @@ fn locate_edits(image: &Image, text: usize) -> Result<Edits, String> {
                 {
                     return ControlFlow::Break(Edits {
                         replace,
+                        paste_plain: false,
                         marked_tag,
                         marked,
                         selection,
@@ -264,7 +266,17 @@ fn locate_edits(image: &Image, text: usize) -> Result<Edits, String> {
             edits.replace - image.base
         ));
     }
-    Ok(edits)
+    let entry = if image.read(image.base, 2) == Some(b"MZ") {
+        80
+    } else {
+        72
+    };
+    let paste_plain = crate::patches::edit_attachments::paste_handler(image, entry).is_ok_and(|paste| {
+        image
+            .callees(paste, crate::utils::image::Callees::CALLS)
+            .contains(&edits.replace)
+    });
+    Ok(Edits { paste_plain, ..edits })
 }
 
 /// # Safety
@@ -463,11 +475,45 @@ unsafe extern "C-unwind" fn in_editor(job: *const Job, state: *mut u8, _vtable: 
                 (text, start, end)
             }
         };
-        let replace: extern "C-unwind" fn(*mut u8, usize, usize, *const u8, usize, u8, u8, *mut [u64; 5]) =
-            std::mem::transmute(edits.replace);
+        let replace: Replace = std::mem::transmute(edits.replace);
         // The two flags Paste as Plain Text passes: no newline handling, and keep the protected ranges.
         replace(state, start, end, text.as_ptr(), text.len(), 0, 1, &mut cx);
     }
+}
+
+type Replace = extern "C-unwind" fn(*mut u8, usize, usize, *const u8, usize, u8, u8, *mut [u64; 5]);
+
+fn is_link(text: &str) -> bool {
+    text.len() <= TEXT_LIMIT
+        && !text.chars().any(char::is_whitespace)
+        && text.parse::<ureq::http::Uri>().is_ok_and(|url| {
+            matches!(url.scheme_str(), Some("http" | "https")) && url.host().is_some_and(|host| !host.is_empty())
+        })
+}
+
+pub(crate) unsafe fn paste_link(state: *mut u8, item: *const [usize; 3], cx: *const [u64; 5], editing: bool) -> bool {
+    let Some(edits) = EDITS.get().filter(|edits| edits.paste_plain) else {
+        return false;
+    };
+    // SAFETY: the paste handler borrows the editor, clipboard item and context used by the located replace call.
+    unsafe {
+        if (*item)[2] != 1 || state.add(edits.marked_tag).read() != 0 {
+            return false;
+        }
+        if !editing && !PANES.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&(*cx)[1]) {
+            return false;
+        }
+        let [start, end] = state.add(edits.selection).cast::<[usize; 2]>().read_unaligned();
+        if start >= end {
+            return false;
+        }
+        let Some(text) = crate::components::gpui::Gpui::clipboard_item_text(&*item).filter(|text| is_link(text)) else {
+            return false;
+        };
+        let replace: Replace = std::mem::transmute(edits.replace);
+        replace(state, start, end, text.as_ptr(), text.len(), 0, 1, cx.cast_mut());
+    }
+    true
 }
 
 fn edit(args: &Value, edit: impl FnOnce(String) -> Edit) -> Result<Value, String> {
@@ -620,6 +666,22 @@ mod tests {
     }
 
     #[test]
+    fn plain_paste_accepts_only_standalone_web_links() {
+        for text in ["https://example.org/a(b)?x=1#part", "http://localhost:8080/path"] {
+            assert!(super::is_link(text), "{text}");
+        }
+        for text in [
+            "https://",
+            "look https://example.org",
+            "https://a.org\nhttps://b.org",
+            "[link](https://example.org)",
+            "file:///local",
+        ] {
+            assert!(!super::is_link(text), "{text}");
+        }
+    }
+
+    #[test]
     fn selection_uses_javascript_string_lengths() {
         let text = "a🦀é";
         assert_eq!(super::selection_length(text, [1, 5]), 2);
@@ -645,6 +707,7 @@ mod tests {
             pins.pin("app_entities_offset", Offset(fields.entities));
             pins.pin("editor_text_offset", Offset(fields.text));
             let edits = super::locate_edits(&image, fields.text).unwrap_or_else(|error| panic!("{variable}: {error}"));
+            assert!(edits.paste_plain, "{variable}: paste does not call replace");
             pins.address("editor_replace", edits.replace);
             pins.pin("editor_marked_tag_offset", Offset(edits.marked_tag));
             pins.pin("editor_marked_offset", Offset(edits.marked));

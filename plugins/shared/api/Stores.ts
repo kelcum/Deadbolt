@@ -4,12 +4,17 @@ import { selfVoiceState, toggleSelfDeaf, toggleSelfMute } from "@utils/native";
 const { stores } = equicord;
 
 export const UserStore = Object.freeze({ getCurrentUser: stores.me, getUser: stores.user });
-export const GuildStore = Object.freeze({ getGuild: stores.guild, getGuilds: stores.guilds });
+export const GuildStore = Object.freeze({ getGuild: stores.guild, getGuilds: stores.guilds, getGuildSettings: stores.guildSettings });
 export const ChannelStore = Object.freeze({ getChannel: stores.channel, getChannels: stores.channels });
 export const SelectedChannelStore = Object.freeze({ getChannelId: stores.activeChannelId });
 export const WindowStore = Object.freeze({ isFocused: stores.windowFocused });
-export const RelationshipStore = Object.freeze({ getRelationship: stores.relationship, getFriends: stores.friends, getBlocked: stores.blocked });
-export const VoiceStateStore = Object.freeze({ getVoiceStateForUser: stores.voiceState, getVoiceStatesForChannel: stores.voiceChannelUsers });
+export const RelationshipStore = Object.freeze({
+    getRelationship: stores.relationship,
+    getFriends: stores.friends,
+    getBlocked: stores.blocked,
+    getPendingRequests: stores.pendingRequests,
+});
+export const VoiceStateStore = Object.freeze({ getVoiceStateForUser: stores.voiceState, getVoiceStatesForChannel: stores.voiceChannelUsers, getVoiceStates: stores.voiceStates });
 export const PresenceStore = Object.freeze({ getPresence: stores.presence, getStatus: stores.status });
 export const MessageStore = Object.freeze({ getMessage: stores.message, getMessages: stores.messages });
 export const FrecencyStore = Object.freeze({ getCurrentValue: stores.frecency, load: stores.loadFrecency });
@@ -81,7 +86,7 @@ function toBits(value: unknown): bigint {
     }
 }
 
-function computePermissions(context: Record<string, any>, userId?: string): bigint | undefined {
+function computePermissions(context: Record<string, any>, userId?: string, fallbackRoles?: readonly string[]): bigint | undefined {
     const isChannel = typeof context.type === "number";
     const guildId = isChannel ? context.guild_id : context.id;
     const guild = typeof guildId === "string" ? stores.guild(guildId) : undefined;
@@ -93,8 +98,9 @@ function computePermissions(context: Record<string, any>, userId?: string): bigi
         .find((m: any) => String(m?.user?.id ?? m?.user_id ?? "") === uid);
     const roles: any[] = Array.isArray(guild.roles) ? guild.roles : [];
     const everyone = roles.find(r => String(r?.id ?? "") === guildId);
-    if (!everyone || !Array.isArray(member?.roles)) return undefined;
-    const roleIds = new Set<string>(member.roles.map(String));
+    const assigned = member?.roles ?? fallbackRoles;
+    if (!everyone || !Array.isArray(assigned)) return undefined;
+    const roleIds = new Set<string>(assigned.map(String));
 
     let perms = toBits(everyone.permissions);
     for (const r of roles) {

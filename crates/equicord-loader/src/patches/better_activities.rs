@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::mem::{MaybeUninit, transmute};
 use std::ops::ControlFlow;
 use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -439,6 +440,30 @@ fn activity_lines(activity: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|key| activity[key].as_str().filter(|line| !line.is_empty()))
 }
 
+fn playback_times(activity: &Value) -> Option<(u64, u64)> {
+    let times = &activity["timestamps"];
+    let start = times["start"].as_u64()?;
+    let end = times["end"].as_u64()?;
+    (start < end).then_some((start, end))
+}
+
+fn playback((start, end): (u64, u64), now: u64) -> (String, f32) {
+    let elapsed = now.clamp(start, end) - start;
+    let duration = end - start;
+    let clock = |ms: u64| format!("{}:{:02}", ms / 60000, ms / 1000 % 60);
+    (
+        format!("{} / {}", clock(elapsed), clock(duration)),
+        elapsed as f32 / duration as f32,
+    )
+}
+
+fn playback_bar(style: gpui::locate::Style, fraction: f32, alpha: f32) {
+    style.width(fraction);
+    style.px::<1>(style.layout.size + 8, 3.0);
+    style.px::<4>(style.layout.corner_radii, 1.5);
+    style.background([0.0, 0.0, 0.6, alpha]);
+}
+
 fn icons(
     activities: &[Value],
     gifs: bool,
@@ -464,7 +489,25 @@ fn icons(
     icons
 }
 
-unsafe fn draw(native: &Targets, status: *mut Child, icons: &[(Icon, &Value)], hide_text: bool, size: f32) {
+fn spotify_title(activities: &[Value]) -> Option<&str> {
+    let activity = activities.first()?;
+    if activity["type"] != 2
+        || (activity["name"] != "Spotify" && activity["id"] != "spotify:1")
+        || activities.iter().any(|other| other["type"] == 4)
+    {
+        return None;
+    }
+    activity["details"].as_str().filter(|title| !title.trim().is_empty())
+}
+
+unsafe fn draw(
+    native: &Targets,
+    status: *mut Child,
+    icons: &[(Icon, &Value)],
+    hide_text: bool,
+    size: f32,
+    title: Option<&str>,
+) {
     // SAFETY: the caller checked that `status` holds a child, which the new line takes over.
     unsafe {
         let element: extern "C-unwind" fn() -> usize = transmute(native.element);
@@ -495,14 +538,20 @@ unsafe fn draw(native: &Targets, status: *mut Child, icons: &[(Icon, &Value)], h
             list = native.push_element(list, rows::with_tooltip(item, &text));
         }
 
-        let text = native.styled(native.push(element(), &*status), |style| {
+        let mut content = native.push(element(), &*status);
+        if let Some(title) = title {
+            let original = native.styled(content, |style| style.put(style.layout.display, 3u8));
+            content = native.push_element(element(), original);
+            content = native.push(content, &Child::text(SharedString::owned(title)));
+        }
+        let text = native.styled(content, |style| {
             style.px::<1>(style.layout.min_size, 0.0);
             style.put(style.layout.overflow, [2u8; 2]);
             if hide_text {
                 style.px::<1>(style.layout.max_size, 0.0);
             }
         });
-        let gap = if hide_text { 0.0 } else { 5.0 };
+        let gap = if hide_text || icons.is_empty() { 0.0 } else { 5.0 };
         let line = native.styled(native.line(gap), |style| style.px::<1>(style.layout.min_size, 0.0));
         let line = native.push_element(native.push_element(line, text), list);
         status.write(Child::element(line));
@@ -514,10 +563,12 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
         return;
     };
     let on = |name: &str, default| settings_model::get_or(&format!("plugins.BetterActivities.{name}"), default);
-    if !on("enabled", false)
-        || !on("memberList", true)
+    let show_icons = on("enabled", false) && on("memberList", true);
+    let show_song = settings_model::get_or("plugins.ShowSongName.enabled", false);
+    if !(show_icons || show_song)
         || !gpui::is_ready()
-        || (on("hideTooltip", true) && self::native().is_some_and(|first| first.user_id != native.user_id))
+        || ((!show_icons || on("hideTooltip", true))
+            && self::native().is_some_and(|first| first.user_id != native.user_id))
     {
         return;
     }
@@ -533,22 +584,29 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
         return;
     }
     let activities = state::activities(user);
-    let icons = icons(
-        &activities,
-        on("renderGifs", true),
-        on("specialFirst", true),
-        application_icon,
-    );
-    if icons.is_empty() {
+    let title = show_song.then(|| spotify_title(&activities)).flatten();
+    let icons = if show_icons {
+        icons(
+            &activities,
+            on("renderGifs", true),
+            on("specialFirst", true),
+            application_icon,
+        )
+    } else {
+        Vec::new()
+    };
+    if icons.is_empty() && title.is_none() {
         return;
     }
-    let hide_text = on("removeGameActivityStatus", false) && !activities.iter().any(|a| a["type"].as_u64() == Some(4));
+    let hide_text = show_icons
+        && on("removeGameActivityStatus", false)
+        && !activities.iter().any(|a| a["type"].as_u64() == Some(4));
     let size = settings_model::value("plugins.BetterActivities.iconSize")
         .and_then(|size| size.as_f64())
         .unwrap_or(15.0)
         .clamp(1.0, 64.0) as f32;
     // SAFETY: `status` is a live child in the caller's props, which the row builder takes over.
-    unsafe { draw(native, status, &icons, hide_text, size) };
+    unsafe { draw(native, status, &icons, hide_text, size, title) };
 }
 
 fn activity_id(activity: &Value) -> &str {
@@ -644,6 +702,17 @@ pub(crate) fn profile(
                 g.card_text(line, if i == 0 { 14.0 } else { 12.0 }, i == 0, light),
             );
         }
+        if let Some(times) = playback_times(activity) {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let (clock, fraction) = playback(times, now);
+            let track = g.style(g.div(), |style| playback_bar(style, 1.0, 0.3));
+            let fill = g.style(g.div(), |style| playback_bar(style, fraction, 1.0));
+            lines = g.child(lines, g.child(track, fill));
+            lines = g.child(lines, g.card_text(&clock, 12.0, false, light));
+        }
         column = g.child(column, g.child(card, lines));
     }
     if !list && activities.len() > 1 {
@@ -691,7 +760,6 @@ mod tooltip {
     use std::cell::RefCell;
     use std::ops::ControlFlow;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
     use crate::api::ARC_TAG;
@@ -725,11 +793,7 @@ mod tooltip {
         if text.len() + MARKER.len_utf8() > 1024 {
             return;
         }
-        let times = &activity["timestamps"];
-        let times = times["start"]
-            .as_u64()
-            .zip(times["end"].as_u64())
-            .filter(|(a, b)| a < b);
+        let times = playback_times(activity);
         ART.with_borrow_mut(|art| {
             if art.get(text.as_str()).is_some_and(|a| a.url == url && a.times == times) {
                 return;
@@ -748,22 +812,17 @@ mod tooltip {
         text.push(MARKER);
     }
 
-    fn details(text: &str, now: u64) -> Option<(String, String)> {
+    fn details(text: &str, now: u64) -> Option<(String, String, Option<f32>)> {
         let text = text.strip_suffix(MARKER)?;
         let art = ART.with_borrow(|a| a.get(text).cloned())?;
         let mut info = text.to_owned();
-        if let Some((start, end)) = art.times {
-            let elapsed = (now.clamp(start, end) - start) / 1000;
-            let duration = (end - start) / 1000;
-            info.push_str(&format!(
-                "\n{}:{:02} / {}:{:02}",
-                elapsed / 60,
-                elapsed % 60,
-                duration / 60,
-                duration % 60
-            ));
-        }
-        Some((art.url, info))
+        let fraction = art.times.map(|times| {
+            let (clock, fraction) = playback(times, now);
+            info.push('\n');
+            info.push_str(&clock);
+            fraction
+        });
+        Some((art.url, info, fraction))
     }
 
     extern "C-unwind" fn body(out: *mut Child, id: usize, len: usize, tip: *const u8, flag: u8) -> *mut Child {
@@ -774,7 +833,7 @@ mod tooltip {
         let text = unsafe { SharedString::bytes_at(tip, 1024) }
             .ok()
             .and_then(|bytes| std::str::from_utf8(bytes).ok());
-        let Some((url, info)) = text.and_then(|text| {
+        let Some((url, info, fraction)) = text.and_then(|text| {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -802,7 +861,12 @@ mod tooltip {
                 style.px::<1>(style.layout.size, 128.0);
                 style.put(style.layout.overflow, [2u8; 2]);
             });
-            let text = native.push(text, &Child::text(SharedString::owned(details)));
+            let mut text = native.push(text, &Child::text(SharedString::owned(details)));
+            if let Some(fraction) = fraction {
+                let track = native.styled(element(), |style| playback_bar(style, 1.0, 0.3));
+                let fill = native.styled(element(), |style| playback_bar(style, fraction, 1.0));
+                text = native.push_element(text, native.push_element(track, fill));
+            }
             let line = native.push_element(line, text);
             out.write(Child::element(native.push_element(card, line)));
         }
@@ -816,12 +880,20 @@ mod tooltip {
         let activity = json!({"assets":{"large_text":"Album"}, "timestamps":{"start":1000,"end":124000}});
         remember(&mut text, "cover", &activity);
         assert_eq!(details("Spotify\nSong\nAlbum", 1000), None);
-        for (now, time) in [(0, "0:00"), (64000, "1:03"), (130000, "2:03")] {
+        for (now, time, progress) in [(0, "0:00", 0.0), (64000, "1:03", 63.0 / 123.0), (130000, "2:03", 1.0)] {
             assert_eq!(
                 details(&text, now),
-                Some(("cover".to_owned(), format!("Spotify\nSong\nAlbum\n{time} / 2:03")))
+                Some((
+                    "cover".to_owned(),
+                    format!("Spotify\nSong\nAlbum\n{time} / 2:03"),
+                    Some(progress)
+                ))
             );
         }
+        for end in [0, 1000] {
+            assert_eq!(playback_times(&json!({"timestamps":{"start":1000,"end":end}})), None);
+        }
+        assert_eq!(playback((1000, 2000), 1250), ("0:00 / 0:01".into(), 0.25));
     }
 
     pub(super) fn locate(image: &Image) -> Result<usize, String> {
@@ -862,6 +934,16 @@ mod tooltip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotify_titles_leave_custom_status_and_other_activities_alone() {
+        let song = json!({"type":2,"name":"Spotify","details":"Track","state":"Artist"});
+        assert_eq!(spotify_title(std::slice::from_ref(&song)), Some("Track"));
+        assert_eq!(song["state"], "Artist");
+        assert_eq!(spotify_title(&[song.clone(), json!({"type":4})]), None);
+        assert_eq!(spotify_title(&[json!({"type":0}), song]), None);
+        assert_eq!(spotify_title(&[json!({"type":2,"name":"Spotify","details":" "})]), None);
+    }
 
     #[test]
     fn locates_the_status_line_and_the_activity_art() {

@@ -149,6 +149,19 @@ fn speak(args: &Value) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+fn is_magnet_url(url: &str) -> bool {
+    let Some(query) = url.strip_prefix("magnet:?") else {
+        return false;
+    };
+    !query.contains(['"', '<', '>', '\\'])
+        && !query.chars().any(|c| c.is_control() || c.is_whitespace())
+        && query.split('&').any(|part| {
+            part.strip_prefix("xt=urn:")
+                .and_then(|topic| topic.split_once(':'))
+                .is_some_and(|(kind, id)| !kind.is_empty() && !id.is_empty())
+        })
+}
+
 fn open_external(args: &Value) -> Result<Value, String> {
     let url = args[0]
         .as_str()
@@ -158,7 +171,9 @@ fn open_external(args: &Value) -> Result<Value, String> {
     if url.is_empty() || url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
         return Err("openExternal URL contains invalid characters".to_owned());
     }
-    let valid_scheme = if let Some((scheme, rest)) = url.split_once("://") {
+    let valid_scheme = if url.starts_with("magnet:") {
+        is_magnet_url(&url)
+    } else if let Some((scheme, rest)) = url.split_once("://") {
         !scheme.is_empty()
             && scheme.as_bytes()[0].is_ascii_alphabetic()
             && !rest.is_empty()
@@ -305,6 +320,8 @@ pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
     );
     Ok(serde_json::json!({
         "equicordVersion": version,
+        "buildTimestamp": env!("EQUICORD_BUILD_TIMESTAMP").parse::<u64>().ok(),
+        "debugBuild": cfg!(debug_assertions),
         "buildChannel": PHOENIX_PACKAGE["channel"],
         "clientVersion": PHOENIX_PACKAGE["version"],
         "buildId": PHOENIX_BUILD.get(),
@@ -604,6 +621,43 @@ fn set_external_music_state(args: &Value) -> Result<Value, String> {
 
 pub fn register_os() {
     register("speak", speak);
+    #[cfg(windows)]
+    register("requestSpeechVoices", |_| {
+        use std::os::windows::process::CommandExt;
+        std::thread::spawn(|| {
+            let voices = clean_cmd("powershell.exe")
+                .creation_flags(0x08000000)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+try {
+    $voices = @(foreach ($voice in $s.GetInstalledVoices()) {
+        if ($voice.Enabled) {
+            @{ name = $voice.VoiceInfo.Name; language = $voice.VoiceInfo.Culture.Name }
+        }
+    })
+    ConvertTo-Json -InputObject $voices -Compress
+} finally {
+    $s.Dispose()
+}
+"#,
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok());
+            crate::bridge::dispatch_event("equicord:speech-voices", serde_json::json!({ "voices": voices }));
+        });
+        Ok(Value::Null)
+    });
     register("openExternal", open_external);
     register("spawnMpv", spawn_mpv);
     register("downloadToDownloads", download_to_downloads);
@@ -634,6 +688,22 @@ pub fn register_os() {
 mod tests {
     use super::resolve_time_zone;
     use serde_json::json;
+
+    #[test]
+    fn magnet_links_need_an_exact_topic_and_can_include_tracker_urls() {
+        assert!(super::is_magnet_url(
+            "magnet:?dn=Ubuntu+ISO&xt=urn:btih:123&tr=udp://example.org"
+        ));
+        for url in [
+            "magnet://example.org",
+            "magnet:?dn=x",
+            "magnet:?xt=urn:btih:",
+            "magnet:?xt=urn:x:1\"-a",
+            "magnet:?xt=urn:x:1\n",
+        ] {
+            assert!(!super::is_magnet_url(url));
+        }
+    }
 
     #[cfg(windows)]
     #[test]

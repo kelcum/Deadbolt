@@ -292,32 +292,29 @@ pub fn x86_code(bytes: &[u8], start: usize) -> Vec<Insn> {
         .into_iter()
         .map(|ins| {
             let op = x86_op(&ins);
-            let used = info.info(&ins).used_registers();
-            let mask = |accesses: &[OpAccess]| {
-                used.iter()
-                    .filter(|used| accesses.contains(&used.access()))
-                    .filter_map(|used| x86_reg(used.register()))
-                    .fold(0, |mask, reg| mask | reg.bit())
-            };
+            let mut reads = 0;
+            let mut writes = 0;
+            for used in info.info(&ins).used_registers() {
+                let Some(reg) = x86_reg(used.register()) else {
+                    continue;
+                };
+                let bit = reg.bit();
+                match used.access() {
+                    OpAccess::Read | OpAccess::CondRead => reads |= bit,
+                    OpAccess::Write | OpAccess::CondWrite => writes |= bit,
+                    OpAccess::ReadWrite | OpAccess::ReadCondWrite => {
+                        reads |= bit;
+                        writes |= bit;
+                    }
+                    _ => {}
+                }
+            }
+            match op {
+                Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap => writes = 0,
+                Op::Immediate { .. } => reads = 0,
+                _ => {}
+            }
             let (flags, condition) = x86_flags(&ins);
-            let writes = match op {
-                Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap => 0,
-                _ => mask(&[
-                    OpAccess::Write,
-                    OpAccess::CondWrite,
-                    OpAccess::ReadWrite,
-                    OpAccess::ReadCondWrite,
-                ]),
-            };
-            let reads = match op {
-                Op::Immediate { .. } => 0,
-                _ => mask(&[
-                    OpAccess::Read,
-                    OpAccess::CondRead,
-                    OpAccess::ReadWrite,
-                    OpAccess::ReadCondWrite,
-                ]),
-            };
             let mem = match op {
                 Op::Load { mem, .. } | Op::Store { mem, .. } => Some(mem),
                 _ => (0..ins.op_count())

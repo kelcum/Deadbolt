@@ -1,7 +1,9 @@
-import { definePluginSettings } from "@api/Settings";
+import { plugins } from "@api/PluginManager";
+import { definePluginSettings, Settings } from "@api/Settings";
 import { listThemes } from "@api/Styles";
 import { getUserSettings } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -57,8 +59,38 @@ definePlugin({
                 if (rest.length) other.push(rest);
             }
             const logout = groups.pop()!;
-            if (!groups.some(group => group.length)) return;
-            children.splice(0, children.length, ...[...groups, ...other, logout].filter(group => group.length));
+            const shortcuts: Equicord.ContextMenuRow[] = [];
+            const enabled = Reflect.ownKeys(plugins).filter((name): name is string => {
+                if (typeof name !== "string" || name.endsWith("API")) return false;
+                const plugin = plugins[name];
+                return plugin?.started && !plugin.required;
+            });
+            if (enabled.length) shortcuts.push({
+                id: "better-settings-plugins", label: "Equicord Plugins",
+                children: enabled.sort((a, b) => a.localeCompare(b)).map(name => ({
+                    id: "plugin:" + name, label: name,
+                    onClick() {
+                        openModal({ title: name, size: "lg", body: { type: "plugin_settings", name } });
+                    },
+                })),
+            });
+            const themes: Equicord.ContextMenuChildItem[] = [{
+                id: "quick-css", label: "QuickCSS", checked: Boolean(Settings.useQuickCss),
+                onClick() { Settings.useQuickCss = !Settings.useQuickCss; },
+            }];
+            for (const file of listThemes().sort()) {
+                if (!file.endsWith(".css") || file === "source.theme.css") continue;
+                themes.push({
+                    id: "theme:" + file, label: Settings.themeNames?.[file] ?? file.replace(/(?:\.theme)?\.css$/, ""),
+                    checked: Settings.enabledThemes?.includes(file) ?? false,
+                    onClick() {
+                        const active: string[] = Settings.enabledThemes ?? [];
+                        Settings.enabledThemes = active.includes(file) ? active.filter(id => id !== file) : [...active, file];
+                    },
+                });
+            }
+            shortcuts.push({ id: "better-settings-themes", label: "Equicord Themes", children: themes });
+            children.splice(0, children.length, ...[...groups, ...other, shortcuts, logout].filter(group => group.length));
         },
     },
 

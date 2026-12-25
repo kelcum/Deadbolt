@@ -44,11 +44,23 @@ function showDevices() {
                 const device = [client_info.os, client_info.platform].filter(Boolean).join(" · ");
                 const time = approx_last_used_time && new Date(approx_last_used_time);
                 const lastUsed = time && Number.isFinite(time.getTime()) ? time.toLocaleString() : "";
+                const mobile = /Android|iOS|Mobile/i.test(device);
+                const browser = /Chrome|Firefox|Safari|Edge|Opera|Browser|Internet Explorer/i.test(client_info.platform);
+                const icon = browser ? "Browser" : mobile ? "MobilePhone" : "Laptop";
+                const colors: Record<string, string> = {
+                    Windows: "#55a6ef", "Windows Mobile": "#55a6ef", Linux: "#cdcd31", Android: "#7bc958", "Horizon OS": "#0081fb",
+                };
                 return {
                     type: "stack", gap: 6,
                     children: [
-                        { type: "text", text: current.saved[id_hash].isNew ? device + " · NEW" : device, weight: 600 },
-                        { type: "text", color: "muted", text: [client_info.location, lastUsed].filter(Boolean).join(" · ") },
+                        {
+                            type: "row", align: "center", gap: 6,
+                            children: [
+                                { type: "icon", icon: `icons/${icon}.svg`, size: 20, color: colors[client_info.os], tooltip: client_info.platform },
+                                { type: "text", text: current.saved[id_hash].isNew ? device + " · NEW" : device, weight: 600 },
+                            ],
+                        },
+                        { type: "text", color: "muted", text: [client_info.location, lastUsed].filter(Boolean).join(" · "), tooltip: lastUsed || undefined },
                         { type: "input", id: "name-" + index, action: "name-" + index, placeholder: "Device name", value: names[index] },
                     ],
                 };

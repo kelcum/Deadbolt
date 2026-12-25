@@ -36,6 +36,12 @@ const named: Record<string, [key: string, code: string]> = {
     alt: ["Alt", "AltLeft"],
     shift: ["Shift", "ShiftLeft"],
     platform: ["Meta", "MetaLeft"],
+    pause: ["Pause", "Pause"],
+    capslock: ["CapsLock", "CapsLock"],
+    printscreen: ["PrintScreen", "PrintScreen"],
+    contextmenu: ["ContextMenu", "ContextMenu"],
+    numlock: ["NumLock", "NumLock"],
+    scrolllock: ["ScrollLock", "ScrollLock"],
     "-": ["-", "Minus"],
     "=": ["=", "Equal"],
     "[": ["[", "BracketLeft"],
@@ -64,7 +70,7 @@ function dispatch(type: KeyboardEvent["type"], data: Equicord.KeyEvent, passive:
     // Phoenix's key up carries no keyChar, so it reuses what the key went down as.
     const [key, code] = type === "keyup" && pressed.get(data.key) || [
         data.key.length > 1 ? namedKey ?? fn ?? data.key : data.keyChar && !/[\u0000-\u001f\u007f]/.test(data.keyChar) ? data.keyChar : data.key,
-        namedCode ?? fn ?? (/^[a-z]$/.test(data.key) ? `Key${data.key.toUpperCase()}` : /^\d$/.test(data.key) ? `Digit${data.key}` : ""),
+        data.code ?? namedCode ?? fn ?? (/^[a-z]$/.test(data.key) ? `Key${data.key.toUpperCase()}` : /^\d$/.test(data.key) ? `Digit${data.key}` : ""),
     ];
     if (type === "keydown") pressed.set(data.key, [key, code]);
     else pressed.delete(data.key);
@@ -96,7 +102,8 @@ function dispatch(type: KeyboardEvent["type"], data: Equicord.KeyEvent, passive:
 function modifiersChanged(next: Equicord.Modifiers): void {
     for (const [flag, key] of modifierKeys) {
         if (next[flag] === held[flag]) continue;
-        dispatch(next[flag] ? "keydown" : "keyup", { ...held, [flag]: next[flag], key, keyChar: null }, null);
+        const code = next.right?.[flag] ? named[key][0] + "Right" : undefined;
+        dispatch(next[flag] ? "keydown" : "keyup", { ...held, [flag]: next[flag], key, code, keyChar: null }, null);
     }
 }
 

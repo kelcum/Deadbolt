@@ -1,15 +1,13 @@
 import * as DataStore from "@api/DataStore";
-import { isPluginEnabled } from "@api/PluginManager";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
-import { profileBanners, setMemberBanners, setUsrbgBanners } from "@utils/native";
+import { profileBanners, setMemberBanners } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DATASTORE_KEY = "bannersEverywhere";
 const CACHE_DELAY = 5000;
 
 let data: Record<string, { url: string; fetchedAt: number; }> | undefined;
-let usrbgLoaded = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 const settings = definePluginSettings({
@@ -25,19 +23,6 @@ const settings = definePluginSettings({
     },
 });
 
-async function loadUsrbg() {
-    if (usrbgLoaded || !isPluginEnabled("USRBG")) return;
-    usrbgLoaded = true;
-    try {
-        const res = await fetch("https://usrbg.is-hardly.online/users");
-        if (!res.ok) throw new Error(`USRBG answered ${res.status}`);
-        setUsrbgBanners?.(await res.text());
-    } catch (err) {
-        usrbgLoaded = false;
-        console.error("Could not load the USRBG banners", err);
-    }
-}
-
 function refresh(initial = false) {
     if (!data) return;
     let changed = false;
@@ -51,7 +36,6 @@ function refresh(initial = false) {
         setMemberBanners?.(Object.fromEntries(Object.entries(data).map(([userId, { url }]) => [userId, url])));
     }
     if (changed) void DataStore.set(DATASTORE_KEY, data);
-    void loadUsrbg();
 }
 
 definePlugin({

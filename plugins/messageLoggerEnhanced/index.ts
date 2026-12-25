@@ -1333,25 +1333,18 @@ definePlugin({
             if (!prev || typeof data?.content !== "string" || data.content === prev.content) return;
             if (shouldIgnore(prev, prev.mentionsMe)) return;
 
-            // Strip inline diff prefix appended by base MessageLogger so edit logs store clean before/after text.
-            const cleanNew = data.content
-                .split("\n")
-                .filter((line: string) => !(line.startsWith("-# ") && line.endsWith(" (edited)")))
-                .join("\n") || data.content;
-            if (cleanNew === prev.content) return;
-
             appendLog({
                 id,
                 channelId: prev.channelId,
                 guildId: prev.guildId,
                 authorId: prev.authorId,
                 author: prev.author,
-                content: `${prev.content} -> ${cleanNew}`,
+                content: `${prev.content} -> ${data.content}`,
                 kind: "edited",
                 ...(prev.hasEmbeds ? { hasEmbeds: true } : {}),
                 at: Date.now(),
             });
-            prev.content = cleanNew;
+            prev.content = data.content;
         },
         MESSAGE_DELETE(data: Record<string, any>) {
             const id = data?.id ? String(data.id) : "";

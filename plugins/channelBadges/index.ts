@@ -81,15 +81,17 @@ definePlugin({
             if (!channel || !channel.guild_id) return null;
 
             const type = types[channel.type] ?? "unknown";
+            const options: Record<string, string | boolean> = settings.store;
+            if (!options[`show${type[0].toUpperCase() + type.slice(1)}Badge`]) return null;
             const keys: string[] = [];
             const thread = channel.thread_metadata;
             if (thread?.locked || thread?.archived) keys.push("locked");
-            if (channel.nsfw) keys.push("nsfw");
+            if (channel.nsfw || ([10, 11, 12].includes(channel.type) && channel.parent_id && ChannelStore.getChannel(channel.parent_id)?.nsfw)) keys.push("nsfw");
             if (settings.store.showRulesBadge && GuildStore.getGuild(channel.guild_id)?.rules_channel_id === id) keys.push("rules");
             keys.push(type);
 
             const children: Equicord.UiNode[] = [];
-            const options: Record<string, string | boolean> = settings.store;
+            const tips: string[] = [];
             for (const key of keys) {
                 const name = key === "nsfw" ? "NSFW" : key[0].toUpperCase() + key.slice(1);
                 if (!options[`show${name}Badge`]) continue;
@@ -97,10 +99,15 @@ definePlugin({
                 if (!text) continue;
                 const bg = String(options[key + "BadgeColor"]).trim() || colors[key] || "#5865f2";
                 children.push({ type: "badge", text, bg, color: "#ffffff" });
+                if (key === "locked") tips.push("This channel is locked.");
+                else if (key === "nsfw") tips.push("This channel is marked as NSFW.");
+                else if (key === "rules") tips.push("This is the server rules channel.");
+                else tips.push(text);
+                if (settings.store.oneBadgePerChannel) break;
             }
             if (!children.length) return null;
-            if (settings.store.oneBadgePerChannel) return { node: children[0] };
-            return { node: { type: "row", gap: 3, children } };
+            const node: Equicord.UiNode = children.length === 1 ? children[0] : { type: "row", gap: 3, children };
+            return { node, tooltip: tips.join("\n") };
         });
     },
 

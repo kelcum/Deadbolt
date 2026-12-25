@@ -19,6 +19,9 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
         let path = fs::canonicalize(&path).unwrap();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name == "noMiddleClickPaste.js" {
+            out.push_str("    #[cfg(target_os = \"linux\")]\n");
+        }
         out.push_str(&format!(
             "    ({name:?}, include_str!({:?})),\n",
             path.to_string_lossy()
@@ -84,6 +87,17 @@ fn main() {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .unwrap_or_default();
     println!("cargo:rustc-env=EQUICORD_GIT_HASH={hash}");
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let timestamp = env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
+    println!("cargo:rustc-env=EQUICORD_BUILD_TIMESTAMP={timestamp}");
     println!(
         "cargo:rustc-env=EQUICORD_SOURCE_DIR={}",
         Path::new(&root).ancestors().nth(2).unwrap().display()

@@ -110,7 +110,7 @@ async function loadZip(url: string, size: number): Promise<ZipState> {
     const entries: ZipEntry[] = [];
     for (let i = 0; i < count && offset + 46 <= bytes.byteLength && view.getUint32(offset, true) === 0x02014b50; i++) {
         const nameLength = view.getUint16(offset + 28, true);
-        const path = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength)).replaceAll("\\", "/");
+        const path = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength)).replaceAll("\\", "/").replace(/^\/+/, "");
         if (!/[:\x00-\x1f]/.test(path) && path.split("/").every(part => part && !/[. ]$/.test(part) && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part))) {
             const entry: ZipEntry = {
                 path,

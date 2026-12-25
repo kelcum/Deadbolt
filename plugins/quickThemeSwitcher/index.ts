@@ -96,13 +96,14 @@ function queueRefresh() {
 
 function onKeyDown(event: KeyboardEvent) {
     if (!(mac ? event.metaKey : event.ctrlKey) || !event.shiftKey) return;
-    if (event.altKey) {
+    if (event.altKey && ["Alt", "Shift", mac ? "Meta" : "Control"].includes(event.key)) {
         event.preventDefault();
         refresh(true);
         showToast?.(`Reloaded ${themes.length} themes`, "success");
         return;
     }
-    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    if (event.altKey || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && Settings.plugins.QuickReply?.enabled) return;
     event.preventDefault();
     if (!themes.length) return;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -143,7 +144,9 @@ definePlugin({
         for (const key of ["enabledThemes", "enabledThemeLinks"]) SettingsStore.addChangeListener(key, updateIndex);
         watcher = setInterval(() => {
             if (!settings.store.autoRefresh || !settings.store.includeLocal) return;
-            if (localThemes().length !== themes.filter(t => t.local).length) refresh();
+            const files = new Set(localThemes());
+            const local = themes.filter(theme => theme.local);
+            if (files.size !== local.length || local.some(theme => !files.has(theme.id))) refresh();
         }, 2000);
     },
     stop() {

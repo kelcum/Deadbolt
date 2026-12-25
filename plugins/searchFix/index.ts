@@ -14,6 +14,12 @@ definePlugin({
     }),
     authors: [EquicordDevs.Jaxx],
 
+    gatewayBefore: {
+        "equicord:search-page"({ offset, sort_order }: { offset: number; sort_order?: string; }) {
+            if (offset > 5000) return { offset: 0, sort_order: sort_order === "asc" ? "desc" : "asc" };
+        },
+    },
+
     onBeforeRestRequest(req) {
         if (!req.url.includes("/messages/search")) return;
 

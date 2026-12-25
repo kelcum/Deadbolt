@@ -8,6 +8,7 @@ import { GuildStore } from "@api/Stores";
 import { getCachedUser } from "@api/Users";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { openUserProfile } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -84,7 +85,10 @@ const selfRemovedRoles = new Set<string>();
 function notify(text: string, userId?: string, iconUrl?: string) {
     const user = userId && getCachedUser(userId);
     const icon = iconUrl ?? (user && user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : undefined);
-    showNotification({ title: "Relationship Notifier", body: text, icon });
+    showNotification({
+        title: "Relationship Notifier", body: text, icon,
+        onClick: userId ? () => openUserProfile?.(userId) : undefined,
+    });
     if (settings.store.notices) showNotice({ message: text, color: "WARNING" });
 }
 
@@ -249,6 +253,8 @@ definePlugin({
     },
     gateway: {
         READY(data: { user?: { id: string; }; guilds?: { id: string; }[]; merged_members?: { user_id: string; roles?: string[]; }[][]; }) {
+            guildRoles.clear();
+            selfRemovedRoles.clear();
             data?.guilds?.forEach((guild, i) => {
                 const self = data.merged_members?.[i]?.find(m => m.user_id === data.user?.id);
                 if (self?.roles) guildRoles.set(guild.id, self.roles.map(String));
@@ -288,6 +294,7 @@ definePlugin({
             const icon = guildIcons.get(id);
             delete lists.guilds[id];
             guildIcons.delete(id);
+            guildRoles.delete(id);
             save();
             if (!consumeSelfRemoved(id) && settings.store.servers) notify(`You were removed from the server ${name}.`, undefined, icon);
         },

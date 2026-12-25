@@ -1,7 +1,8 @@
 import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { Devs } from "@utils/constants";
+import { ChannelStore, PermissionStore } from "@api/Stores";
+import { Devs, PermissionsBits } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -25,6 +26,11 @@ const settings = definePluginSettings({
     },
 });
 
+function canPin(channelId: string) {
+    const channel = ChannelStore.getChannel(channelId);
+    return channel?.type === 1 || channel?.type === 3 || PermissionStore.can(PermissionsBits.PIN_MESSAGES, channel);
+}
+
 definePlugin({
     name: "ShowAllMessageButtons",
     description: "Always show all message buttons no matter if you are holding the shift key or not.",
@@ -36,7 +42,7 @@ definePlugin({
     messagePopoverButton: {
         icon: "icons/Pin.svg",
         render(message) {
-            if (!settings.store.noShiftPin) return null;
+            if (!settings.store.noShiftPin || !canPin(message.channel_id)) return null;
             return {
                 label: message.pinned ? "Unpin Message" : "Pin Message",
                 icon: "icons/Pin.svg",
@@ -45,8 +51,9 @@ definePlugin({
                         showToast?.("ShowAllMessageButtons: select a message first.", "warning");
                         return;
                     }
+                    if (!canPin(event.channelId)) return;
                     const msg = await getContextMessage(event);
-                    const isPinned = Boolean(msg?.pinned);
+                    const isPinned = Boolean(msg?.pinned ?? message.pinned);
                     const req = isPinned
                         ? RestAPI.del(`/channels/${event.channelId}/pins/${event.messageId}`)
                         : RestAPI.put(`/channels/${event.channelId}/pins/${event.messageId}`);

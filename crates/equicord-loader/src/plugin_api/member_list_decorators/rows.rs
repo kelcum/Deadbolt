@@ -176,8 +176,22 @@ extern "C-unwind" fn name_detour(
     let (Some(row), Some(native)) = (row, better_activities::native()) else {
         return element;
     };
+    if element == 0 {
+        return element;
+    }
+    let element = if let Some(color) = crate::patches::custom_user_colors::member_color(user) {
+        // SAFETY: the name builder returns an owned leyline element, as consumed by push_element below.
+        unsafe {
+            native.styled(element, |style| {
+                style.put(style.layout.text_color, 1u32);
+                style.put(style.layout.text_color + 4, color);
+            })
+        }
+    } else {
+        element
+    };
     let decorations = shown(row);
-    if element == 0 || decorations.is_empty() {
+    if decorations.is_empty() {
         return element;
     }
     // SAFETY: the name is an owned element, which the new line takes over and the row gets instead.
@@ -261,7 +275,21 @@ extern "C" fn eq_dm_name_post(out: *mut [u64; 4], channel: u64, app: *mut c_void
         // SAFETY: the line takes over the element, and `out` gets the line instead.
         let mut line = g.push_any(line, unsafe { out.read() });
         for (index, decoration) in decorations.iter().enumerate() {
-            line = g.child(line, dm_item(&g, index, decoration));
+            if !decoration.below_name {
+                line = g.child(line, dm_item(&g, index, decoration));
+            }
+        }
+        if decorations.iter().any(|item| item.below_name) {
+            let column = g.style(g.flex_col(g.flex(g.div())), |style| {
+                style.px::<1>(style.layout.min_size, 0.0);
+                style.put(style.layout.overflow, [2u8; 2]);
+            });
+            line = g.child(column, line);
+            for (index, decoration) in decorations.iter().enumerate() {
+                if decoration.below_name {
+                    line = g.child(line, dm_item(&g, index, decoration));
+                }
+            }
         }
         g.into_any(line, out.cast());
     });

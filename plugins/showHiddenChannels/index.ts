@@ -2,7 +2,7 @@ import { definePluginSettings } from "@api/Settings";
 import { GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
-import { openExternal } from "@utils/native";
+import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const VIEW_CHANNEL = 1n << 10n;
@@ -331,9 +331,16 @@ definePlugin({
         cachedSelfId = "";
     },
 
+    onBeforeMessageSend(channelId) {
+        const hidden = hiddenChannels.get(channelId);
+        if (hidden && channelAccess(hidden) === Access.Hidden) {
+            showToast?.("You cannot send messages in a locked channel.", "warning");
+            return { cancel: true };
+        }
+    },
+
     onBeforeRestRequest(request) {
-        if (request.method !== "GET") return;
-        const match = request.url.match(/\/channels\/(\d+)\/messages\b/);
+        const match = request.url.match(/\/channels\/(\d+)\/(?:messages|pins|typing)(?:[/?]|$)/);
         const hidden = match ? hiddenChannels.get(match[1]) : undefined;
         if (!hidden) return;
         switch (channelAccess(hidden)) {

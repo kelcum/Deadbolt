@@ -923,14 +923,17 @@ pub(super) fn extension_op(owner: &str, op: &str, payload: &str) -> String {
                 owner,
                 payload["id"].as_str().unwrap_or_default(),
                 priority,
-                payload["isCollection"].as_bool() == Some(true),
+                crate::plugin_api::profile_sections::kind(&payload),
+                payload["includeModal"].as_bool() == Some(true),
+                payload["label"].as_str().unwrap_or_default(),
             );
             json!({ "ok": true })
         }
         "removeProfileSection" => json!({
             "ok": crate::plugin_api::profile_sections::remove(
+                owner,
                 payload["id"].as_str().unwrap_or_default(),
-                payload["isCollection"].as_bool() == Some(true),
+                crate::plugin_api::profile_sections::kind(&payload),
             )
         }),
         "profileSectionResult" => json!({
@@ -945,6 +948,10 @@ pub(super) fn extension_op(owner: &str, op: &str, payload: &str) -> String {
         "messageDecorationResult" => json!({
             "ok": message_accessories::accept(message_accessories::DECORATION, owner, &payload)
         }),
+        "refreshMessageAccessories" => {
+            message_accessories::refresh_accessories(payload["messageId"].as_str());
+            Value::Null
+        }
         "refreshMessageDecorations" => {
             message_accessories::refresh_decorations(payload["userId"].as_str());
             Value::Null

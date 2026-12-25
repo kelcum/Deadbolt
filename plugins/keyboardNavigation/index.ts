@@ -4,10 +4,19 @@ import { definePluginSettings, migrateSettingFromStorage, Settings } from "@api/
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { getDebugInfo, openExternal, relaunch, showToast } from "@utils/native";
+import { getDebugInfo, openEquicordSettings, openExternal, relaunch, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_HOTKEY = ["Control", "Shift", "P"];
+const pages = new Map([
+    ["Open Equicord tab", "Equicord"],
+    ["Open Plugin tab", "Plugins"],
+    ["Open Themes tab", "Themes"],
+    ["Open Updater tab", "Updater"],
+    ["Open Cloud tab", "Cloud"],
+    ["Open Backup & Restore tab", "Backup & Restore"],
+    ["Open Quick CSS File", "QuickCSS"],
+]);
 
 function getHotkey(): string[] {
     const keys = settings.store.hotkey;
@@ -72,7 +81,7 @@ function onKeyDown(event: KeyboardEvent) {
     const keys = getHotkey().map(key => key.toLowerCase());
     if (!keys.includes(event.key.toLowerCase()) || !keys.every(key => modifiers[key] ?? key === event.key.toLowerCase())) return;
     event.preventDefault();
-    let choices = ["Copy Git Info", "Open in Browser", "Open in Github", "Quick Fetch", "Restart Client", "Toggle Plugin"];
+    let choices = [...pages.keys(), "Copy Git Info", "Open in Browser", "Open in Github", "Quick Fetch", "Restart Client", "Toggle Plugin"];
     let selected = 0;
     let query = "";
     let plugin = "";
@@ -124,6 +133,8 @@ function onKeyDown(event: KeyboardEvent) {
             choices = [];
         } else {
             modal?.close();
+            const page = pages.get(label);
+            if (page && !openEquicordSettings?.(page)) showToast?.(`Could not open ${page}.`, "danger");
             if (label === "Restart Client") relaunch?.();
             if (label === "Open in Github") openExternal?.("https://github.com/Equicord/Equicord-2");
             if (label === "Copy Git Info") {

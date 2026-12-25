@@ -1,4 +1,5 @@
 import { Devs } from "@utils/constants";
+import { createMessageDisplay } from "@utils/messageDisplay";
 import definePlugin from "@utils/types";
 
 function unindentContent(content: string): string {
@@ -19,11 +20,7 @@ function unindent(message: { content: string; }) {
     message.content = unindentContent(message.content);
 }
 
-function unindentIncoming(message: Record<string, any>) {
-    if (typeof message?.content !== "string" || !message.content.includes("```")) return;
-    const next = unindentContent(message.content);
-    if (next !== message.content) return { ...message, content: next };
-}
+const display = createMessageDisplay();
 
 definePlugin({
     name: "Unindent",
@@ -31,9 +28,13 @@ definePlugin({
     authors: [Devs.Ven],
     isVencord: true,
     tags: ["Chat", "Utility"],
-    gatewayBefore: {
-        MESSAGE_CREATE: unindentIncoming,
-        MESSAGE_UPDATE: unindentIncoming,
+    gateway: display.gateway,
+    stop: display.restoreAll,
+    renderMessageAccessory({ message, channelId, messageId }) {
+        if (typeof message.content === "string") {
+            display.set(channelId, messageId, message.content, unindentContent(message.content));
+        }
+        return null;
     },
     onBeforeMessageSend(_, message) {
         unindent(message);

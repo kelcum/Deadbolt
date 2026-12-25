@@ -50,7 +50,7 @@ definePlugin({
                         showToast?.("Choose a non-empty MP4 or M4V file.", "danger");
                         return;
                     }
-                    let metadata: { applicationName?: string; applicationId?: string; users?: string[]; } | undefined;
+                    let metadata: { applicationName?: string; applicationId?: string; users?: (string | { id?: string; })[]; } | undefined;
                     for (let i = bytes.lastIndexOf(CLIP_FOOTER[0]); i > 0; i = bytes.lastIndexOf(CLIP_FOOTER[0], i - 1)) {
                         if (!CLIP_FOOTER.every((byte, j) => bytes[i + j] === byte)) continue;
                         const payload = bytes.subarray(i + CLIP_FOOTER.length);
@@ -100,8 +100,14 @@ definePlugin({
                             if (uploading) return;
                             if (action === "metadata" && metadata) {
                                 if (typeof metadata.applicationName === "string" && metadata.applicationName.trim()) fields.Title = metadata.applicationName;
-                                if (typeof metadata.applicationId === "string" && /^\d{17,20}$/.test(metadata.applicationId)) fields["Application ID"] = metadata.applicationId;
-                                if (Array.isArray(metadata.users)) fields["Participant IDs"] = metadata.users.filter(id => typeof id === "string" && /^\d{17,20}$/.test(id)).join(", ");
+                                if (!fields["Application ID"].trim() && typeof metadata.applicationId === "string" && /^\d{17,20}$/.test(metadata.applicationId)) {
+                                    fields["Application ID"] = metadata.applicationId;
+                                }
+                                if (!fields["Participant IDs"].trim() && Array.isArray(metadata.users)) {
+                                    const ids = metadata.users.map(user => typeof user === "string" ? user : user?.id)
+                                        .filter(id => typeof id === "string" && /^\d{17,20}$/.test(id));
+                                    fields["Participant IDs"] = [...new Set(ids)].join(", ");
+                                }
                                 modal.update({ body: body() });
                                 return;
                             }

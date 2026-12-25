@@ -1,4 +1,5 @@
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { dispatchGatewayEvent } from "@api/Gateway";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
@@ -7,13 +8,13 @@ import definePlugin, { OptionType } from "@utils/types";
 const settings = definePluginSettings({
     permanentlyIgnoredUsers: {
         type: OptionType.STRING,
-        description: "User IDs (comma + space) who should be permanetly ignored",
-        restartNeeded: true,
+        description: "User or channel IDs to ignore, separated by commas",
         default: "",
     },
 });
 
-type Call = { channel_id: string; ringing?: string[]; ongoing_rings?: string[]; };
+type Call = { channel_id: string; message_id?: string; ringing?: string[]; ongoing_rings?: string[]; };
+const rings = new Map<string, { update: Call; dismissed: boolean; }>();
 const temporary = new Set<string>();
 let self: string | undefined;
 
@@ -50,14 +51,20 @@ function intercept(call: Call) {
 
     const inRinging = Array.isArray(call.ringing) && call.ringing.includes(selfId);
     const inOngoing = Array.isArray(call.ongoing_rings) && call.ongoing_rings.includes(selfId);
-    if (!inRinging && !inOngoing) return;
-    if (!isChannelIgnored(id)) return;
+    if (!inRinging && !inOngoing) {
+        rings.delete(id);
+        return;
+    }
 
-    return {
+    const update = {
         ...call,
         ...(Array.isArray(call.ringing) ? { ringing: call.ringing.filter(uid => uid !== selfId) } : {}),
         ...(Array.isArray(call.ongoing_rings) ? { ongoing_rings: call.ongoing_rings.filter(uid => uid !== selfId) } : {}),
     };
+    const previous = rings.get(id);
+    const dismissed = !!previous?.dismissed && previous.update.message_id === call.message_id;
+    rings.set(id, { update, dismissed });
+    if (dismissed || isChannelIgnored(id)) return update;
 }
 
 function isUserDmChannel(channel: Record<string, any> | undefined, userId: string): boolean {
@@ -96,6 +103,19 @@ function dmChannelOrUser(event: Pick<Equicord.UiClickEvent, "target" | "channelI
 const ContextMenuPatch: NavContextMenuPatchCallback = (children, context) => {
     const id = dmChannelOrUser(context, context.navId as "user-context" | "gdm-context");
     if (!id) return;
+    const ring = rings.get(id);
+    if (ring && !ring.dismissed && !isChannelIgnored(id)) {
+        children.push([{
+            id: "vc-ignore-current-call",
+            label: "Ignore This Call",
+            onClick() {
+                const current = rings.get(id);
+                if (!current || current.dismissed || current.update.message_id !== ring.update.message_id) return;
+                dispatchGatewayEvent("CALL_UPDATE", current.update);
+                current.dismissed = true;
+            },
+        }]);
+    }
     children.push([
         {
             id: "vc-ignore-calls-temp",
@@ -137,12 +157,17 @@ definePlugin({
 
     stop() {
         temporary.clear();
+        rings.clear();
         self = undefined;
     },
 
     gateway: {
         READY(data: { user?: { id?: string; }; }) {
+            rings.clear();
             if (data?.user?.id) self = String(data.user.id);
+        },
+        CALL_DELETE({ channel_id }) {
+            rings.delete(channel_id);
         },
     },
 
