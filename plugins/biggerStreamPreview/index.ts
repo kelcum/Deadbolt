@@ -14,6 +14,7 @@ interface TrackedStream {
 
 const cleanups: (() => void)[] = [];
 const activeStreamsByUser = new Map<string, TrackedStream>();
+let previewRequest = 0;
 
 function parseStreamKey(streamKey: string): TrackedStream | undefined {
     const parts = streamKey.split(":");
@@ -56,11 +57,13 @@ async function openStreamPreview(userId: string): Promise<void> {
     const stream = findStreamForUser(userId);
     if (!stream) return;
 
+    const request = ++previewRequest;
     try {
         const res = await RestAPI.get<{ url?: string; }>({
             url: `/streams/${encodeURIComponent(stream.streamKey)}/preview`,
             query: { version: Date.now() },
         });
+        if (request !== previewRequest || findStreamForUser(userId)?.streamKey !== stream.streamKey) return;
         const previewUrl = res.body?.url;
         if (!previewUrl) return;
         openModal({
@@ -114,11 +117,16 @@ definePlugin({
     },
 
     stop() {
+        previewRequest++;
         while (cleanups.length) cleanups.pop()?.();
         activeStreamsByUser.clear();
     },
 
     gateway: {
+        READY() {
+            previewRequest++;
+            activeStreamsByUser.clear();
+        },
         STREAM_CREATE(data: { stream_key?: string; }) {
             if (typeof data?.stream_key !== "string") return;
             const parsed = parseStreamKey(data.stream_key);
@@ -127,7 +135,9 @@ definePlugin({
         STREAM_DELETE(data: { stream_key?: string; }) {
             if (typeof data?.stream_key !== "string") return;
             const parsed = parseStreamKey(data.stream_key);
-            if (parsed) activeStreamsByUser.delete(parsed.ownerId);
+            if (parsed && activeStreamsByUser.get(parsed.ownerId)?.streamKey === parsed.streamKey) {
+                activeStreamsByUser.delete(parsed.ownerId);
+            }
         },
         VOICE_STATE_UPDATE(vs: { user_id?: string; channel_id?: string | null; guild_id?: string | null; self_stream?: boolean; }) {
             if (typeof vs?.user_id !== "string") return;
