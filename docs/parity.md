@@ -206,7 +206,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | relationshipNotifier | friend and request cards open profiles. Role loss alerts need a previous member snapshot. Startup checks use REST and can miss changes before the snapshot loads |
 | replaceGoogleSearch | selected text replaces the native search row in bridge tests. Only Google and Reddit have native engine icons. Live menu placement unverified |
 | reverseImageSearch | resolves clicked attachment IDs in messages and cached channel images. Multiple images need an attachment ID, standalone URLs need message context. Only Google has a native engine icon |
-| reviewDB | no authorize flow (authorize setting renders nothing, token never set), cannot write reviews, no delete, report, vote or block buttons on reviews, no pagination past first page, no User Reviews card in profiles (needs ProfileCollections), blocked users list is read-only (no unblock), ban notification has no Appeal button |
+| reviewDB | authorization, profile previews, pagination, editing, votes, moderation, unblock and appeals are wired. Confirmation is inline, emoji choices are limited and badge links are missing. API flows need live verification |
 | richMagnetLinks | adds an extra non-clickable embed instead of an inline clickable magnet chip, only applied to live gateway messages so history loaded from the API is not decorated, dn name not plus-decoded |
 | richPresence | no migration of old per-plugin settings |
 | rpcEditor | edits only the outbound presence update, not the local activity store, so your own client keeps showing the unedited activity (unclear) |

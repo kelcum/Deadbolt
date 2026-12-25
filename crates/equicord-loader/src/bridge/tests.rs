@@ -14753,6 +14753,105 @@ fn timezones_shows_local_or_the_remote_time_and_offset_for_known_profiles() {
 }
 
 #[test]
+fn reviewdb_checks_moderation_actions_and_unblocks_from_settings() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.ReviewDB.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ReviewDB\n"))
+        .unwrap();
+    rig.load("ReviewDB", &[
+        r#"
+        let viewer = "10";
+        const writes = [];
+        equicord.storage.set("reviewdbTokensByUser", {"10":"mock"});
+        ((equicord,fetch) => {
+        "#,
+        code,
+        r#"
+        })({
+            ...equicord,
+            native: {...equicord.native, showToast() {}},
+            stores: {...equicord.stores, me: () => ({id:viewer}), blocked: () => []},
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                const blocks = options.title === "Blocked Users";
+                const name = blocks ? "blocks" : "reviews";
+                equicord.storage.set(name,options.body);
+                Promise.resolve().then(async () => {
+                    if (blocks) {
+                        await options.onAction("98");
+                        await options.onAction("20");
+                        return;
+                    }
+                    for (const action of ["Delete:3","confirm","Report:4","confirm","Report:1","cancel","confirm","Report:1","confirm",
+                        "Delete:4","confirm","Block:1","confirm","Delete:2"]) await options.onAction(action);
+                    viewer = "99";
+                    await options.onAction("confirm");
+                    viewer = "10";
+                });
+                return {update: ({body}) => equicord.storage.set(name+"Updated",body)};
+            }}}
+        }, async (url,options = {}) => {
+            const path = String(url).split("/reviewdb")[1].split("?")[0];
+            let body = {};
+            if (options.method && options.method !== "GET") {
+                writes.push([options.method,path,JSON.parse(options.body)]);
+                equicord.storage.set("writes",writes);
+            } else if (path === "/blocks") {
+                body = [{discordID:"20",username:"Blocked"}];
+            } else if (path.endsWith("/reviews")) {
+                body = {reviewCount:3,reviews:[
+                    {id:1,comment:"other",sender:{discordID:"20",username:"Other"}},
+                    {id:2,comment:"remaining",sender:{discordID:"21",username:"Visible"}},
+                    {id:3,type:3,comment:"warning",sender:{discordID:"22",username:"System"}},
+                    {id:4,comment:"mine",sender:{discordID:"10",username:"Me"}}
+                ]};
+            }
+            return {ok:true,json:async () => body};
+        });
+        "#,
+    ].concat());
+    rig.after(
+        "equicord:extension-click",
+        r#"{"slot":"profile_collection","owner":"ReviewDB","action":"10"}"#,
+    );
+    rig.pump();
+    let saved = rig.storage("ReviewDB");
+    assert_eq!(
+        saved["writes"],
+        json!([
+            ["PUT","/reports",{"reviewid":1}],
+            ["DELETE","/users/4/reviews",{"reviewid":4}],
+            ["PATCH","/blocks",{"action":"block","discordId":"20"}]
+        ])
+    );
+    let updated = saved["reviewsUpdated"].to_string();
+    assert!(
+        updated.contains("remaining")
+            && updated.contains("confirm")
+            && !updated.contains("other")
+            && !updated.contains("mine")
+    );
+    assert_eq!(
+        crate::api::datastore::get(None, "ReviewDB_blockedUsers_10"),
+        Some(json!(["20"]))
+    );
+    rig.ui_action("ReviewDB", "buttons", "blocks", None);
+    rig.pump();
+    let saved = rig.storage("ReviewDB");
+    assert_eq!(saved["writes"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        saved["writes"][3],
+        json!(["PATCH","/blocks",{"action":"unblock","discordId":"20"}])
+    );
+    assert_eq!(saved["blocksUpdated"]["text"], "No blocked users.");
+    assert_eq!(
+        crate::api::datastore::get(None, "ReviewDB_blockedUsers_10"),
+        Some(json!([]))
+    );
+}
+
+#[test]
 fn reviewdb_shows_photos_and_keeps_the_viewers_review_outside_the_scroll() {
     let mut rig = Rig::new();
     settings_model::set("plugins.ReviewDB.enabled", true);
