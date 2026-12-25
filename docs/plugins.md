@@ -227,6 +227,8 @@ Rows and stacks share the modal layout options for padding, size, borders, backg
 
 For square cover art, return an `image` node with an HTTPS `src`. The default size is 48 pixels with an 8 pixel corner radius. Set `size` from 1 to 128 and `radius` up to half the size.
 
+The tab body scrolls as one list. A `scroll` node inside a tab keeps its children, gap and padding. Its own scroll ID and height limits have no effect.
+
 Only the selected tab can send control events. Actions fire `equicord:extension-action` and then `equicord:extension-click` with slot `profile_tab`, the plugin owner, tab ID, profile user ID and action. The selected tab renders again after the click handler, so update its state before awaiting other work. Cache network results since renders can repeat.
 
 Call `refreshProfileTab(userId, id)` from `@api/ProfileTabs` when an asynchronous update finishes. Omit `id` for the manifest tab. Only your selected tab on that profile renders again. Refreshing does not send a click event.

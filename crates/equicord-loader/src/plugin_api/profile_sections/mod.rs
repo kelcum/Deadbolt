@@ -228,6 +228,22 @@ pub fn tab_selected(owner: &str, payload: &Json) -> bool {
         .is_some_and(|key| key.owner == owner && key.id == id && profile.pending.get(key) == Some(&request))
 }
 
+fn share_tab_scroll(node: &mut Json) {
+    let Some(fields) = node.as_object_mut() else { return };
+    if fields.get("type").and_then(Json::as_str) == Some("scroll") {
+        fields.insert("type".into(), json!("stack"));
+        fields.entry("gap").or_insert(json!(4));
+        for key in ["id", "height", "maxHeight", "reservedHeight"] {
+            fields.remove(key);
+        }
+    }
+    if let Some(children) = fields.get_mut("children").and_then(Json::as_array_mut) {
+        for child in children {
+            share_tab_scroll(child);
+        }
+    }
+}
+
 pub fn accept(owner: &str, payload: &Json) -> bool {
     let Some((user, request, id)) = render_request(payload) else {
         return false;
@@ -256,10 +272,13 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
     profile.pending.remove(&key);
     let node = &payload["node"];
     let changed = if node.is_object() {
-        let rendered = Rendered {
+        let mut rendered = Rendered {
             label: payload["label"].as_str().map(str::to_owned),
             node: node.clone(),
         };
+        if view == View::Tabs {
+            share_tab_scroll(&mut rendered.node);
+        }
         if profile.nodes.get(&key) == Some(&rendered) {
             return true;
         }

@@ -19046,6 +19046,37 @@ fn profile_tab_refresh_targets_only_the_selected_plugin_and_user() {
 }
 
 #[test]
+fn profile_tab_scroll_lists_share_the_panel_and_keep_row_actions() {
+    use crate::plugin_api::profile_sections::test_tabs;
+
+    let mut rig = Rig::new();
+    rig.load(
+        "TabLists",
+        r#"
+        const list = Object.freeze({
+            type:"scroll", id:"repos", height:600, maxHeight:800, reservedHeight:90, padding:8,
+            children:[{type:"row", action:"open", children:[{type:"text",text:"Repo"}]}]
+        });
+        equicord.definePlugin({
+            renderProfileTab: {label:"Repos", render:() => ({type:"scroll",gap:10,children:[list]})}
+        });
+        "#,
+    );
+    let user = 848339671629299742;
+    test_tabs(user);
+    rig.pump();
+    let tabs = test_tabs(user).0;
+    let panel = &tabs[0].1;
+    assert_eq!(panel["type"], "stack");
+    assert_eq!(panel["gap"], 10);
+    assert_eq!(
+        panel["children"][0],
+        json!({"type":"stack","gap":4,"padding":8,
+            "children":[{"type":"row","action":"open","children":[{"type":"text","text":"Repo"}]}]})
+    );
+}
+
+#[test]
 fn profile_tab_actions_require_the_selected_tab() {
     use crate::components::settings::tabs::plugins::dispatch_ext_action;
     use crate::plugin_api::profile_sections::{dispatch_tab_action, select_tab, test_tabs};
