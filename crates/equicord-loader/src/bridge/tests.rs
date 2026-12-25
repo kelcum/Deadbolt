@@ -17718,6 +17718,61 @@ fn jump_to_top_skips_forum_posts_and_ignores_late_responses() {
 }
 
 #[test]
+fn view_icons_opens_animated_profile_banners_and_group_icons_in_image_modals() {
+    use crate::plugin_api::profile_sections::test_sections;
+    let mut rig = Rig::new();
+    let plugin = "ViewIcons";
+    settings_model::set("plugins.ViewIcons.enabled", true);
+    settings_model::put("plugins.ViewIcons.format", json!("png"));
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ViewIcons\n"))
+        .unwrap();
+    rig.load(
+        plugin,
+        &[
+            "((equicord)=>{\n",
+            code,
+            r#"
+    })({...equicord,stores:{...equicord.stores,activeChannelId:()=>"123",
+        channel:()=>({type:3,icon:"group"}),profile:()=>({user:{avatar:"photo"},user_profile:{banner:"a_banner"}})},
+        ui:{...equicord.ui,modals:{...equicord.ui.modals,open:opts=>equicord.storage.set("image",opts.body)}}});
+    "#,
+        ]
+        .concat(),
+    );
+    let user = 248339671629299742;
+    test_sections(user, false);
+    rig.pump();
+    let section = test_sections(user, false)[0].2.clone();
+    assert_valid_ui_node(&section, plugin);
+    assert!(
+        section["children"][0]["action"]
+            .as_str()
+            .unwrap()
+            .contains("/photo.png?")
+    );
+    rig.after(
+        "equicord:extension-click",
+        &json!({"owner":plugin,"slot":"profile_section","action":section["children"][1]["action"]}).to_string(),
+    );
+    let banner = rig.storage(plugin)["image"].clone();
+    assert_eq!(banner["height"], 288);
+    assert_eq!(
+        banner["src"],
+        "https://cdn.discordapp.com/banners/248339671629299742/a_banner.webp?size=1024&animated=true"
+    );
+    rig.click("header_bar", plugin, plugin, json!({}));
+    let icon = rig.storage(plugin)["image"].clone();
+    assert_eq!(icon["height"], 720);
+    assert_eq!(
+        icon["src"],
+        "https://cdn.discordapp.com/channel-icons/123/group.png?size=1024"
+    );
+    settings_model::remove("plugins.ViewIcons.format");
+}
+
+#[test]
 fn a_header_bar_factory_is_asked_again_and_its_newest_click_handler_runs() {
     let mut rig = Rig::new();
     rig.load(
