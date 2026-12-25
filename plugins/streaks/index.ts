@@ -1,5 +1,6 @@
 import * as DataStore from "@api/DataStore";
 import { refreshMemberListDecorators } from "@api/MemberListDecorators";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, UserStore } from "@api/Stores";
@@ -98,6 +99,8 @@ function dmChannelFor(userId: string) {
 function setStreak(recipientId: string, streak: RemoteStreak) {
     streaks = { ...streaks, [recipientId]: streak };
     refreshMemberListDecorators(recipientId);
+    refreshMessageDecorations(recipientId);
+    if (settings.store.showOnSelf) refreshMessageDecorations(UserStore.getCurrentUser()?.id);
 }
 
 async function saveTokens() {
@@ -137,6 +140,7 @@ async function expireToken(expired: string) {
     await removeToken(id);
     streaks = {};
     refreshMemberListDecorators();
+    refreshMessageDecorations();
     showToast?.("Streaks authorization expired. Reauthorize in the Streaks plugin settings.", "danger");
 }
 
@@ -199,7 +203,9 @@ async function api(path: string, init: { method?: "POST"; body?: string; } = {},
         await expireToken(current);
         return null;
     }
-    return res.ok ? res.json() : null;
+    if (!res.ok) return null;
+    const result = await res.json();
+    return current === token ? result : null;
 }
 
 async function fetchStreaks() {
@@ -211,6 +217,7 @@ async function fetchStreaks() {
         for (const s of data) map[s.user_a_id === myId ? s.user_b_id : s.user_a_id] = s;
         streaks = map;
         refreshMemberListDecorators();
+        refreshMessageDecorations();
     } catch (e) {
         log.error("Failed to fetch streaks", e);
     }
@@ -315,11 +322,13 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show the streak on your own messages in DMs",
         default: false,
+        onChange: () => refreshMessageDecorations(),
     },
     showOutsideDMs: {
         type: OptionType.BOOLEAN,
         description: "Show streaks on messages outside DMs",
         default: true,
+        onChange: () => refreshMessageDecorations(),
     },
     eliteColor: {
         type: OptionType.STRING,
@@ -374,11 +383,16 @@ definePlugin({
     },
 
     stop() {
+        token = null;
         streaks = {};
     },
 
     gateway: {
         async READY() {
+            token = null;
+            streaks = {};
+            refreshMemberListDecorators();
+            refreshMessageDecorations();
             await loadTokens();
             if (!token) return;
             await migrate();
@@ -429,7 +443,7 @@ definePlugin({
             gap: 2,
             align: "center",
             children: [
-                { type: "icon", icon: "icons/Fire.svg", size: 16, color: streak.color },
+                { type: "icon", icon: "icons/Fire.svg", size: 16, color: streak.color, tooltip: `${streak.count} day streak` },
                 { type: "text", text: String(streak.count), size: 12, weight: 600, color: streak.color },
             ],
         };

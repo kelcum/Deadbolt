@@ -12199,6 +12199,56 @@ fn quick_theme_switcher_refreshes_renamed_files_and_leaves_edit_keys_alone() {
 }
 
 #[test]
+fn streaks_refreshes_cached_flames_and_clears_them_on_account_change() {
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name Streaks\n"))
+        .unwrap();
+    settings_model::set("plugins.Streaks.enabled", true);
+    rig.load(
+        "Streaks",
+        &[
+            "((equicord,fetch)=>{\n",
+            code,
+            r#"
+        })({...equicord,
+            stores:{...equicord.stores,me:()=>({id:"1"}),channels:()=>[]},
+            dataStore:{...equicord.dataStore,get:async key=>{
+                if(key!=="vc-streaks-auth") return;
+                const count=equicord.storage.get("loads",0);
+                equicord.storage.set("loads",count+1);
+                if(count<2)return JSON.stringify({state:{tokens:{"1":"fixture"}}});
+            }}
+        },async()=>({ok:true,json:async()=>[{user_a_id:"1",user_b_id:"2",count:equicord.storage.get("loads")+6}]}));
+    "#,
+        ]
+        .concat(),
+    );
+    let slot = "message_decoration";
+    let render = || message_accessories::resolve_nodes(slot, 23, 42, extensions::visible_for_slot(slot));
+    crate::api::state::ingest("MESSAGE_CREATE", r#"{"id":"42","channel_id":"23","author":{"id":"2"}}"#);
+    for days in [7, 8] {
+        rig.pump();
+        render();
+        rig.pump();
+        let nodes = render();
+        assert_eq!(
+            nodes[0].meta["node"]["children"][0]["tooltip"],
+            format!("{days} day streak")
+        );
+        rig.after("READY", "{}");
+    }
+    rig.pump();
+    render();
+    rig.pump();
+    assert!(render().is_empty());
+    crate::api::state::reset();
+}
+
+#[test]
 fn reaction_timestamps_only_show_observed_reactions_still_on_the_message() {
     let mut rig = Rig::new();
     settings_model::set("plugins.ReactionTimestamps.enabled", true);
