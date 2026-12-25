@@ -5,7 +5,7 @@ import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 let search = "";
-const colors = ["default", "muted", "brand", "positive", "danger", "warning", "link"];
+const colors = ["default", "muted", "brand", "positive", "danger", "warning", "surface", "active", "link"];
 
 definePlugin({
     name: "IconViewer",
@@ -53,6 +53,10 @@ definePlugin({
                                 children: [64, 12, 16, 20, 24, 32].map(size => ({ type: "icon", icon: action, size, color })),
                             },
                             {
+                                type: "select", id: "icon-palette", value: color, action: "color",
+                                options: (colors.includes(color) ? colors : [...colors, color]).map(value => ({ label: value, value })),
+                            },
+                            {
                                 type: "row", gap: 8, align: "center", children: [
                                     { type: "button", id: "prev", label: "Previous", action: "prev" },
                                     { type: "color", id: "preview-color", value: color, action: "color" },
@@ -75,7 +79,7 @@ definePlugin({
                         if (key === "color") color = value ?? "";
                         else if (key === "prev" || key === "next") {
                             const index = colors.indexOf(color);
-                            color = colors[(Math.max(0, index) + (key === "next" ? 1 : -1) + colors.length) % colors.length];
+                            color = key === "next" ? colors[(index + 1) % colors.length] : colors[index > 0 ? index - 1 : colors.length - 1];
                         } else {
                             const text = key === "copy-name" ? name : key === "copy-path" ? action : key === "copy-color" ? color : "";
                             if (text && copyToClipboard?.(text)) showToast?.("Copied", "success");
