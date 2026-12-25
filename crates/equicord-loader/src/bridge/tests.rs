@@ -4399,7 +4399,7 @@ fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
     );
     assert_eq!(
         crate::plugin_api::frecency::current(),
-        r#"{"favoriteGifs":{"gifs":{},"hideTooltip":false}}"#
+        r#"{"favoriteGifs":{"gifs":{},"hideTooltip":false},"favoriteEmojis":{"emojis":[]}}"#
     );
     plugins::unregister("TestFrecency");
     plugins::unregister("SaveFavoriteGIFs");
@@ -8676,6 +8676,85 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
 
     settings_model::set("plugins.SpotifyCrack.keepSpotifyActivityOnIdle", false);
     crate::api::state::reset();
+}
+
+#[test]
+fn favorite_emote_slider_moves_the_selected_item_before_saving() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name DragFavoriteEmotes\n"))
+        .unwrap();
+    rig.load(
+        "DragFavoriteEmotes",
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            stores: {
+                ...equicord.stores,
+                loadFrecency: async () => ({favoriteEmojis:{emojis:["wave","heart","fire"]}}),
+                reorderFavoriteEmojis: order => equicord.storage.set("order",order)
+            },
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                Promise.resolve().then(async () => {
+                    await options.onAction("pick-1");
+                    await options.onAction("move","3");
+                    await options.onAction("save");
+                });
+                return { update() {}, close: options.onClose };
+            }}}
+        });"#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    rig.ui_action("DragFavoriteEmotes", "", "reorder", None);
+    rig.pump();
+    assert_eq!(
+        rig.storage("DragFavoriteEmotes")["order"],
+        json!(["wave", "fire", "heart"])
+    );
+    rig.disable("DragFavoriteEmotes");
+}
+
+#[test]
+fn favorite_emotes_only_save_a_permutation_of_the_stored_list() {
+    use crate::plugin_api::frecency;
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    frecency::set(&frecency::emoji_order(&["wave".into(), "heart".into()]));
+    rig.load(
+        "TestEmoteOrder",
+        r#"equicord.definePlugin({
+        async start() {
+            try {
+                await equicord.stores.reorderFavoriteEmojis(["heart","heart"]);
+            } catch {
+                equicord.storage.set("rejected",true);
+            }
+            await equicord.stores.reorderFavoriteEmojis(["heart","wave"]);
+            await equicord.stores.reorderFavoriteEmojis(["heart","wave"]);
+            equicord.storage.set("saved",equicord.stores.frecency().favoriteEmojis.emojis);
+        }
+    });"#,
+    );
+    rig.pump();
+    assert_eq!(
+        rig.storage("TestEmoteOrder"),
+        json!({"rejected":true, "saved":["heart","wave"]})
+    );
+    let requests = rest.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["method"], "PATCH");
+    assert_eq!(requests[0]["path"], "/users/@me/settings-proto/2");
+    assert_eq!(
+        requests[0]["body"]["settings"],
+        frecency::emoji_order(&["heart".into(), "wave".into()])
+    );
+    frecency::reset();
 }
 
 #[test]

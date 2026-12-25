@@ -570,7 +570,7 @@ fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     out.push(value as u8);
 }
 
-fn put_len(out: &mut Vec<u8>, number: u32, payload: &[u8]) {
+pub(in crate::plugin_api) fn put_len(out: &mut Vec<u8>, number: u32, payload: &[u8]) {
     put_varint(out, u64::from(number) << 3 | 2);
     put_varint(out, payload.len() as u64);
     out.extend_from_slice(payload);

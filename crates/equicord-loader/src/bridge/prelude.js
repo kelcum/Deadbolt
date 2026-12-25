@@ -1103,6 +1103,16 @@
         frecency: () => JSON.parse(host.frecencyOp("get", "")) ?? undefined,
         loadFrecency: async () => stores.frecency()
             ?? JSON.parse(host.frecencyOp("set", String((await request("GET")("/users/@me/settings-proto/2")).body?.settings ?? ""))),
+        async reorderFavoriteEmojis(order) {
+            const current = (await stores.loadFrecency()).favoriteEmojis.emojis;
+            if (!Array.isArray(order) || current.length !== order.length ||
+                JSON.stringify([...current].sort()) !== JSON.stringify([...order].sort())) throw new Error("Favorites changed. Reopen the list.");
+            if (current.every((item, i) => item === order[i])) return;
+            const settings = host.frecencyOp("encodeEmojiOrder", JSON.stringify(order));
+            if (!settings) throw new Error("Invalid emoji order");
+            await request("PATCH")({ url: "/users/@me/settings-proto/2", body: { settings } });
+            host.frecencyOp("merge", settings);
+        },
         profile: (userId, guildId) => queryStore("profile", String(userId), guildId ? String(guildId) : ""),
     });
 

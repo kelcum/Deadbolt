@@ -708,8 +708,20 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     host.set(
         "frecencyOp",
         Function::new(ctx.clone(), |op: String, proto: String| {
-            if op == "set" {
-                crate::plugin_api::frecency::set(&proto);
+            match op.as_str() {
+                "set" => crate::plugin_api::frecency::set(&proto),
+                "encodeEmojiOrder" => {
+                    return serde_json::from_str::<Vec<String>>(&proto)
+                        .map(|ids| crate::plugin_api::frecency::emoji_order(&ids))
+                        .unwrap_or_default();
+                }
+                "merge" => crate::plugin_api::frecency::ingest(
+                    "USER_SETTINGS_PROTO_UPDATE",
+                    &serde_json::json!({
+                        "settings": { "type": 2, "proto": proto }, "partial": true
+                    }),
+                ),
+                _ => {}
             }
             crate::plugin_api::frecency::current()
         })?,
