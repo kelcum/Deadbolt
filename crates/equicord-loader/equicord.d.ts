@@ -866,6 +866,7 @@ declare namespace Equicord {
             shuffling?: boolean;
             repeating?: boolean;
         } | null;
+        setDevBanner?(text: string | null): boolean;
         setMusicLyrics?(data: { trackId: string; line: string } | null): boolean;
         setExternalMusicState?(data: {
             service: string;

@@ -16962,6 +16962,7 @@ fn full_vc_pfp_registers_native_tile_styles() {
 
 #[test]
 fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
+    plugins::natives::register_os();
     let mut rig = Rig::new();
     crate::api::state::reset();
     plugins::natives::register("getDebugInfo", |_| {
@@ -17022,15 +17023,13 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
         .render_ui("DiscordDevBanner", "format")
         .expect("DiscordDevBanner.format");
     assert_valid_ui_node(&dev_ui, "DiscordDevBanner.format");
-    let banner = || {
-        crate::plugin_api::extensions::all_entries()
+    let banner = || crate::plugin_api::user_area::dev_banner_text().unwrap_or_default();
+    assert_eq!(banner(), "{equicordIcon} Equicord 1.2.3 (012345678)");
+    assert!(
+        !crate::plugin_api::extensions::all_entries()
             .into_iter()
-            .find(|entry| entry.owner == "DiscordDevBanner")
-            .unwrap()
-            .meta["node"]["text"]
-            .clone()
-    };
-    assert_eq!(banner(), "◆ Equicord 1.2.3 (012345678)");
+            .any(|entry| entry.owner == "DiscordDevBanner")
+    );
     rig.ui_action(
         "DiscordDevBanner",
         "format",
@@ -17038,6 +17037,8 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
         Some("{buildChannel} {buildNumber} ({buildHash}){newline}{clientName} {clientVersion}"),
     );
     assert_eq!(banner(), "Stable 123456 (abc12345)\nDiscord Phoenix v2.0.123456");
+    rig.disable("DiscordDevBanner");
+    assert_eq!(crate::plugin_api::user_area::dev_banner_text(), None);
     plugins::natives::register("getDebugInfo", plugins::natives::get_debug_info);
 
     crate::api::state::reset();
