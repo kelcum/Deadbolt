@@ -35,14 +35,9 @@ fn rgba(source: &Value) -> Result<RgbaImage, &'static str> {
     RgbaImage::from_raw(w, h, data).ok_or("Expected RGBA pixels.")
 }
 
-pub(crate) fn run(args: &[Value]) -> Result<Value, String> {
-    let [Value::String(op), Value::Array(items), width, height] = args else {
-        return Err("Invalid image request.".into());
-    };
-    let _slot = Slot::acquire()?;
-    let width = number(width)?;
-    let height = number(height)?;
-    let job = match (op.as_str(), items.as_slice()) {
+pub(crate) fn prepare(op: &str, items: &[Value], width: u32, height: u32) -> Result<(Slot, Job), String> {
+    let slot = Slot::acquire()?;
+    let job = match (op, items) {
         ("decode", [data]) => Job::Decode(bytes(data)?),
         ("text", [options]) => {
             size(width, 1)?;
@@ -137,7 +132,11 @@ pub(crate) fn run(args: &[Value]) -> Result<Value, String> {
         }
         _ => return Err("Invalid image operation or frame count.".into()),
     };
-    match job.run().map_err(|e| e.to_string())? {
+    Ok((slot, job))
+}
+
+pub(crate) fn encode(output: Output) -> Result<Value, String> {
+    match output {
         Output::Bytes(data) if data.len() <= BYTES => Ok(Value::String(STANDARD.encode(data))),
         Output::Frames(frames) if frames.iter().map(|f| f.buffer().as_raw().len()).sum::<usize>() <= BYTES => {
             Ok(Value::Array(frames.into_iter().map(|f| {
@@ -148,6 +147,15 @@ pub(crate) fn run(args: &[Value]) -> Result<Value, String> {
         }
         _ => Err("Image exceeds the worker limit.".into()),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn run(args: &[Value]) -> Result<Value, String> {
+    let [Value::String(op), Value::Array(items), width, height] = args else {
+        return Err("Invalid image request.".into());
+    };
+    let (_slot, job) = prepare(op, items, number(width)?, number(height)?)?;
+    encode(job.run().map_err(|e| e.to_string())?)
 }
 
 #[test]

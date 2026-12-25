@@ -136,12 +136,19 @@ fn get(path: &str) -> Value {
     json!({ "node": empty_node || !children(path).is_empty() })
 }
 
+fn is_protected(path: &str) -> bool {
+    path == "stardust" || path.starts_with("stardust.")
+}
+
 fn delete(path: &str, quiet: bool) {
+    if is_protected(path) {
+        return;
+    }
     let under = format!("{path}.");
     let keys: Vec<String> = settings_model::with_read(|values| {
         values
             .keys()
-            .filter(|key| *key == path || key.starts_with(&under))
+            .filter(|key| (*key == path || key.starts_with(&under)) && !is_protected(key))
             .cloned()
             .collect()
     });
@@ -154,6 +161,9 @@ fn delete(path: &str, quiet: bool) {
 }
 
 fn set(path: &str, value: &Value, quiet: bool) -> Result<(), String> {
+    if is_protected(path) {
+        return Err(format!("{path} is read-only"));
+    }
     let plugin_path = path.strip_prefix("plugins.").and_then(|rest| rest.split_once('.'));
     if is_node(path)
         && let Some(object) = value.as_object()
@@ -197,11 +207,17 @@ pub fn dispatch(op: &str, payload: &Value) -> Result<Value, String> {
         "get" => Ok(get(path)),
         "set" => set(path, &payload["value"], quiet).map(|()| Value::Null),
         "delete" => {
+            if is_protected(path) {
+                return Err(format!("{path} is read-only"));
+            }
             delete(path, quiet);
             Ok(Value::Null)
         }
         "move" => {
             let to = payload["value"].as_str().ok_or("move expects a target path")?;
+            if is_protected(path) || is_protected(to) {
+                return Err(format!("{path} is read-only"));
+            }
             if let Some(value) = settings_model::value(path)
                 && set(to, &value, false).is_ok()
             {
