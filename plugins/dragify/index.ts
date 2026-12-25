@@ -144,10 +144,15 @@ definePlugin({
                 return;
             }
 
+            const guild = GuildStore.getGuild(id);
+            if (!guild) return;
+            const preferred = [drop.channel, guild.system_channel_id, guild.rules_channel_id, guild.public_updates_channel_id];
             const channels = ChannelStore.getChannels().filter(ch =>
-                ch.guild_id === id && [0, 5, 2].includes(ch.type) && PermissionStore.can(PermissionsBits.CREATE_INSTANT_INVITE, ch)
+                ch.guild_id === id && ![1, 3, 4, 10, 11, 12].includes(ch.type) &&
+                PermissionStore.can(PermissionsBits.CREATE_INSTANT_INVITE, ch)
             );
-            const channel = channels.find(ch => ch.id === drop.channel) ?? channels.find(ch => ch.type === 0) ?? channels[0];
+            const channel = preferred.map(key => channels.find(ch => ch.id === key)).find(Boolean) ??
+                channels.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.id.localeCompare(b.id))[0];
             if (!channel) {
                 showToast?.("No channel available for invites.", "warning");
                 return;
@@ -158,8 +163,9 @@ definePlugin({
                 if (settings.store.reuseExistingInvites) {
                     const { body } = await RestAPI.get({ url });
                     code = body.find((invite: Record<string, any>) =>
+                        typeof invite?.code === "string" && invite.code &&
                         (!invite.expires_at || Date.parse(invite.expires_at) > Date.now()) &&
-                        (!invite.max_uses || invite.uses < invite.max_uses)
+                        (!invite.max_uses || invite.uses == null || invite.uses < invite.max_uses)
                     )?.code;
                 } else {
                     const { body } = await RestAPI.post({ url, body: {

@@ -14153,7 +14153,21 @@ fn dragify_inserts_only_on_a_drop_in_the_same_chat() {
                 ...equicord.stores,
                 activeChannelId: () => equicord.storage.get("channel") || "123",
                 channel: id => ({ id, guild_id: "123" }),
+                me: () => ({id:"me"}),
+                guild: id => ({id, owner_id:"me", system_channel_id:"category", rules_channel_id:"rules"}),
+                channels: () => [
+                    {id:"general",guild_id:"123456789012345678",type:0},
+                    {id:"category",guild_id:"123456789012345678",type:4},
+                    {id:"rules",guild_id:"123456789012345678",type:5},
+                ],
                 user: id => ({ id }),
+            },
+            RestAPI: {
+                async get({url}) {
+                    equicord.storage.set("requested",url);
+                    return {body:[{}, {code:"expired",expires_at:"2000-01-01"}, {code:"used",max_uses:1,uses:1}, {code:"valid",max_uses:2}]};
+                },
+                async post() { equicord.storage.set("created",true); return {body:{}}; },
             },
             composer: { insertText: text => equicord.storage.set("inserted", text) },
             SurfaceClasses: {
@@ -14183,6 +14197,14 @@ fn dragify_inserts_only_on_a_drop_in_the_same_chat() {
     rig.after("test-switch", "{}");
     rig.after("equicord:mouseup", r#"{"button":0,"clientX":80,"clientY":15}"#);
     assert_eq!(rig.storage("Dragify")["inserted"], "<#123456789012345678>");
+    settings_model::set("plugins.Dragify.reuseExistingInvites", true);
+    rig.after("test-drag", r#"{"kind":"guild"}"#);
+    rig.after("equicord:mouseup", r#"{"button":0,"clientX":80,"clientY":15}"#);
+    rig.pump();
+    assert_eq!(rig.storage("Dragify")["requested"], "/channels/rules/invites");
+    assert_eq!(rig.storage("Dragify")["inserted"], "https://discord.gg/valid");
+    assert!(rig.storage("Dragify")["created"].is_null());
+    settings_model::set("plugins.Dragify.reuseExistingInvites", false);
     rig.disable("Dragify");
 }
 
