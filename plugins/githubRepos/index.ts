@@ -206,14 +206,15 @@ definePlugin({
             if (!connection?.name) return null;
             const key = `${connection.id ?? ""}:${connection.name.toLowerCase()}`;
             const loaded = await loadProfileRepos(connection, key);
-            const personal = loaded.groups.find(group => group.key === PERSONAL_GROUP_KEY);
-            if (!active || !personal?.repos.length) return null;
+            const group = loaded.groups.find(group => group.key === PERSONAL_GROUP_KEY) ?? loaded.groups[0];
+            if (!active || !group?.repos.length) return null;
+            const count = Math.max(loaded.totalRepos, group.repos.length);
             return {
                 type: "profile_collection",
                 label: "GitHub Repositories",
                 action: key,
-                count: Math.max(loaded.totalRepos, personal.repos.length),
-                previews: personal.repos.slice(0, 3).map(({ language }) => {
+                count,
+                previews: group.repos.slice(0, count === 4 ? 4 : 3).map(({ language }) => {
                     const topic = languageSlug(language);
                     return {
                         src: `https://raw.githubusercontent.com/github/explore/main/topics/${topic}/${topic}.png`,

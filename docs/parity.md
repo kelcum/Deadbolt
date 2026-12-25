@@ -128,7 +128,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | ghosted | DM decorators and the counter use the same filters. The list opens DMs and clears individual entries or all entries. Group DM placement still needs a live check. |
 | gifCollections | The GIF picker and toolbox open a collection browser with sending, rename, move, copy, remove and delete. Previews use images and lack video playback. No inline collection context menus. |
 | gifMaker | Message and image menus support attachments and embedded images. Speech bubbles use sliders. Preview shows the first edited frame. Missing video, Google Fonts, GIF picker editing and direct sending. |
-| githubRepos | profile section is a generic button shown for every user instead of a repo preview with language icons; no GitHub profile tab |
+| githubRepos | Linked profiles show language icons and open a repository browser with organization groups. No dedicated GitHub tab in the full profile. |
 | globalBadges | No CSP allow host notice. Needs Tested: round icons, both badge copy actions and the server invite modal |
 | guildPickerDumper | emoji and Lottie sticker URLs use cdn.discordapp.com instead of the media proxy |
 | hideAttachments | hidden messages fetched from history after start are not re-hidden (only cached messages and MESSAGE_CREATE or UPDATE are stripped); messages outside the cached last 50 of a channel show the button even without media |

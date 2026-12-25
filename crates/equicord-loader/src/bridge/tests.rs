@@ -12538,7 +12538,7 @@ fn profile_collections_hide_empty_songs_and_system_only_reviews() {
 }
 
 #[test]
-fn profile_collections_preview_three_items_in_profile_order() {
+fn profile_collections_show_four_icons_when_no_overflow_tile_is_needed() {
     use crate::plugin_api::profile_sections::test_sections;
 
     let mut rig = Rig::new();
@@ -12556,14 +12556,17 @@ fn profile_collections_preview_three_items_in_profile_order() {
                 ...equicord,
                 stores: {
                     ...equicord.stores,
-                    profile: () => ({ connected_accounts: [{ type: "github", name: "thororen" }] }),
+                    profile: id => ({ connected_accounts: [{ type: "github", name: id === "123456789012345678" ? "orgonly" : "thororen" }] }),
                 },
             }, async url => {
                 const path = String(url);
                 let data = [];
                 if (path.includes("reviewdb")) data = { reviewCount: 28, reviews: [3, 0, 0, 0].map(type => ({ type, sender: { username: "nobody", discordID: "1" } })) };
+                else if (path.endsWith("/orgonly/orgs")) data = [{login:"team"}];
+                else if (path.includes("/users/orgonly/repos?")) data = [];
+                else if (path.includes("/orgs/team/repos?")) data = [{language:"Lua"}];
                 else if (path.includes("/repos?")) data = ["TypeScript", "Markdown", "TypeScript", "Rust"].map(language => ({ language }));
-                else if (path.endsWith("/thororen")) data = { login: "thororen", public_repos: 30 };
+                else if (path.endsWith("/thororen")) data = { login: "thororen", public_repos: 4 };
                 else if (path.includes("/api/data/")) data = Array(6).fill("https://open.spotify.com/track/example");
                 else if (path.includes("/oembed?")) data = { thumbnail_url: "https://example.com/art.jpg" };
                 return { ok: true, headers: { get: () => null }, json: async () => data };
@@ -12580,21 +12583,33 @@ fn profile_collections_preview_three_items_in_profile_order() {
         .map(|(_, _, node, collection)| {
             assert!(*collection);
             assert_eq!(node["type"], "profile_collection");
-            assert_eq!(node["previews"].as_array().unwrap().len(), 3);
+            let expected = if node["count"] == 4 { 4 } else { 3 };
+            assert_eq!(node["previews"].as_array().unwrap().len(), expected);
             (node["label"].as_str().unwrap(), node["count"].as_u64().unwrap())
         })
         .collect();
     assert_eq!(
         summaries,
-        [("User Reviews", 28), ("GitHub Repositories", 30), ("Song Spotlight", 6)]
+        [("User Reviews", 28), ("GitHub Repositories", 4), ("Song Spotlight", 6)]
     );
     assert_eq!(rows[0].2["previews"][0]["userId"], "1");
     assert_eq!(rows[1].2["previews"][0]["text"], "TS");
+    assert_eq!(rows[1].2["previews"][3]["text"], "R");
     assert_eq!(
         rows[1].2["previews"][1]["src"],
         "https://raw.githubusercontent.com/github/explore/main/topics/markdown/markdown.png"
     );
     assert_eq!(rows[2].2["previews"][0]["src"], "https://example.com/art.jpg");
+    let org_user = 123456789012345678;
+    test_sections(org_user, false);
+    rig.pump();
+    let rows = test_sections(org_user, false);
+    let (_, _, github, _) = rows
+        .iter()
+        .find(|(_, _, node, _)| node["label"] == "GitHub Repositories")
+        .unwrap();
+    assert_eq!(github["count"], 1);
+    assert_eq!(github["previews"][0]["text"], "L");
 }
 
 #[test]
