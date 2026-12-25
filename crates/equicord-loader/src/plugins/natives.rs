@@ -696,6 +696,14 @@ try {
     register("getDebugInfo", get_debug_info);
     register("relaunch", relaunch);
     register("listPluginSettings", list_plugin_settings);
+    register("openSettingsFolder", |_| {
+        crate::components::settings::tabs::equicord::open_settings_folder();
+        Ok(Value::Null)
+    });
+    register("checkForUpdates", |_| {
+        crate::components::settings::tabs::updater::check();
+        Ok(Value::Null)
+    });
     register("openEquicordSettings", |args| {
         let title = args[0].as_str().ok_or("Expected a settings page")?;
         if title == "QuickCSS" {
