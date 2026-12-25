@@ -2461,6 +2461,10 @@ fn talk_in_reverse_reverses_messages() {
     assert_eq!(rig.send("hello there"), "hello there");
     rig.click("chat_button", "TalkInReverse", "talk-in-reverse-toggle", json!({}));
     assert_eq!(rig.send("hello there"), "ereht olleh");
+    assert_eq!(rig.send("x😄y"), "y😄x");
+    assert_eq!(rig.send("/help"), "/help");
+    rig.click("chat_button", "TalkInReverse", "talk-in-reverse-toggle", json!({}));
+    assert_eq!(rig.send("hello there"), "hello there");
     plugins::unregister("TalkInReverse");
 }
 
