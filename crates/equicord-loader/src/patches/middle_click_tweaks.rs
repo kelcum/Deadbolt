@@ -534,7 +534,19 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
                 serde_json::json!({ "ctrl": flags[0] != 0, "alt": flags[1] != 0, "shift": flags[2] != 0, "meta": flags[3] != 0 })
             };
             if kind == MODIFIERS_CHANGED {
-                gateway::emit("equicord:modifiers", &held(0x04).to_string());
+                let modifiers = held(0x04);
+                #[cfg(windows)]
+                let modifiers = {
+                    use crate::plugin_api::extensions::key_held;
+                    let mut data = modifiers;
+                    for (name, left) in [("ctrl", 0xa2), ("alt", 0xa4), ("shift", 0xa0), ("meta", 0x5b)] {
+                        if data[name] == true && key_held(left + 1) && !key_held(left) {
+                            data["right"][name] = true.into();
+                        }
+                    }
+                    data
+                };
+                gateway::emit("equicord:modifiers", &modifiers.to_string());
                 return false;
             }
             let text = |at: usize| {
@@ -559,6 +571,10 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
                 return false;
             }
             data["repeat"] = (event.add(0x40).read() != 0).into();
+            #[cfg(windows)]
+            if let Some(code) = numpad_code(key, crate::plugin_api::extensions::key_held) {
+                data["code"] = code.into();
+            }
             let data = data.to_string();
             if KEYBOARD_ONLY
                 && !(key.eq_ignore_ascii_case("f1") && settings_model::get_or("plugins.NoF1.enabled", false))
@@ -850,9 +866,36 @@ fn passive_keyboard_entry(image: &Image) -> Result<usize, String> {
     Err("unrecognized PlatformInput key layout".into())
 }
 
+#[cfg(windows)]
+fn numpad_code(key: &str, held: impl Fn(i32) -> bool) -> Option<String> {
+    let (vk, code) = match key {
+        "*" => (0x6a, "Multiply"),
+        "+" => (0x6b, "Add"),
+        "-" => (0x6d, "Subtract"),
+        "." | "," => (0x6e, "Decimal"),
+        "/" => (0x6f, "Divide"),
+        _ if let [digit @ b'0'..=b'9'] = key.as_bytes()
+            && !held(i32::from(*digit)) =>
+        {
+            (0x60 + i32::from(*digit - b'0'), key)
+        }
+        _ => return None,
+    };
+    held(vk).then(|| format!("Numpad{code}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn numpad_does_not_capture_top_row_digits() {
+        assert_eq!(numpad_code("7", |key| key == 0x67).as_deref(), Some("Numpad7"));
+        assert_eq!(numpad_code("7", |key| matches!(key, 0x37 | 0x67)), None);
+        assert_eq!(numpad_code("7", |_| false), None);
+        assert_eq!(numpad_code("*", |key| key == 0x6a).as_deref(), Some("NumpadMultiply"));
+    }
 
     #[test]
     fn middle_click_paste_respects_input_focus_and_the_time_limit() {

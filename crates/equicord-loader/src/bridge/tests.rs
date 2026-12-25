@@ -3878,6 +3878,59 @@ fn new_guild_settings_ignores_existing_guilds_and_handles_new_join() {
 }
 
 #[test]
+fn toggle_video_bind_matches_right_modifiers_and_numpad_codes() {
+    let mut rig = Rig::new();
+    let plugin = "ToggleVideoBind";
+    settings_model::set("plugins.ToggleVideoBind.enabled", true);
+    let key = "plugins.ToggleVideoBind.keyBind";
+    settings_model::put(key, json!("ShiftRight"));
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ToggleVideoBind\n"))
+        .unwrap();
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({...equicord,native:{...equicord.native,toggleSelfVideo() {
+            equicord.storage.set("count",(equicord.storage.get("count") ?? 0) + 1);
+        }}});
+        "#,
+        ]
+        .concat(),
+    );
+    rig.after(
+        "equicord:modifiers",
+        r#"{"ctrl":true,"shift":true,"meta":false,"alt":false}"#,
+    );
+    assert_eq!(rig.storage(plugin)["count"], Value::Null);
+    rig.after(
+        "equicord:modifiers",
+        r#"{"ctrl":true,"shift":false,"meta":false,"alt":false}"#,
+    );
+    rig.after(
+        "equicord:modifiers",
+        r#"{"ctrl":true,"shift":true,"meta":false,"alt":false,"right":{"shift":true}}"#,
+    );
+    assert_eq!(rig.storage(plugin)["count"], 1);
+    settings_model::put(key, json!("Numpad7"));
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    rig.after(
+        "equicord:keydown",
+        r#"{"key":"7","ctrl":true,"shift":true,"alt":false}"#,
+    );
+    assert_eq!(rig.storage(plugin)["count"], 1);
+    rig.after(
+        "equicord:keydown",
+        r#"{"key":"7","code":"Numpad7","ctrl":true,"shift":true,"alt":false}"#,
+    );
+    assert_eq!(rig.storage(plugin)["count"], 2);
+    settings_model::remove(key);
+}
+
+#[test]
 fn toast_context_menu_acknowledges_only_the_clicked_unread_message() {
     use crate::api::state;
     use crate::plugin_api::notifications::{CARDS, card};
