@@ -25,6 +25,7 @@ const AUDIO_EXTENSIONS = new Set(["mp3", "wav", "ogg", "aac", "m4a", "wma", "fla
 interface GifEntry {
     id: string;
     src: string;
+    thumbnail?: string;
     url: string;
     width: number;
     height: number;
@@ -100,6 +101,7 @@ function normalizeGif(raw: any): GifEntry | null {
             id: typeof raw.id === "string" && raw.id ? raw.id : makeId(settings.store.itemPrefix || "gc-item:"),
             src,
             url,
+            thumbnail: typeof raw.thumbnail === "string" && /^https:\/\//i.test(raw.thumbnail) ? raw.thumbnail : undefined,
             width: typeof raw.width === "number" ? raw.width : 256,
             height: typeof raw.height === "number" ? raw.height : 256,
             addedAt: typeof raw.addedAt === "number" ? raw.addedAt : undefined,
@@ -174,6 +176,7 @@ async function refreshExpiredUrls(): Promise<number> {
         for (const gif of col.gifs) {
             if (isCdnUrlExpired(gif.src)) expired.add(gif.src);
             if (isCdnUrlExpired(gif.url)) expired.add(gif.url);
+            if (gif.thumbnail && isCdnUrlExpired(gif.thumbnail)) expired.add(gif.thumbnail);
         }
     }
     const urls = [...expired];
@@ -198,9 +201,11 @@ async function refreshExpiredUrls(): Promise<number> {
         for (const gif of col.gifs) {
             const newSrc = refreshedMap[gif.src] ?? gif.src;
             const newUrl = refreshedMap[gif.url] ?? gif.url;
-            if (newSrc !== gif.src || newUrl !== gif.url) {
+            const thumbnail = gif.thumbnail && (refreshedMap[gif.thumbnail] ?? gif.thumbnail);
+            if (newSrc !== gif.src || newUrl !== gif.url || thumbnail !== gif.thumbnail) {
                 gif.src = newSrc;
                 gif.url = newUrl;
+                gif.thumbnail = thumbnail;
                 updated++;
                 colDirty = true;
             }
@@ -244,6 +249,7 @@ async function extractGifFromEvent(event: Equicord.UiClickEvent, attachmentId?: 
                 return {
                     id: makeId(settings.store.itemPrefix || "gc-item:"),
                     src: e.video.proxy_url || e.video.url,
+                    thumbnail: e.thumbnail?.proxy_url || e.thumbnail?.url,
                     url,
                     width: e.video.width || 256,
                     height: e.video.height || 256,
@@ -357,7 +363,7 @@ function openCollections() {
             for (const [i, gif] of items.entries()) {
                 children.push({
                     type: "row", align: "center", gap: 8, children: [
-                        { type: "image", src: gif.src, width: 96, height: 72, radius: 4 },
+                        { type: "image", src: gif.thumbnail || gif.src, width: 96, height: 72, radius: 4 },
                         { type: "text", text: `${gif.width} x ${gif.height}`, color: "muted" },
                         { type: "button", id: `send-${i}`, label: "Send", action: `send:${i}`, disabled: !channel || channel === "0" },
                         { type: "button", id: `copy-${i}`, label: "Copy Link", action: `copy:${i}`, variant: "secondary" },
@@ -371,7 +377,7 @@ function openCollections() {
             for (const [i, col] of targets.entries()) {
                 children.push({
                     type: "row", align: "center", gap: 12, action: `open:${i}`, children: [
-                        { type: "image", src: col.src, width: 80, height: 56, radius: 4 },
+                        { type: "image", src: col.gifs.at(-1)?.thumbnail || col.src, width: 80, height: 56, radius: 4 },
                         { type: "text", text: stripPrefix(col.name), weight: 600 },
                         { type: "text", text: String(col.gifs.length), color: "muted" },
                     ],
@@ -525,9 +531,14 @@ function openCreateCollectionModal(gif: GifEntry): void {
     });
 }
 
-const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, messageId, attachmentId }) => {
+const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, messageId, attachmentId, navId, emojiId }) => {
+    if (navId === "image-context" && (!channelId || !messageId || emojiId)) return;
     const msg = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
     if (msg && !msg.attachments?.length && !msg.embeds?.length) return;
+    if (attachmentId && msg) {
+        const attachment = msg.attachments?.find((file: { id: string }) => file.id === attachmentId);
+        if (!attachment || attachment.content_type && !/^(image|video)\//i.test(attachment.content_type)) return;
+    }
     const rows: Equicord.ContextMenuChildItem[] = [];
     if (settings.store.showCopyImageLink) {
         rows.push({
@@ -759,6 +770,7 @@ definePlugin({
 
     contextMenus: {
         "message": addCollectionPatch,
+        "image-context": addCollectionPatch,
         "gif-picker": addCollectionPatch,
     },
 

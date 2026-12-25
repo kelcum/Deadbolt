@@ -13277,15 +13277,19 @@ fn gif_collections_move_and_send_the_selected_gif_from_the_picker() {
             stores: {...equicord.stores, activeChannelId: () => "123"},
             dataStore: {
                 ...equicord.dataStore,
-                get: async () => [{name:"gc:A",gifs:["https://example.org/a.gif"]},{name:"gc:B",gifs:[]}],
-                set: async (_, cols) => equicord.storage.set("counts", cols.map(c => c.gifs.length))
+                get: async () => [{name:"gc:A",gifs:[{src:"https://example.org/a.mp4",thumbnail:"https://example.org/poster.png",url:"https://example.org/share"}]},{name:"gc:B",gifs:[]}],
+                set: async (_, cols) => equicord.storage.set("collections", cols)
             },
             ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                equicord.storage.set("cover", options.body.children[0].children[0].src);
                 Promise.resolve().then(async () => {
                     for (const action of ["open:0","move:0","open:0","back","open:1","send:0"])
                         await options.onAction(action);
                 });
-                return { update() {}, close() {} };
+                return { update({body}) {
+                    if (body?.children[0]?.children?.[0]?.width === 96)
+                        equicord.storage.set("preview", body.children[0].children[0].src);
+                }, close() {} };
             }}}
         });"#,
         ]
@@ -13305,11 +13309,31 @@ fn gif_collections_move_and_send_the_selected_gif_from_the_picker() {
         r#"{"slot":"gif_picker","owner":"GifCollections","id":"gif-collections","action":"collections"}"#,
     );
     rig.pump();
-    assert_eq!(rig.storage("GifCollections")["counts"], json!([0, 1]));
+    let stored = rig.storage("GifCollections");
+    assert_eq!(stored["cover"], "https://example.org/poster.png");
+    assert_eq!(stored["preview"], stored["cover"]);
+    assert_eq!(stored["collections"][0]["gifs"], json!([]));
+    assert_eq!(stored["collections"][1]["gifs"][0]["src"], "https://example.org/a.mp4");
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"1","channel_id":"2","attachments":[{"id":"3","url":"https://example.org/a.gif"},{"id":"4","url":"https://example.org/b.gif"}]}"#,
+    );
+    rig.before(crate::plugin_api::context_menu::PATCH_EVENT, r#"{"navId":"image-context","navIds":["image-context"],"channelId":"2","messageId":"1","attachmentId":"4","children":[]}"#);
+    rig.click(
+        "context_menu",
+        "GifCollections",
+        "gc:A",
+        json!({"target":"image-context","channelId":"2","messageId":"1","attachmentId":"4"}),
+    );
+    assert_eq!(
+        rig.storage("GifCollections")["collections"][0]["gifs"][0]["url"],
+        "https://example.org/b.gif"
+    );
+    crate::api::state::reset();
     let requests = rest.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["path"], "/channels/123/messages");
-    assert_eq!(requests[0]["body"]["content"], "https://example.org/a.gif");
+    assert_eq!(requests[0]["body"]["content"], "https://example.org/share");
     settings_model::set("plugins.GifCollections.onlyShowCollections", false);
     rig.disable("GifCollections");
 }
