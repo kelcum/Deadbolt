@@ -182,7 +182,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | newPluginsManager | Groups required plugins separately with a tooltip on their locked switches. Continue does not restart the client after changes that need it. |
 | noBlockedMessages | Filters gateway events and rendered history, including replies and BlockKeywords matches. Missing thread starter regrouping and cleanup of trailing dividers. |
 | noF1 | Keyboard dispatch cancels plain F1 and keeps modified shortcuts. AppKit also checks modifiers. Needs live confirmation on Windows, Linux and macOS. |
-| noMaskedUrlPaste | does not change paste over selected text; only unmasks links whose label is itself a URL on send and edit, a masked link with plain selected text as label is kept |
+| noMaskedUrlPaste | On x64 a single HTTP or HTTPS link replaces selected chat text through the plain paste path. Preserves authored Markdown. Needs live confirmation and arm64 editor support. |
 | noMiddleClickPaste | keeps the middle button release from Phoenix like upstream, unclear whether Phoenix pastes the primary selection on middle click at all, and if it does on press, keeping the release does not stop it; not hidden on Windows and macOS |
 | noMosaic | inlineVideo only registers web class CSS, unclear it has any effect on Phoenix, videos not played inline |
 | noPendingCount | hides the incoming friend requests themselves (dropped from READY and RELATIONSHIP_ADD) instead of only the count; message requests are turned into normal DMs instead of keeping the requests tab and hiding only the badge |

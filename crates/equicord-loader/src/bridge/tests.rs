@@ -5903,10 +5903,8 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
     plugins::unregister("WhitelistedEmojis");
 
     rig.builtin("NoMaskedUrlPaste");
-    assert_eq!(
-        rig.send("[https://canary.discord.com/channels/1/2/3](https://canary.discord.com/channels/1/2/3)"),
-        "https://canary.discord.com/channels/1/2/3"
-    );
+    let authored = "[https://example.org](https://example.org)";
+    assert_eq!(rig.send(authored), authored);
     plugins::unregister("NoMaskedUrlPaste");
 }
 
