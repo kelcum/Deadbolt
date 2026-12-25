@@ -1,5 +1,7 @@
+import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -27,12 +29,35 @@ function resolveAttachmentUrl(att: any): string | undefined {
     return undefined;
 }
 
-function findTextAttachment(msg: Record<string, any> | undefined): any {
-    if (!msg) return undefined;
-    const direct = Array.isArray(msg.attachments) ? msg.attachments.find(isTextAttachment) : undefined;
-    if (direct) return direct;
-    const snapAtts = msg.message_snapshots?.[0]?.message?.attachments;
-    return Array.isArray(snapAtts) ? snapAtts.find(isTextAttachment) : undefined;
+function textAttachments(msg: Record<string, any> | undefined): Record<string, any>[] {
+    const files: Record<string, any>[] = Array.isArray(msg?.attachments) ? msg.attachments.filter(isTextAttachment) : [];
+    if (Array.isArray(msg?.message_snapshots)) {
+        for (const snap of msg.message_snapshots) {
+            const attachments = snap?.message?.attachments;
+            if (Array.isArray(attachments)) files.push(...attachments.filter(isTextAttachment));
+        }
+    }
+    return files;
+}
+
+async function copyAttachment(file: Record<string, any>, messageId?: string) {
+    const url = resolveAttachmentUrl(file);
+    if (!active || !url || file.size > MAX_COPY_BYTES) return;
+    try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error();
+        const bytes = await response.bytes();
+        if (!active) return;
+        if (bytes.length > MAX_COPY_BYTES) {
+            showToast?.("File too large to copy.", "danger");
+            return;
+        }
+        if (!copyToClipboard?.(new TextDecoder().decode(bytes))) throw new Error();
+        showToast?.("Copied to clipboard!", "success");
+        flashCopiedFeedback(messageId);
+    } catch {
+        if (active) showToast?.("Could not copy the file.", "danger");
+    }
 }
 
 function flashCopiedFeedback(messageId: string | undefined): void {
@@ -58,9 +83,9 @@ definePlugin({
     messagePopoverButton: {
         icon: "icons/Copy.svg",
         render(message) {
-            const textAtt = findTextAttachment(message);
-            if (message.author && !textAtt) return null;
-            const tooLarge = typeof textAtt?.size === "number" && textAtt.size > MAX_COPY_BYTES;
+            const files = textAttachments(message);
+            if (message.author && !files.length) return null;
+            const tooLarge = files.length > 0 && files.every(file => file.size > MAX_COPY_BYTES);
             const copied = copiedId === message.id;
             return {
                 label: "Copy File Contents",
@@ -70,21 +95,24 @@ definePlugin({
                 async onClick(event) {
                     const msg = await getContextMessage(event);
                     if (!active) return;
-                    const att = findTextAttachment(msg);
-                    const url = resolveAttachmentUrl(att);
-                    if (!url || typeof att.size === "number" && att.size > MAX_COPY_BYTES) return;
-                    void fetch(url)
-                        .then(response => {
-                            if (!response.ok) throw new Error(`Attachment HTTP ${response.status}`);
-                            return response.text();
-                        })
-                        .then(text => {
-                            if (!active) return;
-                            if (!copyToClipboard?.(text)) return;
-                            showToast?.("Copied to clipboard!", "success");
-                            flashCopiedFeedback(event.messageId);
-                        })
-                        .catch(() => { });
+                    const files = textAttachments(msg);
+                    if (files.length === 1) return copyAttachment(files[0], event.messageId);
+                    if (!files.length) return;
+                    const modal = openModal({
+                        title: "Copy File Contents",
+                        body: {
+                            type: "scroll", maxHeight: 360,
+                            children: files.map((file, i) => ({
+                                type: "button", id: "copy-" + i, label: file.filename,
+                                disabled: file.size > MAX_COPY_BYTES, action: String(i),
+                            })),
+                        },
+                        onAction(action) {
+                            const file = files[Number(action)];
+                            if (file) void copyAttachment(file, event.messageId);
+                            modal.close();
+                        },
+                    });
                 },
             };
         },
@@ -92,10 +120,29 @@ definePlugin({
 
     start() {
         active = true;
+        addMessageAccessory("CopyFileContents", ({ message, channelId, messageId }) => {
+            const files = textAttachments(message);
+            if (!files.length) return null;
+            return {
+                type: "row", wrap: true, gap: 4,
+                children: files.map((file, index) => ({
+                    type: "button", id: "copy-" + index, icon: "icons/Copy.svg",
+                    label: file.filename, size: "small", variant: "secondary",
+                    disabled: file.size > MAX_COPY_BYTES, action: `${channelId}:${messageId}:${file.id}`,
+                })),
+            };
+        }, undefined, async event => {
+            const [channelId, messageId, id] = (event.action ?? "").split(":");
+            if (!id) return;
+            const msg = await getContextMessage({ channelId, messageId });
+            const file = textAttachments(msg).find(item => item.id === id);
+            if (file) await copyAttachment(file, messageId);
+        });
     },
 
     stop() {
         active = false;
+        removeMessageAccessory("CopyFileContents");
         if (resetTimer !== undefined) {
             clearTimeout(resetTimer);
             resetTimer = undefined;
