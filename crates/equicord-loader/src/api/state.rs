@@ -652,10 +652,27 @@ fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str
             "self_video": vs.get("self_video").and_then(Value::as_bool).unwrap_or(false),
             "self_stream": vs.get("self_stream").and_then(Value::as_bool).unwrap_or(false),
         });
+        let previous = state
+            .voice_states
+            .get(uid)
+            .filter(|(channel, _)| channel == cid)
+            .and_then(|(_, raw)| serde_json::from_str::<Value>(raw).ok());
+        if let Some(time) = vs["connected_at"]
+            .as_u64()
+            .or_else(|| previous.as_ref()?["connected_at"].as_u64())
+        {
+            entry["connected_at"] = time.into();
+        }
         if let Some(gid) = guild_id.or_else(|| vs.get("guild_id").and_then(Value::as_str)) {
             entry["guild_id"] = Value::String(gid.to_owned());
             if let Some(nick) = vs["member"]["nick"].as_str() {
                 entry["member"] = json!({ "nick": nick });
+            }
+            if let Some(roles) = vs["member"]["roles"]
+                .as_array()
+                .or_else(|| previous.as_ref()?["member"]["roles"].as_array())
+            {
+                entry["member"]["roles"] = Value::Array(roles.clone());
             }
         }
         state

@@ -14456,6 +14456,24 @@ fn better_youtube_embeds_updates_history_and_keeps_each_description() {
 #[test]
 fn call_timer_tracks_the_active_voice_session() {
     let mut rig = Rig::new();
+    use crate::api::state;
+    state::reset();
+    state::ingest("READY", r#"{"user":{"id":"10","username":"me"}}"#);
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 3665;
+    state::ingest(
+        "VOICE_STATE_UPDATE",
+        &json!({"user_id":"10","guild_id":"1","channel_id":"20","connected_at":since,"member":{"roles":["33"]}})
+            .to_string(),
+    );
+    state::ingest(
+        "VOICE_STATE_UPDATE",
+        r#"{"user_id":"10","guild_id":"1","channel_id":"20","self_mute":true}"#,
+    );
+    assert_eq!(state::query("voiceState", "10", "")["member"]["roles"], json!(["33"]));
     rig.builtin("CallTimer");
     let timer = || {
         crate::plugin_api::extensions::all_entries()
@@ -14463,13 +14481,24 @@ fn call_timer_tracks_the_active_voice_session() {
             .find(|e| e.owner == "CallTimer" && e.slot == "user_area")
             .map(|e| e.meta["node"]["text"].clone())
     };
+    assert!(timer().unwrap().as_str().unwrap().starts_with("01:01:"));
     rig.after("READY", r#"{"user":{"id":"10"}}"#);
+    rig.after(
+        "CALL_CREATE",
+        &json!({"channel_id":"21","voice_states":[{"user_id":"10","connected_at":since*1000}]}).to_string(),
+    );
+    assert!(timer().unwrap().as_str().unwrap().starts_with("01:01:"));
+    rig.after("CALL_DELETE", r#"{"channel_id":"22"}"#);
+    assert!(timer().is_some());
+    rig.after("CALL_DELETE", r#"{"channel_id":"21"}"#);
+    assert!(timer().is_none());
     rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"11","channel_id":"20"}"#);
     assert!(timer().is_none());
     rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"10","channel_id":"20"}"#);
     assert!(timer().is_some_and(|text| text.is_string()));
     rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"10","channel_id":null}"#);
     assert!(timer().is_none());
+    state::reset();
 }
 
 #[test]
