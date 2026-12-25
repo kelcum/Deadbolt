@@ -3451,6 +3451,22 @@ fn sticker_blocker_at_someone_sed_enhanced_and_message_burst() {
         "MESSAGE_CREATE",
         r#"{"id":"own2","channel_id":"1","author":{"id":"100"},"content":"part one","attachments":[]}"#,
     );
+    for mut message in [
+        json!({"messageReference":{"channel_id":"1","message_id":"parent"}}),
+        json!({"uploads":[{"id":"0","filename":"file.txt"}]}),
+        json!({"attachments":[{"id":"0","filename":"file.txt"}]}),
+        json!({"stickerIds":["123"]}),
+        json!({"tts":true}),
+    ] {
+        message["channelId"] = json!("1");
+        message["content"] = json!("keep separate");
+        assert!(!matches!(
+            rig.before("equicord:send", &message.to_string()),
+            Some(Verdict::Drop)
+        ));
+    }
+    rig.pump();
+    assert!(rest.lock().unwrap().is_empty());
     let burst_msg = json!({ "channelId": "1", "content": "part two", "nonce": "2", "flags": 0 }).to_string();
     assert!(matches!(rig.before("equicord:send", &burst_msg), Some(Verdict::Drop)));
     rig.pump();

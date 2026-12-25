@@ -110,7 +110,9 @@ definePlugin({
 
     gateway: {
         READY(data: { user?: { id?: string }; private_channels?: Record<string, any>[] }) {
-            if (typeof data?.user?.id === "string") selfId = data.user.id;
+            lastByChannel.clear();
+            channelMeta.clear();
+            selfId = data.user?.id ?? null;
             if (Array.isArray(data?.private_channels)) {
                 for (const ch of data.private_channels) recordChannel(ch);
             }
@@ -157,11 +159,11 @@ definePlugin({
         },
     },
 
-    onBeforeMessageSend(channelId, message) {
-        if (message.content.trim().startsWith("/")) return;
+    onBeforeMessageSend(channelId, message, options) {
+        if (message.messageReference || message.tts || options.uploads.length || options.stickerIds.length) return;
+        if (!message.content.trim() || message.content.trimStart().startsWith("/")) return;
         const meId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? UserStore.getCurrentUser()!.id : null);
-        if (!meId || !message.content) return;
-        if (message.messageReference) return;
+        if (!meId) return;
         const last = getLastMessage(channelId);
         if (!last || last.authorId !== meId) return;
         if (last.type !== undefined && last.type !== 0 && last.type !== 19) return;
@@ -185,7 +187,7 @@ definePlugin({
             url: `/channels/${channelId}/messages/${last.id}`,
             body: { content: newContent },
         }).catch(() => {
-            if (lastByChannel.get(channelId)?.id === last.id) {
+            if (lastByChannel.get(channelId) === last && last.content === newContent) {
                 last.content = prevContent;
             }
         });
