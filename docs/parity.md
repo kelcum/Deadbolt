@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 96 are at parity, 189 are partial, 74 are stubs and 3 have no upstream.
+Of 362 plugins, 96 are at parity, 190 are partial, 73 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -49,6 +49,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterActivities | Playback time updates when the tooltip renders. Icons without art have text tooltips. hideTooltip covers role popouts. Extra cards lack native actions. Outside Windows x64 the first activity stays above the carousel. |
 | betterAudioPlayer | Play with Visualizer opens a separate player with pause and resume. Compressed files need FFmpeg. Its analysis covers the first ten minutes. The inline Phoenix player is unchanged. |
 | betterBackreading | Saved modes use their unread or latest fallback. Opening positions need cached message IDs. Saved scroll history, preload distance, message buffer and count, and earlier Jump to Present are missing. |
+| betterBanReasons | Copy a preset or custom text from the user menu and paste it into Other. Saved deletion durations apply to matching reasons. No direct native selection or default text mode in Phoenix. |
 | betterBlockedUsers | skip blocked profile prompt, merging of consecutive blocked or ignored message groups, Show Profile opens a text alert instead of the real profile; search lives in plugin settings, not the blocked list |
 | betterCommands | autoFillArguments is unused. /refresh fetches the channel, guild and selected application or user indexes. Phoenix cache refresh is unverified. |
 | betterFolders | closeOthers, closeAllFolders, closeServerFolder and forceOpen use native folder actions. Expansion tracking starts when the hooks load. Missing sidebar, sidebarAnim, closeAllHomeButton, keepIcons and showFolderIcon. |
@@ -239,7 +240,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 
 | Plugin | Missing |
 | --- | --- |
-| betterBanReasons | custom reasons not added to the ban modal options, isTextInputDefault not read; only applies a reason delete duration when the typed reason matches |
 | decor | Decor decorations are fetched but never rendered on any avatar (yours or others); no create decoration modal or image upload; OAuth opens a browser and needs a pasted token instead of the in-app authorize modal; no decoration context menu on grid items; picker is a select list capped at 80 entries |
 | directFileDownload | metadata only, download links are not intercepted to save files directly (unclear whether Phoenix already does this natively) |
 | disableCallIdle | only keeps outgoing presence non-idle while in voice; the client-side 3 minute DM call idle timeout and the client idle move to the AFK channel are not disabled (unclear whether presence rewriting affects either) |

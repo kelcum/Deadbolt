@@ -8216,6 +8216,32 @@ fn batch8_content_warning_ghosted_drafts_and_collections_plugins() {
 }
 
 #[test]
+fn saved_ban_reasons_respect_the_selected_delete_duration() {
+    let mut rig = Rig::new();
+    settings_model::put(
+        "plugins.BetterBanReasons.reasons",
+        json!([{"text":"Spam", "deleteSeconds":3600}]),
+    );
+    rig.builtin("BetterBanReasons");
+    let mut request = json!({"method":"PUT","url":"/guilds/100/bans/200","body":{"reason":" Spam "}});
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &request.to_string()) else {
+        panic!("missing preset duration");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["body"]["delete_message_seconds"],
+        3600
+    );
+    request["body"]["delete_message_seconds"] = json!(7200);
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &request.to_string()) else {
+        panic!("missing ban request");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["body"]["delete_message_seconds"],
+        7200
+    );
+}
+
+#[test]
 fn command_palette_runs_settings_shortcuts_and_releases_them_on_stop() {
     let mut rig = Rig::new();
     plugins::natives::register("openEquicordSettings", |args| {
