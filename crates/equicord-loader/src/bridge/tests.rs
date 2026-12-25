@@ -12231,6 +12231,10 @@ fn modal_plugins_open_code_image_and_markdown_nodes() {
         "STREAM_CREATE",
         &json!({ "stream_key": format!("guild:{guild}:20:848339671629299742") }).to_string(),
     );
+    rig.after(
+        "STREAM_DELETE",
+        &json!({ "stream_key": format!("guild:{guild}:19:848339671629299742") }).to_string(),
+    );
     rig.click(
         "context_menu",
         "BiggerStreamPreview",
