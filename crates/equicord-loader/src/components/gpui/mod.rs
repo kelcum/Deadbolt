@@ -681,6 +681,59 @@ fn prepare_hover(image: &Image, text_block: usize, div_new: usize) -> Result<Hov
                 }
                 ControlFlow::Continue(())
             });
+            if !image.arm64
+                && let [
+                    (_, _, 1, 2),
+                    (_, group_hover, 1, 0xff),
+                    (_, scroll, 8, 0),
+                    (_, hover, 8, 0),
+                    ..,
+                ] = events[..]
+            {
+                let args = flow::argument_registers(abi);
+                let prefix: Vec<_> = Decoder::new(64, image.read(function, 64)?, DecoderOptions::NONE)
+                    .into_iter()
+                    .skip_while(|ins| ins.mnemonic() != Mnemonic::Movd)
+                    .take(6)
+                    .collect();
+                let [behaviour, style, group, extract, result, check] = prefix.as_slice() else {
+                    return None;
+                };
+                let packed = behaviour.op0_register();
+                if [behaviour, style, group].iter().all(|ins| {
+                    ins.op1_kind() == OpKind::Memory
+                        && ins.memory_index() == Register::None
+                        && ins.op0_register() == packed
+                }) && ops::x86_reg(behaviour.memory_base()) == Some(args[0])
+                    && style.mnemonic() == Mnemonic::Pinsrb
+                    && ops::x86_reg(style.memory_base()) == Some(args[1])
+                    && style.immediate8() == 2
+                    && group.mnemonic() == Mnemonic::Pinsrb
+                    && ops::x86_reg(group.memory_base()) == Some(args[0])
+                    && group.immediate8() == 3
+                    && extract.mnemonic() == Mnemonic::Movd
+                    && extract.op1_register() == packed
+                    && result.mnemonic() == Mnemonic::Mov
+                    && result.op0_register() == Register::AL
+                    && result.op1_kind() == OpKind::Immediate8
+                    && result.immediate8() == 1
+                    && extract.op0_register() != Register::EAX
+                    && check.mnemonic() == Mnemonic::Cmp
+                    && check.op0_register() == extract.op0_register()
+                    && check.op1_kind() == OpKind::Immediate32
+                    && check.immediate32() == u32::from_le_bytes([0, 0xff, 0xff, 0xff])
+                {
+                    let behaviour = behaviour.memory_displacement64() as usize;
+                    let group = group.memory_displacement64() as usize;
+                    if [behaviour, group, scroll, hover, group_hover]
+                        .iter()
+                        .all(|&offset| offset < size_of::<Svg>())
+                    {
+                        return Some((hover, behaviour, Some(scroll), Some((group, group_hover)), function));
+                    }
+                }
+                return None;
+            }
             // It first checks hitbox_behavior != Normal.
             let behaviour = match events.first() {
                 Some(&(at, behaviour, 1, 0)) if at <= 4 => behaviour,
@@ -3453,6 +3506,9 @@ mod tests {
             let (default, style, behaviour, scroll, size, group, _) =
                 prepare_hover(&image, basics.text_block, basics.div_new).unwrap();
             let (group, group_hover) = group.unwrap();
+            let mut fields = [style, behaviour, scroll.unwrap(), group, group_hover];
+            fields.sort_unstable();
+            assert!(fields.windows(2).all(|pair| pair[0] < pair[1]));
             let mut pins = Pins::open(&image, "gpui.hover");
             pins.address("default_style", default);
             pins.pin("style_offset", Offset(style));
