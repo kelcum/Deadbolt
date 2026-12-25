@@ -7604,6 +7604,84 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
 }
 
 #[test]
+fn custom_status_timeouts_merge_presets_and_apply_them_only_to_the_same_account() {
+    let mut rig = Rig::new();
+    let plugin = "CustomStatusTimeouts";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name CustomStatusTimeouts\n"))
+        .unwrap();
+    settings_model::set("plugins.CustomStatusTimeouts.enabled", true);
+    let fields = ["extraSeconds", "extraMinutes", "extraHours", "extraDays"];
+    for (key, value) in fields.into_iter().zip(["60,0,-2", "1,15,30", "", ""]) {
+        settings_model::put(&format!("plugins.{plugin}.{key}"), json!(value));
+    }
+    rig.load(
+        plugin,
+        &[
+            r#"
+            let user = "1", now = 1000;
+            equicord.gateway.on("test:clock", data => {now = data.now; user = data.user;});
+            ((equicord, Date) => {
+            "#,
+            code,
+            r#"
+            })({...equicord, stores: {...equicord.stores, me: () => ({id:user})},
+                userSettings: {...equicord.userSettings, updateSetting: async (group, key, value) =>
+                    equicord.storage.set("change", [group, key, value])}
+            }, {now: () => now});
+            "#,
+        ]
+        .concat(),
+    );
+    let menu = r#"{"navId":"account","navIds":["account"],"children":[[{"label":"Idle","native":0}]]}"#;
+    let top = "plugins.CustomStatusTimeouts.showForeverOnTop";
+    for first in [true, false] {
+        settings_model::set(top, first);
+        let Some(Verdict::Replace(rows)) = rig.before("equicord:context-menu-patch", menu) else {
+            panic!("missing status durations")
+        };
+        let rows: Value = serde_json::from_str(&rows).unwrap();
+        assert_eq!(rows["children"][0][0]["native"], 0);
+        let mut items = rows["children"][1][0]["children"].as_array().unwrap().clone();
+        assert_eq!(
+            items.remove(if first { 0 } else { items.len() - 1 })["label"],
+            "Forever"
+        );
+        let ids: Vec<_> = items.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            &ids[..7],
+            [
+                "status-duration-60000",
+                "status-duration-900000",
+                "status-duration-1800000",
+                "status-duration-3600000",
+                "status-duration-28800000",
+                "status-duration-86400000",
+                "status-duration-259200000",
+            ]
+        );
+    }
+    for (user, duration, expected) in [("1", 900000, "905000"), ("2", 0, "905000"), ("1", 0, "0")] {
+        rig.after("test:clock", &json!({"user":user,"now":5000}).to_string());
+        rig.click(
+            "context_menu",
+            plugin,
+            &format!("status-duration-{duration}"),
+            json!({"target":"account"}),
+        );
+        assert_eq!(
+            rig.storage(plugin)["change"],
+            json!(["status", "statusExpiresAtMs", expected])
+        );
+    }
+    settings_model::remove(top);
+    for key in fields {
+        settings_model::remove(&format!("plugins.{plugin}.{key}"));
+    }
+}
+
+#[test]
 fn status_presets_can_keep_apply_and_remove_a_status_in_the_account_menu() {
     let mut rig = Rig::new();
     let plugin = "StatusPresets";
