@@ -953,6 +953,7 @@ declare namespace Equicord {
         /** Stacks the card in a screen corner beside other toasts instead of the queue. Never a desktop notification. */
         toast?: NotificationToast;
         onClick?(): void;
+        onContextMenu?(): void;
         /** Not called for desktop notifications. */
         onClose?(): void;
     }

@@ -1966,8 +1966,8 @@
                         toast: data?.toast || undefined,
                     };
                 const id = JSON.parse(host.notificationOp("show", JSON.stringify(payload)));
-                const { onClick, onClose } = typeof data === "string" ? {} : (data ?? {});
-                if (id === null || (typeof onClick !== "function" && typeof onClose !== "function")) return;
+                const { onClick, onClose, onContextMenu } = typeof data === "string" ? {} : (data ?? {});
+                if (id === null || ![onClick, onClose, onContextMenu].some(handler => typeof handler === "function")) return;
                 if (!notificationsListening) {
                     notificationsListening = true;
                     listen("after")("equicord:notification-click", event => {
@@ -1975,12 +1975,13 @@
                         if (click) guard("notification", () => click());
                     });
                     listen("after")("equicord:notification-close", event => {
-                        const close = notificationCallbacks.get(event?.id)?.onClose;
+                        const callbacks = notificationCallbacks.get(event?.id);
                         notificationCallbacks.delete(event?.id);
-                        if (close) guard("notification", () => close());
+                        if (event?.contextMenu && callbacks?.onContextMenu) guard("notification", () => callbacks.onContextMenu());
+                        if (callbacks?.onClose) guard("notification", () => callbacks.onClose());
                     });
                 }
-                notificationCallbacks.set(id, { onClick, onClose });
+                notificationCallbacks.set(id, { onClick, onClose, onContextMenu });
                 if (notificationCallbacks.size > 64) notificationCallbacks.delete(notificationCallbacks.keys().next().value);
             },
             openLog() {
