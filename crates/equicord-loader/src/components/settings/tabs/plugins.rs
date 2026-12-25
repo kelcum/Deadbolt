@@ -1472,35 +1472,31 @@ fn render_extension_node_at(
             collection = g.child(collection, tiles);
             g.attach_left_click_owned(collection, &token, |token, _| ext_node_button(token))
         }
-        "stack" => {
+        "stack" | "row" => {
             let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
-            let mut stack = g.stack(gap);
-            for child in node["children"].as_array().into_iter().flatten() {
-                stack = g.child(
-                    stack,
-                    render_extension_node_at(g, next, slot, owner, id, child, depth + 1),
-                );
-            }
-            stack
-        }
-        "row" => {
-            let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
-            let justify = match node["justify"].as_str() {
-                Some("between") => SPACE_BETWEEN,
-                Some("center") => CENTER,
-                Some("end") => FLEX_END,
-                _ => START,
+            let mut container = if kind == "stack" {
+                g.stack(gap)
+            } else {
+                let justify = match node["justify"].as_str() {
+                    Some("between") => SPACE_BETWEEN,
+                    Some("center") => CENTER,
+                    Some("end") => FLEX_END,
+                    _ => START,
+                };
+                row(g, gap, justify)
             };
-            let wrap = node["wrap"].as_bool().unwrap_or(false);
-            let mut container = row(g, gap, justify);
-            if let Some(width) = node["width"].as_f64() {
+            if slot == "profile_tab" {
+                container = crate::components::plugin_modal::apply_box_style(g, container, node);
+            } else if kind == "row"
+                && let Some(width) = node["width"].as_f64()
+            {
                 container = g.style(container, |style| {
                     style.px::<1>(style.layout.size, width.clamp(0.0, 4096.0) as f32);
                     style.px::<1>(style.layout.min_size, 0.0);
                     style.flex_shrink(1.0);
                 });
             }
-            if wrap {
+            if kind == "row" && node["wrap"] == true {
                 container = g.style(container, |style| style.put(style.layout.flex_wrap, 1u8));
             }
             for child in node["children"].as_array().into_iter().flatten() {
@@ -1509,7 +1505,8 @@ fn render_extension_node_at(
                     render_extension_node_at(g, next, slot, owner, id, child, depth + 1),
                 );
             }
-            if let Some(action) = node["action"].as_str().filter(|action| !action.is_empty())
+            if (kind == "row" || slot == "profile_tab")
+                && let Some(action) = node["action"].as_str().filter(|action| !action.is_empty())
                 && let Some((_, token)) = control(next, slot, owner, id, action)
             {
                 return g.attach_left_click_owned(container, &token, |token, _| ext_node_button(token));
