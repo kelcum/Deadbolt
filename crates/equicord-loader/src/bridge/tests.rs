@@ -10412,6 +10412,36 @@ fn better_settings_groups_native_rows_and_keeps_other_actions() {
 }
 
 #[test]
+fn limitless_screenshare_validates_and_sorts_presets() {
+    let mut rig = Rig::new();
+    let plugin = "LimitlessScreenshare";
+    rig.builtin(plugin);
+    for (component, invalid, valid, label) in [
+        ("resolutionComponent", "2", "900", "900p"),
+        ("fpsComponent", "0", "45", "45fps"),
+    ] {
+        let initial = rig.render_ui(plugin, component).unwrap();
+        for value in [invalid, "-5", "1.5", "9007199254740993", valid] {
+            rig.ui_action(plugin, component, "input", Some(value));
+            let ui = rig.render_ui(plugin, component).unwrap();
+            assert_eq!(
+                ui["children"].as_array().unwrap().last().unwrap()["children"][1]["disabled"],
+                value != valid
+            );
+            rig.ui_action(plugin, component, "add", None);
+        }
+        let added = rig.render_ui(plugin, component).unwrap();
+        assert_eq!(added["children"][2]["children"][0]["text"], label);
+        rig.ui_action(plugin, component, "del:0", None);
+        assert_eq!(rig.render_ui(plugin, component).unwrap(), added);
+        for _ in 0..2 {
+            rig.ui_action(plugin, component, &format!("del:{valid}"), None);
+        }
+        assert_eq!(rig.render_ui(plugin, component).unwrap(), initial);
+    }
+}
+
+#[test]
 fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins() {
     let mut rig = Rig::new();
     played();
