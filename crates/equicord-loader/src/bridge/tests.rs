@@ -13493,6 +13493,24 @@ fn channel_tabs_keep_bookmarks_without_a_second_tab_bar() {
     assert!(!entries.iter().any(|entry| entry.id == "channel-tabs"));
     let bar = entries.iter().find(|entry| entry.id == "channel-bookmarks").unwrap();
     assert!(bar.meta["node"].to_string().contains("visitbm:123"));
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"123","type":0,"last_message_id":"1000"}"#);
+    for (last, mentions, label) in [
+        ("999", 2, "general [@2]"),
+        ("999", 0, "general [2+]"),
+        ("1000", 0, "general"),
+    ] {
+        rig.after(
+            "READY",
+            &json!({"read_state":{"entries":[{"id":"123","last_message_id":last,"mention_count":mentions}]}})
+                .to_string(),
+        );
+        rig.after("equicord:render-header-bar", "{}");
+        let bar = crate::plugin_api::extensions::all_entries()
+            .into_iter()
+            .find(|e| e.id == "channel-bookmarks")
+            .unwrap();
+        assert_eq!(bar.meta["node"]["children"][1]["label"], label);
+    }
     rig.disable("ChannelTabs");
     crate::api::state::reset();
 }

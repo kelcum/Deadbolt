@@ -71,7 +71,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | blurNsfw | Applies spoiler filenames to live and loaded media, including forwards based on the destination channel or thread parent. Native obscuring requires a click to reveal. The configured amount only toggles the blur. |
 | callTimer | Loads cached connection times, tracks DM call creation and deletion, and shows timers in the user area, member rows and profiles. Native voice rows, hover cards and extra guild subscriptions are missing. |
 | channelBadges | Toolbar badges respect type visibility, inherit thread NSFW status and show priority-aware tooltips. Channel list badges are missing. |
-| channelTabs | Uses Phoenix's tab bar and adds per-account bookmarks, folders and unread counts. The fallback bar handles older builds. Native tabs lack custom presets and placement. |
+| channelTabs | Uses Phoenix's tab bar and adds per-account bookmarks, folders and unread counts. Reconciles bookmark mentions and saved counts with read positions on reconnect. Native tabs lack custom presets and placement. |
 | characterCounter | Shows the selection length, draft length and account limit with color thresholds in the main composer. Selection counts require the editor hook. The native upsell is unchanged. |
 | cleanChannelName | Keep Original Name can refresh cached channels. The edit dialog shows the cleaned name. Saving it unchanged preserves the original when the original payload is known. |
 | clientSideBlock | Hides blocked history rows and removes blocked reply media. Voice filtering drops the voice state. The channel, mutual friends and blocked count bar can remain visible. |

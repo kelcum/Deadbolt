@@ -1158,7 +1158,7 @@ definePlugin({
             delete current.messageId;
             persistTabs();
         },
-        READY(data: { read_state?: { entries?: { id?: string; mention_count?: number; }[]; }; }) {
+        READY(data: { read_state?: { entries?: { id?: string; mention_count?: number; last_message_id?: string; }[]; }; }) {
             typing.clear();
             if (loadedAccount !== accountKey()) {
                 manager?.close();
@@ -1175,17 +1175,27 @@ definePlugin({
             }
             const entries = data?.read_state?.entries;
             if (Array.isArray(entries)) {
+                const tracked = new Set(openTabs.map(tab => tab.channelId));
+                for (const item of getBookmarks()) {
+                    if (isBookmarkFolder(item)) {
+                        for (const bookmark of item.bookmarks) tracked.add(bookmark.channelId);
+                    } else tracked.add(item.channelId);
+                }
                 for (const rs of entries) {
                     if (typeof rs?.id !== "string") continue;
                     const mentionCount = Number(rs.mention_count) || 0;
-                    if (mentionCount > 0) {
-                        unreadStates.set(rs.id, {
-                            channelId: rs.id,
-                            hasUnread: true,
-                            mentionCount,
-                            unreadCount: Math.max(mentionCount, unreadStates.get(rs.id)?.unreadCount ?? 0),
-                        });
-                    }
+                    if (!mentionCount && !unreadStates.has(rs.id) && !tracked.has(rs.id)) continue;
+                    const latest = ChannelStore.getChannel(rs.id)?.last_message_id;
+                    const ack = rs.last_message_id;
+                    const unread = typeof latest === "string" && typeof ack === "string"
+                        ? latest.length > ack.length || (latest.length === ack.length && latest > ack)
+                        : unreadStates.get(rs.id)?.hasUnread ?? false;
+                    unreadStates.set(rs.id, {
+                        channelId: rs.id,
+                        hasUnread: mentionCount > 0 || unread,
+                        mentionCount,
+                        unreadCount: mentionCount,
+                    });
                 }
                 persistUnreadFallbacks();
             }
