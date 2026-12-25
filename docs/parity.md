@@ -222,7 +222,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | sedEnhanced | targets the author's own reply target and rejects foreign or incomplete references. Without a reply or cached target it checks only the last 50 loaded messages |
 | sekaiStickers | chat button opens a sticker editor with 359 choices, curved and rotated captions, PNG preview, save and auto-close. Uses the system font, limits text to 256 characters and eight lines, and lacks attachment staging. Image hosting needs a live check |
 | sendTimestamps | local date and time picker supports years 1970 through 2100. The web input accepts dates outside this range |
-| serverInfo | no click to view the server icon or banner full size, user rows do not open profiles, mutual users tab shows no mutual server icons, owner avatar not clickable; no info icon on the server header menu row |
+| serverInfo | opens larger icons and banners, owner and member profiles, and shows up to three shared server icons. Mutual counts depend on cached member lists. Image zoom is missing |
 | showAllMessageButtons | only forces the delete button and hides quick reacts, the rest of the shift-expanded hover bar is not forced (unclear), pin is a plugin popover button rather than the native pin button and shows without checking pin permission |
 | showBadgesInChat | badge icons have no hover tooltip (image nodes take none); Nitro badge only shows when the loader knows the author's premium_type |
 | showConnections | showOnModal has no effect |
