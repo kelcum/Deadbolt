@@ -12526,7 +12526,7 @@ fn command_palette_runs_settings_shortcuts_and_releases_them_on_stop() {
     crate::api::datastore::set(
         None,
         "CommandPalette_hotkeys".into(),
-        json!({"equicord.updater": ["ctrl", "shift", "u"]}),
+        json!({"equicord.updater": ["ctrl", "shift", "u"], "discord.setStatus":["ctrl","shift","s"]}),
     )
     .unwrap();
     rig.builtin("CommandPalette");
@@ -12535,6 +12535,29 @@ fn command_palette_runs_settings_shortcuts_and_releases_them_on_stop() {
     assert!(matches!(rig.before("equicord:keydown", shortcut), Some(Verdict::Drop)));
     rig.pump();
     assert!(settings_model::get("test.openedUpdater"));
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user_settings_proto": crate::api::local_net::base64_encode(b"\x5a\x08\x0a\x06\x0a\x04idle")
+        })
+        .to_string(),
+    );
+    assert!(matches!(
+        rig.before("equicord:keydown", r#"{"key":"s","ctrl":true,"shift":true}"#),
+        Some(Verdict::Drop)
+    ));
+    rig.pump();
+    let body = crate::components::plugin_modal::OPENED
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    assert_valid_ui_node(&body, "status options");
+    let rows = body["children"][1]["children"].as_array().unwrap();
+    assert_eq!(rows[1]["children"][0]["label"], "Idle");
+    assert_eq!(rows[1]["children"][1]["text"], "Current");
+    crate::api::state::reset();
     rig.disable("CommandPalette");
     assert!(!matches!(rig.before("equicord:keydown", shortcut), Some(Verdict::Drop)));
 }
