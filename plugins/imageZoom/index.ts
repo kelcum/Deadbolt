@@ -1,6 +1,7 @@
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { MessageStore } from "@api/Stores";
+import { addGatewayListener } from "@api/Gateway";
+import { MessageStore, SelectedChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
@@ -67,8 +68,10 @@ const settings = definePluginSettings({
 });
 
 const imageContextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, messageId, attachmentId }) => {
-    if (!channelId || !messageId) return;
-    const message = MessageStore.getMessage(channelId, messageId);
+    if (!channelId && attachmentId) channelId = SelectedChannelStore.getChannelId() ?? undefined;
+    if (!channelId) return;
+    const message = messageId ? MessageStore.getMessage(channelId, messageId)
+        : attachmentId ? MessageStore.getMessages(channelId).find(msg => msg.attachments?.some((file: { id: string; }) => file.id === attachmentId)) : undefined;
     const image = message?.attachments?.find((file: Record<string, any>) =>
         (!attachmentId || file.id === attachmentId) && (file.content_type?.startsWith("image/") || /\.(png|jpe?g|gif|webp|avif)$/i.test(file.filename)))
         ?? (!attachmentId && message?.embeds?.map((embed: Record<string, any>) => embed.image ?? embed.thumbnail).find(Boolean));
@@ -127,28 +130,41 @@ const imageContextMenuPatch: NavContextMenuPatchCallback = (children, { channelI
                     };
                 }
 
+                function adjust(action: string, value?: string) {
+                    const n = action === "in" ? zoom + settings.store.zoomSpeed
+                        : action === "out" ? zoom - settings.store.zoomSpeed : Number(value);
+                    if ((action === "zoom" || action === "in" || action === "out") && Number.isFinite(n)) {
+                        zoom = Math.max(1, Math.min(50, n));
+                        if (settings.store.saveZoomValues) settings.store.zoom = zoom;
+                        else sessionZoom = zoom;
+                    } else if (action === "size" && Number.isFinite(n)) {
+                        size = Math.max(50, Math.min(1000, n));
+                        if (settings.store.saveZoomValues) settings.store.size = size;
+                        else sessionSize = size;
+                    } else if (action === "speed" && Number.isFinite(n)) settings.store.zoomSpeed = Math.max(0.1, Math.min(5, n));
+                    else if (action === "left") x = Math.max(0, x - 1);
+                    else if (action === "right") x = Math.min(2, x + 1);
+                    else if (action === "up") y = Math.max(0, y - 1);
+                    else if (action === "down") y = Math.min(2, y + 1);
+                    modal.update({ body: body() });
+                }
+
+                let removeWheel: (() => void) | undefined;
                 const modal = openModal({
                     title: "Zoom Image",
                     size: "lg",
                     body: body(),
-                    onAction(action, value) {
-                        const n = action === "in" ? zoom + settings.store.zoomSpeed
-                            : action === "out" ? zoom - settings.store.zoomSpeed : Number(value);
-                        if ((action === "zoom" || action === "in" || action === "out") && Number.isFinite(n)) {
-                            zoom = Math.max(1, Math.min(50, n));
-                            if (settings.store.saveZoomValues) settings.store.zoom = zoom;
-                            else sessionZoom = zoom;
-                        } else if (action === "size" && Number.isFinite(n)) {
-                            size = Math.max(50, Math.min(1000, n));
-                            if (settings.store.saveZoomValues) settings.store.size = size;
-                            else sessionSize = size;
-                        } else if (action === "speed" && Number.isFinite(n)) settings.store.zoomSpeed = Math.max(0.1, Math.min(5, n));
-                        else if (action === "left") x = Math.max(0, x - 1);
-                        else if (action === "right") x = Math.min(2, x + 1);
-                        else if (action === "up") y = Math.max(0, y - 1);
-                        else if (action === "down") y = Math.min(2, y + 1);
-                        modal.update({ body: body() });
+                    onAction: adjust,
+                    onClose() {
+                        removeWheel?.();
                     },
+                });
+                if (!modal.native) return;
+                removeWheel = addGatewayListener("equicord:wheel", ({ deltaY, deltaMode, shift }) => {
+                    if (!Number.isFinite(deltaY) || !deltaY) return;
+                    const delta = deltaY * (deltaMode === 1 ? 100 / 3 : 1) * settings.store.zoomSpeed * (settings.store.invertScroll ? -1 : 1);
+                    if (shift) adjust("size", String(size + delta));
+                    else adjust("zoom", String(zoom + delta / 100));
                 });
             },
         },
@@ -173,7 +189,7 @@ const imageContextMenuPatch: NavContextMenuPatchCallback = (children, { channelI
 
 definePlugin({
     name: "ImageZoom",
-    description: "Zoom into images and GIFs from the image menu.",
+    description: "Scroll to zoom in the image preview. Shift-scroll to resize the lens.",
     tags: ["Media", "Utility"],
     authors: [Devs.Aria],
     isVencord: true,

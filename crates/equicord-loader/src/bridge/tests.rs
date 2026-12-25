@@ -8395,7 +8395,8 @@ fn image_zoom_clips_the_selected_attachment_and_respects_session_settings() {
                     options.onAction("size", "150");
                     options.onAction("right");
                 });
-                return {update({body}) { equicord.storage.set("lens", body.children[0].children[0]); }};
+                equicord.gateway.on("close-preview", options.onClose);
+                return {native:true, update({body}) { equicord.storage.set("lens", body.children[0].children[0]); }};
             }}}
         });"#,
         ]
@@ -8405,12 +8406,12 @@ fn image_zoom_clips_the_selected_attachment_and_respects_session_settings() {
         "MESSAGE_CREATE",
         r#"{"id":"1","channel_id":"2","attachments":[{"id":"3","filename":"a.png","url":"https://example.invalid/a.png"},{"id":"4","filename":"b.png","url":"https://example.invalid/b.png","width":400,"height":200}]}"#,
     );
-    rig.before(crate::plugin_api::context_menu::PATCH_EVENT, r#"{"navId":"image-context","navIds":["image-context"],"channelId":"2","messageId":"1","attachmentId":"4","children":[]}"#);
+    rig.before(crate::plugin_api::context_menu::PATCH_EVENT, r#"{"navId":"image-context","navIds":["image-context"],"channelId":"2","attachmentId":"4","children":[]}"#);
     rig.click(
         "context_menu",
         "ImageZoom",
         "vc-zoom",
-        json!({"target":"image-context","channelId":"2","messageId":"1","attachmentId":"4"}),
+        json!({"target":"image-context","channelId":"2","attachmentId":"4"}),
     );
     rig.pump();
     let lens = &rig.storage("ImageZoom")["lens"];
@@ -8421,6 +8422,18 @@ fn image_zoom_clips_the_selected_attachment_and_respects_session_settings() {
     assert_eq!(image["src"], "https://example.invalid/b.png");
     assert_eq!(image["width"], 900);
     assert_eq!(image["height"], 450);
+    rig.after("equicord:wheel", r#"{"deltaY":-100,"deltaMode":0}"#);
+    assert_eq!(rig.storage("ImageZoom")["lens"]["children"][0]["width"], 1050);
+    rig.after("equicord:wheel", r#"{"deltaY":-3,"deltaMode":1,"shift":true}"#);
+    assert_eq!(rig.storage("ImageZoom")["lens"]["width"], 200);
+    settings_model::set("plugins.ImageZoom.invertScroll", false);
+    rig.after("equicord:wheel", r#"{"deltaY":-100,"deltaMode":0}"#);
+    let resized = rig.storage("ImageZoom")["lens"].clone();
+    assert_eq!(resized["children"][0]["width"], 1200);
+    rig.after("close-preview", "{}");
+    rig.after("equicord:wheel", r#"{"deltaY":-100,"deltaMode":0}"#);
+    assert_eq!(rig.storage("ImageZoom")["lens"], resized);
+    settings_model::set("plugins.ImageZoom.invertScroll", true);
     assert_eq!(settings_model::value("plugins.ImageZoom.zoom"), Some(json!(2)));
     settings_model::set("plugins.ImageZoom.saveZoomValues", true);
     state::reset();
