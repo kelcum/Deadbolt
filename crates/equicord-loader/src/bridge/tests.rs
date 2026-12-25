@@ -13617,6 +13617,47 @@ fn reply_timestamp_uses_the_original_message_and_skips_deleted_targets() {
 }
 
 #[test]
+fn custom_timestamps_match_iso_week_boundaries_and_fractional_seconds() {
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    let key = "plugins.CustomTimestamps.formats";
+    settings_model::put(
+        key,
+        json!({"cozyFormat": r"GGGG-[W]WW-E W Wo Q Qo Mo DDD DDDD DDDo d do e S SS SSS SSSSSSSSS [S] \M"}),
+    );
+    rig.builtin("CustomTimestamps");
+    for (id, timestamp, expected) in [
+        (
+            322,
+            "2024-12-31T12:34:56.078",
+            "2025-W01-2 1 1st 4 4th 12th 366 366 366th 2 2nd 2 0 07 078 078000000 S M",
+        ),
+        (
+            323,
+            "2024-03-01T12:34:56.906",
+            "2024-W09-5 9 9th 1 1st 3rd 61 061 61st 5 5th 5 9 90 906 906000000 S M",
+        ),
+        (
+            324,
+            "2023-01-01T12:34:56.015",
+            "2022-W52-7 52 52nd 1 1st 1st 1 001 1st 0 0th 0 0 01 015 015000000 S M",
+        ),
+    ] {
+        let data = json!({"id":id.to_string(),"channel_id":"123","timestamp":timestamp});
+        crate::api::state::ingest("MESSAGE_CREATE", &data.to_string());
+        let slot = "message_decoration";
+        let entries = extensions::visible_for_slot(slot);
+        message_accessories::resolve_nodes_with(slot, 123, id, entries, &json!({"compact":false}));
+        rig.pump();
+        assert_eq!(
+            message_accessories::custom_timestamp(123, id).as_deref(),
+            Some(expected)
+        );
+    }
+    settings_model::remove(key);
+}
+
+#[test]
 fn custom_timestamps_refresh_the_label_when_layout_changes() {
     use crate::plugin_api::{extensions, message_accessories};
     let mut rig = Rig::new();

@@ -125,19 +125,46 @@ function formatMomentRaw(d: Date, pattern: string): string {
     const ms = d.getMilliseconds();
     const ampm = h24 < 12 ? "AM" : "PM";
 
-    const tokenRe = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|dddd|ddd|dd|Do|DD|D|HH|H|hh|h|kk|k|mm|m|ss|s|SSS|A|a|LLLL|LLL|LL|LTS|LT|L|llll|lll|ll|l|ZZ|Z|X|x/g;
+    const tokenRe = /\[([^\]]*)\]|\\?(?:YYYY|YY|GGGG|GG|WW|Wo|W|Qo|Q|MMMM|MMM|MM|Mo|M|dddd|ddd|dd|do|d|e|E|DDDD|DDDo|DDD|Do|DD|D|HH|H|hh|h|kk|k|mm|m|ss|s|S{1,9}|A|a|LLLL|LLL|LL|LTS|LT|L|llll|lll|ll|l|ZZ|Z|X|x)|\\./g;
     return pattern.replace(tokenRe, (tok, escaped: string | undefined) => {
         if (escaped !== undefined) return escaped;
+        if (tok.startsWith("\\")) return tok.slice(1);
+        if (tok.startsWith("S")) return String(ms).padStart(3, "0").padEnd(tok.length, "0").slice(0, tok.length);
         switch (tok) {
             case "YYYY": return String(year);
             case "YY": return String(year).slice(-2);
+            case "GGGG":
+            case "GG":
+            case "Wo":
+            case "WW":
+            case "W": {
+                const thursday = new Date(Date.UTC(year, month, day + 4 - (dow || 7)));
+                const weekYear = thursday.getUTCFullYear();
+                if (tok === "GGGG") return String(weekYear);
+                if (tok === "GG") return String(weekYear).slice(-2);
+                const week = 1 + Math.floor((thursday.getTime() - Date.UTC(weekYear, 0, 1)) / 604_800_000);
+                return tok === "Wo" ? ordinal(week) : tok === "WW" ? pad2(week) : String(week);
+            }
+            case "Qo": return ordinal(1 + Math.floor(month / 3));
+            case "Q": return String(1 + Math.floor(month / 3));
             case "MMMM": return MONTHS_FULL[month];
             case "MMM": return MONTHS_SHORT[month];
             case "MM": return pad2(month + 1);
+            case "Mo": return ordinal(month + 1);
             case "M": return String(month + 1);
             case "dddd": return DAYS_FULL[dow];
             case "ddd": return DAYS_SHORT[dow];
             case "dd": return DAYS_SHORT[dow].slice(0, 2);
+            case "do": return ordinal(dow);
+            case "d":
+            case "e": return String(dow);
+            case "E": return String(dow || 7);
+            case "DDDD":
+            case "DDDo":
+            case "DDD": {
+                const dayOfYear = 1 + (Date.UTC(year, month, day) - Date.UTC(year, 0, 1)) / 86_400_000;
+                return tok === "DDDo" ? ordinal(dayOfYear) : String(dayOfYear).padStart(tok === "DDDD" ? 3 : 1, "0");
+            }
             case "Do": return ordinal(day);
             case "DD": return pad2(day);
             case "D": return String(day);
@@ -151,7 +178,6 @@ function formatMomentRaw(d: Date, pattern: string): string {
             case "m": return String(min);
             case "ss": return pad2(sec);
             case "s": return String(sec);
-            case "SSS": return String(ms).padStart(3, "0");
             case "A": return ampm;
             case "a": return ampm.toLowerCase();
             case "LT": return `${h12}:${pad2(min)} ${ampm}`;
