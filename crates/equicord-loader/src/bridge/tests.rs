@@ -15899,10 +15899,50 @@ fn profile_collections_hide_empty_songs_and_system_only_reviews() {
 }
 
 #[test]
+fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
+    use crate::plugin_api::profile_sections::{test_modal_sections, test_sections};
+    let mut rig = Rig::new();
+    let plugin = "SongSpotlight";
+    settings_model::set("plugins.SongSpotlight.enabled", true);
+    settings_model::set("plugins.SongSpotlight.collapseSongList", false);
+    settings_model::put("plugins.SongSpotlight.profileSongsLimit", json!(1));
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name SongSpotlight\n"))
+        .unwrap();
+    rig.load(plugin,&["((fetch) => {\n",code,r#"
+        })(async url => ({ok:true,headers:{get:()=>null},json:async()=>url.includes("/api/data/")
+            ? ["https://music.apple.com/song/12","https://music.apple.com/song/34","invalid"]
+            : {results:[{trackName:"Test",artistName:"Example",artworkUrl100:"https://example.org/art.png",previewUrl:"https://example.org/preview"}]}}));
+    "#].concat());
+    let user = 123456789012345678;
+    test_sections(user, false);
+    rig.pump();
+    let rows = test_sections(user, false);
+    let children = &rows[0].2["children"];
+    assert_eq!(children[1]["children"][0]["src"], "https://example.org/art.png");
+    assert_eq!(children[1]["children"][1]["children"][0]["text"], "Test");
+    assert_eq!(
+        children[1]["children"][2]["action"],
+        "preview:https://music.apple.com/song/12"
+    );
+    assert_eq!(children[2]["action"], user.to_string());
+    test_modal_sections(user);
+    rig.pump();
+    let full = test_modal_sections(user);
+    assert_eq!(
+        full[0].2["children"][2]["children"][3]["action"],
+        "open:https://music.apple.com/song/34"
+    );
+    settings_model::write_quiet("plugins.SongSpotlight.profileSongsLimit", None);
+}
+
+#[test]
 fn profile_collections_show_four_icons_when_no_overflow_tile_is_needed() {
     use crate::plugin_api::profile_sections::test_sections;
 
     let mut rig = Rig::new();
+    settings_model::set("plugins.SongSpotlight.collapseSongList", true);
     for name in ["SongSpotlight", "GitHubRepos", "ReviewDB"] {
         settings_model::set(&format!("plugins.{name}.enabled"), true);
         let (_, code) = BUILTIN
@@ -15971,6 +16011,7 @@ fn profile_collections_show_four_icons_when_no_overflow_tile_is_needed() {
         .unwrap();
     assert_eq!(github["count"], 1);
     assert_eq!(github["previews"][0]["text"], "L");
+    settings_model::write_quiet("plugins.SongSpotlight.collapseSongList", None);
 }
 
 #[test]
