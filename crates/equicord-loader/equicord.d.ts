@@ -152,6 +152,7 @@ declare namespace Equicord {
         active?: boolean;
         hover?: boolean;
         action?: string;
+        contextAction?: string;
     }
 
     type UiNode =
@@ -1545,7 +1546,7 @@ declare const equicord: {
                 size?: "sm" | "md" | "lg" | "xl";
                 body: Equicord.UiNode;
                 footer?: readonly Equicord.CustomModalFooterButton[];
-                onAction?: (action: string, value?: string) => void;
+                onAction?: (action: string, value?: string, pointer?: Pick<Equicord.SurfacePointerEvent, "clientX" | "clientY">) => void;
                 onClose?: () => void;
             }): Equicord.CustomModalHandle;
             open(options: string | { title?: string; body?: string; message?: string; confirmText?: string; onConfirm?: (event: { id: number; owner: string; }) => void; }): boolean | { id: number; native: boolean; };
