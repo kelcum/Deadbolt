@@ -630,7 +630,24 @@ fn set_external_music_state(args: &Value) -> Result<Value, String> {
     Ok(Value::Bool(true))
 }
 
+pub(crate) fn random_hex(args: &Value) -> Result<Value, String> {
+    use std::fmt::Write;
+
+    let length = args[0]
+        .as_u64()
+        .filter(|n| (1..=256).contains(n))
+        .ok_or("Expected 1 to 256 bytes")?;
+    let mut bytes = vec![0; length as usize];
+    getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    Ok(Value::String(hex))
+}
+
 pub fn register_os() {
+    register("randomHex", random_hex);
     register("speak", speak);
     #[cfg(windows)]
     register("requestSpeechVoices", |_| {
