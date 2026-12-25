@@ -10138,6 +10138,70 @@ fn batch9_gateway_and_rest_plugins_watching_typing_unreads_friends_connections_a
 }
 
 #[test]
+fn music_controls_copy_full_track_details_and_adjust_tidal_volume() {
+    let mut rig = Rig::new();
+    let plugin = "MusicControls";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name MusicControls\n"))
+        .unwrap();
+    for (key, value) in [
+        ("enabled", true),
+        ("showTidalControls", true),
+        ("showTidalLyrics", false),
+        ("showSpotifyLyrics", false),
+    ] {
+        settings_model::set(&format!("plugins.{plugin}.{key}"), value);
+    }
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            native: {...equicord.native,showToast(){},setExternalMusicState(){},setMusicLyrics(){},
+                getSpotifyState: () => null,
+                copyToClipboard: text => {equicord.storage.set("copied",text);return true;}
+            },
+            localSocket: {...equicord.localSocket,connectWs: (_,events) => {
+                Promise.resolve().then(() => {
+                    events.onOpen();
+                    events.onMessage(JSON.stringify({type:"update",all:true,fields:{volume:35}}));
+                    events.onMessage(JSON.stringify({type:"update",field:"volume",value:72}));
+                });
+                return {close(){},send: action => equicord.storage.set("action",action)};
+            }},
+            ui: {...equicord.ui,modals:{...equicord.ui.modals,open(options) {
+                equicord.storage.set("body",options.body);
+                Promise.resolve().then(() => {
+                    options.onAction("Track");
+                    options.onAction("volume","55");
+                    options.onAction("volume","101");
+                });
+                return {close:options.onClose};
+            }}}
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    rig.after("equicord:music-info",r#"{"service":"Tidal","title":"A title longer than the label in the player","artist":"Example Artist","album":"Album","link":"https://example.com/test"}"#);
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_eq!(data["copied"], "A title longer than the label in the player");
+    assert_valid_ui_node(&data["body"], plugin);
+    assert_eq!(data["body"]["children"][5]["value"], 72);
+    assert_eq!(data["action"], json!({"action":"volume","volume":55}));
+    rig.disable(plugin);
+    for key in ["enabled", "showTidalControls", "showTidalLyrics", "showSpotifyLyrics"] {
+        settings_model::remove(&format!("plugins.{plugin}.{key}"));
+    }
+}
+
+#[test]
 fn more_user_tags_combines_bot_and_role_badges_and_clears_the_header_rule() {
     use crate::api::{state, styles};
     use crate::plugin_api::{extensions, message_accessories};

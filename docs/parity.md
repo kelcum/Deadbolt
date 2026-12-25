@@ -175,7 +175,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | moreQuickReactions | The message menu and hover button open a configurable reaction grid. Uses favorites or session usage. Missing native inline replacement and Discord's full frequency ranking. |
 | moreStickers | A chat bar picker browses imported packs and recents. Uploads PNG or decoded GIF frames. Drafts use links. Missing the native picker tab, APNG animation, pending replies and dynamic pack refresh. |
 | moreUserTags | Uses custom badges, saved tag labels and message roles when guild membership is uncached. APP hiding and BOT replacement target message headers only. Native visibility still needs a live check. |
-| musicControls | Spotify playback controls and polling only on macOS through AppleScript, Windows and Linux fall back to presence data; no song, artist and album context menus (copy name or link, view cover), no volume slider, no lyrics context menu (copy lyric, provider switch) or lyrics modal |
+| musicControls | Right-click the track for metadata, link copying, cached artwork and Tidal volume. Spotify playback controls require macOS. Missing Spotify volume, artist and album links and lyrics menus. |
 | mutualGroupDMs | no mutual groups tab with count in the profile, list is plain text in a dialog, only the most recent group can be opened, no group icons |
 | newGuildSettings | voiceChannels (hide names in voice channels) not read, no Apply NewGuildSettings to Folder menu item (menu context has no folder) |
 | newPluginsManager | detects new plugins and setting keys even when disabled. Cards lock required plugins but lack upstream's required group and tooltips. Continue does not restart the client after changes that need it. |
