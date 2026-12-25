@@ -7224,6 +7224,43 @@ fn rich_magnet_links_open_only_the_selected_topic() {
 }
 
 #[test]
+fn url_highlighter_colors_cached_hosts_and_skips_spoilers_and_code() {
+    use crate::api::{gateway, state};
+    let mut rig = Rig::new();
+    state::reset();
+    gateway::enable_local();
+    let key = "plugins.UrlHighlighter.patterns";
+    settings_model::put(key, json!([{"pattern":"*.example.org*","color":"#12ab34"}]));
+    rig.builtin("UrlHighlighter");
+    let original = "See https://one.example.org/test `https://two.example.org` ||https://three.example.org||";
+    let node = rig.message_accessory(
+        "UrlHighlighter",
+        100000000000000010,
+        111111111111111123,
+        json!({"content":original}),
+    );
+    assert_valid_ui_node(&node, "UrlHighlighter");
+    assert_eq!(node["children"].as_array().unwrap().len(), 1);
+    assert_eq!(node["children"][0]["text"], "one.example.org");
+    assert_eq!(node["children"][0]["color"], "#12ab34");
+    let frame = gateway::next_local_frame().unwrap();
+    let event: Value = serde_json::from_slice(&frame.bytes).unwrap();
+    assert_eq!(
+        event["d"]["content"],
+        original.replace("https://one.example.org/test", "__https://one.example.org/test__")
+    );
+    let wrapped = json!({"content":"See __https://one.example.org/test__"}).to_string();
+    assert!(!matches!(
+        rig.before("MESSAGE_CREATE", &wrapped),
+        Some(Verdict::Replace(_))
+    ));
+    rig.disable("UrlHighlighter");
+    gateway::disable_local();
+    settings_model::remove(key);
+    state::reset();
+}
+
+#[test]
 fn universal_mention_suggests_dm_users_and_checks_the_draft_before_inserting() {
     use crate::plugin_api::extensions;
     let mut rig = Rig::new();
