@@ -138,7 +138,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | homeTyping | Shows three animated dots over Home for DM and group typing. The overlay and Home click target need live verification. |
 | iconViewer | Searches native icon names and previews sizes with named or hex colors. No function search, CSS variable browser or image export. |
 | ignoreActivities | Imports the selected CustomRPC profile. No embedded activity toggle in the launcher. The registered game checkbox requires an application ID from the menu. Removing a game from the list does not re-enable detection. |
-| ignoreCalls | no Ignore button on the incoming call popup to dismiss a single ring |
+| ignoreCalls | Ignore This Call is in the DM or group menu while ringing. The incoming call popup still lacks the button. |
 | iLoveSpam | only clears the spammer flag on gateway events, messages and users fetched over REST (channel history, search, profiles) keep it; unclear whether that is enough for Phoenix to show them |
 | imageLink | only rewrites live MESSAGE_CREATE and UPDATE events, messages loaded from channel history or search still hide the link; also edits message content with a zero width space instead of changing rendering |
 | inRole | /inrole is a text command that shows a toast with up to 12 names instead of the members modal and has no role picker option; modal rows copy the ID instead of being mentions that open profiles; role menu row cannot see the clicked role so it opens a role picker; does not turn on developer mode for the role menu |
