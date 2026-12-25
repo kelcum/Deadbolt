@@ -105,12 +105,18 @@ struct Resolved {
     selected: Option<usize>,
 }
 
+#[derive(PartialEq)]
+struct Rendered {
+    label: Option<String>,
+    node: Json,
+}
+
 struct Profile {
     has_activity: bool,
     request: u64,
     requested_at: Instant,
     pending: HashMap<Key, u64>,
-    nodes: HashMap<Key, Json>,
+    nodes: HashMap<Key, Rendered>,
     selected: Option<Key>,
 }
 
@@ -210,7 +216,15 @@ pub fn accept(owner: &str, payload: &Json) -> bool {
     profile.pending.remove(&key);
     let node = &payload["node"];
     let changed = if node.is_object() {
-        profile.nodes.insert(key, node.clone()).as_ref() != Some(node)
+        let rendered = Rendered {
+            label: payload["label"].as_str().map(str::to_owned),
+            node: node.clone(),
+        };
+        if profile.nodes.get(&key) == Some(&rendered) {
+            return true;
+        }
+        profile.nodes.insert(key, rendered);
+        true
     } else {
         if profile.selected.as_ref() == Some(&key) {
             profile.selected = None;
@@ -249,14 +263,16 @@ fn resolve(user: u64, view: View) -> Resolved {
     if let Some(profile) = profile {
         for factory in &factories {
             let key = &factory.key;
-            let Some(node) = profile.nodes.get(key) else { continue };
+            let Some(Rendered { label, node }) = profile.nodes.get(key) else {
+                continue;
+            };
             if key.kind == Kind::Tab {
                 if profile.selected.as_ref() == Some(key) {
                     result.selected = Some(result.tabs.len());
                 }
                 result.tabs.push(Tab {
                     key: key.clone(),
-                    label: factory.label.clone(),
+                    label: label.as_ref().unwrap_or(&factory.label).clone(),
                     node: node.clone(),
                 });
             } else {
@@ -1206,7 +1222,9 @@ extern "C-unwind" fn banner(out: *mut u8, card: usize, a: usize, b: usize, cx: u
                 kind: Kind::Section,
             })
         })
-        .and_then(|node| Some((node["text"].as_str()?.to_owned(), node["tooltip"].as_str()?.to_owned())));
+        .and_then(|Rendered { node, .. }| {
+            Some((node["text"].as_str()?.to_owned(), node["tooltip"].as_str()?.to_owned()))
+        });
     let Some((text, tooltip)) = label else {
         return result;
     };
@@ -1779,6 +1797,17 @@ pub(crate) fn test_sections(user: u64, side_bar: bool) -> Vec<(String, String, J
 #[cfg(all(test, feature = "quickjs"))]
 pub(crate) fn test_modal_sections(user: u64) -> Vec<(String, String, Json, bool)> {
     resolve(user, View::Modal).sections
+}
+
+#[cfg(all(test, feature = "quickjs"))]
+pub(crate) fn test_age_tabs(user: u64) {
+    REGISTRY
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .profiles
+        .get_mut(&(user, View::Tabs))
+        .unwrap()
+        .requested_at -= REFRESH_INTERVAL;
 }
 
 #[cfg(all(test, feature = "quickjs"))]

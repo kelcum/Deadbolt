@@ -2057,13 +2057,20 @@
                     if (!render) continue;
                     void (async () => {
                         let node = null;
+                        let label;
                         try {
                             const props = isCollection || isTab ? { user: stores.user(userId) ?? { id: userId }, userId, isSideBar, isModal } : { userId, isSideBar, isModal };
-                            node = JSON.stringify(toUiNode(await render(props)));
+                            let result = await render(props);
+                            if (isTab && result && typeof result === "object" && !result.type && "content" in result) {
+                                label = typeof result.label === "string" ? result.label.trim() : "";
+                                if (!label) throw new TypeError("A profile tab needs a nonempty label.");
+                                result = result.content;
+                            }
+                            node = JSON.stringify(toUiNode(result));
                         } catch (error) {
                             log.error(`Failed to render profile ${isTab ? "tab" : isCollection ? "collection" : "section"}: ${id}`, error);
                         }
-                        host.extensionOp("profileSectionResult", JSON.stringify({ userId, isSideBar, isModal, isCollection, isTab, request, id, node: node ? JSON.parse(node) : null }));
+                        host.extensionOp("profileSectionResult", JSON.stringify({ userId, isSideBar, isModal, isCollection, isTab, request, id, label, node: node ? JSON.parse(node) : null }));
                     })();
                 }
             }
