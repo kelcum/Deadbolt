@@ -146,7 +146,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | imageLink | Keeps media links visible with a zero width space on live messages, edits with matching cached embeds and cached history. Search and older history need a native rendering change. |
 | imageZoom | Image menu opens a clipped preview with position buttons and sliders. Wheel zoom and Shift-wheel sizing use x64 input events while the preview is open. Preview size caps at 480px. Cursor tracking and nearest neighbour filtering are missing. Needs live verification. |
 | implicitRelationships | Searchable settings tab with affinity sorting, native cached names and on-demand member lookup in shared servers. The Friends section is missing. |
-| inRole | The command and role menu open a cached members modal with user mentions. The role menu depends on Phoenix exposing the role ID and developer mode is left unchanged. |
+| inRole | The command and role menu show cached members with nicknames and user mentions. The role menu depends on Phoenix exposing the role ID and developer mode is left unchanged. |
 | invisibleChat | Shows a hidden message indicator and Decrypt only for recognized content. The local encoding remains incompatible with upstream StegCloak. |
 | inviteDefaults | Fills missing fields and replaces the standard seven day, unlimited, permanent membership combination on submission. Cannot distinguish an explicit choice of that combination. The dialog still shows Phoenix defaults. |
 | iRememberYou | Groups users by server with avatars, profile actions and search. The list is in plugin settings. Initial member collection is limited to 1000 members per owned server. |

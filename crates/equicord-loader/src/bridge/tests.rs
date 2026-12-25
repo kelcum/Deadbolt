@@ -7128,6 +7128,18 @@ fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
         r#"{"guild_id":"g_inrole","user_id":"400","nick":"Caroline"}"#,
     );
     let cmd = json!({ "channelId": "c_inrole", "content": "/inrole <@&500>", "nonce": "1" }).to_string();
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"guild_id":"g_inrole","author":{"id":"400","username":"Carol"},"member":{"roles":["500"]}}"#,
+    );
+    rig.after(
+        "GUILD_MEMBER_UPDATE",
+        r#"{"guild_id":"g_inrole","user_id":"200","nick":"Temporary"}"#,
+    );
+    rig.after(
+        "GUILD_MEMBER_UPDATE",
+        r#"{"guild_id":"g_inrole","user_id":"200","nick":null}"#,
+    );
     assert!(matches!(rig.before("equicord:send", &cmd), Some(Verdict::Drop)));
     let (sender, tasks) = channel::<Task>();
     let close = std::thread::spawn(move || {

@@ -24,7 +24,7 @@ const INROLE_CSS = `.vc-inrole-member-list {
 
 const channelToGuild = new Map<string, string>();
 const guildRoles = new Map<string, Map<string, string>>(); // guildId -> (roleId -> roleName)
-const guildMembers = new Map<string, Map<string, { name: string; roles: string[]; }>>();
+const guildMembers = new Map<string, Map<string, { name: string; nick?: string; roles: string[]; }>>();
 const cleanups: Array<() => void> = [];
 
 function recordMember(guildId: string, m: Record<string, any>): void {
@@ -38,7 +38,8 @@ function recordMember(guildId: string, m: Record<string, any>): void {
     const user = m.user ?? UserStore.getUser(id);
     const previous = map.get(id);
     map.set(id, {
-        name: m.nick || user?.global_name || user?.username || previous?.name || id,
+        name: user?.global_name || user?.username || previous?.name || id,
+        nick: m.nick === undefined ? previous?.nick : m.nick,
         roles: Array.isArray(m.roles) ? m.roles.map(String) : previous?.roles ?? [],
     });
 }
@@ -108,7 +109,7 @@ function getMembersInRole(guildId: string, roleId: string): Array<{ id: string; 
     const found: Array<{ id: string; name: string }> = [];
     for (const [uid, member] of members.entries()) {
         if (roleId === guildId || member.roles.includes(roleId)) {
-            found.push({ id: uid, name: member.name });
+            found.push({ id: uid, name: member.nick || member.name });
         }
     }
     return found;
