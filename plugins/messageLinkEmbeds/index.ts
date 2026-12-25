@@ -16,7 +16,7 @@ interface CachedLinkedMsg {
     authorAvatar?: string;
     content: string;
     timestamp?: string;
-    imageUrl?: string;
+    images: string[];
     guildId: string;
     channelId: string;
     messageId: string;
@@ -62,12 +62,22 @@ function toCachedMessage(msg: Record<string, any>, fallbackGuildId: string, fall
     const embeds: Record<string, any>[] = Array.isArray(msg.embeds) ? msg.embeds : [];
     const components: unknown[] = Array.isArray(msg.components) ? msg.components : [];
 
-    const firstImg = attachments.find(a =>
+    const media = attachments.filter(a =>
         !a?.filename?.startsWith("SPOILER_") && (a?.content_type?.startsWith?.("image/") || /\.(png|jpe?g|gif|webp)$/i.test(a?.filename ?? "")),
     );
-    const embedImg = !firstImg
-        ? embeds.find(e => e?.type === "image" && (e?.image?.url || e?.thumbnail?.url))
-        : undefined;
+    for (const embed of embeds) {
+        if (embed?.type === "image" || (embed?.type === "gifv" && !TENOR_RE.test(embed.url ?? ""))) {
+            const image = embed.image ?? embed.thumbnail;
+            if (image) media.push(image);
+        }
+    }
+    const images = new Set<string>();
+    for (const image of media) {
+        const src = image.proxy_url ?? image.proxyURL ?? image.url;
+        if (typeof src !== "string" || !/^https:\/\/(?:media\.discordapp\.net\/|cdn\.discordapp\.com\/attachments\/)/.test(src)) continue;
+        if (!src.includes("/SPOILER_")) images.add(src);
+        if (images.size === 10) break;
+    }
 
     const requiresRich = components.length > 0
         || attachments.some(a => !a?.content_type?.startsWith?.("image/"))
@@ -81,7 +91,7 @@ function toCachedMessage(msg: Record<string, any>, fallbackGuildId: string, fall
             : undefined,
         content: typeof msg.content === "string" ? msg.content.replace(/\|\|[\s\S]*?(?:\|\||$)/g, "[spoiler]") : "",
         timestamp: typeof msg.timestamp === "string" ? msg.timestamp : undefined,
-        imageUrl: firstImg?.proxy_url ?? firstImg?.url ?? embedImg?.image?.proxy_url ?? embedImg?.thumbnail?.proxy_url,
+        images: [...images],
         guildId: typeof msg.guild_id === "string" ? msg.guild_id : fallbackGuildId,
         channelId: typeof msg.channel_id === "string" ? msg.channel_id : fallbackChannelId,
         messageId: String(msg.id),
@@ -250,7 +260,7 @@ definePlugin({
                     { type: "row", gap: 6, children: author },
                     { type: "text", text: entry.content || noContent(entry.attachmentsCount, entry.embedsCount), size: compact ? 13 : 14 },
                 ];
-                if (entry.imageUrl) children.push({ type: "image", src: entry.imageUrl, width: compact ? 180 : 300 });
+                for (const src of entry.images) children.push({ type: "image", src, width: compact ? 180 : 300 });
                 children.push({
                     type: "row", gap: 4, action: openChannel ? key : undefined,
                     children: [

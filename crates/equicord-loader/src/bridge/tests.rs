@@ -7906,7 +7906,21 @@ fn linked_previews_share_requests_and_respect_source_edits() {
     crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"100000000000000010","type":1}"#);
     crate::api::rest::set_test_mock(Some(|_: &Value| {
         CALLS.fetch_add(1, Ordering::Relaxed);
-        let text = json!([{"id":"100000000000000099","channel_id":"100000000000000010","author":{"id":"200","username":"Alice"},"content":"hello ||hidden||"}]).to_string();
+        let text = json!([{
+            "id":"100000000000000099","channel_id":"100000000000000010",
+            "author":{"id":"200","username":"Alice"},"content":"hello ||hidden||",
+            "attachments":[
+                {"filename":"SPOILER_hidden.png","content_type":"image/png","proxy_url":"https://media.discordapp.net/hidden.png"},
+                {"filename":"first.png","content_type":"image/png","proxy_url":"https://media.discordapp.net/first.png"},
+                {"filename":"second.jpg","content_type":"image/jpeg","url":"https://cdn.discordapp.com/attachments/1/2/second.jpg"}
+            ],
+            "embeds":[
+                {"type":"image","image":{"proxy_url":"https://media.discordapp.net/first.png"}},
+                {"type":"image","thumbnail":{"proxy_url":"https://media.discordapp.net/third.jpg"}},
+                {"type":"image","image":{"url":"https://example.org/external.png"}},
+                {"type":"gifv","url":"https://example.org/gif","thumbnail":{"proxy_url":"https://media.discordapp.net/fourth.gif"}}
+            ]
+        }]).to_string();
         Ok(crate::api::rest::Response {
             status: 200,
             headers: Default::default(),
@@ -7941,6 +7955,17 @@ fn linked_previews_share_requests_and_respect_source_edits() {
         assert_eq!(preview["children"].as_array().unwrap().len(), 1);
         assert_eq!(preview["children"][0]["type"], "card");
         assert_eq!(preview["children"][0]["children"][1]["text"], "hello [spoiler]");
+        let children = preview["children"][0]["children"].as_array().unwrap();
+        let images: Vec<_> = children.iter().filter(|child| child["type"] == "image").collect();
+        assert_eq!(images.len(), 4);
+        assert_eq!(images[0]["src"], "https://media.discordapp.net/first.png");
+        assert_eq!(
+            images[1]["src"],
+            "https://cdn.discordapp.com/attachments/1/2/second.jpg"
+        );
+        assert_eq!(images[2]["src"], "https://media.discordapp.net/third.jpg");
+        assert_eq!(images[3]["src"], "https://media.discordapp.net/fourth.gif");
+        assert!(images.iter().all(|image| image["width"] == 300));
     }
     assert!(render(102).is_none());
     assert_eq!(CALLS.load(Ordering::Relaxed), 1);
@@ -7952,6 +7977,7 @@ fn linked_previews_share_requests_and_respect_source_edits() {
     let preview = render(100).unwrap();
     assert_eq!(preview["children"][0]["type"], "stack");
     assert_eq!(preview["children"][0]["children"][0]["children"][0]["text"], "Alice");
+    assert_eq!(preview["children"][0]["children"][5]["width"], 180);
     let key = "plugins.MessageLinkEmbeds.idList";
     settings_model::put(key, json!("other\n100000000000000010"));
     rig.engine.handle(Task::Setting(key.to_owned()));
