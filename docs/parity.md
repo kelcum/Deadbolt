@@ -216,7 +216,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | richMagnetLinks | clickable message accessories preserve exact topics and decode display names. Missing inline markdown placement and link nesting checks. Opening an installed handler needs a live check |
 | richPresence | one-time migration preserves custom display settings and skips accounts with existing connection details. Individual services still need live verification |
 | roleColorEverywhere | shows primary colors on user and role mentions below messages, shared with MentionAvatars. Missing inline and composer colors, gradients, message text, member headers, voice users, reactors and poll results |
-| rpcEditor | edits only the outbound presence update, not the local activity store, so your own client keeps showing the unedited activity (unclear) |
+| rpcEditor | edits matching activities on initial gateway presence and subsequent presence updates. Does not patch the local activity store |
 | scheduledMessages | attachments are not scheduled (send hook has no uploads), no phantom messages in chat (only a status button on the latest message for the next item), no reactions on phantom messages |
 | sedEnhanced | does not edit the replied-to own message when replying, always targets the last own message |
 | sendTimestamps | plain text date input instead of a date picker |

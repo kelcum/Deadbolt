@@ -11671,7 +11671,6 @@ fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
         assert_valid_ui_node(&rig.render_ui(plugin, key).unwrap(), &format!("{plugin}.{key}"));
     }
 
-    // RPCEditor rewrites matching application_id in outgoing PRESENCE_UPDATE
     rig.ui_action("RPCEditor", "replacedAppIds", "add", None);
     rig.ui_action("RPCEditor", "replacedAppIds", "set:0:appId", Some("555"));
     rig.ui_action("RPCEditor", "replacedAppIds", "set:0:newName", Some("CustomApp"));
@@ -11683,6 +11682,24 @@ fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
     let rv: Value = serde_json::from_str(&rpc_out).unwrap();
     assert_eq!(rv["d"]["activities"][0]["name"], "CustomApp");
     assert_eq!(rv["d"]["activities"][0]["type"], 3);
+    rig.ui_action(
+        "RPCEditor",
+        "replacedAppIds",
+        "set:0:newName",
+        Some(":name: / :large_text:"),
+    );
+    let initial = json!({"op":2,"name":"IDENTIFY","d":{"presence":{"status":"idle","activities":[
+        {"application_id":"555","name":"$&:state:","state":"Playing","assets":{"large_text":"Map"}},
+        {"application_id":"556","name":"Other"}
+    ]}}});
+    let Some(Verdict::Replace(out)) = rig.before("equicord:out:IDENTIFY", &initial.to_string()) else {
+        panic!("missing initial activity edits");
+    };
+    let value: Value = serde_json::from_str(&out).unwrap();
+    let presence = &value["d"]["presence"];
+    assert_eq!(presence["status"], "idle");
+    assert_eq!(presence["activities"][0]["name"], "$&:state: / Map");
+    assert_eq!(presence["activities"][1], initial["d"]["presence"]["activities"][1]);
 
     for action in ["mute", "deafen"] {
         rig.click(
