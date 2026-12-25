@@ -7068,6 +7068,48 @@ fn shc_self_roles(roles: &[&str]) -> Value {
 }
 
 #[test]
+fn show_hidden_channels_blocks_interactions_until_access_is_granted() {
+    let mut rig = shc_rig();
+    let channel = shc_channel(
+        "7000",
+        vec![shc_everyone_denied(), shc_overwrite(SHC_STAFF, SHC_ROLE, SHC_VIEW, "0")],
+    );
+    shc_dispatch(
+        &mut rig,
+        "READY",
+        &shc_ready(shc_guild(SHC_OTHER, vec![channel]), Some(&[])),
+    );
+    for (roles, blocked) in [(vec![], true), (vec![SHC_STAFF], false)] {
+        shc_after(&mut rig, "GUILD_MEMBER_UPDATE", &shc_self_roles(&roles));
+        for (method, path) in [
+            ("GET", "pins"),
+            ("POST", "typing"),
+            ("POST", "messages"),
+            ("PUT", "messages/123/reactions/test/@me"),
+        ] {
+            let req = json!({"method":method,"url":format!("/channels/7000/{path}")});
+            assert_eq!(
+                matches!(
+                    rig.before("equicord:rest-before", &req.to_string()),
+                    Some(Verdict::Drop)
+                ),
+                blocked,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            matches!(
+                rig.before("equicord:send", r#"{"channelId":"7000","content":"example"}"#),
+                Some(Verdict::Drop)
+            ),
+            blocked
+        );
+        assert!(!shc_fetch_cancelled(&mut rig, "7001"));
+    }
+    shc_done();
+}
+
+#[test]
 fn show_hidden_channels_follows_a_self_role_granted_and_taken_after_ready() {
     let mut rig = shc_rig();
     let general = shc_channel(
