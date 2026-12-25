@@ -124,7 +124,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | followVoiceUser | Tracks friend moves, ignores duplicate states and only leaves a shared channel. Resets on READY or lost friendship. Uses gateway op 4. Phoenix audio selection remains unverified. |
 | frequentQuickSwitcher | Ranks up to 20 matching channels by synced usage counts with local visits for missing entries. Ctrl+K and Ctrl+Shift+K outside text inputs open the plugin modal. The header button and toolbox also open it. Native result rows are unchanged. |
 | friendCodes | Lists, creates and revokes friend codes in settings and a modal opened from the header or toolbox. Open panels share updates and show copy confirmation on the selected code. The native Add Friend tab has no embedded panel. |
-| friendTags | manages tags, user context menus and opens a &tag switcher modal from the toolbox or header bar to open tagged users' DMs and profiles; filtering inside Phoenix's native Ctrl+K quick switcher remains missing |
+| friendTags | Search &tags in FrequentQuickSwitcher or the standalone tag picker. Results include friends and DM contacts. The standalone picker also opens profiles. Phoenix's native switcher has no tag filter. |
 | gameActivityToggle | Both the user area and toolbox update the synced game activity setting. The toolbox shows the next action instead of a checkbox. |
 | ghosted | DM decorators and the counter use the same filters. The list opens DMs and clears individual entries or all entries. Group DM placement still needs a live check. |
 | gifCollections | The GIF picker and toolbox open a collection browser with sending, rename, move, copy, remove and delete. Previews use images and lack video playback. No inline collection context menus. |

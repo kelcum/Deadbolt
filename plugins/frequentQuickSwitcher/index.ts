@@ -1,10 +1,12 @@
 import * as DataStore from "@api/DataStore";
 import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
+import { isPluginEnabled } from "@api/PluginManager";
 import { ChannelStore, FrecencyStore, GuildStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { openChannel } from "@utils/native";
 import definePlugin from "@utils/types";
+import { loadTags, openDmForUser, queryTaggedUsers } from "../friendTags/search";
 
 const STORE_KEY = "equicord-frequent-quick-switcher-counts";
 const MAX_RESULTS = 20;
@@ -70,20 +72,31 @@ function openFrequentSwitcher(): void {
     let closed = false;
     const synced = FrecencyStore.getCurrentValue();
     let channels = getFrequentChannels(synced);
+    let tags: Record<string, string[]> | undefined;
     const buildBody = (): Equicord.UiNode => {
         const q = query.trim().toLowerCase();
-        const results = channels.filter(item => item.title.toLowerCase().includes(q) || item.subtitle.toLowerCase().includes(q)).slice(0, MAX_RESULTS);
+        const tagged = q.startsWith("&") ? tags : undefined;
+        const results = tagged
+            ? queryTaggedUsers(tagged, q === "&" ? "" : q).slice(0, MAX_RESULTS).map(item => ({
+                id: item.userId,
+                label: `${item.label} · ${item.tags.map(tag => "&" + tag).join(", ")}`,
+            }))
+            : channels.filter(item => item.title.toLowerCase().includes(q) || item.subtitle.toLowerCase().includes(q))
+                .slice(0, MAX_RESULTS).map(item => ({
+                    id: item.id,
+                    label: `${item.title} · ${item.subtitle} (${item.uses})`,
+                }));
         const rows: Equicord.UiNode[] = results.length
             ? results.map(item => ({
                 type: "button",
                 id: `fqs-open-${item.id}`,
-                label: `${item.title} · ${item.subtitle} (${item.uses})`,
+                label: item.label,
                 variant: "secondary",
-                action: `open:${item.id}`,
+                action: tagged ? `dm:${item.id}` : `open:${item.id}`,
             }))
             : [{
                 type: "text",
-                text: query || Object.keys(counts).length
+                text: tagged ? "No matching tagged users." : query || Object.keys(counts).length
                     ? "No frequent channels match that filter."
                     : "Visit channels to build your frequent channels list.",
                 color: "muted",
@@ -92,7 +105,7 @@ function openFrequentSwitcher(): void {
             type: "stack",
             gap: 8,
             children: [
-                { type: "input", id: "fqs-query", value: query, placeholder: "Filter frequent channels...", action: "query" },
+                { type: "input", id: "fqs-query", value: query, placeholder: tags ? "Filter channels or search &tags..." : "Filter frequent channels...", action: "query" },
                 { type: "scroll", maxHeight: 340, gap: 6, children: rows },
             ],
         };
@@ -109,6 +122,9 @@ function openFrequentSwitcher(): void {
             if (action === "query") {
                 query = value ?? "";
                 modal.update({ body: buildBody() });
+            } else if (tags && action.startsWith("dm:")) {
+                modal.close();
+                void openDmForUser(action.slice(3));
             } else if (action.startsWith("open:")) {
                 const id = action.slice(5);
                 const ch = ChannelStore.getChannel(id);
@@ -119,6 +135,13 @@ function openFrequentSwitcher(): void {
             }
         },
     });
+    if (isPluginEnabled("FriendTags")) {
+        void loadTags().then(value => {
+            if (closed || !active) return;
+            tags = value;
+            modal.update({ body: buildBody() });
+        });
+    }
     if (!synced) {
         void FrecencyStore.load().then(value => {
             if (closed || !active) return;

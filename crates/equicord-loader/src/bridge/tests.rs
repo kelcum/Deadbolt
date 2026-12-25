@@ -6873,6 +6873,54 @@ fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
 }
 
 #[test]
+fn friend_tags_searches_friends_and_dms_in_the_frequent_switcher() {
+    let mut rig = Rig::new();
+    let plugin = "FrequentQuickSwitcher";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name FrequentQuickSwitcher\n"))
+        .unwrap();
+    settings_model::set("plugins.FrequentQuickSwitcher.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({...equicord,
+            PluginManager: {...equicord.PluginManager, isPluginEnabled: name => name === "FriendTags"},
+            dataStore: {...equicord.dataStore, get: async key => key === "vc-friendtags-tags"
+                ? JSON.stringify([{tagName:"Game", userIds:["1", "2", "3"]},{tagName:"Team", userIds:["1","4"]},
+                    {tagName:"Gamers", userIds:["5"]}]) : {}},
+            stores: {...equicord.stores,
+                friends: () => [{id:"1"},{id:"4"},{id:"5"}],
+                channels: () => [{id:"12",type:1,recipient_ids:["2"]}],
+                user: id => ({username:"User " + id}),
+                frecency: () => ({})
+            },
+            RestAPI: {post: async () => {throw new Error("unexpected DM creation");}},
+            native: {...equicord.native, openChannel: id => equicord.storage.set("opened",id)},
+            ui: {...equicord.ui, modals:{...equicord.ui.modals, open(opts) {
+                Promise.resolve().then(() => opts.onAction("query", "&game &TEAM"));
+                return {close:opts.onClose,update({body}) {
+                    const rows = body.children[1].children.map(row => row.action);
+                    if (!rows.includes("dm:2")) return;
+                    equicord.storage.set("results",rows);
+                    opts.onAction("dm:2");
+                }};
+            }}}
+        });"#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    rig.click("header_bar", plugin, plugin, json!({}));
+    let saved = rig.storage(plugin);
+    assert_eq!(saved["results"], json!(["dm:1", "dm:2", "dm:4"]));
+    assert_eq!(saved["opened"], "12");
+}
+
+#[test]
 fn frequent_quick_switcher_ranks_synced_visits_and_keeps_the_active_filter() {
     let mut rig = Rig::new();
     let plugin = "FrequentQuickSwitcher";
