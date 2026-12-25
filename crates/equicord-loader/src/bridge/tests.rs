@@ -5440,12 +5440,12 @@ fn image_link_applies_once_to_cached_media_links() {
 
 #[test]
 fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_image_link_and_better_invites() {
+    let mut rig = Rig::new();
     static OPENED: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
     crate::plugins::natives::register("openUserProfile", |args| {
         OPENED.lock().unwrap().push(args.clone());
         Ok(json!(true))
     });
-    let mut rig = Rig::new();
 
     // Discord snowflake = (ms - 1420070400000) << 22
     let nonce = ((1_700_000_000_000u64 - 1_420_070_400_000u64) << 22).to_string();
