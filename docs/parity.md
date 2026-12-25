@@ -290,7 +290,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fixCodeblockGap | only registers web CSS for pre/br elements, unclear whether the Phoenix CSS engine has such elements; markdown parse rule that swallows the newline after a codeblock not changed |
 | fixSpotifyEmbeds | volume is applied through the audio processor, which per equicord.d.ts covers plugin audio and Discord sounds, not Spotify embed playback; unclear whether Phoenix embed audio passes through it |
 | fullSearchContext | Windows and Linux x64 search results use the message menu patcher with the selected result's channel and message IDs. Adds missing jump, copy text, author ID and profile actions alongside native rows. Native reply and forward are missing. No arm64 hook or live check. |
-| fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
+| fullVcPfp | Native QuickCSS targets call tile avatars and their image corners. Full tile coverage needs a visual check. No high-resolution image replacement or speaking avatar variant. |
 | instantScreenshare | Uses native mute and deafen controls. Only requests stream creation. Desktop capture, source selection, keybind, audio and preview integration are still missing. |
 | noDevtoolsWarning | no implementation; unclear whether Phoenix has a devtools warning or token hiding to disable |
 | noOnboardingDelay | only web class CSS that zeroes animations, unclear it has any effect on Phoenix; the onboarding delay itself is not skipped |
