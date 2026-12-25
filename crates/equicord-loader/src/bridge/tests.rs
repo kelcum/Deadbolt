@@ -18069,7 +18069,7 @@ fn profile_collections_hide_empty_songs_and_system_only_reviews() {
 
 #[test]
 fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
-    use crate::plugin_api::profile_sections::{test_modal_sections, test_sections, test_tabs};
+    use crate::plugin_api::profile_sections::{select_tab, test_modal_sections, test_sections, test_tabs};
     let mut rig = Rig::new();
     let plugin = "SongSpotlight";
     settings_model::set("plugins.SongSpotlight.enabled", true);
@@ -18099,6 +18099,8 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
     test_tabs(user);
     rig.pump();
     assert!(test_modal_sections(user).is_empty());
+    select_tab(user, Some((plugin, plugin)));
+    rig.pump();
     let full = test_tabs(user).0;
     assert_eq!(full[0].0, "Song Spotlight");
     assert_eq!(
@@ -18106,6 +18108,67 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
         "open:https://music.apple.com/song/34"
     );
     settings_model::write_quiet("plugins.SongSpotlight.profileSongsLimit", None);
+}
+
+#[test]
+fn song_spotlight_defers_tab_requests_and_offers_editing_only_on_our_profile() {
+    use crate::components::plugin_modal::OPENED;
+    use crate::components::settings::tabs::plugins::dispatch_ext_action;
+    use crate::plugin_api::profile_sections::{select_tab, test_tabs};
+    let mut rig = Rig::new();
+    let plugin = "SongSpotlight";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name SongSpotlight\n"))
+        .unwrap();
+    settings_model::set("plugins.SongSpotlight.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord, fetch) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            stores: { ...equicord.stores, me: () => ({id:"848339671629299742"}) }
+        }, async () => {
+            if (!equicord.storage.get("attempted")) {
+                equicord.storage.set("attempted",true);
+                throw Error("offline");
+            }
+            return {ok:true,headers:{get:()=>null},json:async()=>[]};
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    let me = 848339671629299742;
+    let other = me + 1;
+    test_tabs(me);
+    test_tabs(other);
+    rig.pump();
+    select_tab(me, Some((plugin, plugin)));
+    rig.pump();
+    assert!(rig.storage(plugin)["attempted"].is_null());
+    assert_eq!(test_tabs(me).0[0].1["children"][1]["action"], "edit");
+    select_tab(other, Some((plugin, plugin)));
+    rig.pump();
+    assert_eq!(test_tabs(other).0[0].1["children"][1]["action"], "retry");
+    let other_id = json!([other, plugin]).to_string();
+    dispatch_ext_action("profile_tab", plugin, &other_id, "retry", None);
+    rig.pump();
+    assert_eq!(test_tabs(other).0[0].1["text"], "No spotlight songs.");
+    OPENED.lock().unwrap().clear();
+    dispatch_ext_action("profile_tab", plugin, &other_id, "edit", None);
+    rig.pump();
+    assert!(OPENED.lock().unwrap().is_empty());
+    dispatch_ext_action("profile_tab", plugin, &json!([me, plugin]).to_string(), "edit", None);
+    rig.pump();
+    assert_eq!(
+        OPENED.lock().unwrap().pop(),
+        Some(json!({"type":"plugin_settings","name":plugin}))
+    );
+    rig.disable(plugin);
 }
 
 #[test]
