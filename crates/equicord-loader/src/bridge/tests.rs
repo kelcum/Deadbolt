@@ -18312,7 +18312,8 @@ fn profile_tabs_are_modal_only_and_keep_each_users_selection() {
 
 #[test]
 fn profile_tab_labels_follow_the_render_for_each_user() {
-    use crate::plugin_api::profile_sections::{select_tab, test_age_tabs, test_tabs};
+    use crate::components::settings::tabs::plugins::dispatch_ext_action;
+    use crate::plugin_api::profile_sections::{select_tab, test_tabs};
     let mut rig = Rig::new();
     rig.load(
         "TabNames",
@@ -18328,7 +18329,9 @@ fn profile_tab_labels_follow_the_render_for_each_user() {
             start() {
                 equicord.ui.profileTabs.addProfileTab("empty", "Empty", () => ({ label:" ", content:"bad" }));
             },
-            gateway: { CHANGE_TAB:()=>mode++ }
+            gateway: { "equicord:extension-click"({ owner, userId, id, action }) {
+                if (owner === "TabNames" && id === owner && userId === "848339671629299742" && action === "open") mode++;
+            }}
         });
         "#,
     );
@@ -18341,17 +18344,14 @@ fn profile_tab_labels_follow_the_render_for_each_user() {
     assert_eq!(tabs[0].0, format!("Profile {user}"));
     assert_eq!(tabs[0].1["label"], "Open");
     select_tab(user, Some(("TabNames", "TabNames")));
-    rig.after("CHANGE_TAB", "{}");
-    test_age_tabs(user);
-    test_tabs(user);
+    let id = json!([user, "TabNames"]).to_string();
+    dispatch_ext_action("profile_tab", "TabNames", &id, "open", None);
     rig.pump();
     let (tabs, selected) = test_tabs(user);
     assert_eq!(tabs[0].0, "Default");
     assert_eq!(selected, Some(0));
     assert_eq!(test_tabs(user + 1).0[0].0, format!("Profile {}", user + 1));
-    rig.after("CHANGE_TAB", "{}");
-    test_age_tabs(user);
-    test_tabs(user);
+    dispatch_ext_action("profile_tab", "TabNames", &id, "open", None);
     rig.pump();
     assert_eq!(test_tabs(user), (Vec::new(), None));
     rig.disable("TabNames");
