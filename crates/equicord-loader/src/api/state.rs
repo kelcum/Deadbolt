@@ -1325,10 +1325,31 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
                 .into_iter()
                 .filter(|entry| entry["key"][0] == arg1 && guild.is_none_or(|guild| entry["key"][1] == guild))
                 .max_by_key(|entry| entry["fetched_at_ms"].as_u64())
-                .map_or_else(|| "null".to_owned(), |mut entry| entry["value"].take().to_string())
+                .map_or_else(
+                    || "null".to_owned(),
+                    |mut entry| {
+                        let mut profile = entry["value"].take();
+                        if crate::api::settings_model::get_or("plugins.NoProfileThemes.enabled", false) {
+                            let me = with_state(|s| s.me_id.clone()).flatten();
+                            strip_profile_theme(&mut profile, arg1, me.as_deref());
+                        }
+                        profile.to_string()
+                    },
+                )
         }
         "profileBanners" => profile_banners(|id| phoenix_profiles(&crate::sqlite::Db::cache(id)?)).to_string(),
         _ => "null".to_owned(),
+    }
+}
+
+fn strip_profile_theme(profile: &mut Value, user: &str, me: Option<&str>) {
+    if me.is_none_or(|id| id == user) {
+        return;
+    }
+    for key in ["user_profile", "guild_member_profile", "user"] {
+        if let Some(fields) = profile.get_mut(key).and_then(Value::as_object_mut) {
+            fields.remove("theme_colors");
+        }
     }
 }
 
@@ -2574,6 +2595,29 @@ mod tests {
         assert_eq!(message_author("200", "500"), None);
         assert_eq!(message_author("200", "501").as_deref(), Some("390884143749136386"));
         assert_eq!(message_author("200", "600").as_deref(), Some("390884143749136386"));
+    }
+
+    #[test]
+    fn cached_profile_themes_are_hidden_only_for_other_users() {
+        let original = json!({
+            "user": { "id": "123", "theme_colors": [1, 2] },
+            "user_profile": { "theme_colors": [3, 4], "banner": "image" },
+            "guild_member_profile": { "theme_colors": [5, 6], "bio": "about" }
+        });
+        let mut profile = original.clone();
+        for me in [None, Some("123")] {
+            strip_profile_theme(&mut profile, "123", me);
+            assert_eq!(profile, original);
+        }
+        strip_profile_theme(&mut profile, "123", Some("456"));
+        assert_eq!(
+            profile,
+            json!({
+                "user": { "id": "123" },
+                "user_profile": { "banner": "image" },
+                "guild_member_profile": { "bio": "about" }
+            })
+        );
     }
 
     #[test]
