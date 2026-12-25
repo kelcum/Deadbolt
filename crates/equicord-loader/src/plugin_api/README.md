@@ -17,7 +17,7 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - Overlay
   - Windows, Linux and macOS (x64 and arm64). Windows and Linux arm64 overlays were checked offline only. Intel Mac rendering and redraw locators passed offline on 2.0.101441 and 2.0.101917. The raster builder lookup failed on 2.0.101081 and the button builder lookup failed on 2.0.101558. `viewport()` returns the last main window width, height and cursor x and y in logical pixels, or null before layout or while unfocused. `draw(items)` replaces the plugin's frame with up to 512 squares, circles, text labels or HTTPS sprite cells. An empty array clears it.
 - Settings tabs
-  - IconViewer, ThemeLibrary and StartupTimings have native sidebar slots. On Windows the toolbox opens the same tab content in a GPUI modal. It cannot navigate the full settings window.
+  - IconViewer, ThemeLibrary, StartupTimings and ImplicitRelationships have native sidebar slots. On Windows the toolbox opens the same tab content in a GPUI modal. It cannot navigate the full settings window.
 
 - MessageEvents
   - when the outbox hook is missing, only JSON sends can be cancelled at the HTTP layer
