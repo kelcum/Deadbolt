@@ -80,7 +80,8 @@ definePlugin({
 
     gateway: {
         READY(data: { user?: { id?: string; }; }) {
-            if (typeof data?.user?.id === "string") selfId = data.user.id;
+            if (data?.user?.id !== selfId) lastOwnByChannel.clear();
+            selfId = data?.user?.id ?? null;
         },
         MESSAGE_CREATE(msg: Record<string, any>) {
             const meId = getSelfId();
@@ -120,7 +121,9 @@ definePlugin({
         const groups = matchObj?.groups;
         if (!groups || groups.match == null || groups.replace == null || groups.modes == null) return;
 
-        const toEdit = getOwnMessage(channelId, message.messageReference?.message_id);
+        const reply = message.messageReference;
+        if (reply && (!reply.message_id || (reply.channel_id && reply.channel_id !== channelId))) return { cancel: true };
+        const toEdit = getOwnMessage(channelId, reply?.message_id);
         if (!toEdit) return { cancel: true };
 
         let pattern = groups.match;

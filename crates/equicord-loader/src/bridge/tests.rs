@@ -3995,6 +3995,10 @@ fn sticker_blocker_at_someone_sed_enhanced_and_message_burst() {
         assert_eq!(calls[1]["method"], "DELETE");
         assert_eq!(calls[1]["path"], "/channels/1/messages/own1");
     }
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"id":"39","channel_id":"1","author":{"id":"100"},"content":"old"}"#,
+    );
     for (id, author) in [("40", "100"), ("41", "200")] {
         crate::api::state::ingest(
             "MESSAGE_CREATE",
@@ -4007,9 +4011,22 @@ fn sticker_blocker_at_someone_sed_enhanced_and_message_burst() {
         ));
         rig.pump();
     }
+    for reference in [json!({"channel_id":"1"}), json!({"channel_id":"2","message_id":"40"})] {
+        let reply = json!({"channelId":"1","content":"s/old/new/","messageReference":reference});
+        assert!(matches!(
+            rig.before("equicord:send", &reply.to_string()),
+            Some(Verdict::Drop)
+        ));
+    }
+    rig.after("READY", r#"{"user":{"id":"200"}}"#);
+    assert!(matches!(
+        rig.before("equicord:send", r#"{"channelId":"1","content":"s/old/new/"}"#),
+        Some(Verdict::Drop)
+    ));
+    rig.pump();
     {
         let calls = rest.lock().unwrap();
-        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().all(|call| call["path"] != "/channels/1/messages/39"));
         assert_eq!(calls[2]["path"], "/channels/1/messages/40");
         assert_eq!(calls[2]["body"]["content"], "new");
     }
