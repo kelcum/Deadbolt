@@ -1,6 +1,7 @@
 use super::*;
 use crate::components::gpui::locate;
 use crate::utils::arguments;
+use crate::utils::image::Callees;
 
 static APPEND: AtomicUsize = AtomicUsize::new(0);
 
@@ -124,14 +125,13 @@ fn body_call(image: &Image, modal: usize, basics: &locate::Basics) -> Result<(us
     else {
         return Err("profile tab list not unique".into());
     };
-    let bar = refs
-        .iter()
-        .find_map(|&(at, addr)| (at > list && bars.contains(&addr)).then_some(at))
-        .ok_or("missing profile tab bar")?;
-    let calls: HashMap<_, _> = image.calls_in(start, end).into_iter().collect();
+    if !refs.iter().any(|(_, addr)| bars.contains(addr)) {
+        return Err("missing profile tab bar".into());
+    }
+    let calls: HashMap<_, _> = image.branches(start, end, Callees::CODE_CALLS).into_iter().collect();
     let mut builders = Vec::new();
     flow::walk::<()>(image, start, end, |insn, state| {
-        if insn.at > bar
+        if insn.at > list
             && let Some(&target) = calls.get(&insn.at)
         {
             builders.push((insn.at, target, state.argument(0), state.argument(1), state.argument(2)));
@@ -188,13 +188,15 @@ fn body_call(image: &Image, modal: usize, basics: &locate::Basics) -> Result<(us
 fn locates_the_profile_tab_body_append() {
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Pins};
-    let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
-        return;
-    };
-    let modal = function_using(&image, b"profile_upsell.profile_modal").unwrap();
-    let basics = locate::basics(&image).unwrap();
-    let (site, append) = body_call(&image, modal, &basics).unwrap();
-    let mut pins = Pins::open(&image, "profile_tabs");
-    pins.pin("body_call", Address(site - image.base));
-    pins.pin("append", Address(append - image.base));
+    for target in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        let Some((_memory, image)) = load(target) else {
+            continue;
+        };
+        let modal = function_using(&image, b"profile_upsell.profile_modal").unwrap();
+        let basics = locate::basics(&image).unwrap();
+        let (site, append) = body_call(&image, modal, &basics).unwrap();
+        let mut pins = Pins::open(&image, "profile_tabs");
+        pins.pin("body_call", Address(site - image.base));
+        pins.pin("append", Address(append - image.base));
+    }
 }

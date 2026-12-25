@@ -1229,17 +1229,17 @@ impl Gpui {
         matches!(HOVER.get(), Some((_, _, _, Some(_), _))) && OVERLAY.get().is_some()
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn menu_scroll(&self, content: Div, key: &'static str, height: f32) -> Div {
         self.scroll_box(key, Some(height), None, None, false, content)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn reset_menu_scroll(&self, key: &'static str) {
         self.menu_offset(key, |offset| *offset = 0.0);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     fn menu_offset<R>(&self, key: &'static str, update: impl FnOnce(&mut f32) -> R) -> Option<R> {
         let handles = SCROLL_BOXES.lock().unwrap_or_else(|error| error.into_inner());
         let &address = handles.get(key)?;

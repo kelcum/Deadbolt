@@ -19,7 +19,7 @@ use crate::utils::flow::{self, Value};
 use crate::utils::image::{Chosen, Image, Survivors, choose};
 use crate::utils::ops::{Mem, Op, Reg};
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub(crate) mod tabs;
 
 static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -88,7 +88,10 @@ enum View {
     Tabs,
 }
 
-#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+#[cfg_attr(
+    not(all(target_arch = "x86_64", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
 struct Tab {
     key: Key,
     label: String,
@@ -908,7 +911,7 @@ enum Placement {
     Modal,
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(test, all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
 pub(crate) fn select_tab(user: u64, tab: Option<(&str, &str)>) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     let Some(profile) = registry.profiles.get_mut(&(user, View::Tabs)) else {
