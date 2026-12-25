@@ -11200,6 +11200,78 @@ fn channel_tabs_show_typing_until_the_last_author_sends() {
 }
 
 #[test]
+fn quick_reply_navigates_eligible_messages_and_only_edits_our_own() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.QuickReply.enabled", true);
+    settings_model::put("plugins.QuickReply.shouldMention", json!(0));
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name QuickReply\n"))
+        .unwrap();
+    rig.load(
+        "QuickReply",
+        &[
+            r#"
+        let active;
+        const messages = ["Me","Other","Blocked","Ignored","Ephemeral"].map((username,i) => ({
+            id:String(i+1), author:{username,id:String(i+11)}, type:0, content:username, flags:i===4?64:0
+        }));
+        equicord.gateway.on("test:action", ({action,value}) => active?.onAction(action,value));
+        ((equicord) => {
+        "#,
+            code,
+            r#"
+        })({
+            ...equicord,
+            native:{...equicord.native,getDebugInfo: () => ({os:"windows"})},
+            stores:{...equicord.stores,activeChannelId:() => "100",channel:() => ({type:1}),
+                me:() => ({id:"11"}), messages:() => messages, message:(_,id) => messages.find(m => m.id===id),
+                relationship:id => ({type:id==="13"?2:0,user_ignored:id==="14"})},
+            ui:{...equicord.ui,modals:{...equicord.ui.modals,open(options) {
+                active = options;
+                equicord.storage.set("title",options.title);
+                return {
+                    update:opts => equicord.storage.set("title",opts.title),
+                    close:() => equicord.storage.set("title","closed")
+                };
+            }}},
+            RestAPI:{
+                post:async req => equicord.storage.set("reply",req),
+                patch:async req => equicord.storage.set("edit",req)
+            }
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    let up = r#"{"ctrl":true,"shift":false,"key":"up"}"#;
+    assert!(matches!(rig.before("equicord:keydown", up), Some(Verdict::Drop)));
+    assert_eq!(rig.storage("QuickReply")["title"], "Reply to Other");
+    rig.before("equicord:keydown", up);
+    assert_eq!(rig.storage("QuickReply")["title"], "Reply to Me");
+    rig.before("equicord:keydown", r#"{"ctrl":true,"shift":false,"key":"down"}"#);
+    assert!(rig.storage("QuickReply")["reply"].is_null());
+    rig.after("test:action", r#"{"action":"draft","value":"example"}"#);
+    rig.after("test:action", r#"{"action":"submit"}"#);
+    let saved = rig.storage("QuickReply");
+    assert_eq!(saved["reply"]["body"]["message_reference"]["message_id"], "2");
+    assert_eq!(saved["reply"]["body"]["allowed_mentions"]["replied_user"], false);
+    let edit = r#"{"ctrl":true,"shift":true,"key":"up"}"#;
+    rig.before("equicord:keydown", edit);
+    assert_eq!(rig.storage("QuickReply")["title"], "Edit Message");
+    rig.after("test:action", r#"{"action":"draft","value":"updated"}"#);
+    rig.after("test:action", r#"{"action":"submit"}"#);
+    assert_eq!(
+        rig.storage("QuickReply")["edit"],
+        json!({"url":"/channels/100/messages/1","body":{"content":"updated"}})
+    );
+    rig.before("equicord:keydown", up);
+    rig.after("MESSAGE_DELETE", r#"{"id":"2"}"#);
+    assert_eq!(rig.storage("QuickReply")["title"], "closed");
+    settings_model::remove("plugins.QuickReply.shouldMention");
+}
+
+#[test]
 fn rich_presence_migrates_legacy_options_without_mixing_accounts() {
     let mut rig = Rig::new();
     let inputs = [
