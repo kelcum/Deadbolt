@@ -2,11 +2,12 @@ import * as DataStore from "@api/DataStore";
 import { sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, PlainSettings, SettingsStore } from "@api/Settings";
-import { PresenceStore } from "@api/Stores";
+import { PresenceStore, UserStore } from "@api/Stores";
 import { getUserSettingLazy } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { confirmAction } from "@utils/modal";
+import { openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const enum ActivityType {
@@ -625,7 +626,6 @@ definePlugin({
                 bordered: true,
                 children: [
                     { type: "heading", title: "Warning" },
-                    { type: "text", text: "You can't see your own buttons on your profile, but everyone else can see them fine." },
                     { type: "text", text: "Some weird unicode text (\"fonts\" \u{1D591}\u{1D58E}\u{1D590}\u{1D58A} \u{1D599}\u{1D58D}\u{1D58E}\u{1D598}) may cause the rich presence to not show up, try using normal letters instead." },
                 ],
             },
@@ -679,7 +679,28 @@ definePlugin({
         for (const key of Object.keys(fieldErrors)) delete fieldErrors[key];
     },
 
+    renderProfileSection: {
+        render({ userId }) {
+            if (!settings.store.enablePresence || userId !== UserStore.getCurrentUser()?.id) return null;
+            const profile = getActiveProfile();
+            if (!profile?.appName || !profile.buttonOneText) return null;
+            const children: Equicord.UiNode[] = [];
+            for (const key of ["buttonOne", "buttonTwo"] as const) {
+                const label = profile[`${key}Text`];
+                const url = profile[`${key}URL`];
+                if (!label || !url || isUrlValid(url)) continue;
+                children.push({ type: "button", id: key, label, action: url, size: "small" });
+            }
+            return children.length ? { type: "row", wrap: true, gap: 6, children } : null;
+        },
+    },
+
     gateway: {
+        "equicord:extension-click"({ owner, slot, action }: Equicord.UiClickEvent) {
+            if (owner !== "CustomRPC" || slot !== "profile_section" || !action || isUrlValid(action)) return;
+            const profile = getActiveProfile();
+            if (action === profile?.buttonOneURL || action === profile?.buttonTwoURL) openExternal?.(action);
+        },
         READY() {
             if (settings.store.enablePresence && getActiveProfile()?.appName) {
                 pushPresence();
