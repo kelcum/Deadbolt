@@ -9621,6 +9621,7 @@ fn user_voice_show_updates_other_participants_when_someone_leaves() {
 fn usrbg_loads_profile_banners_without_banners_everywhere_and_prefers_nitro() {
     use crate::plugin_api::profile_sections::{test_modal_sections, test_sections};
     let mut rig = Rig::new();
+    settings_model::set("plugins.USRBG.enabled", true);
     let (_, code) = BUILTIN
         .iter()
         .find(|(_, code)| code.starts_with("// @name USRBG\n"))
@@ -9655,6 +9656,7 @@ fn user_pfp_prefers_local_avatars_and_respects_nitro_and_server_settings() {
     use crate::plugin_api::profile_sections::test_sections;
     let mut rig = Rig::new();
     let key = "plugins.UserPFP.overrideServerAvatars";
+    settings_model::set("plugins.UserPFP.enabled", true);
     settings_model::put(key, json!(false));
     let (_, code) = BUILTIN
         .iter()
@@ -9712,6 +9714,7 @@ fn pronouns_use_cached_guild_profiles_for_history_and_skip_bots_and_self() {
     let mut rig = Rig::new();
     let plugin = "UserMessagesPronouns";
     let key = "plugins.UserMessagesPronouns.showSelf";
+    settings_model::set("plugins.UserMessagesPronouns.enabled", true);
     settings_model::put(key, json!(false));
     let (_, code) = BUILTIN
         .iter()
