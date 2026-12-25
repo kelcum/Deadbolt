@@ -87,7 +87,7 @@ definePlugin({
                 target.sources.add(messageId);
                 const msg = MessageStore.getMessage(channel, id) ?? target.preview ?? attached;
                 if (msg?.deleted) continue;
-                let tooltip = "Preview message";
+                let tooltip = target.pending ? "Loading..." : "Preview message";
                 if (msg) {
                     const author = msg.author?.global_name || msg.author?.username || (forward && reference ? "Forwarded message" : "Unknown User");
                     const text = String(msg.content || "").replace(/\|\|[\s\S]*?(?:\|\||$)/g, "[spoiler]").trim()
@@ -114,6 +114,9 @@ definePlugin({
         READY() {
             targets.clear();
         },
+        USER_SETTINGS_PROTO_UPDATE() {
+            if (settings.store.display === "auto" && targets.size) refreshMessageAccessories();
+        },
         MESSAGE_UPDATE(data) {
             invalidate(data.id);
         },
@@ -125,22 +128,30 @@ definePlugin({
         },
         async "equicord:message-link-hover"({ messageId }: { messageId: string; }) {
             const target = targets.get(messageId);
-            if (!target || target.pending || target.preview || !linkedChannel(target.channelId)) return;
+            if (!target || target.pending || target.preview) return;
             target.pending = true;
+            for (const source of target.sources) refreshMessageAccessories(source);
             try {
-                const { body } = await RestAPI.get<any[]>({
-                    url: "/channels/" + target.channelId + "/messages",
-                    query: { limit: 1, around: messageId },
-                });
-                if (targets.get(messageId) !== target || !linkedChannel(target.channelId) || !Array.isArray(body)) return;
-                const found = body.find(m => m?.id === messageId && m.channel_id === target.channelId);
-                if (!found) return;
-                target.preview = found;
-                for (const source of target.sources) refreshMessageAccessories(source);
-            } catch {
-                return;
+                for (let attempt = 0; attempt < 3; attempt++) {
+                    if (targets.get(messageId) !== target || !linkedChannel(target.channelId)) return;
+                    try {
+                        const { body } = await RestAPI.get<any[]>({
+                            url: "/channels/" + target.channelId + "/messages",
+                            query: { limit: 1, around: messageId },
+                        });
+                        if (!Array.isArray(body) || !linkedChannel(target.channelId)) return;
+                        target.preview = body.find(m => m?.id === messageId && m.channel_id === target.channelId);
+                        return;
+                    } catch (error) {
+                        const status = (error as { status?: number }).status;
+                        if (status && status < 500) return;
+                    }
+                }
             } finally {
                 target.pending = false;
+                if (targets.get(messageId) === target) {
+                    for (const source of target.sources) refreshMessageAccessories(source);
+                }
             }
         },
     },
