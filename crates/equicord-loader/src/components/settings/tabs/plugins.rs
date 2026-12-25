@@ -1564,6 +1564,17 @@ fn render_extension_node_at(
                             }
                         });
                     }
+                    if owner == "ValidUser" {
+                        static MENTION: AtomicU64 = AtomicU64::new(0);
+                        return g.attach_hover_id(icon, target, &MENTION, |user, entered, _| {
+                            if entered {
+                                bridge::dispatch_event(
+                                    "equicord:mention-hover",
+                                    serde_json::json!({"userId": user.to_string()}),
+                                );
+                            }
+                        });
+                    }
                     if owner != "MessageLinkTooltip" {
                         return icon;
                     }

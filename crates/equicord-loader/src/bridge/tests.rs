@@ -6620,6 +6620,55 @@ fn message_translate_switches_display_modes_without_rewriting_history() {
 }
 
 #[test]
+fn valid_user_resolves_one_mention_across_history_and_skips_edited_messages() {
+    use crate::api::state;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let mut rig = Rig::new();
+    state::reset();
+    let plugin = "ValidUser";
+    let channel = 100000000000000010;
+    let id = 100000000000000101;
+    let user = "777777777777777773";
+    crate::api::rest::set_test_mock(Some(|request: &Value| {
+        assert_eq!(request["path"], "/users/777777777777777773");
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        let text = json!({"id":"777777777777777773","username":"resolved"}).to_string();
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    rig.builtin(plugin);
+    let message = json!({"content":format!("<@{user}> <@!{user}>"),"mentions":[{"id":user}]});
+    for parent in [id, id + 1] {
+        let node = rig.message_accessory(plugin, channel, parent, message.clone());
+        assert_valid_ui_node(&node, plugin);
+        assert_eq!(node["children"].as_array().unwrap().len(), 1);
+        assert_eq!(node["children"][0]["children"][0]["hoverMessageId"], user);
+    }
+    assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+    state::ingest(
+        "MESSAGE_UPDATE",
+        &json!({"channel_id":channel.to_string(),"id":(id+1).to_string(),"content":"edited","mentions":[]}).to_string(),
+    );
+    rig.after("equicord:mention-hover", &json!({"userId":user}).to_string());
+    rig.pump();
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        state::query("message", &channel.to_string(), &id.to_string())["mentions"],
+        json!([{"id":user,"username":"resolved"}])
+    );
+    assert_eq!(
+        state::query("message", &channel.to_string(), &(id + 1).to_string())["mentions"],
+        json!([])
+    );
+    state::reset();
+}
+
+#[test]
 fn valid_reply_fetches_history_on_hover_and_remembers_deleted_targets() {
     use crate::api::state;
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -266,7 +266,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | userVoiceShow | Tooltips list up to 13 participants. Missing friends list indicator and profile nickname placement. Message and profile clicks still open a join dialog. |
 | usrbg | Shows banners in profile sections and feeds BannersEverywhere with Nitro priority. Missing native profile header replacement and voice backgrounds. |
 | validReply | Cached replies use local messages first, then load on hover or click of a separate icon. Missing originals get a separate deletion label. Live messages still prefetch. |
-| validUser | only mentions in live gateway messages are hydrated, not fetched history; no fetch on hover; fetched users get no profile fill-in (badges, banner, accent color, premium) |
+| validUser | Resolves cached mentions in history and shows up to five separate hover or click icons for unknown users. Live messages still prefetch. Missing profile badge, banner, accent and premium updates. |
 | vcDoubleClick | requires a cached voice or stage channel and the native join check. Other joins keep Phoenix's normal behavior. |
 | vcNarrator | voice is a free text field instead of a picker of installed voices; no warning when no or no English voices are installed |
 | viewIcons | no click to open on profile avatars, banners and DM or group DM header icons; images show a link dialog instead of the image modal |
