@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 101 are at parity, 219 are partial, 41 are stubs and 3 have no upstream.
+Of 364 plugins, 101 are at parity, 220 are partial, 40 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -204,6 +204,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | quickReply | Ctrl+Up/Down picks a reply and Shift selects edits in a separate text modal. Uses cached messages and roles. Missing native composer integration, scrolling to targets and tracking native replies or edits |
 | quickThemeSwitcher | cycles local and online themes, watches filenames and supports manual reload. Ctrl+Shift+Up/Down toggles are reserved for QuickReply edits when both plugins are enabled |
 | randomVoice | right-click menu uses pages and step controls for servers, filters, join settings and parameters. No screen share on join, autoCamera only sets self_video in the gateway payload, keybinds require Windows or Linux x64 and unmodified binds require known text focus state |
+| reactionTimestamps | message menu lists locally observed reaction times. Missing inline timestamps in the native reactions popout |
 | recentDMSwitcher | Ctrl+Tab cycles a paged row or a single card with optional avatars. Timed toasts use a bottom corner. Missing macOS Command+Tab and guild selection handling while cycling |
 | relationshipNotifier | friend and request cards open profiles. Role loss alerts need a previous member snapshot. Startup checks use REST and can miss changes before the snapshot loads |
 | replaceGoogleSearch | selected text replaces the native search row in bridge tests. Only Google and Reddit have native engine icons. Live menu placement unverified |
@@ -286,7 +287,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | profileSets | only lists stored presets in an alert from a profile button; no settings tab, cannot save, load, update, rename, delete, reorder, export or import presets, no server section picker, no toolbox action |
 | quoter | no implementation, no quote image creation from a message, settings not read |
 | reactErrorDecoder | no implementation; Phoenix has no React so there are no minified React errors to decode |
-| reactionTimestamps | no implementation, no reaction times in the reaction popout |
 | remix | no implementation, no Remix image editor, no context menu or upload entry |
 | replyTimestamp | only registers a CSS rule, no timestamp is added to reply previews |
 | revealAllSpoilers | no implementation, no ctrl-click or ctrl+shift-click spoiler reveal |
