@@ -14077,6 +14077,59 @@ fn equicord_helper_only_offers_plugin_cards_from_support_members_or_equibot() {
 }
 
 #[test]
+fn export_messages_reads_all_contact_groups_when_enabled_after_ready() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user":{"id":"1"},
+            "users":[{"id":"2","username":"friend","discriminator":"0"}],
+            "relationships":[
+                {"id":"2","type":1},
+                {"id":"3","type":2,"user":{"id":"3","username":"blocked"}},
+                {"id":"4","type":3,"user":{"id":"4","username":"in","discriminator":"1234"}},
+                {"id":"5","type":4,"user":{"id":"5","username":"out"}}
+            ]
+        })
+        .to_string(),
+    );
+    let plugin = "ExportMessages";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ExportMessages\n"))
+        .unwrap();
+    settings_model::set("plugins.ExportMessages.exportContacts", true);
+    settings_model::set("plugins.ExportMessages.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+            })({...equicord, native:{...equicord.native, showToast(){}, copyToClipboard(text) {
+                equicord.storage.set("contacts", JSON.parse(text));
+                return true;
+            }}});"#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    rig.click("header_bar", plugin, "export-contacts", json!({}));
+    assert_eq!(
+        rig.storage(plugin)["contacts"],
+        json!({"friendsAdded":["friend"],"blockedUsers":["blocked"],
+            "incomingFriendRequests":["in#1234"],"outgoingFriendRequests":["out"]})
+    );
+    crate::api::state::ingest("RELATIONSHIP_REMOVE", r#"{"id":"5"}"#);
+    rig.click("header_bar", plugin, "export-contacts", json!({}));
+    assert_eq!(rig.storage(plugin)["contacts"]["outgoingFriendRequests"], json!([]));
+    rig.disable(plugin);
+    settings_model::remove("plugins.ExportMessages.exportContacts");
+    crate::api::state::reset();
+}
+
+#[test]
 fn export_messages_respects_the_open_text_setting() {
     let mut rig = Rig::new();
     crate::api::state::reset();
