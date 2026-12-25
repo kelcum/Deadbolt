@@ -95,13 +95,32 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
     for entry in entries {
         if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
             let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
-            let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+            let mut rendered = crate::components::settings::tabs::plugins::render_extension_node(
                 g,
                 "chat_button",
                 owner,
                 id,
                 &entry.meta["node"],
             );
+            let node = &entry.meta["node"];
+            if let Some(tooltip) = entry.meta["tooltip"].as_str().filter(|text| !text.trim().is_empty())
+                && node["type"] == "row"
+                && node["action"].is_null()
+                && node["children"].as_array().is_some_and(|children| {
+                    children
+                        .iter()
+                        .all(|item| matches!(item["type"].as_str(), Some("text" | "icon")))
+                })
+                && let Ok(arg) = gpui::interned(&format!("chat_button\x1f{owner}\x1f{id}"))
+            {
+                let cover = g.cover_button(
+                    arg,
+                    &tooltip.chars().take(160).collect::<String>(),
+                    0,
+                    on_chat_button_click,
+                );
+                rendered = g.child(rendered, cover);
+            }
             strip = g.child(strip, rendered);
             continue;
         }

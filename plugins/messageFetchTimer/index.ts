@@ -8,7 +8,8 @@ const BUTTON_ID = "message-fetch-timer";
 
 let currentFetch: { channelId: string; startTime: number; } | null = null;
 let currentChannelId: string | null = null;
-const channelTimings = new Map<string, number>();
+const channelTimings = new Map<string, { time: number; timestamp: number }>();
+let refresh: number | undefined;
 
 const settings = definePluginSettings({
     showIcon: {
@@ -32,15 +33,24 @@ const settings = definePluginSettings({
 });
 
 function syncButton() {
-    const time = currentChannelId ? channelTimings.get(currentChannelId) : undefined;
+    if (refresh !== undefined) clearTimeout(refresh);
+    const timing = currentChannelId ? channelTimings.get(currentChannelId) : undefined;
     const { showIcon, showMs, iconColor } = settings.store;
-    if (!showIcon || time === undefined || (!showMs && Math.round(time / 1000) === 0)) {
+    if (!showIcon || !timing || (!showMs && Math.round(timing.time / 1000) === 0)) {
         removeChatBarButton(BUTTON_ID);
         return;
     }
+    const { time, timestamp } = timing;
+    const elapsed = Math.max(0, Date.now() - timestamp);
+    const unit = elapsed >= 86400000 ? "day" : elapsed >= 3600000 ? "hour" : "minute";
+    const period = unit === "day" ? 86400000 : unit === "hour" ? 3600000 : 60000;
+    const amount = Math.floor(elapsed / period);
+    const ago = amount ? `${amount} ${unit}${amount === 1 ? "" : "s"} ago` : "just now";
+    refresh = setTimeout(syncButton, period - elapsed % period);
     const displayTime = showMs ? `${Math.round(time)}ms` : `${Math.round(time / 1000)}s`;
     addChatBarButton(BUTTON_ID, {
         chat: "main",
+        tooltip: `Messages loaded in ${time}ms (${ago})`,
         node: {
             type: "row",
             gap: 4,
@@ -55,9 +65,8 @@ function syncButton() {
 
 function handleMessageLoad(channelId: string) {
     if (!currentFetch || channelId !== currentFetch.channelId) return;
-    if (channelTimings.has(currentFetch.channelId)) return;
-
-    channelTimings.set(currentFetch.channelId, Date.now() - currentFetch.startTime);
+    const timestamp = Date.now();
+    channelTimings.set(channelId, { time: Math.max(0, timestamp - currentFetch.startTime), timestamp });
     currentFetch = null;
     syncButton();
 }
@@ -74,6 +83,8 @@ definePlugin({
     },
 
     stop() {
+        if (refresh !== undefined) clearTimeout(refresh);
+        refresh = undefined;
         removeChatBarButton(BUTTON_ID);
         currentFetch = null;
         channelTimings.clear();
@@ -81,10 +92,16 @@ definePlugin({
     },
 
     gateway: {
+        READY() {
+            currentFetch = null;
+            currentChannelId = null;
+            channelTimings.clear();
+            syncButton();
+        },
         "equicord:channel-select"({ channelId }: { channelId: string; }) {
             if (channelId && channelId !== currentChannelId) {
                 currentChannelId = channelId;
-                currentFetch = { channelId, startTime: Date.now() };
+                currentFetch = channelTimings.has(channelId) ? null : { channelId, startTime: Date.now() };
                 syncButton();
             }
         },
