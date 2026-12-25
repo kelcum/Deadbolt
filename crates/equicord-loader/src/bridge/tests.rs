@@ -5946,6 +5946,73 @@ fn dearrow_restores_the_latest_embed_without_reverting_unrelated_fields() {
 }
 
 #[test]
+fn fix_images_quality_updates_history_once_and_keeps_frozen_gifs() {
+    use crate::plugin_api::{extensions, message_accessories};
+
+    let mut rig = Rig::new();
+    let plugin = "FixImagesQuality";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name FixImagesQuality\n"))
+        .unwrap();
+    settings_model::set("plugins.FixImagesQuality.enabled", true);
+    settings_model::set("plugins.FixImagesQuality.originalImagesInChat", false);
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({...equicord, messages: {...equicord.messages, updateMessage(channel, id, patch) {
+            equicord.storage.set(id, patch);
+            return true;
+        }}});"#,
+        ]
+        .concat(),
+    );
+    let image = json!({
+        "proxy_url":"https://media.discordapp.net/attachments/1/2/pic.gif?width=32&animated=false&hm=abc",
+        "width":640,"height":360,"content_type":"image/gif"
+    });
+    let video = json!({"content_type":"video/mp4","proxy_url":image["proxy_url"],"width":320,"height":180});
+    let mut message = json!({
+        "attachments":[image, video],
+        "embeds":[{"image":image, "thumbnail":image}],
+        "message_snapshots":[{"message":{"content":"forward","attachments":[image]}}],
+        "referenced_message":{"embeds":[{"image":image}]}
+    });
+    for id in [701, 702] {
+        message["id"] = json!(id.to_string());
+        message["channel_id"] = json!("70");
+        crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+        let entries = extensions::visible_for_slot("message_accessory");
+        message_accessories::resolve(70, id, entries, || None);
+        rig.pump();
+        let patch = &rig.storage(plugin)[&id.to_string()];
+        if id == 702 {
+            assert!(patch.is_null());
+            break;
+        }
+        let url = &patch["attachments"][0]["proxy_url"];
+        assert_eq!(
+            url,
+            "https://media.discordapp.net/attachments/1/2/pic.gif?animated=false&hm=abc&format=webp&quality=lossless"
+        );
+        assert_eq!(patch["attachments"][1], video);
+        assert_eq!(patch["embeds"][0]["thumbnail"]["proxy_url"], *url);
+        assert_eq!(patch["embeds"][0]["image"]["proxy_url"], *url);
+        assert_eq!(patch["referenced_message"]["embeds"][0]["image"]["proxy_url"], *url);
+        assert_eq!(
+            patch["message_snapshots"][0]["message"]["attachments"][0]["proxy_url"],
+            *url
+        );
+        message = patch.clone();
+    }
+    settings_model::remove("plugins.FixImagesQuality.originalImagesInChat");
+    crate::api::state::reset();
+}
+
+#[test]
 fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
     let mut rig = Rig::new();
 
