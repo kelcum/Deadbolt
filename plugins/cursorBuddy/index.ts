@@ -164,7 +164,8 @@ definePlugin({
             [[3, 0], [3, 1]], [[5, 1], [5, 2]], [[6, 3], [7, 2]], [[5, 3], [6, 1]],
             [[4, 2], [4, 3]], [[1, 0], [1, 1]], [[1, 2], [1, 3]], [[0, 2], [0, 3]],
         ];
-        let x = 16, y = 16, targetX = 0, targetY = 0;
+        let x = settings.store.buddy === "fathorse" ? Math.min(settings.store.size, 512) / 2 : 16;
+        let y = x, targetX = 0, targetY = 0;
         let mouseX = -1, mouseY = -1, lastMove = 0, nextMove = 0, frame = 0;
         let last = 0, idle = 0, resting = 0;
         let pose: number[][] = [];
@@ -179,21 +180,25 @@ definePlugin({
             last = now;
             const horse = settings.store.buddy === "fathorse";
             const size = horse ? Math.min(settings.store.size, 512) : 32;
-            if (mouseX !== view.x || mouseY !== view.y) {
+            if (mouseX !== view.x || mouseY !== view.y || !horse || !settings.store.freeroam) {
                 targetX = mouseX = view.x;
                 targetY = mouseY = view.y;
                 lastMove = now;
+                nextMove = now + 9000;
             }
-            const roaming = horse && settings.store.freeroam && now - lastMove > 9000;
+            const roaming = now - lastMove >= 9000;
             if (roaming && now >= nextMove) {
-                targetX = Math.random() * view.width;
-                targetY = Math.random() * view.height;
+                const angle = Math.random() * 2 * Math.PI;
+                const stride = Math.min(view.width, view.height) * 50 / size;
+                targetX = Math.abs((targetX + Math.sin(angle) * stride) % view.width);
+                targetY = Math.abs((targetY + Math.cos(angle) * stride) % view.height);
                 nextMove = now + 3000;
             }
             const dx = targetX - x, dy = targetY - y;
             const distance = Math.hypot(dx, dy);
-            const speed = Math.min(settings.store.speed, roaming ? 12 : distance);
-            const moving = distance > Math.max(speed, horse ? size * 0.7 : 48);
+            const speed = roaming ? Math.min(settings.store.speed, 12) : settings.store.speed;
+            const moving = distance >= Math.max(speed, horse ? size * 0.7 : 48);
+            if (moving && roaming) nextMove = now + 3000;
             const alert = !horse && moving && idle > 1;
             if (moving || horse) {
                 idle = alert ? Math.min(idle, 7) - 1 : 0;
@@ -207,7 +212,9 @@ definePlugin({
                 pose = poses[Math.floor(Math.random() * poses.length)];
                 resting = 0;
             }
-            const direction = (Math.round(Math.atan2(dy, dx) * 4 / Math.PI) + 8) % 8;
+            const horizontal = Math.abs(dx) > distance / 2 ? Math.sign(dx) : 0;
+            const vertical = Math.abs(dy) > distance / 2 ? Math.sign(dy) : 0;
+            const direction = distance ? (Math.round(Math.atan2(vertical, horizontal) * 4 / Math.PI) + 8) % 8 : 2;
             frame = moving ? frame + 1 : 0;
             if (moving && !alert && (!horse || frame % 2 || distance > Math.hypot(view.width, view.height) / 2)) {
                 x += dx * speed / distance;
@@ -263,7 +270,7 @@ definePlugin({
             previous = "";
             draw([{
                 x: x - size / 2, y: y - size / 2, size,
-                opacity: horse && settings.store.fade && Math.hypot(x - mouseX, y - mouseY) < size * 0.6 ? 0.3 : 1,
+                opacity: roaming ? 0.8 : horse && settings.store.fade ? Math.min(1, 0.15 + 0.85 * distance / (size * 0.6)) : 1,
                 sprite: horse ? {
                     url: "https://raw.githubusercontent.com/nexpid/fatass-horse/08bc4042750d5f995c55327f7b6c6710158f5263/sheet.png",
                     columns: 9, rows: 8, column: frame % 9, row: direction,

@@ -20380,6 +20380,57 @@ fn permission_rows_copy_the_clicked_role_or_member_id() {
 }
 
 #[test]
+fn cursor_buddy_fades_near_the_pointer_and_stops_roaming_when_it_moves() {
+    let mut rig = Rig::new();
+    let plugin = "CursorBuddy";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name CursorBuddy\n"))
+        .unwrap();
+    settings_model::set("plugins.CursorBuddy.enabled", true);
+    settings_model::put("plugins.CursorBuddy.buddy", json!("fathorse"));
+    settings_model::put("plugins.CursorBuddy.speed", json!(30));
+    rig.load(
+        plugin,
+        &[
+            r#"
+            let view;
+            equicord.gateway.on("test:pointer", data => view = data);
+            ((equicord, Date, Math) => {
+            "#,
+            code,
+            r#"
+            })({...equicord, ui: {...equicord.ui, overlay: {
+                viewport: () => ({width:900, height:600, ...view}),
+                draw: items => equicord.storage.set("sprite", items[0])
+            }}}, {now: () => view.time}, Object.assign(Object.create(Math), {random: () => 0}));
+            "#,
+        ]
+        .concat(),
+    );
+    let mut frame = |time, x, y| {
+        rig.after("test:pointer", &json!({ "time":time, "x":x, "y":y }).to_string());
+        rig.engine.fire_all_timers();
+        rig.storage(plugin)["sprite"].clone()
+    };
+    let idle = frame(100, 60, 60);
+    assert_eq!(idle["opacity"], 0.15);
+    assert_eq!(idle["sprite"]["row"], 2);
+    assert_eq!(frame(200, 96, 60)["opacity"], 0.575);
+    assert_eq!(frame(9100, 96, 60)["x"], 0);
+    let roaming = frame(9300, 96, 60);
+    assert_eq!(roaming["opacity"], 0.8);
+    assert_eq!(roaming["sprite"]["row"], 2);
+    assert!((11.0..12.0).contains(&roaming["y"].as_f64().unwrap()));
+    let following = frame(9400, 680, 350);
+    assert_eq!(following["opacity"], 1);
+    assert_eq!(following["sprite"]["row"], 0);
+    assert!(following["x"].as_f64().unwrap() > 26.0);
+    settings_model::remove("plugins.CursorBuddy.speed");
+    settings_model::remove("plugins.CursorBuddy.buddy");
+}
+
+#[test]
 fn recent_dm_switcher_pages_in_reverse_and_respects_toast_duration() {
     let mut rig = Rig::new();
     let (_, code) = BUILTIN
