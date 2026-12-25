@@ -14310,6 +14310,78 @@ fn favorite_emotes_only_save_a_permutation_of_the_stored_list() {
 }
 
 #[test]
+fn fast_delete_channels_requires_the_visible_trash_on_the_same_row() {
+    let mut rig = Rig::new();
+    let plugin = "FastDeleteChannels";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name FastDeleteChannels\n"))
+        .unwrap();
+    settings_model::set("plugins.FastDeleteChannels.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+            })({
+                ...equicord,
+                stores: {...equicord.stores,
+                    me: () => ({id:"me"}),
+                    channel: id => ({id,type:0,guild_id:"10"}),
+                    guild: () => ({id:"10",owner_id:"me"}),
+                },
+                ui: {...equicord.ui, overlay: {
+                    viewport: () => ({width:500,height:500}),
+                    draw(items) { equicord.storage.set("frame",items); return true; },
+                }},
+                native: {...equicord.native,showToast(){}},
+                RestAPI: {async del(url) { equicord.storage.set("requested",url); }},
+                SurfaceClasses: {...equicord.SurfaceClasses, addSurfacePropsProvider(_, get) {
+                    const props = get();
+                    return equicord.gateway.on("test-pointer", ({down, x, id, shift = true}) => {
+                        const row = {nativeId:"ch", nativeKey:id, getBoundingClientRect:()=>({left:0,top:10,right:200,bottom:42})};
+                        props[down ? "onMouseDownCapture" : "onMouseMoveCapture"]({
+                            button:0,buttons:0,ctrlKey:true,shiftKey:shift,clientX:x,clientY:26,composedPath:()=>[row],
+                            preventDefault(){},stopPropagation(){},
+                        });
+                    });
+                }},
+            });"#,
+        ]
+        .concat(),
+    );
+    let key = r#"{"key":"z","ctrl":true,"shift":true}"#;
+    let hover = r#"{"id":"123456789012345678","x":50}"#;
+    let click = r#"{"id":"123456789012345678","x":180,"down":true}"#;
+    rig.after("equicord:keydown", key);
+    rig.after("test-pointer", click);
+    rig.after("test-pointer", hover);
+    let frame = rig.storage(plugin)["frame"][0].clone();
+    assert_eq!(frame["icon"], "icons/Trash.svg");
+    assert_eq!((frame["x"].as_f64(), frame["y"].as_f64()), (Some(176.0), Some(18.0)));
+    for miss in [
+        r#"{"id":"123456789012345678","x":50,"down":true}"#,
+        r#"{"id":"223456789012345678","x":180,"down":true}"#,
+        r#"{"id":"123456789012345678","x":180,"down":true,"shift":false}"#,
+    ] {
+        rig.after("test-pointer", hover);
+        rig.after("test-pointer", miss);
+    }
+    rig.after("test-pointer", hover);
+    rig.after("equicord:keyup", key);
+    rig.after("test-pointer", click);
+    assert_eq!(rig.storage(plugin)["frame"], json!([]));
+    assert!(rig.storage(plugin)["requested"].is_null());
+    rig.after("equicord:keydown", key);
+    rig.after("test-pointer", hover);
+    rig.after("test-pointer", click);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["requested"], "/channels/123456789012345678");
+    assert_eq!(rig.storage(plugin)["frame"], json!([]));
+}
+
+#[test]
 fn dragify_inserts_only_on_a_drop_in_the_same_chat() {
     let mut rig = Rig::new();
     let (_, code) = BUILTIN
