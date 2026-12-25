@@ -1,7 +1,7 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore } from "@api/Stores";
+import { ChannelStore, MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
@@ -79,17 +79,21 @@ definePlugin({
                 id: "greet-with-sticker",
                 label: "Reply with greet sticker",
                 icon: "icons/Sticker.svg",
+                render({ channelId, messageId }) {
+                    return channelId && messageId && !MessageStore.getMessage(channelId, messageId)?.deleted ? {} : null;
+                },
                 onClick(event) {
                     const { channelId, messageId } = event;
-                    if (!channelId || !messageId) return;
+                    if (!channelId || !messageId || MessageStore.getMessage(channelId, messageId)?.deleted) return;
                     let multi = Boolean(settings.store.unholyMultiGreetEnabled);
                     const saved = settings.store.multiGreetChoices;
-                    const selected = new Set(Array.isArray(saved) ? saved.filter(id => stickers.some(s => s.value === id)).slice(0, 3) : []);
-                    if (!multi || !selected.size) {
-                        selected.clear();
-                        selected.add(stickers[0].value);
-                    }
+                    const choices = new Set(Array.isArray(saved) ? saved.filter(id => stickers.some(s => s.value === id)).slice(0, 3) : []);
+                    const single = new Set([stickers[0].value]);
+                    let selected = multi ? choices : single;
                     let sending = false;
+                    function footer(): Equicord.CustomModalFooterButton[] {
+                        return [{ label: "Send", action: "send", variant: "primary", disabled: !selected.size }];
+                    }
                     function contents(): Equicord.UiNode {
                         return {
                             type: "stack", gap: 8, children: [
@@ -109,11 +113,12 @@ definePlugin({
                     const modal = openModal({
                         title: "Reply with Greet Sticker",
                         body: contents(),
-                        footer: [{ label: "Send", action: "send", variant: "primary" }],
+                        footer: footer(),
                         async onAction(action, value) {
                             if (!active || sending) return;
                             if (action === "send") {
                                 if (!selected.size) return showToast?.("Choose a sticker.", "danger");
+                                if (MessageStore.getMessage(channelId, messageId)?.deleted) return modal.close();
                                 sending = true;
                                 try {
                                     if (await sendStickers(channelId, [...selected], messageId)) modal.close();
@@ -129,18 +134,14 @@ definePlugin({
                             else if (action === "multi") {
                                 multi = !multi;
                                 settings.store.unholyMultiGreetEnabled = multi;
-                                if (!multi) {
-                                    const first = [...selected][0] ?? stickers[0].value;
-                                    selected.clear();
-                                    selected.add(first);
-                                }
+                                selected = multi ? choices : single;
                             } else if (stickers.some(s => s.value === action)) {
                                 if (!multi) selected.clear();
                                 if (selected.has(action)) selected.delete(action);
                                 else if (selected.size < 3) selected.add(action);
                                 if (multi) settings.store.multiGreetChoices = [...selected];
                             }
-                            modal.update({ body: contents() });
+                            modal.update({ body: contents(), footer: footer() });
                         },
                     });
                 },
