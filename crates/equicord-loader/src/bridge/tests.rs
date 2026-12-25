@@ -7826,20 +7826,38 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
     settings_model::set("plugins.WaitForSlot.notificationSound", true);
     rig.disable("WaitForSlot");
 
-    // 4. InstantScreenshare: joining VC sends autoMute (op 4) + STREAM_CREATE (op 18)
+    static TOGGLES: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+    plugins::natives::register("selfVoiceState", |_| Ok(json!({"mute":false,"deaf":false})));
+    plugins::natives::register("toggleSelfMute", |_| {
+        TOGGLES.lock().unwrap().push("mute");
+        Ok(Value::Bool(true))
+    });
+    plugins::natives::register("toggleSelfDeaf", |_| {
+        TOGGLES.lock().unwrap().push("deafen");
+        Ok(Value::Bool(true))
+    });
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"vc-stream","type":3}"#);
     settings_model::set("plugins.InstantScreenshare.autoMute", true);
     rig.builtin("InstantScreenshare");
     assert_valid_ui_node(
         &rig.render_ui("InstantScreenshare", "streamMedia").unwrap(),
         "InstantScreenshare.streamMedia",
     );
-    rig.after("VOICE_STATE_UPDATE", &json!({ "user_id": "100", "guild_id": "g1", "channel_id": "vc-stream", "self_mute": false, "self_deaf": false }).to_string());
-    let sent = crate::api::gateway::drain_queued_sends();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(serde_json::from_str::<Value>(&sent[0]).unwrap()["op"], 4);
-    let stream_msg: Value = serde_json::from_str(&sent[1]).unwrap();
-    assert_eq!(stream_msg["op"], 18);
-    assert_eq!(stream_msg["d"]["channel_id"], "vc-stream");
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"unknown"}"#);
+    for (deafen, already_muted) in [(false, false), (true, false), (false, true)] {
+        settings_model::set("plugins.InstantScreenshare.autoDeafen", deafen);
+        let join =
+            json!({"user_id":"100","channel_id":"vc-stream","self_mute":already_muted,"self_deaf":false}).to_string();
+        rig.after("VOICE_STATE_UPDATE", &join);
+        rig.after("VOICE_STATE_UPDATE", &join);
+        let sent = crate::api::gateway::drain_queued_sends();
+        assert_eq!(sent.len(), 1);
+        let stream_msg: Value = serde_json::from_str(&sent[0]).unwrap();
+        assert_eq!(stream_msg["op"], 18);
+        assert_eq!(stream_msg["d"]["channel_id"], "vc-stream");
+        rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
+    }
+    assert_eq!(*TOGGLES.lock().unwrap(), ["mute", "deafen"]);
     settings_model::set("plugins.InstantScreenshare.autoMute", false);
     rig.disable("InstantScreenshare");
 
