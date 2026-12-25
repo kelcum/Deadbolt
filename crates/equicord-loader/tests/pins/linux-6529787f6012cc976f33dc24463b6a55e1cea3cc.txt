@@ -131,6 +131,7 @@ bundled_sounds.count = 68
 bypass_pin_prompt.toggle = 0xea0e5b8
 chat_bar.action_row = 0xea5b5b1
 chat_bar.append = 0x153f9660
+chat_bar.attach_row = 0xea5af4d
 chat_bar.caller = 0xeb162be
 chat_bar.divider = 0x16760910
 chat_bar.divider_site = 0xea59930
