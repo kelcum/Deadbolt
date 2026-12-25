@@ -138,7 +138,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | hideMessages | Targets DM rows by channel ID and adds a header toggle to reveal them. Messages and typing continue to arrive. Pinned DMs are skipped with PinDMs enabled. Row spacing needs a live check. Hidden messages still have a placeholder. |
 | hideServers | hides guild tiles without filtering session events. The indicator and settings restore individual servers or groups. Folder actions use a member server's menu. Empty folder shells and Quick Switcher results are not filtered. Live rail layout unverified |
 | homeTyping | Shows three animated dots over Home for DM and group typing. The overlay and Home click target need live verification. |
-| iconViewer | Searches native icon names and previews sizes with named or hex colors. No function search, CSS variable browser or image export. |
+| iconViewer | Searches native icon names and previews sizes with a native color menu or custom hex colors. No function search, CSS variable browser or image export. |
 | ignoreActivities | Imports the selected CustomRPC profile. No embedded activity toggle in the launcher. The registered game checkbox requires an application ID from the menu. Removing a game from the list does not re-enable detection. |
 | ignoreCalls | Ignore This Call is in the DM or group menu while ringing. The incoming call popup still lacks the button. |
 | iLoveSpam | Clears flags on gateway events and cached messages when history loads. Search, profiles and uncached history still need a native flag check. |

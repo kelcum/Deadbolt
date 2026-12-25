@@ -1068,6 +1068,12 @@ fn icon_viewer_previews_and_copies_the_selected_icon() {
             }},
             ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
                 Promise.resolve().then(() => {
+                    const palette = options.body.children.find(row => row.id === "icon-palette");
+                    options.onAction(palette.action, palette.options.find(option => option.label === "active").value);
+                    options.onAction("copy-color");
+                    options.onAction("color", "#aabbcc");
+                    options.onAction("next");
+                    options.onAction("copy-color");
                     options.onAction("prev");
                     options.onAction("copy-color");
                     options.onAction("color", "#112233");
@@ -1090,7 +1096,14 @@ fn icon_viewer_previews_and_copies_the_selected_icon() {
     let state = rig.storage("IconViewer");
     assert_eq!(
         state["copies"],
-        json!(["link", "ClockPlus", "icons/ClockPlus.svg", "#112233"])
+        json!([
+            "active",
+            "default",
+            "link",
+            "ClockPlus",
+            "icons/ClockPlus.svg",
+            "#112233"
+        ])
     );
     let preview = state["preview"].as_array().unwrap();
     assert_eq!(preview.len(), 6);
