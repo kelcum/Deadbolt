@@ -15375,6 +15375,46 @@ fn modal_plugins_open_code_image_and_markdown_nodes() {
 }
 
 #[test]
+fn party_mode_shows_combos_for_typing_at_each_intensity() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name PartyMode\n"))
+        .unwrap();
+    rig.load(
+        "PartyMode",
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+    })({...equicord, ui: {...equicord.ui, overlay: {
+        viewport: () => ({ width: 900, height: 600 }),
+        draw: frame => equicord.storage.set("frame", frame)
+    }}});
+    "#,
+        ]
+        .concat(),
+    );
+    rig.after("equicord:keydown", r#"{"key":"a","textInputFocused":false}"#);
+    for _ in 0..4 {
+        rig.after("equicord:keydown", r#"{"key":"a","textInputFocused":true}"#);
+    }
+    rig.engine.fire_all_timers();
+    assert!(rig.storage("PartyMode")["frame"].is_null());
+    for (level, count, label, size) in [(0, 6, "5x", 16), (1, 14, "6x", 12), (2, 29, "7x", 25)] {
+        settings_model::put("plugins.PartyMode.superIntensePartyMode", json!(level));
+        rig.after("equicord:keydown", r#"{"key":"b","textInputFocused":true}"#);
+        rig.engine.fire_all_timers();
+        let stored = rig.storage("PartyMode");
+        let items = stored["frame"].as_array().unwrap();
+        assert_eq!(items.len(), count);
+        assert_eq!(items[count - 2]["size"], size);
+        assert_eq!(items[count - 1]["text"], label);
+    }
+    settings_model::remove("plugins.PartyMode.superIntensePartyMode");
+}
+
+#[test]
 fn disabling_a_plugin_clears_only_its_overlay() {
     use crate::plugin_api::overlay::has_frame;
     let mut rig = Rig::new();
