@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 97 are at parity, 197 are partial, 65 are stubs and 3 have no upstream.
+Of 363 plugins, 97 are at parity, 198 are partial, 65 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -118,6 +118,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fileUpload | uploads local files from the attachment menu and re-hosts message/image URLs via Catbox, Litterbox, 0x0, tmpfiles, temp.sh, GoFile, Zipline, Nest, E-Z Host, PixelDrain, Buzzheavier, Filebin and ShareX (JSON and multipart), with auto-copy and chat input insertion; S3, WebDAV, Encrypting.host, PixelVault, draft attachment interception, paste auto-upload, progress bar and APNG-to-GIF remain missing |
 | findReply | steps through multiple replies with Previous, Next and Close controls in the channel toolbar and fetches replies after the target when uncached; hideButtonIfNoReply only knows cached channel messages so older messages still show the button |
 | fixImagesQuality | only rewrites proxy URLs in live MESSAGE_CREATE/UPDATE, not history loaded over REST; image modal original resolution not handled; freeze (animated=false) when unfocused not kept; unclear whether Phoenix keeps the rewritten URL or re-adds its own size params |
+| flattenCopyServerInfo | flattens exposed Copy Server Info submenu children into the server context menu and falls back to inline Copy Server ID, Name and Link rows when native submenu children are opaque; live native submenu check needed |
 | followVoiceUser | moves by sending raw gateway op 4 instead of Phoenix voice channel selection, unclear whether Phoenix actually connects audio in the new channel (docs/plugin-api-needs.md marks it untested) |
 | gameActivityToggle | does not change the synced showCurrentGame user setting, only filters game activities from this client presence, so other clients and the Discord setting are unaffected |
 | ghosted | ghost icon is a nickname icon on the author instead of on the DM list entry and never shows for group DMs; ghosted users list is a text confirm dialog with only Clear All, no per DM clear button or click to open the DM |
