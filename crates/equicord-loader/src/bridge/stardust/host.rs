@@ -272,7 +272,13 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
                     }
                     ids.insert(id.to_owned());
                     drop(sections);
-                    profile_sections::register(owner, &scoped, payload["priority"].as_f64().unwrap_or_default(), false);
+                    profile_sections::register(
+                        owner,
+                        &scoped,
+                        payload["priority"].as_f64().unwrap_or_default(),
+                        false,
+                        false,
+                    );
                     return Ok(json!(true));
                 }
                 "removeProfileSection" => {

@@ -397,7 +397,7 @@ declare namespace Equicord {
         contextMenus?: Record<string, Equicord.NavContextMenuPatchCallback>;
         headerBarButton?: Equicord.HeaderBarButtonData;
         /** Added near Member Since in user profiles. Higher priorities render first. */
-        renderProfileSection?: { render: Equicord.ProfileSectionFactory; priority?: number; };
+        renderProfileSection?: { render: Equicord.ProfileSectionFactory; priority?: number; includeModal?: boolean; };
         /** Added after the profile sections. Higher priorities render first. */
         renderProfileCollection?: { render: Equicord.ProfileCollectionFactory; priority?: number; };
     }
@@ -1273,6 +1273,7 @@ declare namespace Equicord {
     interface ProfileSectionProps {
         readonly userId: string;
         readonly isSideBar: boolean;
+        readonly isModal: boolean;
     }
 
     type ProfileSection = UiNode | readonly ProfileSection[] | string | number | boolean | null | undefined;
@@ -1280,7 +1281,7 @@ declare namespace Equicord {
 
     interface ProfileSectionRegistry extends UiSlotRegistry {
         /** Higher priorities render first. The default is zero. */
-        addProfileSection(id: string, render: ProfileSectionFactory, priority?: number): void;
+        addProfileSection(id: string, render: ProfileSectionFactory, priority?: number, includeModal?: boolean): void;
         addProfileSection(id: string, meta?: UiSlotMeta, target?: string): () => void;
         removeProfileSection(id: string, target?: string): boolean;
     }

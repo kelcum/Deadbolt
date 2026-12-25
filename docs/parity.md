@@ -25,7 +25,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 | NicknameIcons | README Needs Tested: native profile rendering on live Linux x64 and Apple Silicon macOS; DM sidebar coverage in Phoenix |
 | Notifications | README Needs Tested: icon and image side by side on Linux and macOS; desktop click callback on Windows x64, click and dismiss callbacks on Linux x64 and macOS arm64; toasts in the left corners and hover pause; bottom right and card appearing while Phoenix is idle on Linux and macOS; macOS arm64 desktop notifications; the Linux desktop notification on screen |
 | ProfileCollections | README Needs Tested: collections after the profile widgets in the DM sidebar, sections under Member Since |
-| ProfileSections | README Needs Tested: placement under Member Since in the popout and the DM sidebar on Linux and macOS |
+| ProfileSections | Popout and sidebar placement needs testing on Linux and macOS. Full profile sections opt in with `includeModal` on Windows and Linux x86-64 |
 | ServerList | README Needs Tested: Questify selected state while its list is open; rail face icon tiles on macOS arm64; Windows arm64 and Linux arm64 not checked. Check nudgeOnClick on press and release. |
 | SurfaceClasses | box-shadow in style draws on userArea on Windows x64, not seen on membersList or channelList, not checked on Linux and macOS |
 | Themes | popout windows should get theme CSS through the shared hooks, not checked live |
@@ -226,7 +226,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | serverSearch | server list search opens cached channels and DMs by server, name or ID. Uses a separate picker without native quick switcher ranking or special destinations |
 | showAllMessageButtons | forces delete and hides quick reacts. The plugin pin button checks cached pin permissions and supports DMs. Missing the full native Shift hover bar |
 | showBadgesInChat | badge images have donor, contributor, Discord and Nitro tier tooltips. Nitro requires cached or message premium type. Native hover needs a live check |
-| showConnections | showOnModal has no effect |
+| showConnections | showOnModal controls the separate full profile section on Windows and Linux x86-64 when the Member Since row and profile user are available. Other architectures lack modal placement. Live rendering needs verification |
 | showHiddenChannels | no hidden channel lock screen (topic, last message, slowmode, allowed users and roles, permission details), channelStyle (muted) not read, lock and eye markers are emoji in the channel name instead of icons, hidden voice channel connected users unclear |
 | showHiddenThings | works by faking Moderate Members and Manage Server on every role, so whether timeout icons, the invites paused tooltip and mod view appear is unclear, and it also exposes moderator and server settings controls that upstream does not |
 | showMeYourName | names are rewritten into live gateway payloads only (history loaded over REST is not changed); per-name colors (custom, friend, nickname, display, username) not applied; searchAutocomplete, profilePopout, style* hover options, hideDefaultAtSign, ignoreFonts, ignoreEffects, animateEffects, alwaysAnimateEffects and gradientGlow not read; DM list, friends list and Active Now names unclear |

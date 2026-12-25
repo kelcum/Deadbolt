@@ -15700,6 +15700,52 @@ fn profile_collections_show_four_icons_when_no_overflow_tile_is_needed() {
 }
 
 #[test]
+fn show_connections_keeps_modal_visibility_separate_from_popouts() {
+    use crate::plugin_api::profile_sections::{test_modal_sections, test_sections};
+    let mut rig = Rig::new();
+    let plugin = "ShowConnections";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ShowConnections\n"))
+        .unwrap();
+    let key = "plugins.ShowConnections.showOnModal";
+    settings_model::set("plugins.ShowConnections.enabled", true);
+    settings_model::set(key, false);
+    rig.load(
+        plugin,
+        &[
+            "((equicord)=>{\n",
+            code,
+            r#"
+        })({...equicord,stores:{...equicord.stores,profile:()=>({
+            connected_accounts:[{type:"twitch",name:"example",verified:true}]
+        })}});
+    "#,
+        ]
+        .concat(),
+    );
+    rig.load(
+        "PopoutOnly",
+        r#"equicord.definePlugin({renderProfileSection:{render:()=>"popout"}});"#,
+    );
+    let user = 848339671629299742;
+    test_sections(user, false);
+    test_sections(user, true);
+    test_modal_sections(user);
+    rig.pump();
+    assert!(test_modal_sections(user).is_empty());
+    assert_eq!(test_sections(user, false).len(), 2);
+    assert_eq!(test_sections(user, true).len(), 2);
+    settings_model::set(key, true);
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    test_modal_sections(user + 1);
+    rig.pump();
+    let modal = test_modal_sections(user + 1);
+    assert_eq!(modal.len(), 1);
+    assert_eq!(modal[0].2["children"][0]["action"], "https://www.twitch.tv/example");
+}
+
+#[test]
 fn profile_sections_render_per_user_and_side_in_priority_order() {
     use crate::plugin_api::profile_sections::{test_age_sections, test_sections};
 
