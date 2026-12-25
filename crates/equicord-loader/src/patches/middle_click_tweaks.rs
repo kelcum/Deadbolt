@@ -560,7 +560,9 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
             }
             data["repeat"] = (event.add(0x40).read() != 0).into();
             let data = data.to_string();
-            if KEYBOARD_ONLY {
+            if KEYBOARD_ONLY
+                && !(key.eq_ignore_ascii_case("f1") && settings_model::get_or("plugins.NoF1.enabled", false))
+            {
                 gateway::emit("equicord:keydown", &data);
                 return false;
             }
