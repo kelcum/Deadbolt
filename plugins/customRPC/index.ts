@@ -212,6 +212,16 @@ function startTimestampLoop(): void {
     }, 1000);
 }
 
+function profileButtons(profile: RpcProfile) {
+    const buttons: { id: string; label: string; url: string; }[] = [];
+    for (const id of ["buttonOne", "buttonTwo"] as const) {
+        const label = profile[`${id}Text`];
+        const url = profile[`${id}URL`];
+        if (label && url && !isUrlValid(url) && URL.canParse(url)) buttons.push({ id, label, url });
+    }
+    return buttons;
+}
+
 function buildActivity(profile: RpcProfile | undefined): Record<string, any> | null {
     if (!profile || !profile.appName) return null;
     const applicationId = profile.appID || "0";
@@ -275,21 +285,10 @@ function buildActivity(profile: RpcProfile | undefined): Record<string, any> | n
         act.party = { size: [profile.partySize, profile.partyMaxSize] };
     }
 
-    const buttons: string[] = [];
-    const buttonUrls: string[] = [];
-    if (profile.buttonOneText) {
-        buttons.push(profile.buttonOneText);
-        if (profile.buttonOneURL) buttonUrls.push(profile.buttonOneURL);
-        if (profile.buttonTwoText) {
-            buttons.push(profile.buttonTwoText);
-            if (profile.buttonTwoURL) buttonUrls.push(profile.buttonTwoURL);
-        }
-    }
-    if (buttons.length > 0) {
-        act.buttons = buttons;
-        if (buttonUrls.length > 0) {
-            act.metadata = { button_urls: buttonUrls };
-        }
+    const buttons = profileButtons(profile);
+    if (buttons.length) {
+        act.buttons = buttons.map(button => button.label);
+        act.metadata = { button_urls: buttons.map(button => button.url) };
     }
     return act;
 }
@@ -358,6 +357,7 @@ function isSameActivity(a: any, b: Record<string, any>): boolean {
         (a.url ?? undefined) === (b.url ?? undefined) &&
         JSON.stringify(a.assets ?? null) === JSON.stringify(b.assets ?? null) &&
         JSON.stringify(a.buttons ?? null) === JSON.stringify(b.buttons ?? null) &&
+        JSON.stringify(a.metadata?.button_urls ?? null) === JSON.stringify(b.metadata?.button_urls ?? null) &&
         JSON.stringify(a.party ?? null) === JSON.stringify(b.party ?? null) &&
         JSON.stringify(a.timestamps ?? null) === JSON.stringify(b.timestamps ?? null)
     );
@@ -683,14 +683,9 @@ definePlugin({
         render({ userId }) {
             if (!settings.store.enablePresence || userId !== UserStore.getCurrentUser()?.id) return null;
             const profile = getActiveProfile();
-            if (!profile?.appName || !profile.buttonOneText) return null;
-            const children: Equicord.UiNode[] = [];
-            for (const key of ["buttonOne", "buttonTwo"] as const) {
-                const label = profile[`${key}Text`];
-                const url = profile[`${key}URL`];
-                if (!label || !url || isUrlValid(url)) continue;
-                children.push({ type: "button", id: key, label, action: url, size: "small" });
-            }
+            if (!profile?.appName) return null;
+            const children = profileButtons(profile).map(({ id, label, url }): Equicord.UiNode =>
+                ({ type: "button", id, label, action: url, size: "small" }));
             return children.length ? { type: "row", wrap: true, gap: 6, children } : null;
         },
     },
@@ -699,7 +694,7 @@ definePlugin({
         "equicord:extension-click"({ owner, slot, action }: Equicord.UiClickEvent) {
             if (owner !== "CustomRPC" || slot !== "profile_section" || !action || isUrlValid(action)) return;
             const profile = getActiveProfile();
-            if (action === profile?.buttonOneURL || action === profile?.buttonTwoURL) openExternal?.(action);
+            if (profile && profileButtons(profile).some(button => action === button.url)) openExternal?.(action);
         },
         READY() {
             if (settings.store.enablePresence && getActiveProfile()?.appName) {
