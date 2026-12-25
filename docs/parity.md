@@ -127,7 +127,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | gameActivityToggle | Both the user area and toolbox update the synced game activity setting. The toolbox shows the next action instead of a checkbox. |
 | ghosted | DM decorators and the counter use the same filters. The list opens DMs and clears individual entries or all entries. Group DM placement still needs a live check. |
 | gifCollections | The GIF picker and toolbox open a collection browser with sending, rename, move, copy, remove and delete. Previews use images and lack video playback. No inline collection context menus. |
-| gifMaker | Make GIF resizes, captions and exports the first supported message image attachment. Three system font families. No Google Fonts, speech bubbles, video, embeds, GIF picker, image menu, edited preview or send |
+| gifMaker | Message and image menus support attachments and embedded images. Speech bubbles use sliders. Preview shows the first edited frame. Missing video, Google Fonts, GIF picker editing and direct sending. |
 | githubRepos | profile section is a generic button shown for every user instead of a repo preview with language icons; no GitHub profile tab |
 | globalBadges | No CSP allow host notice. Needs Tested: round icons, both badge copy actions and the server invite modal |
 | guildPickerDumper | emoji and Lottie sticker URLs use cdn.discordapp.com instead of the media proxy |
