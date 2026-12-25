@@ -11200,6 +11200,48 @@ fn channel_tabs_show_typing_until_the_last_author_sends() {
 }
 
 #[test]
+fn rich_presence_migrates_legacy_options_without_mixing_accounts() {
+    let mut rig = Rig::new();
+    let inputs = [
+        ("RichPresence.servicesEnabled", json!(false)),
+        ("RichPresence.sfm_statusName", json!("Custom")),
+        ("RichPresence.abs_serverUrl", json!("https://new.example")),
+        ("StatsfmPresence.statusName", json!("Old")),
+        ("StatsfmPresence.username", json!("example")),
+        ("StatsfmPresence.showStatsFmLogo", json!(false)),
+        ("AudioBookShelfRichPresence.serverUrl", json!("https://old.example")),
+        ("AudioBookShelfRichPresence.username", json!("different")),
+        ("JellyfinRichPresence.overrideRichPresenceType", json!("3")),
+        ("GensokyoRadioRPC.refreshInterval", json!(2.5)),
+    ];
+    for (key, value) in &inputs {
+        settings_model::put(&format!("plugins.{key}"), value.clone());
+    }
+    settings_model::remove("plugins.RichPresence._migrated");
+    rig.builtin("RichPresence");
+    for (key, expected) in [
+        ("sfm_statusName", json!("Custom")),
+        ("sfm_username", json!("example")),
+        ("sfm_showLogo", json!(false)),
+        ("abs_serverUrl", json!("https://new.example")),
+        ("jf_overrideType", json!("3")),
+        ("gr_refreshInterval", json!(2.5)),
+        ("_migrated", json!(true)),
+    ] {
+        let path = format!("plugins.RichPresence.{key}");
+        assert_eq!(settings_model::value(&path), Some(expected), "{key}");
+        settings_model::remove(&path);
+    }
+    assert_ne!(
+        settings_model::value("plugins.RichPresence.abs_username"),
+        Some(json!("different"))
+    );
+    for (key, _) in inputs {
+        settings_model::remove(&format!("plugins.{key}"));
+    }
+}
+
+#[test]
 fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
     static VOICE_ACTIONS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();
