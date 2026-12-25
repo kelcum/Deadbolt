@@ -198,36 +198,91 @@ extern "C-unwind" fn time_entry() {
     );
 }
 
+struct OriginalTime {
+    words: Option<[usize; 3]>,
+    release: unsafe fn([usize; 3]),
+}
+
+impl Drop for OriginalTime {
+    fn drop(&mut self) {
+        if let Some(words) = self.words.take() {
+            // SAFETY: Phoenix's caller moved ownership of its SharedString into this call, and we passed a
+            // replacement instead, so nothing else reads or drops these words.
+            unsafe { (self.release)(words) };
+        }
+    }
+}
+
+unsafe fn call_time_builder(
+    target: usize,
+    out: usize,
+    id: usize,
+    len: usize,
+    attrs: usize,
+    label: *const SharedString,
+) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: `target` takes `label` by value via pointer and writes the result through `out`.
+        let build: extern "C-unwind" fn(usize, usize, usize, usize, *const SharedString) -> usize =
+            unsafe { std::mem::transmute(target) };
+        build(out, id, len, attrs, label)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: `target` takes `out` in x8 and `label` by value via pointer in x3.
+        unsafe {
+            crate::utils::arm64::call_sret(target, out as *mut u8, [id, len, attrs, label as usize, 0, 0, 0, 0]);
+        }
+        out
+    }
+}
+
+unsafe fn substitute_time(
+    text: *const SharedString,
+    replacement: Option<SharedString>,
+    message: u64,
+    release: unsafe fn([usize; 3]),
+    call: impl FnOnce(*const SharedString) -> usize,
+) -> usize {
+    let replaced = replacement.is_some();
+    let original = (replaced && !text.is_null()).then(|| {
+        // SAFETY: Phoenix's caller passed a live owned SharedString by pointer.
+        unsafe { text.cast::<[usize; 3]>().read_unaligned() }
+    });
+    let _drop_original = OriginalTime {
+        words: original,
+        release,
+    };
+    // Phoenix's time builder consumes `label` by value, cloning it twice and moving the third copy into GPUI
+    // (or dropping it on unwind), so `replacement` transfers ownership and must not be released here.
+    let label = replacement.as_ref().map_or(text, std::ptr::from_ref);
+    let result = call(label);
+    if replaced {
+        REPLACED_TIME.set(message);
+    }
+    result
+}
+
 extern "C-unwind" fn build_time(out: usize, id: usize, len: usize, attrs: usize, text: *const SharedString) -> usize {
     let target = TIME_BUILDER.load(Ordering::Acquire);
     let (channel, message) = RENDERING_ROW.get();
-    let replacement = (message != 0
-        && gpui::is_ready()
-        && crate::api::settings_model::get_or("plugins.CustomTimestamps.enabled", false))
-    .then(|| crate::plugin_api::message_accessories::custom_timestamp(channel, message))
-    .flatten()
-    .and_then(|value| SharedString::try_owned(&value));
-    let label = replacement.as_ref().map_or(text, std::ptr::from_ref);
-    // SAFETY: the builder borrows its final SharedString and writes the result through the caller's output pointer.
-    let result = unsafe {
-        #[cfg(target_arch = "x86_64")]
-        {
-            let build: extern "C-unwind" fn(usize, usize, usize, usize, *const SharedString) -> usize =
-                std::mem::transmute(target);
-            build(out, id, len, attrs, label)
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            crate::utils::arm64::call_sret(target, out as *mut u8, [id, len, attrs, label as usize, 0, 0, 0, 0]);
-            out
-        }
-    };
-    if let Some(value) = replacement {
-        REPLACED_TIME.set(message);
-        // SAFETY: the builder took its own copy and this is our last use of the temporary owner.
-        unsafe { SharedString::release(std::mem::transmute::<SharedString, [usize; 3]>(value)) };
+    let replacement = std::panic::catch_unwind(|| {
+        (message != 0
+            && gpui::is_ready()
+            && crate::api::settings_model::get_or("plugins.CustomTimestamps.enabled", false))
+        .then(|| crate::plugin_api::message_accessories::custom_timestamp(channel, message))
+        .flatten()
+        .and_then(|value| SharedString::try_owned(&value))
+    })
+    .ok()
+    .flatten();
+    // SAFETY: `text` is an owned SharedString moved from the caller, and `target` consumes `label` by value.
+    unsafe {
+        substitute_time(text, replacement, message, SharedString::release, |label| {
+            call_time_builder(target, out, id, len, attrs, label)
+        })
     }
-    result
 }
 
 fn timestamp_calls(image: &Image) -> Result<([usize; 2], usize), String> {
@@ -264,7 +319,7 @@ fn timestamp_calls(image: &Image) -> Result<([usize; 2], usize), String> {
     let (_, end) = image
         .function_bounds(target)
         .ok_or("message time builder bounds missing")?;
-    let borrowed = flow::walk_with_output(image, target, end, |ins, state| {
+    let reads_tag = flow::walk_with_output(image, target, end, |ins, state| {
         if let Op::Branch(_) = ins.op
             && let Some(test) = state.test(ins)
             && matches!(
@@ -281,7 +336,7 @@ fn timestamp_calls(image: &Image) -> Result<([usize; 2], usize), String> {
         }
         ControlFlow::Continue(())
     });
-    borrowed.ok_or("message time text tag not found")?;
+    reads_tag.ok_or("message time text tag not found")?;
     Ok(([a, b], target))
 }
 
@@ -481,34 +536,175 @@ pub(super) fn install(image: &Image) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[test]
-fn locates_the_message_header_slots() {
-    use crate::utils::pins::{Address, Offset, Pins};
-    for fixture in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
-        let Some((_memory, image)) = crate::utils::image::testing::load(fixture) else {
-            continue;
-        };
-        let found = locate(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
-        let [cozy, compact] = locate_layouts(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
-        for (function, count) in [(found.assembler, 2), (found.append, 2), (cozy, 4), (compact, 4)]
-            .into_iter()
-            .chain(found.styles.iter().map(|&style| (style, 1)))
-        {
-            crate::utils::arguments::forwards(&image, function, count)
-                .unwrap_or_else(|refusal| panic!("{fixture}: {}", refusal.describe("message header")));
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::atomic::AtomicUsize;
+
+    thread_local! {
+        static FREED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe fn mock_release(words: [usize; 3]) {
+        if words[0] as u8 != crate::api::ARC_TAG {
+            return;
         }
-        let mut pins = Pins::open(&image, "message_header");
-        let (sites, builder) = timestamp_calls(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
-        pins.list("time_calls", sites.map(|site| Address(site - image.base)));
-        pins.address("time_builder", builder);
-        pins.pin("assembler", Address(found.assembler - image.base));
-        pins.pin("cozy_layout", Address(cozy - image.base));
-        pins.pin("compact_layout", Address(compact - image.base));
-        pins.pin("append", Address(found.append - image.base));
-        pins.list("styles", found.styles.iter().map(|style| Address(style - image.base)));
-        pins.pin("compact_offset", Offset(found.compact));
-        pins.pin("tag_offset", Offset(found.tag));
-        pins.pin("compact_slot_offset", Offset(found.compact_slot));
-        pins.pin("message_offset", Offset(found.message));
+        let [strong, weak] = [0, 1].map(|at| (words[1] as *mut usize).wrapping_add(at));
+        // SAFETY: test fixtures allocate an ArcInner-like `[strong, weak, ...]` buffer.
+        unsafe {
+            if AtomicUsize::from_ptr(strong).fetch_sub(1, Ordering::Release) != 1 {
+                return;
+            }
+            if AtomicUsize::from_ptr(weak).fetch_sub(1, Ordering::Release) == 1 {
+                FREED.with(|freed| freed.borrow_mut().push(words[1]));
+            }
+        }
+    }
+
+    fn arc_string(arc: &mut [usize; 6], len: usize) -> SharedString {
+        arc[0] = 1;
+        arc[1] = 1;
+        // SAFETY: matches SharedString's `#[repr(C)]` layout for an `ARC_TAG` string.
+        unsafe {
+            std::mem::transmute::<[usize; 3], SharedString>([
+                usize::from(crate::api::ARC_TAG),
+                arc.as_mut_ptr() as usize,
+                len,
+            ])
+        }
+    }
+
+    #[test]
+    fn substituting_an_arc_timestamp_transfers_the_replacement_and_releases_the_original() {
+        FREED.with(|freed| freed.borrow_mut().clear());
+        REPLACED_TIME.set(0);
+        let mut original_arc = [0usize; 6];
+        let mut replacement_arc = [0usize; 6];
+        let original = arc_string(&mut original_arc, 32);
+        let replacement = arc_string(&mut replacement_arc, 32);
+        let original_ptr = original_arc.as_ptr() as usize;
+        let replacement_ptr = replacement_arc.as_ptr() as usize;
+        let mut owners = Vec::new();
+
+        // SAFETY: `original` and `replacement` point to live mock Arc buffers on the stack.
+        let out = unsafe {
+            substitute_time(&original, Some(replacement), 99, mock_release, |label| {
+                // Mirror Phoenix's time builder: clone `label` twice and move the third copy into GPUI.
+                let words = label.cast::<[usize; 3]>().read_unaligned();
+                owners.push(SharedString::second_owner(words).unwrap());
+                owners.push(SharedString::second_owner(words).unwrap());
+                owners.push(words);
+                777
+            })
+        };
+
+        assert_eq!(out, 777);
+        assert_eq!(REPLACED_TIME.take(), 99);
+        assert_eq!(original_arc[..2], [0, 0]);
+        assert_eq!(FREED.with(|freed| freed.borrow().clone()), vec![original_ptr]);
+        assert_eq!(replacement_arc[..2], [3, 1]);
+
+        for owner in owners {
+            // SAFETY: each entry is one of the three live owners held by the mock GPUI tree.
+            unsafe { mock_release(owner) };
+        }
+        assert_eq!(replacement_arc[..2], [0, 0]);
+        assert_eq!(
+            FREED.with(|freed| freed.borrow().clone()),
+            vec![original_ptr, replacement_ptr]
+        );
+    }
+
+    #[test]
+    fn unwinding_through_a_substituted_timestamp_still_releases_the_original_once() {
+        FREED.with(|freed| freed.borrow_mut().clear());
+        REPLACED_TIME.set(0);
+        let mut original_arc = [0usize; 6];
+        let mut replacement_arc = [0usize; 6];
+        let original = arc_string(&mut original_arc, 32);
+        let replacement = arc_string(&mut replacement_arc, 32);
+        let original_ptr = original_arc.as_ptr() as usize;
+        let replacement_ptr = replacement_arc.as_ptr() as usize;
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: `original` and `replacement` point to live mock Arc buffers on the stack.
+            unsafe {
+                substitute_time(&original, Some(replacement), 88, mock_release, |label| {
+                    // Mirror Phoenix's time builder unwind pad dropping its consumed `label`.
+                    let words = label.cast::<[usize; 3]>().read_unaligned();
+                    mock_release(words);
+                    panic!("simulated gpui panic");
+                })
+            }
+        }));
+
+        assert!(result.is_err());
+        assert_eq!(REPLACED_TIME.take(), 0);
+        assert_eq!(original_arc[..2], [0, 0]);
+        assert_eq!(replacement_arc[..2], [0, 0]);
+        assert_eq!(
+            FREED.with(|freed| freed.borrow().clone()),
+            vec![replacement_ptr, original_ptr]
+        );
+    }
+
+    #[test]
+    fn leaving_the_timestamp_unreplaced_passes_ownership_of_the_original_unchanged() {
+        FREED.with(|freed| freed.borrow_mut().clear());
+        REPLACED_TIME.set(0);
+        let mut original_arc = [0usize; 6];
+        let original = arc_string(&mut original_arc, 32);
+        let original_ptr = original_arc.as_ptr() as usize;
+        let mut moved = None;
+
+        // SAFETY: `original` points to a live mock Arc buffer on the stack.
+        let out = unsafe {
+            substitute_time(&original, None, 77, mock_release, |label| {
+                assert_eq!(label, std::ptr::from_ref(&original));
+                moved = Some(label.cast::<[usize; 3]>().read_unaligned());
+                555
+            })
+        };
+
+        assert_eq!(out, 555);
+        assert_eq!(REPLACED_TIME.take(), 0);
+        assert_eq!(original_arc[..2], [1, 1]);
+        assert!(FREED.with(|freed| freed.borrow().is_empty()));
+
+        // SAFETY: `moved` is the single owner transferred to the mock builder.
+        unsafe { mock_release(moved.unwrap()) };
+        assert_eq!(FREED.with(|freed| freed.borrow().clone()), vec![original_ptr]);
+    }
+
+    #[test]
+    fn locates_the_message_header_slots() {
+        use crate::utils::pins::{Address, Offset, Pins};
+        for fixture in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(fixture) else {
+                continue;
+            };
+            let found = locate(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+            let [cozy, compact] = locate_layouts(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+            for (function, count) in [(found.assembler, 2), (found.append, 2), (cozy, 4), (compact, 4)]
+                .into_iter()
+                .chain(found.styles.iter().map(|&style| (style, 1)))
+            {
+                crate::utils::arguments::forwards(&image, function, count)
+                    .unwrap_or_else(|refusal| panic!("{fixture}: {}", refusal.describe("message header")));
+            }
+            let mut pins = Pins::open(&image, "message_header");
+            let (sites, builder) = timestamp_calls(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+            pins.list("time_calls", sites.map(|site| Address(site - image.base)));
+            pins.address("time_builder", builder);
+            pins.pin("assembler", Address(found.assembler - image.base));
+            pins.pin("cozy_layout", Address(cozy - image.base));
+            pins.pin("compact_layout", Address(compact - image.base));
+            pins.pin("append", Address(found.append - image.base));
+            pins.list("styles", found.styles.iter().map(|style| Address(style - image.base)));
+            pins.pin("compact_offset", Offset(found.compact));
+            pins.pin("tag_offset", Offset(found.tag));
+            pins.pin("compact_slot_offset", Offset(found.compact_slot));
+            pins.pin("message_offset", Offset(found.message));
+        }
     }
 }
