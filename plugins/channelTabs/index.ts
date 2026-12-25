@@ -95,6 +95,7 @@ let openTabHistory: number[] = [];
 let selectedTabId: number | undefined;
 let presetTabsByAccount: Record<string, TabEntry[]> = {};
 let unreadStates = new Map<string, ChannelUnreadState>();
+const typing = new Map<string, Map<string, number>>();
 let unreadFallbacks: Record<string, Record<string, number>> = {};
 let expandedFolders = new Set<number>();
 let keybindError: string | null = null;
@@ -345,12 +346,17 @@ function formatTabLabel(tab: TabEntry, index: number): string {
     const limit = compact ? 5 : width;
     const name = Array.from(tab.name);
     let base = name.length > limit ? name.slice(0, limit).join("") + "…" : tab.name;
-    if (!tab.guildId && settings.store.showStatusIndicators) {
+    if (typing.has(tab.channelId)) {
+        base += " (typing)";
+    } else if (!tab.guildId && settings.store.showStatusIndicators) {
         const channel = ChannelStore.getChannel(tab.channelId);
         const recipient = channel?.recipients?.[0];
-        const id = recipient?.id ?? channel?.recipient_ids?.[0];
-        const status = id && PresenceStore.getPresence(id)?.status;
-        if (status && status !== "offline") base = `${base} (${status})`;
+        const id = typeof recipient === "string" ? recipient : recipient?.id ?? channel?.recipient_ids?.[0];
+        const presence = channel?.type === 1 && id && PresenceStore.getPresence(id);
+        if (presence?.status && presence.status !== "offline") {
+            const mobile = presence.client_status?.mobile === "online" && presence.status === "online";
+            base += ` (${mobile ? "mobile" : presence.status})`;
+        }
     }
     const withBadge = badge.text ? `${base} [${badge.text}]` : base;
     if (!settings.store.showTabNumbers) return withBadge;
@@ -1084,6 +1090,7 @@ definePlugin({
         selectedTabId = undefined;
         openTabs = [];
         openTabHistory = [];
+        typing.clear();
         unreadStates.clear();
         expandedFolders.clear();
         keybindError = null;
@@ -1117,6 +1124,7 @@ definePlugin({
             persistTabs();
         },
         READY(data: { read_state?: { entries?: { id?: string; mention_count?: number; }[]; }; }) {
+            typing.clear();
             if (loadedAccount !== accountKey()) {
                 manager?.close();
                 openTabs = [];
@@ -1147,9 +1155,25 @@ definePlugin({
                 persistUnreadFallbacks();
             }
         },
+        TYPING_START({ channel_id: channelId, user_id: userId }: { channel_id: string; user_id: string; }) {
+            if (!userId || userId === accountKey() || !openTabs.some(tab => tab.channelId === channelId)) return;
+            const users = typing.get(channelId) ?? new Map<string, number>();
+            typing.set(channelId, users);
+            clearTimeout(users.get(userId));
+            users.set(userId, setTimeout(() => {
+                users.delete(userId);
+                if (!users.size && typing.get(channelId) === users) typing.delete(channelId);
+            }, 10_000));
+        },
         MESSAGE_CREATE(msg: Record<string, any>) {
             const cid = typeof msg?.channel_id === "string" ? msg.channel_id : "";
             if (!cid) return;
+            const users = typing.get(cid);
+            if (users) {
+                clearTimeout(users.get(msg.author?.id));
+                users.delete(msg.author?.id);
+                if (!users.size) typing.delete(cid);
+            }
             const myId = UserStore.getCurrentUser()?.id;
             if (myId && msg?.author?.id === myId) return;
 
