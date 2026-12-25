@@ -1,3 +1,4 @@
+import { sendGatewayPayload } from "@api/Gateway";
 import { GuildStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin from "@utils/types";
@@ -17,11 +18,26 @@ interface Role {
 
 let activeUser = "";
 const members = new Map<string, Member>();
+const requested = new Set<string>();
+let pending: string[] = [];
+let timer: number | undefined;
 
-function details(guildId: string): string {
+function requestNext() {
+    timer = undefined;
+    while (pending.length) {
+        const guildId = pending.shift()!;
+        if (members.has(guildId) || requested.has(guildId)) continue;
+        sendGatewayPayload(8, { guild_id: guildId, user_ids: [activeUser], presences: false });
+        requested.add(guildId);
+        timer = setTimeout(requestNext, 1000);
+        return;
+    }
+}
+
+function details(guildId: string): string | undefined {
     const guild = GuildStore.getGuild(guildId);
     const member = members.get(guildId) ?? guild?.members?.find((m: Member) => (m.user?.id ?? m.user_id) === activeUser);
-    if (!member) return "";
+    if (!member) return;
 
     const parts: string[] = [];
     if (member.joined_at) {
@@ -39,10 +55,14 @@ function details(guildId: string): string {
 function update(guildId: string, member: Member | undefined) {
     if (!activeUser || !member || (member.user?.id ?? member.user_id) !== activeUser) return;
     members.set(guildId, member);
-    equicord.native.setMutualServerDetails?.(activeUser, { [guildId]: details(guildId) });
+    equicord.native.setMutualServerDetails?.(activeUser, { [guildId]: details(guildId) ?? "" });
 }
 
 function clear() {
+    clearTimeout(timer);
+    timer = undefined;
+    pending = [];
+    requested.clear();
     activeUser = "";
     members.clear();
     equicord.native.setMutualServerDetails?.(null);
@@ -56,11 +76,20 @@ definePlugin({
 
     gateway: {
         "equicord:mutual-servers"({ userId, guildIds }: { userId: string; guildIds: string[]; }) {
-            if (activeUser !== userId) members.clear();
+            if (activeUser !== userId) {
+                members.clear();
+                requested.clear();
+            }
             activeUser = userId;
             const labels: Record<string, string> = {};
-            for (const id of guildIds) labels[id] = details(id);
+            pending = [];
+            for (const id of guildIds) {
+                const label = details(id);
+                labels[id] = label ?? "";
+                if (label === undefined && !requested.has(id)) pending.push(id);
+            }
             equicord.native.setMutualServerDetails?.(userId, labels);
+            if (timer === undefined) requestNext();
         },
         READY: clear,
         GUILD_MEMBER_UPDATE(member: Member & { guild_id: string; }) {
