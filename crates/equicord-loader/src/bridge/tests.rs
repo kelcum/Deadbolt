@@ -11486,6 +11486,38 @@ fn custom_timestamps_refresh_the_label_when_layout_changes() {
 }
 
 #[test]
+fn spotify_idle_activity_expires_and_never_crosses_accounts() {
+    let mut rig = Rig::new();
+    let key = "plugins.SpotifyCrack.keepSpotifyActivityOnIdle";
+    settings_model::set(key, true);
+    rig.builtin("SpotifyCrack");
+    let event = "equicord:out:PRESENCE_UPDATE";
+    let presence =
+        |status| json!({"op":3,"name":"PRESENCE_UPDATE","d":{"status":status,"afk":true,"activities":[]}}).to_string();
+    let idle = presence("idle");
+    let ready = r#"{"user":{"id":"1"},"sessions":[{"activities":[{"type":2,"name":"Spotify"}]},{"activities":[]}]}"#;
+    let visible = |rig: &mut Rig, data: &str| matches!(rig.before(event,data),Some(Verdict::Replace(out)) if out.contains("Spotify"));
+    rig.after("READY", ready);
+    assert!(visible(&mut rig, &idle));
+    assert!(!visible(&mut rig, &presence("invisible")));
+    rig.after("READY", ready);
+    rig.after("READY", r#"{"user":{"id":"2"}}"#);
+    assert!(!visible(&mut rig, &idle));
+    rig.after(
+        "SESSIONS_REPLACE",
+        r#"[{"activities":[{"type":2,"name":"Spotify","timestamps":{"end":1}}]}]"#,
+    );
+    assert!(!visible(&mut rig, &idle));
+    rig.after("READY", ready);
+    rig.after(
+        "PRESENCE_UPDATE",
+        r#"{"user":{"id":"1"},"status":"online","activities":[]}"#,
+    );
+    assert!(!visible(&mut rig, &idle));
+    settings_model::set(key, false);
+}
+
+#[test]
 fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();

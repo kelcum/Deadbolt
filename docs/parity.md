@@ -238,7 +238,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | songSpotlight | Saved songs stay local. No Song Spotlight authorization or uploads. The full profile uses a section instead of a separate tab. Art and preview controls depend on available track metadata. |
 | sortFriendRequests | Settings list pending requests newest first. Dates also appear on pending users' profiles. Native Friends rows lack dates and may reorder the sorted READY entries. |
 | splitLargeMessages | Phoenix may reject or convert long text before the send hook. Failed follow-up parts return to an empty active composer or go to the clipboard if the channel changed or a draft exists. |
-| spotifyCrack | no free listen along (Spotify premium spoof missing); auto-pause block relies on the Discord REST hook seeing Spotify player pause calls, which is unclear |
+| spotifyCrack | Idle activity uses session and presence data and respects track expiry. Listen Along is unchanged. Automatic pause filtering requires the request to reach the Discord REST hook. |
 | startupTimings | no Server Trace section (READY _trace) |
 | statusPresets | presets can only be created and applied from the plugin settings page; no presets submenu on Set/Edit Custom Status in the status menu, no Keep button in the custom status modal |
 | stickerBlocker | only scrubs stickers from live gateway messages, stickers in fetched message history still show; expression picker item cannot see the hovered sticker so it depends on a sticker id value (unclear) |
