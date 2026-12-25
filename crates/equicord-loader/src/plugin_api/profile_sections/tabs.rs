@@ -179,13 +179,23 @@ fn body_call(image: &Image, modal: usize, basics: &locate::Basics) -> Result<(us
     if !refs.iter().any(|(_, addr)| bars.contains(addr)) {
         return Err("missing profile tab bar".into());
     }
-    let calls: HashMap<_, _> = image.branches(start, end, Callees::CODE_CALLS).into_iter().collect();
+    let mut rule = Callees::CODE_CALLS;
+    rule.arm64.thunks = crate::utils::image::Arm64Thunks::LookedThrough;
+    let calls: HashMap<_, _> = image.branches(start, end, rule).into_iter().collect();
+    let output = flow::output_register(arguments::abi(image).map_err(|e| e.describe("profile tab builders"))?);
+    let first_arg = usize::from(!image.arm64);
     let mut builders = Vec::new();
     flow::walk::<()>(image, start, end, |insn, state| {
         if insn.at > list
             && let Some(&target) = calls.get(&insn.at)
         {
-            builders.push((insn.at, target, state.argument(0), state.argument(1), state.argument(2)));
+            builders.push((
+                insn.at,
+                target,
+                state.value(output),
+                state.argument(first_arg),
+                state.argument(first_arg + 1),
+            ));
         }
         ControlFlow::Continue(())
     });
@@ -218,15 +228,47 @@ fn body_call(image: &Image, modal: usize, basics: &locate::Basics) -> Result<(us
     let [(site, append)] = candidates[..] else {
         return Err(format!("profile tab body not unique ({} matches)", candidates.len()));
     };
-    arguments::forwards(image, append, 3).map_err(|e| e.describe("profile tab child"))?;
+    arguments::forwards(image, append, first_arg + 2).map_err(|e| e.describe("profile tab child"))?;
     let (_, end) = image.function_bounds(append).ok_or("missing tab child bounds")?;
-    flow::walk(image, append, end, |insn, state| {
+    let mut copied = [false; size_of::<Div>()];
+    flow::walk_with_output(image, append, end, |insn, state| {
         if matches!(insn.op, Op::Call(_))
-            && state.argument(0) == Value::Argument(0)
-            && state.argument(1) == Value::Argument(1)
+            && state.argument(0) == Value::Output
+            && state.argument(1) == Value::Argument(0)
             && state.argument(2) == Value::Constant(size_of::<Div>() as u64)
         {
             return ControlFlow::Break(());
+        }
+        if image.arm64
+            && let Op::Store { src, pair, mem, size } = insn.op
+        {
+            use crate::utils::flow::Holder;
+            for (i, value) in [Some(state.operand(src)), pair.map(|reg| state.value(reg))]
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if let Value::Loaded {
+                    from: Holder::Output,
+                    offset,
+                    ..
+                } = state.load(mem, i as i64 * i64::from(size), size)
+                    && let Ok(at) = usize::try_from(offset)
+                    && let Some(bytes) = copied.get_mut(at..).and_then(|tail| tail.get_mut(..usize::from(size)))
+                {
+                    bytes.fill(
+                        value
+                            == Value::Loaded {
+                                from: Holder::Argument(0),
+                                offset,
+                                size,
+                            },
+                    );
+                }
+            }
+            if copied.iter().all(|&byte| byte) {
+                return ControlFlow::Break(());
+            }
         }
         ControlFlow::Continue(())
     })
@@ -239,7 +281,7 @@ fn body_call(image: &Image, modal: usize, basics: &locate::Basics) -> Result<(us
 fn locates_the_profile_tab_body_append() {
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Pins};
-    for target in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+    for target in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
         let Some((_memory, image)) = load(target) else {
             continue;
         };
