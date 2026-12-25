@@ -272,7 +272,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | viewIcons | Opens image modals from profile buttons, DM and group DM toolbars and context menus. Native avatars, banners and header images are not directly clickable. |
 | viewRaw | code blocks have JSON colors and full copy buttons, but text cannot be selected |
 | voiceButtons | Per-user member and DM list actions for voice participants, including separate hide and disable modes. Missing voice panel placement, position control, local controls for others, soundboard and video toggles. Self chat opens the DM page externally. |
-| voiceChannelLog | no play or download buttons on soundboard log entries, soundboardFileType and soundboardVolume not read |
+| voiceChannelLog | Updates open logs and pages through 200 stored entries. Soundboard previews use the configured volume. Save uses the selected filename extension in Downloads without a file dialog or transcoding. |
 | voiceMessagesInBackground | native voice message player is not kept playing across chats, playback starts from a separate popover button; mini player has only play and pause, no seek bar, speed cycle or stop button; playback rate not synced from Discord |
 | voiceRejoin | rejoin only queues a raw op 4 voice state on the gateway, whether Phoenix then connects voice audio is unclear |
 | waitForSlot | join when a slot opens only queues a raw op 4 voice state on the gateway, whether Phoenix connects voice is unclear |

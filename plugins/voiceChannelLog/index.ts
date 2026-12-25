@@ -34,6 +34,8 @@ interface PreviousVoiceState {
 
 const STORAGE_KEY = "entries";
 const MAX_ENTRIES = 200;
+const PAGE_SIZE = 80;
+const views = new Map<Equicord.CustomModalHandle, (channelId?: string) => void>();
 
 const blockedUsers = new Set<string>();
 const userNames = new Map<string, string>();
@@ -55,6 +57,7 @@ function appendLog(entry: VoiceLogEntry): void {
     const list = getEntries().slice(-(MAX_ENTRIES - 1));
     list.push(entry);
     Storage.set(STORAGE_KEY, list as unknown as Equicord.Json);
+    for (const refresh of views.values()) refresh(entry.channelId);
 }
 
 function clearLogs(channelId?: string): void {
@@ -116,11 +119,14 @@ function openVoiceChannelLogModal(channelId?: string): void {
     const selfState = selfId ? (prevStates.get(selfId) ?? VoiceStateStore.getVoiceStateForUser(selfId)) : undefined;
     const targetChannelId = channelId || (selfState && "channelId" in selfState ? selfState.channelId : (selfState as any)?.channel_id) || undefined;
     const title = targetChannelId ? `${resolveChannelName(targetChannelId)} logs` : "Voice Channel Logs";
+    let page = 0;
 
     const buildView = () => {
         const all = getEntries();
         const filtered = targetChannelId ? all.filter(e => e.channelId === targetChannelId) : all;
-        const recent = filtered.slice(-80).reverse();
+        page = Math.max(0, Math.min(page, Math.ceil(filtered.length / PAGE_SIZE) - 1));
+        const end = filtered.length - page * PAGE_SIZE;
+        const recent = filtered.slice(Math.max(0, end - PAGE_SIZE), end).reverse();
         const rows: Equicord.UiNode[] = [];
 
         if (recent.length === 0) {
@@ -168,11 +174,15 @@ function openVoiceChannelLogModal(channelId?: string): void {
                     },
                 ];
                 if (entry.kind === "soundboard" && entry.soundId) {
+                    if (entry.emojiId && /^\d+$/.test(entry.emojiId)) {
+                        children.push({ type: "image", src: `https://cdn.discordapp.com/emojis/${entry.emojiId}.png?size=32`, size: 20 });
+                    }
                     children.push(
                         {
                             type: "button",
                             id: `vclog-play-${index}`,
                             label: "Play",
+                            disabled: settings.store.soundboardVolume <= 0,
                             icon: "icons/Play.svg",
                             variant: "secondary",
                             size: "small",
@@ -212,6 +222,8 @@ function openVoiceChannelLogModal(channelId?: string): void {
                 children: rows,
             } as Equicord.UiNode,
             footer: [
+                ...(page > 0 ? [{ label: "Newer", action: "newer" }] : []),
+                ...(end > PAGE_SIZE ? [{ label: "Older", action: "older" }] : []),
                 {
                     id: "vclog-clear",
                     label: "Clear Logs",
@@ -236,18 +248,29 @@ function openVoiceChannelLogModal(channelId?: string): void {
         body: initial.body,
         footer: initial.footer,
         onAction(action) {
-            if (action === "clear") {
+            if (action === "older" || action === "newer") {
+                page += action === "older" ? 1 : -1;
+                modal.update(buildView());
+            } else if (action === "clear") {
                 clearLogs(targetChannelId);
                 showToast?.(`Cleared ${title}.`, "info");
-                modal.update(buildView());
-            } else if (action.startsWith("play:")) {
+                for (const refresh of views.values()) refresh(targetChannelId);
+            } else if (action.startsWith("play:") && settings.store.soundboardVolume > 0) {
                 playAudio(soundboardUrl(action.slice(5)), { volume: settings.store.soundboardVolume * 100 });
             } else if (action.startsWith("save:")) {
                 const soundId = action.slice(5);
                 downloadToDownloads?.(soundboardUrl(soundId), `${soundId}${settings.store.soundboardFileType}`);
             }
         },
+        onClose() {
+            views.delete(modal);
+        },
     });
+    if (modal.native) {
+        views.set(modal, changed => {
+            if (!changed || !targetChannelId || changed === targetChannelId) modal.update(buildView());
+        });
+    }
 }
 
 async function resolveAppName(appId: string): Promise<string> {
@@ -423,6 +446,8 @@ definePlugin({
 
     stop() {
         active = false;
+        for (const modal of views.keys()) modal.close();
+        views.clear();
         blockedUsers.clear();
         userNames.clear();
         channelNames.clear();
