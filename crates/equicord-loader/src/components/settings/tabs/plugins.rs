@@ -1371,6 +1371,23 @@ pub(crate) fn render_message_accessory_node(
     )
 }
 
+fn square_image<'a>(slot: &str, node: &'a Value) -> Option<(&'a str, f32, f32)> {
+    let src = node["src"].as_str()?;
+    let (size, radius) = match slot {
+        "profile_tab" => {
+            let url = src.parse::<ureq::http::Uri>().ok()?;
+            if url.scheme_str() != Some("https") || url.host()?.is_empty() {
+                return None;
+            }
+            (48.0, node["radius"].as_f64().unwrap_or(8.0))
+        }
+        "message_decoration" if src.starts_with("https://") => (20.0, 0.0),
+        _ => return None,
+    };
+    let size = node["size"].as_f64().unwrap_or(size).clamp(1.0, 128.0);
+    Some((src, size as f32, radius.clamp(0.0, size / 2.0) as f32))
+}
+
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn render_extension_node_at(
     g: &Gpui,
@@ -1500,20 +1517,6 @@ fn render_extension_node_at(
             container
         }
         "avatar" | "badge" | "dot" => crate::components::plugin_modal::render_node(g, node, depth),
-        "image" if slot == "message_decoration" => {
-            let Some(src) = node["src"].as_str().filter(|url| url.starts_with("https://")) else {
-                return g.div();
-            };
-            let size = node["size"].as_f64().unwrap_or(20.0).clamp(1.0, 128.0) as f32;
-            let image = g.raster_image(src, size, 0.0);
-            if let Some(tooltip) = node["tooltip"].as_str().filter(|s| !s.is_empty())
-                && let Some(place) = next()
-            {
-                g.slot_glyph_button_owned(place, "", tooltip, image, size, 0.0, None, |_| {})
-            } else {
-                image
-            }
-        }
         "image" if slot == "message_accessory" => {
             let src = node["src"].as_str().unwrap_or_default();
             if !src.starts_with("https://cdn.discordapp.com/attachments/")
@@ -1527,6 +1530,19 @@ fn render_extension_node_at(
             let width = node["width"].as_f64().unwrap_or(240.0).clamp(1.0, 480.0) as f32;
             let width = width.min(240.0 / ratio);
             g.wide_image(asset, width, width * ratio)
+        }
+        "image" => {
+            let Some((src, size, radius)) = square_image(slot, node) else {
+                return g.div();
+            };
+            let image = g.raster_image(src, size, radius);
+            if let Some(tooltip) = node["tooltip"].as_str().filter(|s| !s.is_empty())
+                && let Some(place) = next()
+            {
+                g.slot_glyph_button_owned(place, "", tooltip, image, size, 0.0, None, |_| {})
+            } else {
+                image
+            }
         }
         "card" => {
             let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
@@ -2725,6 +2741,32 @@ pub fn render(g: &Gpui) -> Div {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_tab_images_keep_the_cover_size_and_radius() {
+        use serde_json::json;
+
+        let src = "https://example.org/cover.png";
+        let cover = json!({"src":src,"size":40,"radius":5});
+        assert_eq!(super::square_image("profile_tab", &cover), Some((src, 40.0, 5.0)));
+        assert_eq!(
+            super::square_image("message_decoration", &cover),
+            Some((src, 40.0, 0.0))
+        );
+        assert_eq!(super::square_image("message_accessory", &cover), None);
+        let large = json!({"src":src,"size":4096,"radius":512});
+        assert_eq!(super::square_image("profile_tab", &large), Some((src, 128.0, 64.0)));
+        for src in [
+            "https://",
+            "https:///art",
+            "https://not a host/art",
+            "http://example.org/art",
+            "file:///image",
+            "data:image/png;base64,AA",
+        ] {
+            assert_eq!(super::square_image("profile_tab", &json!({"src":src})), None);
+        }
+    }
+
     #[test]
     fn the_icon_grid_draws_only_rows_near_the_viewport() {
         assert_eq!(super::visible_icon_rows(80, None), 0..80);
