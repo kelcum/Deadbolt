@@ -1,8 +1,13 @@
+import { RestAPI } from "@api/RestAPI";
 import { PresenceStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
+
+function isLink(url: unknown): url is string {
+    return typeof url === "string" && /^https?:\/\//i.test(url) && URL.canParse(url);
+}
 
 function addStatusUrls(children: Equicord.ContextMenuChildren, { userId, applicationId, activityId }: Equicord.ContextMenuContext) {
     if (!userId) return;
@@ -13,17 +18,26 @@ function addStatusUrls(children: Equicord.ContextMenuChildren, { userId, applica
     for (const activity of activities) {
         if (activityId && activity?.id !== activityId) continue;
         if (applicationId && activity?.application_id !== applicationId) continue;
-        const urls = activity?.metadata?.button_urls;
-        if (!Array.isArray(urls)) continue;
-        for (const [index, url] of urls.entries()) {
-            if (typeof url !== "string" || !/^https?:\/\//i.test(url) || !URL.canParse(url)) continue;
-            const button = activity.buttons?.[index];
+        const urls = Array.isArray(activity?.metadata?.button_urls) ? activity.metadata.button_urls : [];
+        const buttons = Array.isArray(activity?.buttons) ? activity.buttons : [];
+        const path = [userId, activity?.session_id, activity?.id].every(id => typeof id === "string" && /^[\w-]+$/.test(id))
+            ? `/users/${userId}/sessions/${activity.session_id}/activities/${activity.id}/metadata`
+            : null;
+        for (let index = 0; index < Math.max(urls.length, buttons.length); index++) {
+            const button = buttons[index];
+            const cached = urls[index] ?? button?.url;
             const name = typeof button === "string" ? button : button?.label;
+            if (!isLink(cached) && (!path || !name)) continue;
             links.push({
                 id: "copy-status-url-" + links.length,
-                label: [activity.name, name || url].filter(Boolean).join(" · "),
-                onClick() {
-                    if (copyToClipboard?.(url)) showToast?.("Copied URL", "success");
+                label: [activity.name, name || cached].filter(Boolean).join(" · "),
+                async onClick() {
+                    let url = cached;
+                    if (!isLink(url) && path) {
+                        const result = await RestAPI.get<{ button_urls?: string[]; }>({ url: path }).catch(() => null);
+                        url = result?.body?.button_urls?.[index];
+                    }
+                    if (isLink(url) && copyToClipboard?.(url)) showToast?.("Copied URL", "success");
                     else showToast?.("Could not copy URL", "danger");
                 },
             });

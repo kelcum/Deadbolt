@@ -84,7 +84,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | contentWarning | Covers whole native rows, including media and history, with hover or click reveal. Uses a placeholder instead of a blur. The first render can precede filtering. |
 | copyEmojiMarkdown | Uses the Phoenix emoji table for selected Unicode and shortcode text. Custom emoji require a cached ID and picker menus may lack selected text. |
 | copyFileContents | Adds per-file buttons and a file picker for messages with several text files, including forwards. The native preview modal lacks a copy button. |
-| copyStatusUrls | Adds cached activity links to user and activity menus. Uncached button URLs and right click on the button itself are missing. |
+| copyStatusUrls | Adds links to user and activity menus and requests missing button URLs on click. Right click on the activity button itself is missing. |
 | crashHandler | Closes a failed plugin dialog and identifies its owner. Users can open Home from the notification. Other client state and native crashes are outside this recovery path. |
 | cursorBuddy | Supports Oneko colors and idle animations. Horse window shake is missing. Overlay rendering needs live checks on Windows arm64, Linux arm64 and Intel Mac. |
 | customFolderIcons | Edit an HTTPS image URL and size from a server in the folder. The native rail uses a neutral background for solid icons. Folder menu integration and live rendering need verification. |
