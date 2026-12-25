@@ -19,6 +19,7 @@ pub mod better_plus_reacts;
 pub mod better_poll_details;
 pub mod better_role_dot;
 pub mod better_search;
+pub mod better_sessions;
 pub mod better_upload_button;
 pub mod block_krisp;
 pub mod blur_nsfw;

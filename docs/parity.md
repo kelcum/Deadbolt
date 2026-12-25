@@ -61,7 +61,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterRoleContext | Single-action menus can identify a cached role by its Copy ID callback in other languages. The guild ID alone cannot distinguish @everyone. Member list headers, native role settings and menus without a recognized role ID still need work. |
 | betterRoleDot | Copies profile dot colors when either option is on. bothStyles adds a clickable member list dot for cached roles. Does not force name colors or handle standalone accessibility dots elsewhere. |
 | betterSearch | Translates ten filters in native guild and channel search parameters. Missing search bar suggestions and filter chips. The separate POST search path is unchanged. |
-| betterSessions | nothing changes in the real Devices panel (custom names, NEW badge, OS colored icon with platform badge, exact timestamp tooltip); these live in a plugin settings list instead; notification click does not open the sessions panel |
+| betterSessions | Shows a local timestamp in the Devices row when one is available. Notifications and View Devices open a separate dialog with custom names and NEW labels. Native rename controls, platform badges and the timestamp tooltip are missing. |
 | betterTimeMention | no @time autocomplete rows to pick the timestamp format, text is rewritten on send with a fixed format instead |
 | betterUploadButton | right click does not open the attach menu (single and double click are swapped instead) |
 | betterYoutubeEmbeds | blockAds not read, fixBlockedEmbeds only rewrites embed URLs to youtube-nocookie and does not restore blocked players (unclear); description is a message accessory, not inside the embed |
