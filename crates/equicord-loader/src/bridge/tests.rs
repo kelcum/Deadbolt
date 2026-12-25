@@ -7840,6 +7840,45 @@ fn incoming_message_updates_replace_the_matching_local_visual_fields() {
 }
 
 #[test]
+fn role_color_everywhere_shares_mention_colors_with_avatars() {
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"300","roles":[
+        {"id":"101","position":7,"color":0},
+        {"id":"102","position":4,"name":"Admin","color":255},
+        {"id":"103","position":5,"color":123,"colors":{"primary_color":65536}}]}"#,
+    );
+    let plugin = "RoleColorEverywhere";
+    let key = "plugins.RoleColorEverywhere.chatMentions";
+    settings_model::set(key, true);
+    settings_model::set("plugins.MentionAvatars.enabled", false);
+    rig.builtin(plugin);
+    let message = json!({
+        "guild_id":"300","content":"<@111> <@&102> <@222> <@111> `<@&103>`",
+        "mentions":[{"id":"111","username":"Alice","member":{"roles":["101","102","103"]}}]
+    });
+    let view = rig.message_accessory(plugin, 31, 441, message.clone());
+    assert_valid_ui_node(&view, plugin);
+    let rows = view["children"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["children"][0]["color"], "#010000");
+    assert_eq!(rows[1]["children"][0]["text"], "@Admin");
+    assert_eq!(rows[1]["children"][0]["color"], "#0000ff");
+    rig.builtin("MentionAvatars");
+    let view = rig.message_accessory("MentionAvatars", 31, 442, message.clone());
+    assert_eq!(view["children"][0]["children"][1]["color"], "#010000");
+    let entries = extensions::visible_for_slot("message_accessory");
+    let rows = message_accessories::resolve(31, 442, entries, || None);
+    assert_eq!(rows.iter().filter(|child| child.entry.is_some()).count(), 1);
+    settings_model::set(key, false);
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    let view = rig.message_accessory("MentionAvatars", 31, 443, message);
+    assert!(view["children"][0]["children"][1]["color"].is_null());
+}
+
+#[test]
 fn mention_avatars_show_guild_profiles_and_skip_escaped_mentions() {
     let mut rig = Rig::new();
     let plugin = "MentionAvatars";
