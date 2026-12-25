@@ -77,7 +77,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | cleanChannelName | Keep Original Name can refresh cached channels. The edit dialog shows the cleaned name. Saving it unchanged preserves the original when the original payload is known. |
 | clientSideBlock | Hides blocked history rows and removes blocked reply media. Voice filtering drops the voice state. The channel, mutual friends and blocked count bar can remain visible. |
 | clipsEnhancements | Shares game detection with ClipUpload and respects manually selected games. Native capture durations, resolutions, frame rates and the settings shortcut are missing. |
-| clipUpload | Adds a local MP4 and M4V picker and a metadata dialog to the attachment menu. Limited to compatible files up to 32 MiB. No transcoding, metadata extraction or upload button inside previews. |
+| clipUpload | Reads the Discord clip footer and lets users import the game and participant IDs. Supports compatible MP4 and M4V files up to 32 MiB from the attachment menu. No transcoding or upload button inside previews. |
 | commandPalette | The shortcut opens search, navigation, Discord actions, plugin controls, calculator, custom commands and DMs. Settings shortcuts target Equicord pages. Native Discord settings routes and live navigation need verification. |
 | consoleJanitor | Filters plugin console levels, named loggers and noisy messages. Phoenix and host logs are unchanged. |
 | consoleShortcuts | Uses the selected channel, guild and message stores and supports store lookup. Browser debugging and Webpack helpers are unavailable. |
