@@ -2100,6 +2100,54 @@ fn bundled_plugins_load_and_start() {
 }
 
 #[test]
+fn typing_indicator_filters_channels_and_expires_each_user() {
+    use crate::api::state;
+    use crate::plugin_api::extensions;
+    let mut rig = Rig::new();
+    state::reset();
+    let plugin = "TypingIndicator";
+    let ready = json!({
+        "user":{"id":"100"},
+        "relationships":[{"id":"201","type":2},{"id":"202","type":0,"user_ignored":true}],
+        "user_guild_settings":{"entries":[{"guild_id":"10","channel_overrides":[{"channel_id":"12","muted":true}]}]},
+        "guilds":[{"id":"10","channels":[{"id":"11","guild_id":"10","name":"here","type":0},{"id":"12","guild_id":"10","name":"muted","type":0},{"id":"13","guild_id":"10","name":"chat","type":0}]}]
+    }).to_string();
+    state::ingest("READY", &ready);
+    rig.builtin(plugin);
+    rig.after("READY", &ready);
+    rig.after("equicord:channel-select", r#"{"channelId":"11"}"#);
+    let node = || {
+        extensions::all_entries()
+            .into_iter()
+            .find(|entry| entry.owner == plugin)
+            .map(|entry| entry.meta["node"].clone())
+    };
+    for (channel, user) in [("11", "100"), ("11", "201"), ("13", "202"), ("12", "203")] {
+        rig.after(
+            "TYPING_START",
+            &json!({"channel_id":channel,"user_id":user}).to_string(),
+        );
+    }
+    assert!(node().is_none(), "{:?}", node());
+    for (id, nick) in [("204", "A"), ("205", "B"), ("205", "B")] {
+        rig.after(
+            "TYPING_START",
+            &json!({"channel_id":"13","user_id":id,"member":{"nick":nick}}).to_string(),
+        );
+    }
+    let row = node().unwrap();
+    assert_valid_ui_node(&row, plugin);
+    assert_eq!(row["children"][0]["text"], "#chat");
+    assert_eq!(row["children"][0]["tooltip"], "A, B are typing...");
+    assert_eq!(row["children"][1]["userId"], "204");
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"13","author":{"id":"204"}}"#);
+    assert_eq!(node().unwrap()["children"][0]["tooltip"], "B is typing...");
+    rig.engine.fire_all_timers();
+    assert!(node().is_none());
+    state::reset();
+}
+
+#[test]
 fn silent_typing_preserves_the_visible_list_or_composer() {
     use crate::plugin_api::member_list_decorators::{Row, for_row};
     let mut rig = Rig::new();
