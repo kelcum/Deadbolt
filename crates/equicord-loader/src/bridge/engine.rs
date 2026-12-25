@@ -1,74 +1,47 @@
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runtime, TypedArray, Value as JsValue};
 use serde_json::{Value, json};
 
+use super::host::{self, Shared};
 use super::prelude_bytecode::PreludeBytecode;
-use super::{MetaEntry, Source, Task, b64_decode};
-use crate::api::gateway::{self, Verdict};
+use super::{MetaEntry, Source, Task};
+use crate::api::gateway::Verdict;
 #[path = "plugin_settings.rs"]
 mod plugin_settings;
-use crate::api::{rest, settings_model};
+use crate::log;
 use crate::patches::declared;
 use crate::plugin_api::audio_player;
 use crate::plugin_api::images::{Job, Output};
-use crate::plugin_api::message_accessories;
 use crate::plugin_api::settings as settings_api;
 use crate::plugins::{self, Plugin};
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::Image;
-use crate::{home, log};
 use plugin_settings::{leak, settings};
 
 const PRELUDE: &str = include_str!(concat!(env!("OUT_DIR"), "/prelude.min.js"));
 static PRELUDE_HASH: LazyLock<u64> = LazyLock::new(|| fnv1a_64(FNV1A_64_OFFSET, PRELUDE.as_bytes()));
-static UPLOAD_CHUNKS: Mutex<BTreeMap<(String, u32), Vec<u8>>> = Mutex::new(BTreeMap::new());
 const TASK_LIMIT: Duration = Duration::from_secs(2);
 // How long past a time limit the jobs still queued keep being run. Each one is
 // interrupted at its next check, so this only has to outlast a long queue.
 const FLUSH_LIMIT: Duration = TASK_LIMIT;
 const MEMORY_LIMIT: usize = 256 << 20;
-const UPLOAD_CHUNK: u64 = 4 << 20;
 const STACK_LIMIT: usize = 1 << 20;
 // A plugin that keeps hitting the time limit is stopped.
 const MAX_STRIKES: u32 = 3;
 const OWN_TIME: Duration = Duration::from_millis(50);
 const MAX_EXCUSED: u32 = 10;
-const MOST_AUDIO_OPS: usize = 4096;
-
-struct MessageReply(Option<Task>);
-
-impl Drop for MessageReply {
-    fn drop(&mut self) {
-        if let Some(task) = self.0.take() {
-            super::send(task);
-        }
-    }
-}
 
 #[derive(Default)]
-struct Shared {
-    message_replies: RefCell<Option<std::sync::mpsc::Sender<MessageReply>>>,
-    owner: gateway::Owner,
+struct Guard {
     deadline: Cell<Option<Instant>>,
     interrupted: Cell<bool>,
-    next_timer: Cell<u32>,
-    next_request: Cell<u32>,
-    timers: RefCell<BTreeMap<(Instant, u32), String>>,
-    #[allow(clippy::type_complexity)]
-    subscriptions: RefCell<HashMap<(String, String), (u64, Vec<String>)>>,
-    settings: RefCell<HashMap<String, Value>>,
-    audio: RefCell<VecDeque<(String, u32, audio_player::Op)>>,
-    running: RefCell<HashSet<String>>,
-    scripted: RefCell<HashSet<String>>,
 }
 
 struct LiveContext {
@@ -91,535 +64,165 @@ struct Loaded {
 pub struct Engine {
     // Declared before the runtime so the persistent values drop first.
     loaded: Vec<Loaded>,
-    shared: Rc<Shared>,
+    shared: Arc<Shared>,
+    guard: Rc<Guard>,
     runtime: Runtime,
     prelude_bytecode: Option<PreludeBytecode>,
-}
-
-fn fits_pending(def: &Value, value: &Value) -> bool {
-    if def["component"] == true {
-        return !def["default"].is_null() && value.to_string().len() <= settings_model::TEXT_LIMIT;
-    }
-    if def["custom"] == true {
-        return value.to_string().len() <= settings_model::TEXT_LIMIT;
-    }
-    let choices = def["choices"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    if !choices.is_empty() && def["marks"] != true {
-        return choices.iter().any(|choice| {
-            let expected = &choice["value"];
-            match (expected.as_f64(), value.as_f64()) {
-                (Some(a), Some(b)) => a == b,
-                _ => expected == value,
-            }
-        });
-    }
-    match (&def["default"], value) {
-        (Value::Bool(_), Value::Bool(_)) => true,
-        (Value::Number(_), Value::Number(_)) => true,
-        (Value::String(_), Value::String(text)) => text.len() <= settings_model::TEXT_LIMIT,
-        _ => false,
-    }
-}
-
-// Whether a plugin may read or store this value under this key. A key the
-// plugin has not declared, or not yet, takes any scalar.
-fn fits(shared: &Shared, owner: &str, full_key: &str, raw_key: &str, value: &Value) -> bool {
-    let declared = plugins::all()
-        .into_iter()
-        .find(|plugin| plugin.name == owner)
-        .and_then(|plugin| plugin.settings.iter().find(|setting| setting.key == full_key));
-    if let Some(setting) = declared {
-        return setting.accepts(value);
-    }
-    if let Some(pending) = shared
-        .settings
-        .borrow()
-        .get(owner)
-        .and_then(Value::as_array)
-        .and_then(|defs| defs.iter().find(|def| def["key"].as_str() == Some(raw_key)))
-    {
-        return fits_pending(pending, value);
-    }
-    match value {
-        Value::Bool(_) | Value::Number(_) => true,
-        Value::String(text) => text.len() <= settings_model::TEXT_LIMIT,
-        Value::Array(_) | Value::Object(_) => value.to_string().len() <= settings_model::TEXT_LIMIT,
-        Value::Null => false,
-    }
 }
 
 fn meta_hash(code: &str) -> u64 {
     fnv1a_64(*PRELUDE_HASH, code.as_bytes())
 }
 
-fn storage_path(name: &str) -> PathBuf {
-    home().join("plugins-data").join(format!("{name}.json"))
-}
-
-fn unsubscribe(shared: &Shared, name: &str, kind: &str, event: &str) {
-    let key = (kind.to_owned(), event.to_owned());
-    let mut subscriptions = shared.subscriptions.borrow_mut();
-    if let Some((id, names)) = subscriptions.get_mut(&key) {
-        names.retain(|other| other != name);
-        if names.is_empty() {
-            gateway::remove(*id);
-            subscriptions.remove(&key);
-        }
-    }
-}
-
-fn add_timer(shared: &Shared, name: &str, id: u32, wait: f64) {
-    let wait = Duration::from_millis(wait.clamp(0.0, 1e10) as u64);
-    shared
-        .timers
-        .borrow_mut()
-        .insert((Instant::now() + wait, id), name.to_owned());
-}
-
-fn b64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-fn settle(
-    shared: &Shared,
-    plugin: String,
-    id: u32,
-    include_bytes: bool,
-) -> impl FnOnce(Result<rest::Response, String>) + Send + 'static {
-    let replies = shared.message_replies.borrow().clone();
-    move |result| {
-        let json = match result {
-            Ok(mut response) => {
-                let effective_url = response.headers.remove("x-equicord-effective-url");
-                let mut payload = json!({
-                    "status": response.status,
-                    "headers": response.headers,
-                    "text": response.text,
-                });
-                if let Some(url) = effective_url {
-                    payload["url"] = Value::String(url);
-                }
-                if include_bytes && response.bytes.len() <= 8 * 1024 * 1024 {
-                    payload["bytesBase64"] = Value::String(b64_encode(&response.bytes));
-                }
-                payload
-            }
-            Err(error) => json!({ "error": error }),
-        };
-        let task = Task::Settled {
-            plugin,
-            id,
-            json: json.to_string(),
-        };
-        if let Some(replies) = replies {
-            let _ = replies.send(MessageReply(Some(task)));
-        } else {
-            super::send(task);
-        }
-    }
-}
-
-#[cfg(any(
-    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
-fn surface_target_json(target: crate::plugin_api::surface_classes::PointerTarget) -> Value {
-    let element = |target: &crate::plugin_api::surface_classes::PointerTarget| {
-        serde_json::json!({
-            "id": target.id.to_string(),
-            "surface": target.surface,
-            "bounds": target.bounds,
-            "nativeId": target.native_id,
-            "nativeKey": target.native_key.map(|key| key.to_string()),
-        })
-    };
-    let mut snapshot = element(&target);
-    snapshot["parents"] = Value::Array(target.ancestors().map(element).collect());
-    snapshot
-}
-
-#[cfg(any(
-    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
-fn focus_target_json(target: crate::plugin_api::surface_classes::FocusTarget) -> Value {
-    if let Some(element) = target.element {
-        return surface_target_json(element);
-    }
-    let [generation, index] = target.key;
-    serde_json::json!({ "id": format!("focus:{generation}:{index}") })
-}
-
-fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Result<Object<'js>> {
+fn host_object<'js>(ctx: &Ctx<'js>, shared: &Arc<Shared>, name: &str) -> rquickjs::Result<Object<'js>> {
     let host = Object::new(ctx.clone())?;
     host.set(
         "surfaceClassesAvailable",
-        Function::new(ctx.clone(), crate::plugin_api::surface_classes::available)?,
+        Function::new(ctx.clone(), host::surface_classes_available)?,
     )?;
     host.set(
         "surfaceData",
-        Function::new(ctx.clone(), |surface: String| {
-            serde_json::to_string(&crate::plugin_api::surface_classes::data(&surface)).unwrap_or_default()
-        })?,
+        Function::new(ctx.clone(), |surface: String| host::surface_data(&surface))?,
     )?;
     let owner = name.to_owned();
     host.set(
         "publishSurfaceProps",
         Function::new(ctx.clone(), move |surface: String, provider: u32, json: String| {
-            crate::plugin_api::surface_classes::publish(&owner, &surface, provider, &json).err()
+            host::publish_surface_props(&owner, &surface, provider, &json)
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "removeSurfaceProvider",
         Function::new(ctx.clone(), move |surface: String, provider: u32| {
-            crate::plugin_api::surface_classes::remove(&owner, &surface, provider);
+            host::remove_surface_provider(&owner, &surface, provider);
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "requestSurfaceRefresh",
         Function::new(ctx.clone(), move |surface: String| {
-            if !super::send(Task::RefreshSurface {
-                owner: owner.clone(),
-                surface,
-            }) {
-                crate::plugin_api::surface_classes::redraw();
-            }
+            host::request_surface_refresh(&owner, surface);
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "log",
         Function::new(ctx.clone(), move |level: String, message: String| {
-            log(&format!(
-                "{owner}: {}{message}",
-                if level == "info" {
-                    String::new()
-                } else {
-                    format!("{level}: ")
-                }
-            ));
+            host::log_message(&owner, &level, &message);
         })?,
     )?;
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "getSetting",
-        Function::new(ctx.clone(), move |key: String| {
-            let full_key = format!("plugins.{owner}.{key}");
-            settings_model::value(&full_key)
-                .filter(|value| fits(&state, &owner, &full_key, &key, value))
-                .map(|value| value.to_string())
-        })?,
+        Function::new(ctx.clone(), move |key: String| host::get_setting(&state, &owner, &key))?,
     )?;
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "setSetting",
         Function::new(ctx.clone(), move |key: String, json: String, quiet: bool| {
-            let Ok(value) = serde_json::from_str(&json) else {
-                return false;
-            };
-            let full_key = format!("plugins.{owner}.{key}");
-            if !fits(&state, &owner, &full_key, &key, &value) {
-                return false;
-            }
-            match quiet {
-                true => settings_model::write_quiet(&full_key, Some(value)),
-                false => settings_model::put(&full_key, value),
-            }
-            true
+            host::set_setting(&state, &owner, &key, &json, quiet)
         })?,
     )?;
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "defineSettings",
         Function::new(ctx.clone(), move |json: String| {
-            let defined = serde_json::from_str(&json).unwrap_or_default();
-            state.settings.borrow_mut().insert(owner.clone(), defined);
+            host::define_settings(&state, &owner, &json);
         })?,
     )?;
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "subscribe",
         Function::new(ctx.clone(), move |kind: String, event: String| {
-            let mut subscriptions = state.subscriptions.borrow_mut();
-            let entry = subscriptions.entry((kind.clone(), event.clone())).or_insert_with(|| {
-                let id = if kind == "before" {
-                    gateway::before(state.owner, &event, super::ask)
-                } else {
-                    gateway::after(state.owner, &event, |event, data| {
-                        super::send_after(event, data);
-                    })
-                };
-                (id, Vec::new())
-            });
-            entry.1.push(owner.clone());
+            host::subscribe(&state, &owner, &kind, &event);
         })?,
     )?;
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "unsubscribe",
         Function::new(ctx.clone(), move |kind: String, event: String| {
-            unsubscribe(&state, &owner, &kind, &event);
+            host::unsubscribe(&state, &owner, &kind, &event);
         })?,
     )?;
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "setTimer",
-        Function::new(ctx.clone(), move |wait: f64| {
-            let id = state.next_timer.get().wrapping_add(1).max(1);
-            state.next_timer.set(id);
-            add_timer(&state, &owner, id, wait);
-            id
-        })?,
+        Function::new(ctx.clone(), move |wait: f64| host::set_timer(&state, &owner, wait))?,
     )?;
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "restartTimer",
         Function::new(ctx.clone(), move |id: u32, wait: f64| {
-            add_timer(&state, &owner, id, wait);
+            host::restart_timer(&state, &owner, id, wait);
         })?,
     )?;
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "clearTimer",
-        Function::new(ctx.clone(), move |id: u32| {
-            state
-                .timers
-                .borrow_mut()
-                .retain(|(_, other), name| *other != id || *name != owner);
-        })?,
+        Function::new(ctx.clone(), move |id: u32| host::clear_timer(&state, &owner, id))?,
     )?;
     let owner = name.to_owned();
     host.set(
         "readStorage",
-        Function::new(ctx.clone(), move || std::fs::read_to_string(storage_path(&owner)).ok())?,
+        Function::new(ctx.clone(), move || host::read_storage(&owner))?,
     )?;
     let owner = name.to_owned();
     host.set(
         "writeStorage",
-        Function::new(ctx.clone(), move |json: String| {
-            let path = storage_path(&owner);
-            let tmp = path.with_extension("json.tmp");
-            let written = std::fs::create_dir_all(home().join("plugins-data"))
-                .and_then(|()| std::fs::write(&tmp, json))
-                .and_then(|()| std::fs::rename(&tmp, &path));
-            if let Err(err) = written {
-                log(&format!("{owner}: storage could not be saved: {err}"));
-            }
-        })?,
+        Function::new(ctx.clone(), move |json: String| host::write_storage(&owner, &json))?,
     )?;
     let state = shared.clone();
     host.set(
         "requestId",
-        Function::new(ctx.clone(), move || {
-            let id = state.next_request.get().wrapping_add(1).max(1);
-            state.next_request.set(id);
-            id
-        })?,
+        Function::new(ctx.clone(), move || host::request_id(&state))?,
     )?;
-    let owner = name.to_owned();
-    let state = shared.clone();
+    let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "request",
         Function::new(ctx.clone(), move |id: u32, json: String| {
-            rest::send(&json, settle(&state, owner.clone(), id, false));
+            host::request(&state, &owner, id, &json);
         })?,
     )?;
-    let owner = name.to_owned();
-    let state = shared.clone();
+    let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "fetch",
         Function::new(ctx.clone(), move |id: u32, json: String| {
-            let request: Value = serde_json::from_str(&json).unwrap_or_default();
-            if let Some(b64) = request["bodyBase64"].as_str() {
-                rest::external_raw(&request, b64_decode(b64), settle(&state, owner.clone(), id, true));
-            } else if let Some(body) = request["body"].as_str() {
-                rest::external_raw(
-                    &request,
-                    body.as_bytes().to_vec(),
-                    settle(&state, owner.clone(), id, true),
-                );
-            } else {
-                rest::external(&request, settle(&state, owner.clone(), id, true));
-            }
+            host::fetch(&state, &owner, id, &json);
         })?,
     )?;
-    host.set(
-        "getUser",
-        Function::new(ctx.clone(), |id: String| {
-            #[cfg(any(windows, target_os = "macos"))]
-            return id
-                .parse()
-                .ok()
-                .and_then(crate::api::users::get)
-                .map(|user| user.to_string());
-            #[cfg(not(any(windows, target_os = "macos")))]
-            return {
-                let _ = id;
-                None::<String>
-            };
-        })?,
-    )?;
+    host.set("getUser", Function::new(ctx.clone(), |id: String| host::get_user(&id))?)?;
     let owner = name.to_owned();
     host.set(
         "pickFile",
-        Function::new(ctx.clone(), move |id: u32| {
-            let plugin = owner.clone();
-            std::thread::spawn(move || {
-                let payload = match crate::components::settings::tabs::backup_restore::pick_json_path(None) {
-                    None => json!({ "file": true, "cancelled": true }),
-                    Some(path) => match std::fs::read_to_string(&path) {
-                        Ok(text) if text.len() <= settings_model::TEXT_LIMIT * 4 => {
-                            json!({ "file": true, "text": text })
-                        }
-                        Ok(_) => json!({ "file": true, "error": "file is too large" }),
-                        Err(err) => json!({ "file": true, "error": err.to_string() }),
-                    },
-                };
-                super::send(Task::Settled {
-                    plugin,
-                    id,
-                    json: payload.to_string(),
-                });
-            });
-        })?,
+        Function::new(ctx.clone(), move |id: u32| host::pick_file(&owner, id))?,
     )?;
     let owner = name.to_owned();
     host.set(
         "pickFiles",
         Function::new(ctx.clone(), move |id: u32, accept: String, multiple: bool| {
-            let plugin = owner.clone();
-            let extensions: Vec<String> = accept
-                .split(',')
-                .filter_map(|entry| entry.trim().strip_prefix('.'))
-                .filter(|ext| !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()))
-                .map(str::to_ascii_lowercase)
-                .collect();
-            std::thread::spawn(move || {
-                let paths = crate::components::settings::tabs::backup_restore::pick_paths(&extensions, multiple);
-                let total: u64 = paths
-                    .iter()
-                    .map(|path| std::fs::metadata(path).map_or(0, |meta| meta.len()))
-                    .sum();
-                let payload = if paths.is_empty() {
-                    json!({ "file": true, "cancelled": true })
-                } else if total > 32 << 20 {
-                    json!({ "file": true, "error": "file is too large" })
-                } else {
-                    paths
-                        .iter()
-                        .map(|path| {
-                            let bytes = std::fs::read(path)?;
-                            let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
-                            Ok(json!({ "name": name.unwrap_or_default(), "bytesBase64": b64_encode(&bytes) }))
-                        })
-                        .collect::<std::io::Result<Vec<Value>>>()
-                        .map_or_else(
-                            |err| json!({ "file": true, "error": err.to_string() }),
-                            |files| json!({ "file": true, "files": files }),
-                        )
-                };
-                super::send(Task::Settled {
-                    plugin,
-                    id,
-                    json: payload.to_string(),
-                });
-            });
+            host::pick_files(&owner, id, &accept, multiple);
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "readUpload",
         Function::new(ctx.clone(), move |id: u32, upload: u32, offset: f64| {
-            let plugin = owner.clone();
-            let path = crate::plugin_api::commands::UPLOADS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .find(|(at, owner, _)| *at == u64::from(upload) && *owner == plugin)
-                .map(|(_, _, path)| path.clone());
-            std::thread::spawn(move || {
-                let chunk = path.map(|path| {
-                    std::fs::File::open(path).and_then(|mut file| {
-                        let size = file.metadata()?.len();
-                        file.seek(SeekFrom::Start(offset as u64))?;
-                        let mut chunk = Vec::new();
-                        file.take(UPLOAD_CHUNK).read_to_end(&mut chunk)?;
-                        Ok((size, chunk))
-                    })
-                });
-                let payload = match chunk {
-                    None => json!({ "file": true, "error": "the upload is gone" }),
-                    Some(Ok((size, chunk))) => {
-                        UPLOAD_CHUNKS
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert((plugin.clone(), id), chunk);
-                        json!({ "file": true, "size": size })
-                    }
-                    Some(Err(err)) => json!({ "file": true, "error": err.to_string() }),
-                };
-                super::send(Task::Settled {
-                    plugin,
-                    id,
-                    json: payload.to_string(),
-                });
-            });
+            host::read_upload(&owner, id, upload, offset);
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "takeUploadChunk",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, id: u32| {
-            let chunk = UPLOAD_CHUNKS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&(owner.clone(), id))
-                .unwrap_or_default();
-            TypedArray::<u8>::new(ctx, chunk)
+            TypedArray::<u8>::new(ctx, host::take_upload_chunk(&owner, id))
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "saveFile",
         Function::new(ctx.clone(), move |id: u32, default_name: String, content: String| {
-            let plugin = owner.clone();
-            std::thread::spawn(move || {
-                let payload =
-                    match crate::components::settings::tabs::backup_restore::pick_json_path(Some(&default_name)) {
-                        None => json!({ "file": true, "saved": false }),
-                        Some(path) => match std::fs::write(&path, content) {
-                            Ok(()) => json!({ "file": true, "saved": true }),
-                            Err(err) => json!({ "file": true, "error": err.to_string() }),
-                        },
-                    };
-                super::send(Task::Settled {
-                    plugin,
-                    id,
-                    json: payload.to_string(),
-                });
-            });
+            host::save_file(&owner, id, default_name, content);
         })?,
     )?;
     let owner = name.to_owned();
@@ -628,31 +231,9 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         Function::new(
             ctx.clone(),
             move |id: u32, default_name: String, bytes: rquickjs::TypedArray<'js, u8>, open_text: bool| {
-                let plugin = owner.clone();
                 // SAFETY: the bytes are copied out before any JS runs again.
                 let bytes = unsafe { bytes.as_bytes() }.unwrap_or_default().to_vec();
-                std::thread::spawn(move || {
-                    let payload = match crate::components::settings::tabs::backup_restore::save_path(&default_name) {
-                        None => json!({ "file": true, "saved": false }),
-                        Some(path) => match std::fs::write(&path, bytes) {
-                            Ok(()) => {
-                                if open_text
-                                    && path.is_absolute()
-                                    && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
-                                {
-                                    crate::components::settings::tabs::equicord::open(path.as_os_str());
-                                }
-                                json!({ "file": true, "saved": true })
-                            }
-                            Err(err) => json!({ "file": true, "error": err.to_string() }),
-                        },
-                    };
-                    super::send(Task::Settled {
-                        plugin,
-                        id,
-                        json: payload.to_string(),
-                    });
-                });
+                host::save_bytes(&owner, id, default_name, bytes, open_text);
             },
         )?,
     )?;
@@ -691,739 +272,185 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     // SAFETY: every entry is copied out before any JS runs again.
                     .map(|(name, file)| (name, unsafe { file.as_bytes() }.unwrap_or_default().to_vec()))
                     .collect();
-                rquickjs::TypedArray::<u8>::new(ctx, crate::patches::auto_zipper::zip(&entries, level.min(10)))
+                rquickjs::TypedArray::<u8>::new(ctx, host::zip(&entries, level))
             },
         )?,
     )?;
     host.set(
         "storeQuery",
         Function::new(ctx.clone(), |op: String, arg1: String, arg2: String| {
-            if op == "activeChannelId" {
-                let channel_id = crate::plugin_api::extensions::live_context().channel_id;
-                return if channel_id != 0 {
-                    Value::String(channel_id.to_string())
-                } else {
-                    Value::Null
-                }
-                .to_string();
-            }
-            if op == "windowFocused" {
-                return Value::Bool(crate::plugin_api::notifications::card::focused()).to_string();
-            }
-            crate::api::state::query_json(&op, &arg1, &arg2)
+            host::store_query(&op, &arg1, &arg2)
         })?,
     )?;
     host.set(
         "frecencyOp",
-        Function::new(ctx.clone(), |op: String, proto: String| {
-            match op.as_str() {
-                "set" => crate::plugin_api::frecency::set(&proto),
-                "encodeEmojiOrder" => {
-                    return serde_json::from_str::<Vec<String>>(&proto)
-                        .map(|ids| crate::plugin_api::frecency::emoji_order(&ids))
-                        .unwrap_or_default();
-                }
-                "merge" => crate::plugin_api::frecency::ingest(
-                    "USER_SETTINGS_PROTO_UPDATE",
-                    &serde_json::json!({
-                        "settings": { "type": 2, "proto": proto }, "partial": true
-                    }),
-                ),
-                _ => {}
-            }
-            crate::plugin_api::frecency::current()
-        })?,
+        Function::new(ctx.clone(), |op: String, proto: String| host::frecency_op(&op, &proto))?,
     )?;
     let owner = name.to_owned();
     host.set(
         "registerCommand",
         Function::new(ctx.clone(), move |cmd: String, definition: String| {
-            let definition: Value = serde_json::from_str(&definition).unwrap_or_default();
-            crate::plugin_api::commands::register(&owner, &cmd, &definition)
+            host::register_command(&owner, &cmd, &definition)
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "unregisterCommand",
-        Function::new(ctx.clone(), move |cmd: String| {
-            crate::plugin_api::commands::unregister(&owner, &cmd);
-        })?,
+        Function::new(ctx.clone(), move |cmd: String| host::unregister_command(&owner, &cmd))?,
     )?;
     host.set(
         "dispatchLocal",
         Function::new(ctx.clone(), |event: String, data: String| {
-            crate::api::gateway::dispatch_local(&event, &data).err()
+            host::dispatch_local(&event, &data)
         })?,
     )?;
     host.set(
         "sendBotMessage",
         Function::new(ctx.clone(), |channel_id: String, message: String| {
-            let message = serde_json::from_str(&message).unwrap_or_default();
-            crate::plugin_api::commands::send_bot_message(&channel_id, &message).to_string()
+            host::send_bot_message(&channel_id, &message)
         })?,
     )?;
-    host.set(
-        "generateId",
-        Function::new(ctx.clone(), crate::plugin_api::commands::generate_id)?,
-    )?;
+    host.set("generateId", Function::new(ctx.clone(), host::generate_id)?)?;
     host.set(
         "takeCommandArgs",
-        Function::new(ctx.clone(), |content: String| {
-            crate::plugin_api::commands::take_native_args(&content)
-        })?,
+        Function::new(ctx.clone(), |content: String| host::take_command_args(&content))?,
     )?;
-    host.set(
-        "listCommands",
-        Function::new(ctx.clone(), || crate::plugin_api::commands::list().to_string())?,
-    )?;
+    host.set("listCommands", Function::new(ctx.clone(), host::list_commands)?)?;
     host.set(
         "dataStoreOp",
         Function::new(ctx.clone(), |store: Option<String>, op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match crate::api::datastore::dispatch(store.as_deref(), &op, &payload) {
-                Ok(value) => json!({ "value": value }),
-                Err(error) => json!({ "error": error }),
-            }
-            .to_string()
+            host::data_store_op(store.as_deref(), &op, &payload)
         })?,
     )?;
     host.set(
         "notificationOp",
         Function::new(ctx.clone(), |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match op.as_str() {
-                "show" => json!(crate::plugin_api::notifications::show_rich(&payload)).to_string(),
-                "openLog" => {
-                    crate::components::settings::tabs::equicord::open_notification_log();
-                    Value::Null.to_string()
-                }
-                "log" => crate::plugin_api::notifications::log_entries().to_string(),
-                "delete" => Value::Bool(
-                    payload["id"]
-                        .as_str()
-                        .is_some_and(crate::plugin_api::notifications::delete_entry),
-                )
-                .to_string(),
-                "clear" => {
-                    crate::plugin_api::notifications::clear_log();
-                    Value::Null.to_string()
-                }
-                _ => Value::Null.to_string(),
-            }
+            host::notification_op(&op, &payload)
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "memberDecoratorOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
-            use crate::plugin_api::member_list_decorators;
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match op.as_str() {
-                "add" => match member_list_decorators::register(&owner, &payload) {
-                    Ok(()) => return json!({ "ok": true }).to_string(),
-                    Err(error) => return json!({ "error": error }).to_string(),
-                },
-                "remove" => {
-                    member_list_decorators::unregister(&owner, payload["identifier"].as_str().unwrap_or_default());
-                }
-                "answer" => {
-                    for row in payload.as_array().into_iter().flatten() {
-                        member_list_decorators::answer(&owner, row);
-                    }
-                }
-                "refresh" => {
-                    member_list_decorators::refresh(payload["userId"].as_str().and_then(|id| id.parse().ok()));
-                }
-                _ => {}
-            }
-            Value::Null.to_string()
+            host::member_decorator_op(&owner, &op, &payload)
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "badgeOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match op.as_str() {
-                "add" => match crate::plugin_api::badges::register(&owner, &payload) {
-                    Ok(()) => json!({ "ok": true }),
-                    Err(error) => json!({ "error": error }),
-                },
-                "remove" => json!({
-                    "ok": payload["key"].as_u64().is_some_and(|key| crate::plugin_api::badges::unregister(&owner, key))
-                }),
-                "answer" => {
-                    crate::plugin_api::badges::answer(&owner, &payload);
-                    Value::Null
-                }
-                "get" => crate::plugin_api::badges::get_for_user(
-                    payload["userId"].as_str().unwrap_or_default(),
-                    payload["guildId"].as_str().unwrap_or_default(),
-                ),
-                "list" => crate::plugin_api::badges::list_plugin_badges(),
-                _ => Value::Null,
-            }
-            .to_string()
+            host::badge_op(&owner, &op, &payload)
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "settingsTab",
-        Function::new(ctx.clone(), move |op: String| {
-            use crate::components::{gpui, settings};
-            match op.as_str() {
-                "open" => {
-                    return settings::tab_title(&owner).is_some_and(|title| {
-                        gpui::open_custom_view_modal(title, gpui::MODAL_SIZE_XL, |g, title| {
-                            const HEIGHT: f32 = 540.0;
-                            #[cfg(all(windows, target_arch = "x86_64"))]
-                            let scroll = g
-                                .tracks_scroll_offsets()
-                                .then(|| (-g.menu_scroll_offset("settings-tab"), HEIGHT));
-                            #[cfg(not(all(windows, target_arch = "x86_64")))]
-                            let scroll = None;
-                            g.scroll_box(
-                                "settings-tab",
-                                None,
-                                Some(HEIGHT),
-                                None,
-                                false,
-                                settings::render_tab(g, title, scroll),
-                            )
-                        })
-                    });
-                }
-                "refresh" => {
-                    let _ = crate::plugin_api::notifications::on_app(gpui::Gpui::notify_current_view);
-                    let _ = gpui::redraw_view();
-                }
-                _ => return false,
-            }
-            true
-        })?,
+        Function::new(ctx.clone(), move |op: String| host::settings_tab(&owner, &op))?,
     )?;
-    host.set(
-        "iconNames",
-        Function::new(ctx.clone(), || {
-            crate::components::gpui::ICONS
-                .get()
-                .into_iter()
-                .flatten()
-                .map(|(name, _)| name.clone())
-                .collect::<Vec<_>>()
-        })?,
-    )?;
+    host.set("iconNames", Function::new(ctx.clone(), host::icon_names)?)?;
     host.set(
         "settingsOp",
         Function::new(ctx.clone(), |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match settings_api::dispatch(&op, &payload) {
-                Ok(value) => value,
-                Err(error) => json!({ "error": error }),
-            }
-            .to_string()
+            host::settings_op(&op, &payload)
         })?,
     )?;
     let state = shared.clone();
     host.set(
         "pluginInfo",
         Function::new(ctx.clone(), move |name: Option<String>| {
-            let all = plugins::all();
-            let Some(name) = name else {
-                return json!(all.iter().map(|plugin| plugin.name).collect::<Vec<_>>()).to_string();
-            };
-            let Some(plugin) = all.into_iter().find(|plugin| plugin.name == name) else {
-                return "null".to_owned();
-            };
-            let started = match state.scripted.borrow().contains(plugin.name) {
-                true => state.running.borrow().contains(plugin.name),
-                false => plugin.enabled(),
-            };
-            json!({
-                "name": plugin.name,
-                "description": plugin.description,
-                "authors": plugin.authors.iter().map(|dev| json!({ "name": dev.name, "id": dev.id.to_string() })).collect::<Vec<_>>(),
-                "tags": plugin.tags,
-                "required": plugin.required,
-                "enabledByDefault": plugin.enabled_by_default,
-                "requiresRestart": plugin.restart_needed,
-                "started": started,
-            })
-            .to_string()
+            host::plugin_info(&state, name.as_deref())
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "cloudRequest",
         Function::new(ctx.clone(), move |op: String, id: u32, payload: String| {
-            let plugin = owner.clone();
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            crate::plugin_api::settings_sync::request(&op, &payload, move |result| {
-                let json = match result {
-                    Ok(value) => json!({ "value": value }),
-                    Err(error) => json!({ "error": error }),
-                };
-                super::send(Task::Settled {
-                    plugin,
-                    id,
-                    json: json.to_string(),
-                });
-            });
+            host::cloud_request(&owner, &op, id, &payload);
         })?,
     )?;
     host.set(
         "syncOp",
-        Function::new(ctx.clone(), |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match crate::plugin_api::settings_sync::dispatch(&op, &payload) {
-                Ok(value) => json!({ "value": value }),
-                Err(error) => json!({ "error": error }),
-            }
-            .to_string()
-        })?,
+        Function::new(ctx.clone(), |op: String, payload: String| host::sync_op(&op, &payload))?,
     )?;
-    host.set(
-        "gatewayOpName",
-        Function::new(ctx.clone(), |code: f64| {
-            let op = code as u8;
-            if f64::from(op) == code {
-                crate::api::gateway::op_name(op)
-            } else {
-                crate::api::gateway::UNKNOWN_OP
-            }
-        })?,
-    )?;
+    host.set("gatewayOpName", Function::new(ctx.clone(), host::gateway_op_name)?)?;
     host.set(
         "sendGateway",
-        Function::new(ctx.clone(), |op: u8, d_json: String| {
-            let d: Value = serde_json::from_str(&d_json).unwrap_or(Value::Null);
-            match crate::api::gateway::enqueue_send(op, &d) {
-                Ok(()) => json!({ "ok": true }),
-                Err(error) => json!({ "error": error }),
-            }
-            .to_string()
-        })?,
+        Function::new(ctx.clone(), |op: u8, d_json: String| host::send_gateway(op, &d_json))?,
     )?;
     host.set(
         "updateMessage",
         Function::new(
             ctx.clone(),
             |channel_id: String, message_id: String, patch_json: String| {
-                let Ok(patch @ Value::Object(_)) = serde_json::from_str(&patch_json) else {
-                    return false;
-                };
-                super::update_message(&channel_id, &message_id, patch)
+                host::update_message(&channel_id, &message_id, &patch_json)
             },
         )?,
     )?;
     let owner = name.to_owned();
     host.set(
         "overlay",
-        Function::new(ctx.clone(), move |frame: String| {
-            crate::plugin_api::overlay::update(&owner, &frame)
-        })?,
+        Function::new(ctx.clone(), move |frame: String| host::overlay(&owner, &frame))?,
     )?;
     let owner = name.to_owned();
     host.set(
         "extensionOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match op.as_str() {
-                "register" => {
-                    let slot = payload["slot"].as_str().unwrap_or_default();
-                    let target = payload["target"].as_str().unwrap_or_default();
-                    let id = payload["id"].as_str().unwrap_or_default();
-                    let meta = payload["meta"].clone();
-                    match crate::plugin_api::extensions::register(&owner, slot, target, id, meta) {
-                        Ok(()) => json!({ "ok": true }),
-                        Err(error) => json!({ "error": error }),
-                    }
-                }
-                "unregister" => {
-                    let slot = payload["slot"].as_str().unwrap_or_default();
-                    let target = payload["target"].as_str().unwrap_or_default();
-                    let id = payload["id"].as_str().unwrap_or_default();
-                    json!({ "ok": crate::plugin_api::extensions::unregister(&owner, slot, target, id) })
-                }
-                "update" => {
-                    let slot = payload["slot"].as_str().unwrap_or_default();
-                    let target = payload["target"].as_str().unwrap_or_default();
-                    let id = payload["id"].as_str().unwrap_or_default();
-                    let patch = payload["patch"].clone();
-                    json!({ "ok": crate::plugin_api::extensions::update(&owner, slot, target, id, patch) })
-                }
-                "list" => crate::plugin_api::extensions::list(
-                    payload["slot"].as_str().filter(|s| !s.is_empty()),
-                    payload["target"].as_str().filter(|s| !s.is_empty()),
-                ),
-                "counts" => crate::plugin_api::extensions::counts(),
-                "addNicknameIcon" => {
-                    let priority = match payload["priority"].as_str() {
-                        Some("Infinity") => f64::INFINITY,
-                        Some("-Infinity") => f64::NEG_INFINITY,
-                        _ => payload["priority"].as_f64().unwrap_or_default(),
-                    };
-                    crate::plugin_api::nickname_icons::register(
-                        &owner,
-                        payload["id"].as_str().unwrap_or_default(),
-                        priority,
-                    );
-                    json!({ "ok": true })
-                }
-                "removeNicknameIcon" => json!({
-                    "ok": crate::plugin_api::nickname_icons::remove(payload["id"].as_str().unwrap_or_default())
-                }),
-                "nicknameIconResult" => json!({
-                    "ok": crate::plugin_api::nickname_icons::accept(&owner, &payload)
-                }),
-                "addProfileSection" => {
-                    let priority = match payload["priority"].as_str() {
-                        Some("Infinity") => f64::INFINITY,
-                        Some("-Infinity") => f64::NEG_INFINITY,
-                        _ => payload["priority"].as_f64().unwrap_or_default(),
-                    };
-                    crate::plugin_api::profile_sections::register(
-                        &owner,
-                        payload["id"].as_str().unwrap_or_default(),
-                        priority,
-                        crate::plugin_api::profile_sections::kind(&payload),
-                        payload["includeModal"].as_bool() == Some(true),
-                        payload["label"].as_str().unwrap_or_default(),
-                    );
-                    json!({ "ok": true })
-                }
-                "removeProfileSection" => json!({
-                    "ok": crate::plugin_api::profile_sections::remove(
-                        &owner,
-                        payload["id"].as_str().unwrap_or_default(),
-                        crate::plugin_api::profile_sections::kind(&payload),
-                    )
-                }),
-                "profileSectionResult" => json!({
-                    "ok": crate::plugin_api::profile_sections::accept(&owner, &payload)
-                }),
-                "removeMessageAccessory" => json!({
-                    "ok": crate::plugin_api::extensions::unregister_accessory_factory(payload["id"].as_str().unwrap_or_default())
-                }),
-                "messageAccessoryResult" => json!({
-                    "ok": message_accessories::accept(message_accessories::ACCESSORY, &owner, &payload)
-                }),
-                "messageDecorationResult" => json!({
-                    "ok": message_accessories::accept(message_accessories::DECORATION, &owner, &payload)
-                }),
-                "refreshMessageAccessories" => {
-                    message_accessories::refresh_accessories(payload["messageId"].as_str());
-                    Value::Null
-                }
-                "refreshMessageDecorations" => {
-                    message_accessories::refresh_decorations(payload["userId"].as_str());
-                    Value::Null
-                }
-                "messagePopoverResult" => json!({
-                    "ok": message_accessories::accept(message_accessories::POPOVER, &owner, &payload)
-                }),
-                "setHidden" => {
-                    let slot = payload["slot"].as_str().unwrap_or_default();
-                    let target_owner = payload["owner"].as_str().unwrap_or(&owner);
-                    let id = payload["id"].as_str().unwrap_or_default();
-                    let hidden = payload["hidden"].as_bool().unwrap_or(false);
-                    crate::plugin_api::extensions::set_hidden(slot, target_owner, id, hidden);
-                    json!({ "ok": true })
-                }
-                _ => Value::Null,
-            }
-            .to_string()
+            host::extension_op(&owner, &op, &payload)
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "noticeOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match op.as_str() {
-                "show" => match crate::plugin_api::notices::show(&owner, &payload) {
-                    Ok(id) => json!({ "id": id }),
-                    Err(error) => json!({ "error": error }),
-                },
-                "pop" => crate::plugin_api::notices::pop().unwrap_or(Value::Null),
-                "dismiss" => json!({
-                    "ok": payload["id"].as_str().is_some_and(crate::plugin_api::notices::dismiss)
-                }),
-                "current" => crate::plugin_api::notices::current().unwrap_or(Value::Null),
-                "list" => crate::plugin_api::notices::list(),
-                _ => Value::Null,
-            }
-            .to_string()
+            host::notice_op(&owner, &op, &payload)
         })?,
     )?;
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "styleOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match op.as_str() {
-                "getQuickCss" => json!({ "value": crate::api::styles::get_quick_css() }),
-                "setQuickCss" => match crate::api::styles::set_quick_css(payload["css"].as_str().unwrap_or_default()) {
-                    Ok(()) => json!({ "ok": true }),
-                    Err(error) => json!({ "error": error }),
-                },
-                "listThemes" => json!({ "value": crate::api::styles::list_themes() }),
-                "readTheme" => match crate::api::styles::read_theme(payload["name"].as_str().unwrap_or_default()) {
-                    Ok(css) => json!({ "value": css }),
-                    Err(error) => json!({ "error": error }),
-                },
-                "writeTheme" => match crate::api::styles::write_theme(
-                    payload["name"].as_str().unwrap_or_default(),
-                    payload["css"].as_str().unwrap_or_default(),
-                ) {
-                    Ok(()) => json!({ "ok": true }),
-                    Err(error) => json!({ "error": error }),
-                },
-                "deleteTheme" => match crate::api::styles::delete_theme(payload["name"].as_str().unwrap_or_default()) {
-                    Ok(()) => json!({ "ok": true }),
-                    Err(error) => json!({ "error": error }),
-                },
-                "register" if !state.running.borrow().contains(&owner) => json!({ "ok": false }),
-                "register" => match crate::api::styles::register_style(
-                    &owner,
-                    payload["id"].as_str().unwrap_or_default(),
-                    payload["css"].as_str().unwrap_or_default(),
-                ) {
-                    Ok(()) => json!({ "ok": true }),
-                    Err(error) => json!({ "error": error }),
-                },
-                "setEnabled" => json!({
-                    "ok": crate::api::styles::set_style_enabled(
-                        &owner,
-                        payload["id"].as_str().unwrap_or_default(),
-                        payload["enabled"].as_bool().unwrap_or(true),
-                    )
-                }),
-                "unregister" => json!({
-                    "ok": crate::api::styles::unregister_style(&owner, payload["id"].as_str().unwrap_or_default())
-                }),
-                "list" => json!({ "value": crate::api::styles::list_styles() }),
-                _ => Value::Null,
-            }
-            .to_string()
+            host::style_op(&state, &owner, &op, &payload)
         })?,
     )?;
     host.set(
         "userSettingsOp",
         Function::new(ctx.clone(), |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match op.as_str() {
-                "get" => {
-                    json!({ "value": crate::plugin_api::user_settings::get(payload["key"].as_str().unwrap_or_default()) })
-                }
-                "getAll" => json!({ "value": crate::plugin_api::user_settings::get_all() }),
-                "getProto" => json!({ "value": crate::plugin_api::user_settings::get_proto() }),
-                "definitions" => json!({ "value": crate::plugin_api::user_settings::definitions() }),
-                "getSetting" => json!({
-                    "value": crate::plugin_api::user_settings::get_setting(
-                        payload["group"].as_str().unwrap_or_default(),
-                        payload["name"].as_str().unwrap_or_default()
-                    )
-                }),
-                "updateSetting" => crate::plugin_api::user_settings::update_setting(
-                    payload["group"].as_str().unwrap_or_default(),
-                    payload["name"].as_str().unwrap_or_default(),
-                    &payload["value"],
-                ),
-                "applyPatch" => {
-                    crate::plugin_api::user_settings::apply_local_patch(&payload["patch"]);
-                    json!({ "ok": true })
-                }
-                _ => Value::Null,
-            }
-            .to_string()
+            host::user_settings_op(&op, &payload)
         })?,
     )?;
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "audioOp",
         Function::new(ctx.clone(), move |op: String, id: u32, value: String| {
-            let value = serde_json::from_str(&value).unwrap_or_default();
-            let mut queue = state.audio.borrow_mut();
-            if let Some(op) = audio_player::Op::read(&op, &value).filter(|_| queue.len() < MOST_AUDIO_OPS) {
-                queue.push_back((owner.clone(), id, op));
-            }
+            host::audio_op(&state, &owner, &op, id, &value);
         })?,
     )?;
     host.set(
         "audioType",
-        Function::new(ctx.clone(), |audio: String| audio_player::kind(&audio))?,
+        Function::new(ctx.clone(), |audio: String| host::audio_type(&audio))?,
     )?;
-    host.set(
-        "audioNames",
-        Function::new(ctx.clone(), audio_player::default_audio_names)?,
-    )?;
-    host.set("soundpacks", Function::new(ctx.clone(), audio_player::soundpacks)?)?;
-    host.set("soundpackMap", Function::new(ctx.clone(), audio_player::soundpack_map)?)?;
+    host.set("audioNames", Function::new(ctx.clone(), host::audio_names)?)?;
+    host.set("soundpacks", Function::new(ctx.clone(), host::soundpacks)?)?;
+    host.set("soundpackMap", Function::new(ctx.clone(), host::soundpack_map)?)?;
     let owner = name.to_owned();
     host.set(
         "localSocketOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match op.as_str() {
-                "sendUdp" => match payload["port"]
-                    .as_u64()
-                    .and_then(|p| u16::try_from(p).ok())
-                    .filter(|&p| p >= 1)
-                {
-                    Some(port) => {
-                        let data = payload["data"].as_str().unwrap_or_default();
-                        match crate::api::local_net::send_udp(port, data.as_bytes()) {
-                            Ok(bytes) => json!({ "ok": true, "bytes": bytes }),
-                            Err(error) => json!({ "error": error }),
-                        }
-                    }
-                    None => json!({ "error": "UDP port must be between 1 and 65535" }),
-                },
-                "connectWs" => {
-                    let url = payload["url"].as_str().unwrap_or_default();
-                    let plugin_name = owner.clone();
-                    let sink = std::sync::Arc::new(move |id: u64, kind: &str, data: Value| {
-                        super::send(Task::LocalWsEvent {
-                            plugin: plugin_name.clone(),
-                            id,
-                            kind: kind.to_owned(),
-                            data: data.to_string(),
-                        });
-                    });
-                    match crate::api::local_net::connect_ws(&owner, url, sink) {
-                        Ok(id) => json!({ "id": id }),
-                        Err(error) => json!({ "error": error }),
-                    }
-                }
-                "sendWs" => {
-                    let id = payload["id"].as_u64().unwrap_or(0);
-                    let data = payload["data"].as_str().unwrap_or_default();
-                    match crate::api::local_net::send_ws(&owner, id, data) {
-                        Ok(()) => json!({ "ok": true }),
-                        Err(error) => json!({ "error": error }),
-                    }
-                }
-                "closeWs" => {
-                    json!({ "ok": crate::api::local_net::close_ws(&owner, payload["id"].as_u64().unwrap_or(0)) })
-                }
-                _ => Value::Null,
-            }
-            .to_string()
+            host::local_socket_op(&owner, &op, &payload)
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "modalOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            let title = payload["title"].as_str().unwrap_or("Equicord").to_owned();
-            let body = payload["body"]
-                .as_str()
-                .or_else(|| payload["message"].as_str())
-                .unwrap_or_default()
-                .to_owned();
-            match op.as_str() {
-                "alert" => {
-                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                    let opened = crate::components::gpui::open_plugin_info(title.clone(), body.clone());
-                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-                    let opened = false;
-                    if !opened {
-                        let toast = if body.is_empty() {
-                            title
-                        } else {
-                            format!("{title}: {body}")
-                        };
-                        crate::plugin_api::notifications::show_with_kind(toast, 0);
-                    }
-                    json!({ "ok": true, "native": opened })
-                }
-                "confirm" => {
-                    let id = payload["id"].as_u64().unwrap_or(0);
-                    let confirm = payload["confirmText"]
-                        .as_str()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("Confirm")
-                        .to_owned();
-                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                    let opened = crate::components::gpui::open_plugin_confirm(
-                        id,
-                        owner.clone(),
-                        title.clone(),
-                        body.clone(),
-                        confirm,
-                    );
-                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-                    let opened = false;
-                    if !opened {
-                        let toast = if body.is_empty() {
-                            title
-                        } else {
-                            format!("{title}: {body}")
-                        };
-                        crate::plugin_api::notifications::show_with_kind(toast, 0);
-                    }
-                    json!({ "ok": true, "native": opened, "id": id })
-                }
-                "openCustom" => {
-                    let id = payload["id"].as_u64().unwrap_or(0);
-                    let title = payload["title"].as_str().unwrap_or("").to_owned();
-                    let size = payload["size"].as_str();
-                    let body = payload["body"].clone();
-                    let footer = payload["footer"].as_array().cloned().unwrap_or_default();
-                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                    let opened =
-                        crate::components::plugin_modal::open_custom(id, owner.clone(), title, size, body, footer);
-                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-                    let opened = false;
-                    json!({ "ok": true, "native": opened, "id": id })
-                }
-                "updateCustom" => {
-                    let id = payload["id"].as_u64().unwrap_or(0);
-                    let title = payload["title"].as_str().map(str::to_owned);
-                    let size = payload["size"].as_str();
-                    let body = payload.get("body").cloned();
-                    let footer = payload["footer"].as_array().cloned();
-                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                    let updated = crate::components::plugin_modal::update_custom(id, &owner, title, size, body, footer);
-                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-                    let updated = false;
-                    json!({ "ok": updated, "id": id })
-                }
-                "closeCustom" | "actionFailed" => {
-                    let failed = op == "actionFailed";
-                    let id = payload["id"].as_u64().unwrap_or(0);
-                    if failed
-                        && (!plugins::is_enabled("CrashHandler", false, true)
-                            || !settings_model::get_or("plugins.CrashHandler.attemptToPreventCrashes", true))
-                    {
-                        return json!({ "ok": false, "id": id }).to_string();
-                    }
-                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                    let closed = crate::components::plugin_modal::close_custom(id, &owner);
-                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-                    let closed = false;
-                    if closed && failed {
-                        super::dispatch_event("equicord:modal-failed", json!({ "owner": owner }));
-                    }
-                    json!({ "ok": closed, "id": id })
-                }
-                _ => Value::Null,
-            }
-            .to_string()
+            host::modal_op(&owner, &op, &payload)
         })?,
     )?;
-    host.set("natives", Function::new(ctx.clone(), plugins::natives::names)?)?;
+    host.set("natives", Function::new(ctx.clone(), host::natives)?)?;
     host.set(
         "callNative",
         Function::new(ctx.clone(), |name: String, args: String| {
-            let args = serde_json::from_str(&args).unwrap_or_default();
-            match plugins::natives::call(&name, &args) {
-                Ok(value) => json!({ "value": value }),
-                Err(error) => json!({ "error": error }),
-            }
-            .to_string()
+            host::call_native(&name, &args)
         })?,
     )?;
     Ok(host)
@@ -1431,35 +458,15 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        for (id, _) in self.shared.subscriptions.borrow().values() {
-            gateway::remove(*id);
-        }
-        #[cfg(windows)]
-        super::TOOLBOX.lock().unwrap_or_else(|error| error.into_inner()).clear();
-        self.shared.settings.borrow_mut().clear();
-        for loaded in &self.loaded {
-            let name = loaded.plugin.name;
-            crate::components::settings::set_tab(name, false);
-            crate::plugin_api::commands::clear_owner(name);
-            crate::plugin_api::badges::clear_owner(name);
-            crate::plugin_api::nickname_icons::clear_owner(name);
-            crate::plugin_api::profile_sections::clear_owner(name);
-            crate::plugin_api::member_list_decorators::clear_owner(name);
-            crate::plugin_api::extensions::clear_owner(name);
-            crate::plugin_api::overlay::update(name, "[]");
-            crate::plugin_api::notices::clear_owner(name);
-            crate::api::styles::clear_owner(name);
-            crate::plugin_api::audio_player::clear_owner(name);
-            crate::api::local_net::clear_owner(name);
-            crate::components::plugin_modal::clear_owner(name);
-        }
+        host::drop_shared(&self.shared, self.loaded.iter().map(|loaded| loaded.plugin.name));
     }
 }
 
 impl Engine {
     pub fn new() -> Result<Engine, String> {
-        let shared = Rc::new(Shared::default());
-        let runtime = Engine::new_runtime(&shared)?;
+        let shared = Arc::new(Shared::default());
+        let guard = Rc::new(Guard::default());
+        let runtime = Engine::new_runtime(&guard)?;
         let prelude_bytecode = Context::full(&runtime)
             .and_then(|context| context.with(|ctx| PreludeBytecode::compile(&ctx, PRELUDE)))
             .map_err(|err| log(&format!("plugins: could not compile the prelude: {err}")))
@@ -1469,15 +476,16 @@ impl Engine {
             runtime,
             prelude_bytecode,
             shared,
+            guard,
         })
     }
 
-    fn new_runtime(shared: &Rc<Shared>) -> Result<Runtime, String> {
+    fn new_runtime(guard: &Rc<Guard>) -> Result<Runtime, String> {
         let runtime = Runtime::new().map_err(|err| err.to_string())?;
         runtime.set_memory_limit(MEMORY_LIMIT);
         runtime.set_max_stack_size(STACK_LIMIT);
         runtime.set_gc_threshold(4 << 20);
-        let state = shared.clone();
+        let state = guard.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || {
             let late = state.deadline.get().is_some_and(|deadline| Instant::now() > deadline);
             if late {
@@ -1519,13 +527,17 @@ impl Engine {
         for &index in &running {
             let name = self.loaded[index].plugin.name;
             self.loaded[index].running = false;
-            self.shared.running.borrow_mut().remove(name);
+            self.shared
+                .running
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(name);
             self.release(name);
         }
         for loaded in &mut self.loaded {
             loaded.live = None;
         }
-        match Engine::new_runtime(&self.shared) {
+        match Engine::new_runtime(&self.guard) {
             Ok(runtime) => self.runtime = runtime,
             Err(err) => return log(&format!("plugins: the JS engine could not restart: {err}")),
         }
@@ -1589,7 +601,7 @@ impl Engine {
             let run = || -> rquickjs::Result<(bool, Persistent<Object<'static>>)> {
                 let setup = self.prelude(&ctx)?;
                 let manifest = ctx.json_parse(source.manifest.to_string())?;
-                let bridge: Object = setup.call((host(&ctx, &self.shared, &source.name)?, manifest))?;
+                let bridge: Object = setup.call((host_object(&ctx, &self.shared, &source.name)?, manifest))?;
                 let mut options = EvalOptions::default();
                 options.filename = Some(format!("{}.js", source.name));
                 ctx.eval_with_options::<(), _>(source.code.as_ref(), options)?;
@@ -1601,7 +613,7 @@ impl Engine {
         self.drain(&context, deadline);
         self.disarm();
         let (ready, bridge) = bridge?;
-        if self.shared.interrupted.get() {
+        if self.guard.interrupted.get() {
             return Err("the work it queued while loading took too long".to_owned());
         }
         if !ready {
@@ -1617,12 +629,20 @@ impl Engine {
         let name = self.loaded[index].plugin.name;
         match self.materialize(&self.loaded[index].source) {
             Ok(live) => {
-                self.shared.settings.borrow_mut().remove(name);
+                self.shared
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(name);
                 self.loaded[index].live = Some(live);
                 true
             }
             Err(err) => {
-                self.shared.settings.borrow_mut().remove(name);
+                self.shared
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(name);
                 self.release(name);
                 log(&format!("{name}: failed to start: {err}"));
                 if self.runtime.is_job_pending() {
@@ -1660,7 +680,8 @@ impl Engine {
                 let defined = self
                     .shared
                     .settings
-                    .borrow_mut()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
                     .remove(&source.name)
                     .unwrap_or(Value::Array(Vec::new()));
                 self.release(&source.name);
@@ -1672,7 +693,8 @@ impl Engine {
             let defined = self
                 .shared
                 .settings
-                .borrow_mut()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(&source.name)
                 .unwrap_or(Value::Array(Vec::new()));
             self.release(&source.name);
@@ -1682,7 +704,8 @@ impl Engine {
             let defined = self
                 .shared
                 .settings
-                .borrow_mut()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(&source.name)
                 .unwrap_or(Value::Array(Vec::new()));
             (defined, Some(live))
@@ -1723,7 +746,11 @@ impl Engine {
             toolbox_actions: &[],
         }));
         plugins::register(plugin);
-        self.shared.scripted.borrow_mut().insert(source.name.clone());
+        self.shared
+            .scripted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(source.name.clone());
         self.loaded.push(Loaded {
             plugin,
             source,
@@ -1739,13 +766,13 @@ impl Engine {
 
     fn arm(&self, limit: Duration) -> Instant {
         let deadline = Instant::now() + limit;
-        self.shared.interrupted.set(false);
-        self.shared.deadline.set(Some(deadline));
+        self.guard.interrupted.set(false);
+        self.guard.deadline.set(Some(deadline));
         deadline
     }
 
     fn disarm(&self) {
-        self.shared.deadline.set(None);
+        self.guard.deadline.set(None);
     }
 
     // Runs the queued promise jobs under the armed time limit. A job that throws
@@ -1772,9 +799,9 @@ impl Engine {
             let run = || run(&ctx, &live.bridge.clone().restore(&ctx)?);
             run().catch(&ctx).map_err(|err| err.to_string())
         });
-        let stopped = self.shared.interrupted.get();
+        let stopped = self.guard.interrupted.get();
         self.drain(&live.context, deadline);
-        let interrupted = self.shared.interrupted.get();
+        let interrupted = self.guard.interrupted.get();
         self.disarm();
         let leftover = self.runtime.is_job_pending();
         let mut retire = false;
@@ -1831,52 +858,22 @@ impl Engine {
     }
 
     fn release(&self, name: &str) {
-        crate::components::settings::set_tab(name, false);
-        for surface in crate::plugin_api::surface_classes::release(name) {
-            super::send(Task::RefreshSurface {
-                owner: name.to_owned(),
-                surface: surface.to_owned(),
-            });
-        }
-        #[cfg(windows)]
-        super::TOOLBOX
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(name);
-        let keys: Vec<_> = self.shared.subscriptions.borrow().keys().cloned().collect();
-        for (kind, event) in keys {
-            unsubscribe(&self.shared, name, &kind, &event);
-        }
-        self.shared.timers.borrow_mut().retain(|_, owner| owner != name);
-        self.shared.audio.borrow_mut().retain(|(owner, ..)| owner != name);
-        self.shared.settings.borrow_mut().remove(name);
-        crate::plugin_api::commands::clear_owner(name);
-        crate::plugin_api::badges::clear_owner(name);
-        crate::plugin_api::nickname_icons::clear_owner(name);
-        crate::plugin_api::profile_sections::clear_owner(name);
-        crate::plugin_api::member_list_decorators::clear_owner(name);
-        crate::plugin_api::extensions::clear_owner(name);
-        crate::plugin_api::overlay::update(name, "[]");
-        crate::plugin_api::notices::clear_owner(name);
-        crate::api::styles::clear_owner(name);
-        crate::plugin_api::audio_player::clear_owner(name);
-        crate::api::local_net::clear_owner(name);
-        crate::components::plugin_modal::clear_owner(name);
+        host::release_owner(&self.shared, name);
     }
 
     fn stop(&mut self, index: usize) {
         self.loaded[index].running = false;
-        self.shared.running.borrow_mut().remove(self.loaded[index].plugin.name);
+        self.shared
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.loaded[index].plugin.name);
         if self.loaded[index].live.is_some() {
             self.call(index, TASK_LIMIT, |_, bridge| {
                 bridge.get::<_, Function>("stop")?.call::<_, ()>(())
             });
         }
         self.release(self.loaded[index].plugin.name);
-        UPLOAD_CHUNKS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|(owner, _), _| owner != self.loaded[index].plugin.name);
         if self.loaded[index].live.take().is_some() {
             self.trim_memory();
         }
@@ -1898,7 +895,8 @@ impl Engine {
         self.loaded[index].running = true;
         self.shared
             .running
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(self.loaded[index].plugin.name.to_owned());
         let started = self.call(index, TASK_LIMIT, |_, bridge| {
             bridge.get::<_, Function>("start")?.call::<_, bool>(())
@@ -1953,7 +951,7 @@ impl Engine {
     }
 
     fn listeners(&self, kind: &str, event: &str) -> Vec<usize> {
-        let subscriptions = self.shared.subscriptions.borrow();
+        let subscriptions = self.shared.subscriptions.lock().unwrap_or_else(|e| e.into_inner());
         let listed = |event: &str| {
             subscriptions
                 .get(&(kind.to_owned(), event.to_owned()))
@@ -1990,21 +988,22 @@ impl Engine {
             if left.is_zero() {
                 break;
             }
-            let shared = Rc::clone(&self.shared);
+            let shared = Arc::clone(&self.shared);
             let owner = self.loaded[index].plugin.name;
             let result = self.call(index, left, |_, bridge| {
                 let started = Instant::now();
                 let existing = (started < deadline && matches!(event, "equicord:send" | "equicord:edit")).then(|| {
                     shared
                         .timers
-                        .borrow()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
                         .range((started, 0)..(deadline, 0))
                         .filter_map(|(&key, name)| (name == owner).then_some(key))
                         .collect::<std::collections::BTreeSet<_>>()
                 });
                 let replies = existing.as_ref().map(|_| {
                     let (sender, receiver) = std::sync::mpsc::channel();
-                    shared.message_replies.replace(Some(sender));
+                    *shared.message_replies.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
                     receiver
                 });
                 let value: JsValue = bridge.get::<_, Function>("before")?.call((event, data.as_str()))?;
@@ -2016,7 +1015,8 @@ impl Engine {
                             {
                                 let timer = shared
                                     .timers
-                                    .borrow()
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
                                     .range((started, 0)..)
                                     .take_while(|((at, _), _)| *at < deadline)
                                     .find_map(|(&key, name)| {
@@ -2038,7 +1038,11 @@ impl Engine {
                                 let Some((at, id)) = timer else {
                                     return Ok(Verdict::Pass);
                                 };
-                                shared.timers.borrow_mut().remove(&(at, id));
+                                shared
+                                    .timers
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .remove(&(at, id));
                                 bridge.get::<_, Function>("timer")?.call::<_, ()>((id,))?;
                             }
                             result => break result?,
@@ -2054,7 +1058,7 @@ impl Engine {
                     None => Ok(Verdict::Pass),
                 }
             });
-            shared.message_replies.take();
+            shared.message_replies.lock().unwrap_or_else(|e| e.into_inner()).take();
             match result {
                 Some(Verdict::Drop) => return Verdict::Drop,
                 Some(Verdict::Replace(next)) => {
@@ -2204,7 +1208,7 @@ impl Engine {
                 }
                 let [x, y] = input.position;
                 let data = serde_json::json!({
-                    "target": targets.target.map(surface_target_json), "relatedTarget": targets.related.map(surface_target_json),
+                    "target": targets.target.map(host::surface_target_json), "relatedTarget": targets.related.map(host::surface_target_json),
                     "clientX": x, "clientY": y, "button": input.button, "buttons": input.buttons, "detail": input.detail,
                     "ctrlKey": input.modifiers & 1 != 0, "altKey": input.modifiers & 2 != 0,
                     "shiftKey": input.modifiers & 4 != 0, "metaKey": input.modifiers & 8 != 0,
@@ -2224,8 +1228,8 @@ impl Engine {
             } => {
                 let data = serde_json::json!({
                     "focusVisible": target.focus_visible,
-                    "target": focus_target_json(target),
-                    "relatedTarget": related.map(focus_target_json),
+                    "target": host::focus_target_json(target),
+                    "relatedTarget": related.map(host::focus_target_json),
                 })
                 .to_string();
                 for (element, surface) in path {
@@ -2463,9 +1467,9 @@ impl Engine {
 
     // Processors of any plugin see a sound here, after the plugin that asked for it is done running.
     fn run_audio(&mut self) {
-        let waiting = self.shared.audio.borrow().len();
+        let waiting = self.shared.audio.lock().unwrap_or_else(|e| e.into_inner()).len();
         for _ in 0..waiting {
-            let Some((owner, id, op)) = self.shared.audio.borrow_mut().pop_front() else {
+            let Some((owner, id, op)) = self.shared.audio.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else {
                 break;
             };
             if !self
@@ -2495,14 +1499,14 @@ impl Engine {
             };
             audio_player::run(&owner, id, op);
         }
-        if !self.shared.audio.borrow().is_empty() {
+        if !self.shared.audio.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             super::send_priority(Task::Alive);
         }
     }
 
     #[cfg(test)]
     pub fn fire_all_timers(&mut self) {
-        let pending: Vec<_> = std::mem::take(&mut *self.shared.timers.borrow_mut())
+        let pending: Vec<_> = std::mem::take(&mut *self.shared.timers.lock().unwrap_or_else(|e| e.into_inner()))
             .into_iter()
             .collect();
         for ((_, id), name) in pending {
@@ -2550,7 +1554,7 @@ impl Engine {
 
             let now = Instant::now();
             let due: Vec<_> = {
-                let mut timers = self.shared.timers.borrow_mut();
+                let mut timers = self.shared.timers.lock().unwrap_or_else(|e| e.into_inner());
                 let later = timers.split_off(&(now, u32::MAX));
                 std::mem::replace(&mut *timers, later).into_iter().collect()
             };
@@ -2596,7 +1600,14 @@ impl Engine {
                 }
             }
 
-            let next = self.shared.timers.borrow().keys().next().map(|(at, _)| *at);
+            let next = self
+                .shared
+                .timers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys()
+                .next()
+                .map(|(at, _)| *at);
             let task = match next {
                 Some(at) => tasks.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => tasks.recv().map_err(|_| RecvTimeoutError::Disconnected),

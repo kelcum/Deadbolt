@@ -760,13 +760,13 @@ mod native {
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub(super) use native::PROFILE as RENDERING_USER;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub(crate) fn test_age_profile(user: u64, age: Duration) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     registry.profiles.get_mut(&user).unwrap().requested_at -= age;
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub(crate) fn test_icons(user: u64) -> Vec<(String, String, Value)> {
     resolve(user)
         .into_iter()

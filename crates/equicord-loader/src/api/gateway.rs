@@ -133,7 +133,7 @@ pub fn has_after(event: &str) -> bool {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub fn registered(event: &str) -> usize {
     ENTRIES
         .read()

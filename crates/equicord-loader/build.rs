@@ -30,24 +30,49 @@ fn main() {
     out.push_str("];\n");
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("builtin.rs"), out).unwrap();
 
-    // Strip blank lines, indentation, and full-line comments from prelude.js to shrink binary size & JS parse time.
-    let prelude_path = Path::new(&root).join("src/bridge/prelude.js");
-    println!("cargo:rerun-if-changed={}", prelude_path.display());
-    let prelude_src = fs::read_to_string(&prelude_path).expect("read src/bridge/prelude.js");
-    let mut prelude_min = String::with_capacity(prelude_src.len());
-    for line in prelude_src.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") {
-            continue;
+    // Strip blank lines, indentation, and full-line comments from the prelude to shrink binary size & JS parse time.
+    let mut prelude_min = String::new();
+    let files: &[&str] = if cfg!(feature = "quickjs") {
+        &["polyfills.js", "prelude.js"]
+    } else {
+        &["prelude.js"]
+    };
+    for name in files {
+        let path = Path::new(&root).join("src/bridge").join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        for line in fs::read_to_string(&path).unwrap().lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("//") {
+                continue;
+            }
+            prelude_min.push_str(trimmed);
+            prelude_min.push('\n');
         }
-        prelude_min.push_str(trimmed);
-        prelude_min.push('\n');
     }
     fs::write(
         Path::new(&env::var("OUT_DIR").unwrap()).join("prelude.min.js"),
         prelude_min,
     )
     .unwrap();
+
+    if cfg!(not(feature = "quickjs")) {
+        println!("cargo:rerun-if-env-changed=STARDUST_DIR");
+        let dir = env::var("STARDUST_DIR").expect("set STARDUST_DIR to an unpacked Stardust release");
+        let name = if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+            "stardust-worker.exe"
+        } else {
+            "stardust-worker"
+        };
+        let worker = Path::new(&dir).join(name);
+        if !worker.is_file() {
+            panic!(
+                "{} is missing, set STARDUST_DIR to an unpacked Stardust release",
+                worker.display()
+            );
+        }
+        println!("cargo:rerun-if-changed={}", worker.display());
+        println!("cargo:rustc-env=STARDUST_WORKER={}", worker.display());
+    }
 
     let git = Path::new(&root).join("../../.git");
     for path in ["HEAD", "refs/heads", "packed-refs"] {

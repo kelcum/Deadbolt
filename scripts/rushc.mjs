@@ -1,8 +1,8 @@
 import { execFileSync } from "child_process";
-import { createHash } from "crypto";
 import { existsSync } from "fs";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "fs/promises";
+import { readFile } from "fs/promises";
 import { join, resolve } from "path";
+import { installPinned } from "./pinned.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const pin = join(root, "rushc.json");
@@ -15,39 +15,16 @@ if (!compiler && existsSync(pin)) {
     if (!arch || !platform) throw new Error(`Unsupported Rushc target ${process.platform} ${process.arch}`);
 
     const name = `rushc-${arch}-${platform}.tar.gz`;
-    const hash = archives?.[name];
-    if (!/^v[\w.-]+$/.test(version) || !/^[a-f0-9]{64}$/.test(hash)) throw new Error(`Invalid Rushc pin for ${name}`);
-
-    const cache = join(root, "target", "rushc-tools");
-    const install = join(cache, hash);
     const exe = process.platform === "win32" ? ".exe" : "";
+    const install = await installPinned({
+        repo: "Equicord/rushc",
+        version,
+        name,
+        hash: archives?.[name],
+        cache: join(root, "target", "rushc-tools"),
+        files: ["bin/rushc" + exe, "bin/cargo" + exe, "lib/rustlib/src/rust/library/core/src/lib.rs"],
+    });
     compiler = join(install, "bin", "rushc" + exe);
-    if (!existsSync(install)) {
-        console.log(`Downloading Rushc ${version}`);
-        const response = await fetch(`https://github.com/Equicord/rushc/releases/download/${version}/${name}`, { signal: AbortSignal.timeout(120000) });
-        if (!response.ok) throw new Error(`Cannot download ${name} (HTTP ${response.status})`);
-        const data = new Uint8Array(await response.arrayBuffer());
-        if (createHash("sha256").update(data).digest("hex") !== hash) throw new Error(`Checksum mismatch for ${name}`);
-
-        await mkdir(cache, { recursive: true });
-        const dir = await mkdtemp(join(cache, "download-"));
-        try {
-            const bundle = join(dir, "bundle");
-            await writeFile(join(dir, name), data);
-            await mkdir(bundle);
-            execFileSync("tar", ["-xzf", name, "-C", "bundle"], { cwd: dir, stdio: "inherit" });
-            for (const file of ["bin/rushc" + exe, "bin/cargo" + exe, "lib/rustlib/src/rust/library/core/src/lib.rs"]) {
-                if (!existsSync(join(bundle, file))) throw new Error(`${name} is missing ${file}`);
-            }
-            try {
-                await rename(bundle, install);
-            } catch (error) {
-                if (!existsSync(install)) throw error;
-            }
-        } finally {
-            await rm(dir, { recursive: true, force: true });
-        }
-    }
     process.env.RUSHC_SYSROOT = install;
 }
 

@@ -1,4 +1,5 @@
-use super::{TASK_LIMIT, Worker, host};
+use super::super::host;
+use super::{TASK_LIMIT, Worker};
 use crate::api::{fetch::origin, rest::Response};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -90,7 +91,7 @@ impl Session {
                     if method != "host.fetch" || actual != &allowed || Instant::now() >= deadline {
                         return Err("unexpected public fetch request".into());
                     }
-                    host::fetch(actual, |_, url| allowed["path"] == url)
+                    host::public_fetch(actual, |_, url| allowed["path"] == url)
                 },
             )
             .map_err(|e| e.to_string())?;
@@ -218,9 +219,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a built worker"]
     fn public_fetch_reuses_the_worker() {
-        let exe = PathBuf::from(std::env::var_os("STARDUST_TEST_WORKER").unwrap());
+        let _home = crate::api::settings_model::tests::Home::new("stardust");
+        let exe = super::super::executable().unwrap();
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
         let fixture = std::thread::spawn(move || {

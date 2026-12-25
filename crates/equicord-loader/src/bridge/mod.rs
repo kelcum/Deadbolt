@@ -3,13 +3,16 @@ mod engine;
 #[cfg(not(feature = "quickjs"))]
 #[path = "stardust.rs"]
 mod engine;
+mod host;
 #[cfg(feature = "quickjs")]
 mod prelude_bytecode;
 #[cfg(not(feature = "quickjs"))]
 pub(crate) use engine::fetch_public;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "quickjs")]
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 #[cfg(windows)]
 use std::sync::Arc;
@@ -55,6 +58,30 @@ pub(crate) fn b64_decode(s: &str) -> Vec<u8> {
             bits -= 8;
             out.push((buf >> bits) as u8);
         }
+    }
+    out
+}
+
+pub(crate) fn b64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -132,14 +159,12 @@ pub enum Task {
         related: Option<crate::plugin_api::surface_classes::FocusTarget>,
     },
     Setting(String),
-    #[cfg(feature = "quickjs")]
     Image {
         plugin: String,
         id: u32,
         result: Result<crate::plugin_api::images::Output, String>,
         slot: crate::plugin_api::images::Slot,
     },
-    #[cfg(feature = "quickjs")]
     Settled {
         plugin: String,
         id: u32,
@@ -607,15 +632,18 @@ fn parse_static(code: &'static str) -> Result<Source, String> {
     parse_cow(Cow::Borrowed(code), false)
 }
 
+#[cfg(feature = "quickjs")]
 pub(super) struct MetaEntry {
     code_hash: u64,
     settings: Value,
 }
 
+#[cfg(feature = "quickjs")]
 fn meta_cache_path() -> PathBuf {
     home().join("cache").join("plugin-meta.json")
 }
 
+#[cfg(feature = "quickjs")]
 fn load_meta_cache(path: &PathBuf) -> BTreeMap<String, MetaEntry> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
@@ -633,6 +661,7 @@ fn load_meta_cache(path: &PathBuf) -> BTreeMap<String, MetaEntry> {
         .collect()
 }
 
+#[cfg(feature = "quickjs")]
 fn prune_meta_cache(cache: &mut BTreeMap<String, MetaEntry>, sources: &[Source]) -> bool {
     let names: BTreeSet<&str> = sources.iter().map(|source| source.name.as_str()).collect();
     let cached = cache.len();
@@ -640,6 +669,7 @@ fn prune_meta_cache(cache: &mut BTreeMap<String, MetaEntry>, sources: &[Source])
     cache.len() != cached
 }
 
+#[cfg(feature = "quickjs")]
 fn meta_cache_json(cache: &BTreeMap<String, MetaEntry>) -> serde_json::Result<Vec<u8>> {
     let mut out = vec![b'{'];
     for (index, (name, entry)) in cache.iter().enumerate() {
@@ -655,6 +685,7 @@ fn meta_cache_json(cache: &BTreeMap<String, MetaEntry>) -> serde_json::Result<Ve
     Ok(out)
 }
 
+#[cfg(feature = "quickjs")]
 fn save_meta_cache(path: &PathBuf, cache: &BTreeMap<String, MetaEntry>) {
     let Some(dir) = path.parent() else {
         return;
