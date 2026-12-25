@@ -217,7 +217,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | richPresence | one-time migration preserves custom display settings and skips accounts with existing connection details. Individual services still need live verification |
 | roleColorEverywhere | shows primary colors on user and role mentions below messages, shared with MentionAvatars. Missing inline and composer colors, gradients, message text, member headers, voice users, reactors and poll results |
 | rpcEditor | edits matching activities on initial gateway presence and subsequent presence updates. Does not patch the local activity store |
-| scheduledMessages | attachments are not scheduled (send hook has no uploads), no phantom messages in chat (only a status button on the latest message for the next item), no reactions on phantom messages |
+| scheduledMessages | local phantom messages show scheduled times and store reactions. Missing attachment scheduling. Native display and reaction refresh need live verification |
 | searchFix | flips sort order and resets offsets above 5000 in the native search builder. Falls back to blocking oversized GETs if the hook misses. Live pagination needs verification |
 | sedEnhanced | does not edit the replied-to own message when replying, always targets the last own message |
 | sendTimestamps | plain text date input instead of a date picker |
