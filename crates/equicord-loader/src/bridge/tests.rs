@@ -5469,7 +5469,14 @@ fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_tim
             json!({
                 "user_sessions": [{
                     "id_hash": "hash-1",
+                    "approx_last_used_time":"2025-05-02T10:00:00Z",
                     "client_info": { "os": "macOS", "platform": "Discord Phoenix", "location": "San Francisco" }
+                },{
+                    "id_hash":"hash-2",
+                    "client_info":{"os":"Android","platform":"Discord Android","location":"Seattle"}
+                },{
+                    "id_hash":"hash-3",
+                    "client_info":{"os":"Windows","platform":"Firefox","location":"New York"}
                 }]
             })
             .to_string()
@@ -5494,6 +5501,26 @@ fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_tim
             b.contains("macOS") && b.contains("San Francisco")
         }),
         "{bs_notifs}"
+    );
+    rig.ui_action("BetterSessions", "", "devices", None);
+    let dialog = crate::components::plugin_modal::OPENED
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    assert_valid_ui_node(&dialog, "BetterSessions");
+    for (i, icon) in ["Laptop", "MobilePhone", "Browser"].iter().enumerate() {
+        assert_eq!(
+            dialog["children"][i]["children"][0]["children"][0]["icon"],
+            format!("icons/{icon}.svg")
+        );
+    }
+    assert!(
+        dialog["children"][0]["children"][1]["tooltip"]
+            .as_str()
+            .unwrap()
+            .contains("2025")
     );
     crate::plugin_api::notifications::clear_log();
     settings_model::set("plugins.BetterSessions.backgroundCheck", false);
