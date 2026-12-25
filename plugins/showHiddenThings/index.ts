@@ -1,4 +1,5 @@
 import { refreshMessageDecorations } from "@api/MessageDecorations";
+import { isPluginEnabled } from "@api/PluginManager";
 import { addServerListElement } from "@api/ServerList";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
@@ -98,7 +99,7 @@ definePlugin({
     stop: clear,
 
     renderMessageDecoration({ message, channel }) {
-        if (!settings.store.showTimeouts || !message.author?.id) return null;
+        if (!settings.store.showTimeouts || !message.author?.id || isPluginEnabled("ShowTimeoutDuration")) return null;
         const guildId = message.guild_id ?? channel?.guild_id;
         if (!guildId) return null;
         const key = guildId + ":" + message.author.id;
