@@ -19,6 +19,9 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
         let path = fs::canonicalize(&path).unwrap();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name == "noMiddleClickPaste.js" {
+            out.push_str("    #[cfg(target_os = \"linux\")]\n");
+        }
         out.push_str(&format!(
             "    ({name:?}, include_str!({:?})),\n",
             path.to_string_lossy()
