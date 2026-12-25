@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 96 are at parity, 184 are partial, 79 are stubs and 3 have no upstream.
+Of 362 plugins, 96 are at parity, 185 are partial, 78 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -87,6 +87,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | customFolderIcons | Edit an HTTPS image URL and size from a server in the folder. The native rail uses a neutral background for solid icons. Folder menu integration and live rendering need verification. |
 | customIdle | Delays an outgoing idle update while retaining the phone notification flag. A shorter timeout cannot make Phoenix report idle earlier. |
 | customRPC | Includes toolbox actions and preview. Your own activity buttons appear in a profile section outside the native activity card. |
+| customStatusTimeouts | Adds sorted duration presets and Forever to the account menu. The native status picker is unchanged. |
 | dearrow | dearrow by default only applies to live MESSAGE_CREATE/UPDATE embeds, not messages loaded from history (those need the manual toggle); toggle is a popover button instead of a button on the embed |
 | declutter | only profile cosmetics (decorations, nameplates, effects, frames, clan tags, name styles) stripped from gateway payloads and boost bar; not read: alwaysShowUsername, shop/quests/library/family center above DMs, billing settings, gift button, unavailable emoji picker categories, audio menus, account popout badges/orbs/invisible warning; button tooltips only removed for plugin user-area buttons; REST-loaded history and profiles not decluttered |
 | disableCameras | unclear match: upstream forces self_video false in the RTC connection identify, port rewrites other users gateway voice states to self_video false, so their cameras may be hidden entirely instead of off by default and cannot be opened |
@@ -237,7 +238,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterAudioPlayer | no oscilloscope or spectrograph visualizer on audio players, only settings and CSS |
 | betterBanReasons | custom reasons not added to the ban modal options, isTextInputDefault not read; only applies a reason delete duration when the typed reason matches |
 | commandPalette | no palette: hotkey never registered, no command list, search, navigation, status, theme, plugin management, custom commands or DM sending |
-| customStatusTimeouts | settings only, no extra timeout presets added to the status menu and Forever ordering not applied |
 | customTimestamps | settings editor with preview only, formats are never applied to message timestamps, tooltips, aria labels or <t:> markdown tooltips |
 | customUserColors | colors are stored but never applied: no colored names in messages, replies, DM list or servers; dmList and colorInServers settings never read; color is taken from clipboard instead of a color picker modal |
 | decor | Decor decorations are fetched but never rendered on any avatar (yours or others); no create decoration modal or image upload; OAuth opens a browser and needs a pasted token instead of the in-app authorize modal; no decoration context menu on grid items; picker is a select list capped at 80 entries |
