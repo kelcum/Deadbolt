@@ -13,6 +13,31 @@ struct Emoji {
     by_char: HashMap<String, String>,
 }
 
+impl Emoji {
+    fn search(&self, query: &str) -> Vec<&str> {
+        let query = query.trim().trim_matches(':').to_ascii_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = self
+            .by_name
+            .iter()
+            .filter(|(name, _)| name.contains(&query))
+            .collect::<Vec<_>>();
+        matches.sort_unstable_by_key(|(name, _)| (!name.starts_with(&query), name.len(), *name));
+        let mut results = Vec::new();
+        for (_, emoji) in matches {
+            if !results.contains(&emoji.as_str()) {
+                results.push(emoji.as_str());
+                if results.len() == 12 {
+                    break;
+                }
+            }
+        }
+        results
+    }
+}
+
 fn text(image: &Image, at: usize) -> Option<&str> {
     let ptr = image.read_uint(at, 8)?;
     let len = image.read_uint(at + 8, 8)?;
@@ -73,6 +98,10 @@ pub fn install(image: &Image) -> String {
         let name = args[0].as_str().and_then(|emoji| EMOJI.get()?.by_char.get(emoji));
         Ok(serde_json::json!(name))
     });
+    natives::register("searchEmoji", |args| {
+        let query = args[0].as_str().unwrap_or_default();
+        Ok(serde_json::json!(EMOJI.get().map(|table| table.search(query))))
+    });
     format!("BetterPlusReacts: {count} emoji names at {:#x}", start - image.base)
 }
 
@@ -81,6 +110,16 @@ mod tests {
     use super::*;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Count, Pins};
+
+    #[test]
+    fn emoji_search_prefers_exact_names_and_skips_duplicate_aliases() {
+        let mut table = Emoji::default();
+        for (name, emoji) in [("cat", "🐱"), ("cat_face", "🐱"), ("cat2", "🐈"), ("black_cat", "🐈‍⬛")] {
+            table.by_name.insert(name.into(), emoji.into());
+        }
+        assert_eq!(table.search(" :CAT: "), ["🐱", "🐈", "🐈‍⬛"]);
+        assert!(table.search("::").is_empty());
+    }
 
     #[test]
     fn reads_phoenix_emoji_aliases() {
@@ -97,6 +136,7 @@ mod tests {
             assert_eq!(names["grinning"], "😀");
             assert_eq!(names["smile"], "😄");
             assert_eq!(names["fire"], "🔥");
+            assert_eq!(table.search("fire")[0], "🔥");
             let mut pins = Pins::open(&image, "better_plus_reacts");
             pins.address("emoji_table", start);
             pins.pin("names", Count(names.len()));
