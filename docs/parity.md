@@ -161,7 +161,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | mediaPlaybackSpeed | Voice and audio attachments have separate play, pause and speed controls using the plugin audio player. Native embed controls and video playback speed are unchanged. |
 | memberCount | The member list uses channel-specific online groups when updates identify a channel, otherwise the guild count. Missing thread sections and server tooltips. |
 | mentionAvatars | User avatars and role icons appear below messages. Plugin modal mentions use native avatars. Missing inline chat and composer icons and animated hover. Previews skip spoiler messages and show up to 20 distinct mentions. |
-| messageBurst | the merged send is cancelled, which per the API leaves a failed message in the chat; replies are not detected (OutgoingMessage has no message_reference) so a reply gets merged into the previous message |
+| messageBurst | Replies, uploads, stickers and TTS stay separate. Cancelling a merged send can still leave a failed message in chat. |
 | messageFetchTimer | no hover text on the chat bar button, Phoenix ignores tooltips on custom-drawn chat buttons |
 | messageLinkEmbeds | preview is an injected rich embed, not the linked message drawn in chat style; automod embed mode only changes the footer instead of the compact automod style; messageBackgroundColor only sets a fixed embed color |
 | messageLogger | edit history modal only from a View Edit History context menu item instead of clicking the edited marker; message menu rows still use context menu items, not patches; edit, reply and other buttons are not removed from the menu of deleted messages |
