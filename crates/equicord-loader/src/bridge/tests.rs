@@ -18389,6 +18389,56 @@ fn profile_tabs_are_modal_only_and_keep_each_users_selection() {
 }
 
 #[test]
+fn profile_tabs_with_visibility_checks_wait_for_selection() {
+    use crate::plugin_api::profile_sections::{select_tab, test_age_tabs, test_tabs};
+    let mut rig = Rig::new();
+    rig.load(
+        "DeferredTabs",
+        r#"
+        equicord.definePlugin({
+            renderProfileTab: {
+                label: "Details",
+                async isVisible({user}) { return user.id === "848339671629299742"; },
+                render({userId, isSelected}) {
+                    equicord.storage.set("loaded", userId);
+                    return isSelected ? "Details loaded" : "Wrong tab";
+                }
+            },
+            start() {
+                equicord.ui.profileTabs.addProfileTab("extra", "Extra", () => {
+                    equicord.storage.set("extra", true);
+                    return "Extra loaded";
+                }, -1, ({user}) => !user.bot);
+            }
+        });
+        "#,
+    );
+    let user = 848339671629299742;
+    test_tabs(user);
+    test_tabs(user + 1);
+    rig.pump();
+    let (tabs, selected) = test_tabs(user);
+    assert_eq!(selected, None);
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(tabs[0].0, "Details");
+    assert_eq!(test_tabs(user + 1).0.len(), 1);
+    assert!(rig.storage("DeferredTabs")["loaded"].is_null());
+    select_tab(user, Some(("DeferredTabs", "DeferredTabs")));
+    rig.pump();
+    assert_eq!(rig.storage("DeferredTabs")["loaded"], user.to_string());
+    assert_eq!(test_tabs(user).0[0].1["text"], "Details loaded");
+    test_age_tabs(user);
+    test_tabs(user);
+    rig.pump();
+    assert_eq!(test_tabs(user).0[0].1["text"], "Details loaded");
+    assert!(rig.storage("DeferredTabs")["extra"].is_null());
+    select_tab(user, Some(("DeferredTabs", "extra")));
+    rig.pump();
+    assert_eq!(test_tabs(user).0[1].1["text"], "Extra loaded");
+    rig.disable("DeferredTabs");
+}
+
+#[test]
 fn profile_tab_labels_follow_the_render_for_each_user() {
     use crate::components::settings::tabs::plugins::dispatch_ext_action;
     use crate::plugin_api::profile_sections::{select_tab, test_tabs};

@@ -308,7 +308,12 @@ fn resolve(user: u64, view: View) -> Resolved {
     let factories: Vec<_> = factories
         .into_iter()
         .filter(|factory| profile.is_none_or(|profile| !profile.pending.contains_key(&factory.key)))
-        .map(|factory| factory.key.clone())
+        .map(|factory| {
+            (
+                factory.key.clone(),
+                profile.and_then(|p| p.selected.as_ref()) == Some(&factory.key),
+            )
+        })
         .collect();
     if factories.is_empty() {
         return result;
@@ -340,7 +345,7 @@ fn resolve(user: u64, view: View) -> Resolved {
     profile.requested_at = now;
     profile
         .pending
-        .extend(factories.iter().cloned().map(|key| (key, request)));
+        .extend(factories.iter().map(|(key, _)| (key.clone(), request)));
     drop(registry);
     dispatch_render(user, view, request, factories);
     result
@@ -363,13 +368,21 @@ pub(crate) fn refresh_tab(user: u64, owner: &str, id: &str) {
     profile.pending.insert(key.clone(), request);
     registry.next_request += 1;
     drop(registry);
-    dispatch_render(user, View::Tabs, request, vec![key]);
+    dispatch_render(user, View::Tabs, request, vec![(key, true)]);
 }
 
-fn dispatch_render(user: u64, view: View, request: u64, factories: Vec<Key>) {
+fn dispatch_render(user: u64, view: View, request: u64, factories: Vec<(Key, bool)>) {
     let factories: Vec<_> = factories
         .into_iter()
-        .map(|key| (key.owner, key.id, key.kind == Kind::Collection, key.kind == Kind::Tab))
+        .map(|(key, selected)| {
+            (
+                key.owner,
+                key.id,
+                key.kind == Kind::Collection,
+                key.kind == Kind::Tab,
+                selected,
+            )
+        })
         .collect();
 
     let event = json!({
@@ -984,6 +997,9 @@ pub(crate) fn select_tab(user: u64, tab: Option<(&str, &str)>) {
     }
     profile.selected = key;
     drop(registry);
+    if let Some((owner, id)) = tab {
+        refresh_tab(user, owner, id);
+    }
     gpui::redraw_workspace();
 }
 
