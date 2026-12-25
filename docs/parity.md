@@ -231,7 +231,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | showHiddenThings | shows cached timeout icons, paused invite badges and read-only member details without changing permissions. Missing native Mod View and members absent from the cache. Badge hover needs live verification |
 | showMeYourName | formats live messages and up to 256 cached messages on history load, including replies and mentions. Missing per-name colors, autocomplete, profile, hover and font effects, and hiding the default @. DM list, friends list and Active Now need verification |
 | showRolesInChat | Hide and restore actions use the message menu. The indicator has no separate menu. Role menus need a recognized Copy Role ID callback. |
-| showSongName | overwrites the Spotify activity state with the song name in every presence, so full activity cards lose the artist line instead of only the short status text changing |
+| showSongName | Member rows show the title when Spotify is first and there is no custom status. Other short status surfaces still use Discord's text. |
 | showTimeoutDuration | Tooltip display style shows nothing, inline label is a static snapshot not a live countdown, only added to messages that arrive live (not history), not attached to the timeout icon tooltip |
 | silentTyping | the three hide-indicator options are not per location, any of them drops the whole TYPING_START event so indicators vanish everywhere (chat bar, member list and DM list together); textarea menu is hooked on x86-64 only |
 | snowfall | Overlay needs live verification on Windows arm64, Linux arm64 and Intel Mac, image mode uses the text flake, no rotation, limited to 512 flakes |

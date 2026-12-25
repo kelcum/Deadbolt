@@ -3824,18 +3824,14 @@ fn gateway_rewriters_ilovespam_disable_cameras_show_song_name_and_no_nitro_upsel
     };
     assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["self_video"], false);
 
-    // ShowSongName puts Spotify track title (details) into state
     let pres = json!({
         "activities": [{ "type": 2, "name": "Spotify", "details": "Bohemian Rhapsody", "state": "Queen" }]
     })
     .to_string();
-    let Some(Verdict::Replace(out)) = rig.before("PRESENCE_UPDATE", &pres) else {
-        panic!("expected ShowSongName rewrite");
-    };
-    assert_eq!(
-        serde_json::from_str::<Value>(&out).unwrap()["activities"][0]["state"],
-        "Bohemian Rhapsody"
-    );
+    assert!(!matches!(
+        rig.before("PRESENCE_UPDATE", &pres),
+        Some(Verdict::Replace(_))
+    ));
 
     // NoNitroUpsell sets user.premium_type = 2 in READY
     let ready = json!({ "user": { "id": "100", "premium_type": 0 } }).to_string();
