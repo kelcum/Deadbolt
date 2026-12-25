@@ -88,7 +88,7 @@ pub struct Test {
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     regs: [Value; Reg::COUNT],
-    slots: BTreeMap<i64, Value>,
+    slots: Vec<(i64, Value)>,
     abi: Abi,
     flags: Option<Compared<Value>>,
     float: bool,
@@ -108,7 +108,7 @@ fn stack_arguments(abi: Abi) -> i64 {
     }
 }
 
-fn entry_slots(abi: Abi, first: usize) -> BTreeMap<i64, Value> {
+fn entry_slots(abi: Abi, first: usize) -> Vec<(i64, Value)> {
     let returns = if abi == Abi::Arm64 { 0 } else { 8 };
     (0..STACK_ARGUMENTS)
         .map(|k| {
@@ -206,7 +206,7 @@ impl State {
             return Value::Unknown;
         };
         let at = sp + stack_arguments(self.abi) + 8 * (n - registers.len()) as i64;
-        self.slots.get(&at).copied().unwrap_or(Value::Unknown)
+        self.slot(at).unwrap_or(Value::Unknown)
     }
 
     /// What a conditional branch or select tests, with the values it compares. None after a float compare, see
@@ -269,7 +269,7 @@ impl State {
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub fn pointee(&self, pointer: Value) -> Value {
         match pointer {
-            Value::Stack(at) => self.slots.get(&at).copied().unwrap_or(Value::Unknown),
+            Value::Stack(at) => self.slot(at).unwrap_or(Value::Unknown),
             Value::Address(at) => Value::Static(at),
             _ => Value::Unknown,
         }
@@ -300,7 +300,7 @@ impl State {
         };
         let from = match self.value(base) {
             Value::Stack(at) => {
-                return self.slots.get(&(at + offset)).copied().unwrap_or(Value::Loaded {
+                return self.slot(at + offset).unwrap_or(Value::Loaded {
                     from: Holder::Stack,
                     offset: at + offset,
                     size,
@@ -319,13 +319,31 @@ impl State {
         Value::Loaded { from, offset, size }
     }
 
+    fn slot(&self, at: i64) -> Option<Value> {
+        let i = self.slots.binary_search_by_key(&at, |&(key, _)| key).ok()?;
+        Some(self.slots[i].1)
+    }
+
+    fn store(&mut self, at: i64, value: Value) {
+        match self.slots.binary_search_by_key(&at, |&(key, _)| key) {
+            Ok(i) => self.slots[i].1 = value,
+            Err(i) => self.slots.insert(i, (at, value)),
+        }
+    }
+
     fn merge(&mut self, other: &State) {
-        for (mine, theirs) in self.regs.iter_mut().zip(other.regs.iter()) {
-            if mine != theirs {
-                *mine = Value::Unknown;
+        for i in 0..Reg::COUNT {
+            if self.regs[i] != other.regs[i] {
+                self.regs[i] = Value::Unknown;
             }
         }
-        self.slots.retain(|at, value| other.slots.get(at) == Some(value));
+        let mut i = 0;
+        self.slots.retain(|slot| {
+            while i < other.slots.len() && other.slots[i].0 < slot.0 {
+                i += 1;
+            }
+            other.slots.get(i) == Some(slot)
+        });
         if self.flags != other.flags || self.float != other.float {
             self.flags = None;
         }
@@ -347,7 +365,8 @@ impl State {
             Flags::Float(compared) => (Some(self.compared(compared)), true),
             Flags::Conditional(..) | Flags::Changed => (None, false),
         };
-        let mut set: Vec<(Reg, Value)> = Vec::new();
+        let mut writes = insn.writes;
+        let mut set = [(Reg::ZERO, Value::Unknown); 3];
         let written_back = |state: &State, mem: Mem| match (mem.mode, mem.base) {
             (ops::Addressing::PreIndex | ops::Addressing::PostIndex, Some(base)) => {
                 Some((base, offset_by(state.value(base), mem.offset)))
@@ -356,23 +375,29 @@ impl State {
         };
         match insn.op {
             Op::Load { dst, pair, mem, size } => {
-                set.push((dst, self.load(mem, 0, size)));
-                set.extend(pair.map(|pair| (pair, self.load(mem, i64::from(size), size))));
-                set.extend(written_back(self, mem));
+                set[0] = (dst, self.load(mem, 0, size));
+                if let Some(pair) = pair {
+                    set[1] = (pair, self.load(mem, i64::from(size), size));
+                }
+                if let Some(update) = written_back(self, mem) {
+                    set[2] = update;
+                }
             }
             Op::Store { src, pair, mem, size } => {
                 if let Value::Stack(at) = self.address(mem, 0) {
                     let value = self.operand(src);
-                    self.slots.insert(at, value);
+                    self.store(at, value);
                     if let Some(pair) = pair {
                         let value = self.value(pair);
-                        self.slots.insert(at + i64::from(size), value);
+                        self.store(at + i64::from(size), value);
                     }
                 }
-                set.extend(written_back(self, mem));
+                if let Some(update) = written_back(self, mem) {
+                    set[2] = update;
+                }
             }
-            Op::Address { dst, target } | Op::Page { dst, page: target } => set.push((dst, Value::Address(target))),
-            Op::Add { dst, src, imm } => set.push((dst, offset_by(self.value(src), imm))),
+            Op::Address { dst, target } | Op::Page { dst, page: target } => set[0] = (dst, Value::Address(target)),
+            Op::Add { dst, src, imm } => set[0] = (dst, offset_by(self.value(src), imm)),
             Op::Sub {
                 dst,
                 src,
@@ -385,10 +410,10 @@ impl State {
                     }),
                     _ => Value::Unknown,
                 };
-                set.push((dst, value));
+                set[0] = (dst, value);
             }
-            Op::Move { dst, src } => set.push((dst, self.value(src))),
-            Op::Immediate { dst, value } => set.push((dst, Value::Constant(value))),
+            Op::Move { dst, src } => set[0] = (dst, self.value(src)),
+            Op::Immediate { dst, value } => set[0] = (dst, Value::Constant(value)),
             Op::Multiply {
                 dst,
                 src,
@@ -407,14 +432,14 @@ impl State {
                     }
                     _ => Value::Unknown,
                 };
-                set.push((dst, value));
+                set[0] = (dst, value);
             }
             Op::ShiftLeft { dst, src, by, size } => {
                 let value = match self.value(src) {
                     Value::Constant(src) => Value::Constant(truncated(src << (by & 63), size)),
                     _ => Value::Unknown,
                 };
-                set.push((dst, value));
+                set[0] = (dst, value);
             }
             Op::ShiftLeftBy { dst, src, by, size } => {
                 let value = match (self.value(src), self.value(by)) {
@@ -423,7 +448,7 @@ impl State {
                     }
                     _ => Value::Unknown,
                 };
-                set.push((dst, value));
+                set[0] = (dst, value);
             }
             Op::Index {
                 dst,
@@ -442,18 +467,18 @@ impl State {
                     }
                     _ => Value::Unknown,
                 };
-                set.push((dst, value));
+                set[0] = (dst, value);
             }
             Op::And { dst, src, imm, size } => {
                 let value = match self.value(src) {
                     Value::Constant(src) => Value::Constant(truncated(src & imm, size)),
                     _ => Value::Unknown,
                 };
-                set.push((dst, value));
+                set[0] = (dst, value);
             }
             Op::Select { dst, yes, no } => {
                 let (yes, no) = (self.operand(yes), self.operand(no));
-                set.push((dst, if yes == no { yes } else { Value::Unknown }));
+                set[0] = (dst, if yes == no { yes } else { Value::Unknown });
             }
             Op::Insert {
                 dst,
@@ -468,7 +493,7 @@ impl State {
                     }
                     _ => Value::Unknown,
                 };
-                set.push((dst, inserted));
+                set[0] = (dst, inserted);
             }
             Op::Call(target) => {
                 let callee = match target {
@@ -480,21 +505,16 @@ impl State {
                     },
                     Target::Memory(_) => None,
                 };
-                let kept = preserved(self.abi);
-                for (reg, value) in self.regs.iter_mut().enumerate() {
-                    if kept & Reg(reg as u8).bit() == 0 && reg != Reg::ZERO.0 as usize {
-                        *value = Value::Unknown;
-                    }
-                }
+                writes |= !preserved(self.abi);
                 if let Value::Stack(sp) = self.value(Reg::SP) {
-                    self.slots.retain(|&at, _| at >= sp);
+                    self.slots.retain(|&(at, _)| at >= sp);
                 }
-                set.push((Reg(0), Value::Returned(callee)));
+                set[0] = (Reg(0), Value::Returned(callee));
                 let second = match self.abi {
                     Abi::Win64 | Abi::SysV => Reg(2),
                     Abi::Arm64 => Reg(1),
                 };
-                set.push((second, Value::SecondReturned(callee)));
+                set[1] = (second, Value::SecondReturned(callee));
             }
             Op::Copy { dst, src, count, size } => {
                 if let (Value::Stack(to), Value::Constant(count)) = (self.value(dst), self.value(count)) {
@@ -502,13 +522,16 @@ impl State {
                     let copied: Vec<(i64, Value)> = match self.value(src) {
                         Value::Stack(from) => self
                             .slots
-                            .range(from..from.saturating_add(length))
-                            .map(|(&at, &value)| (at - from + to, value))
+                            .iter()
+                            .filter(|&&(at, _)| (from..from.saturating_add(length)).contains(&at))
+                            .map(|&(at, value)| (at - from + to, value))
                             .collect(),
                         _ => Vec::new(),
                     };
-                    self.slots.retain(|&at, _| at < to || at >= to.saturating_add(length));
-                    self.slots.extend(copied);
+                    self.slots.retain(|&(at, _)| at < to || at >= to.saturating_add(length));
+                    for (at, value) in copied {
+                        self.store(at, value);
+                    }
                 }
             }
             Op::LoadIndexed {
@@ -532,14 +555,13 @@ impl State {
                     ),
                     _ => Value::Unknown,
                 };
-                set.push((dst, value));
+                set[0] = (dst, value);
             }
             Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap | Op::Compare { .. } | Op::Other => {}
         }
-        for (reg, value) in self.regs.iter_mut().enumerate() {
-            if insn.writes & Reg(reg as u8).bit() != 0 {
-                *value = Value::Unknown;
-            }
+        while writes != 0 {
+            self.regs[writes.trailing_zeros() as usize] = Value::Unknown;
+            writes &= writes - 1;
         }
         for (reg, value) in set {
             if reg != Reg::ZERO {
@@ -721,7 +743,12 @@ fn walk_all<T>(
         let mut pending: BTreeMap<usize, State> = BTreeMap::new();
         let mut reached = true;
         for insn in ops::code(image, start, end) {
-            match (pending.remove(&insn.at), reached) {
+            let incoming = if pending.is_empty() {
+                None
+            } else {
+                pending.remove(&insn.at)
+            };
+            match (incoming, reached) {
                 (Some(other), true) => state.merge(&other),
                 (Some(other), false) => state = other,
                 (None, false) => state = resume.clone(),
@@ -968,6 +995,49 @@ mod tests {
             references(&arm, at, arm.base + arm.size),
             [(at + 4, page + 0x18), (at + 8, page + 0x20)]
         );
+    }
+
+    #[test]
+    fn a_join_keeps_only_matching_stack_values_after_overwrites() {
+        let mut left = State::entry(Abi::Win64);
+        let mut right = left.clone();
+        left.store(-8, Value::Constant(1));
+        left.store(-24, Value::Constant(2));
+        left.store(-8, Value::Constant(3));
+        left.store(-32, Value::Constant(4));
+        right.store(-16, Value::Constant(5));
+        right.store(-24, Value::Constant(6));
+        right.store(-8, Value::Constant(3));
+        left.merge(&right);
+        assert_eq!(left.slot(-32), None);
+        assert_eq!(left.slot(-24), None);
+        assert_eq!(left.slot(-16), None);
+        assert_eq!(left.slot(-8), Some(Value::Constant(3)));
+        assert_eq!(left.slot(40), Some(Value::Argument(4)));
+    }
+
+    #[test]
+    fn a_write_clears_only_the_marked_registers() {
+        let (_memory, image) = image(&[], PE, false);
+        let mut state = State::entry(Abi::Win64);
+        state.regs[63] = Value::Constant(1);
+        state.apply(
+            &image,
+            &Insn {
+                at: 0,
+                len: 1,
+                op: Op::Other,
+                writes: Reg(1).bit() | Reg(63).bit(),
+                reads: 0,
+                mem: None,
+                flags: Flags::Kept,
+                condition: None,
+            },
+        );
+        assert_eq!(state.value(Reg(1)), Value::Unknown);
+        assert_eq!(state.value(Reg(2)), Value::Argument(1));
+        assert_eq!(state.value(Reg(63)), Value::Unknown);
+        assert_eq!(state.value(Reg::ZERO), Value::Constant(0));
     }
 
     #[test]
