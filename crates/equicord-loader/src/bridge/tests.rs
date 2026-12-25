@@ -3465,6 +3465,43 @@ fn no_blocked_messages_filters_blocked_ignored_replies_and_overrides() {
 }
 
 #[test]
+fn split_large_messages_keeps_emoji_whole_and_restores_failed_parts() {
+    let mut rig = Rig::new();
+    let plugin = "SplitLargeMessages";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name SplitLargeMessages\n"))
+        .unwrap();
+    settings_model::set("plugins.SplitLargeMessages.enabled", true);
+    settings_model::put("plugins.SplitLargeMessages.splitMode", json!("characters"));
+    rig.load(plugin,&["((equicord)=>{\n",code,r#"
+        })({...equicord,
+            stores:{...equicord.stores,activeChannelId:()=>"1",me:()=>({premium_type:0})},
+            composer:{getDraft:()=>equicord.storage.get("restored")||"",insertText:text=>equicord.storage.set("restored",text)},
+            native:{...equicord.native,copyToClipboard:text=>equicord.storage.set("copied",text)},
+            RestAPI:{...equicord.RestAPI,post:async()=>{throw new Error("offline")}},
+        });
+    "#].concat());
+    let prefix = "x".repeat(1999);
+    let suffix = format!("🌿{}", "y".repeat(2090));
+    assert_eq!(rig.send(&format!("{prefix}{suffix}")), prefix);
+    rig.engine.fire_all_timers();
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["restored"], suffix);
+    let second = format!("{prefix}🌿another");
+    assert_eq!(rig.send(&second), prefix);
+    rig.engine.fire_all_timers();
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["restored"], suffix);
+    assert_eq!(rig.storage(plugin)["copied"], "🌿another");
+    assert_eq!(rig.send(&format!("{prefix}z   ")), format!("{prefix}z"));
+    rig.engine.fire_all_timers();
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["copied"], "🌿another");
+    settings_model::write_quiet("plugins.SplitLargeMessages.splitMode", None);
+}
+
+#[test]
 fn split_large_messages_splits_on_boundaries_and_respects_slowmode() {
     let mut rig = Rig::new();
     let rest = rig.record_rest();
