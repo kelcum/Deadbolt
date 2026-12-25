@@ -1,9 +1,12 @@
 import { addGifPickerButton, updateGifPickerButton } from "@api/GifPicker";
+import { isPluginEnabled } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
+import { SelectedChannelStore } from "@api/Stores";
 import * as Storage from "@api/Storage";
 import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
+import { insertTextIntoChatInputBox } from "@utils/discord";
 import { log } from "@utils/Logger";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -469,8 +472,12 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
     const item = pickerItems.find(item => item.id === event.value);
     if (!item) return;
     const channelId = event.channelId;
-    if (!channelId || channelId === "0") {
+    if (!channelId || channelId === "0" || SelectedChannelStore.getChannelId() !== channelId) {
         showToast?.("Could not find the channel to send this GIF.", "critical");
+        return;
+    }
+    if (isPluginEnabled("GifPaste") !== Boolean(event.shiftKey)) {
+        insertTextIntoChatInputBox(item.url);
         return;
     }
     const term = pickerQuery.trim();
