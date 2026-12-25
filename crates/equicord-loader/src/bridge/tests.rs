@@ -14500,6 +14500,70 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
 }
 
 #[test]
+fn better_backreading_selects_the_opening_mode_and_limits_only_history_requests() {
+    let mut rig = Rig::new();
+    let plugin = "BetterBackreading";
+    settings_model::set("plugins.BetterBackreading.addChatbarButton", true);
+    settings_model::set("plugins.BetterBackreading.useDiscordMessageCount", false);
+    settings_model::put("plugins.BetterBackreading.messageCount", json!("65"));
+    rig.builtin(plugin);
+    let id = "better-backreading";
+    rig.click("chat_button", plugin, id, json!({}));
+    let button = crate::plugin_api::extensions::visible_for_slot("chat_button")
+        .into_iter()
+        .find(|entry| entry.owner == plugin)
+        .unwrap();
+    assert_eq!(button.meta["menu"].as_array().unwrap().len(), 5);
+    rig.after(
+        "equicord:extension-menu",
+        &json!({"slot":"chat_button","owner":plugin,"id":id,"item":"bottom"}).to_string(),
+    );
+    assert_eq!(
+        settings_model::value("plugins.BetterBackreading.channelOpenScrollMode"),
+        Some(json!("bottom"))
+    );
+    for (method, url, expected) in [
+        (
+            "GET",
+            "/channels/100/messages?before=20&limit=50&after=1",
+            "/channels/100/messages?before=20&limit=65&after=1",
+        ),
+        (
+            "GET",
+            "/channels/100/messages?limit=30",
+            "/channels/100/messages?limit=65",
+        ),
+        (
+            "POST",
+            "/channels/100/messages?limit=50",
+            "/channels/100/messages?limit=50",
+        ),
+        (
+            "GET",
+            "/channels/100/messages/23/reactions/a?limit=50",
+            "/channels/100/messages/23/reactions/a?limit=50",
+        ),
+    ] {
+        let payload = json!({"method":method,"url":url,"body":null});
+        let actual = match rig.before("equicord:rest-before", &payload.to_string()) {
+            Some(Verdict::Replace(text)) => serde_json::from_str(&text).unwrap(),
+            Some(Verdict::Drop) => panic!("cancelled request"),
+            _ => payload,
+        };
+        assert_eq!(actual["url"], expected);
+    }
+    rig.disable(plugin);
+    for key in [
+        "addChatbarButton",
+        "useDiscordMessageCount",
+        "messageCount",
+        "channelOpenScrollMode",
+    ] {
+        settings_model::remove(&format!("plugins.BetterBackreading.{key}"));
+    }
+}
+
+#[test]
 fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
     let mut rig = Rig::new();
     crate::api::state::reset();
