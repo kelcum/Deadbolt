@@ -18046,7 +18046,7 @@ fn profile_collections_hide_empty_songs_and_system_only_reviews() {
 
 #[test]
 fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
-    use crate::plugin_api::profile_sections::{test_modal_sections, test_sections};
+    use crate::plugin_api::profile_sections::{test_modal_sections, test_sections, test_tabs};
     let mut rig = Rig::new();
     let plugin = "SongSpotlight";
     settings_model::set("plugins.SongSpotlight.enabled", true);
@@ -18075,9 +18075,11 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
     assert_eq!(children[2]["action"], user.to_string());
     test_modal_sections(user);
     rig.pump();
-    let full = test_modal_sections(user);
+    assert!(test_modal_sections(user).is_empty());
+    let full = test_tabs(user).0;
+    assert_eq!(full[0].0, "Song Spotlight");
     assert_eq!(
-        full[0].2["children"][2]["children"][3]["action"],
+        full[0].1["children"][1]["children"][3]["action"],
         "open:https://music.apple.com/song/34"
     );
     settings_model::write_quiet("plugins.SongSpotlight.profileSongsLimit", None);

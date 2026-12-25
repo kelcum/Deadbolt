@@ -476,13 +476,23 @@ definePlugin({
     authors: [EquicordDevs.nexpid],
     settings,
 
+    renderProfileTab: {
+        label: "Song Spotlight",
+        async render({ user }) {
+            if (user.bot) return null;
+            const songs = user.id === UserStore.getCurrentUser()?.id ? getSavedSongs() : await fetchRemoteSongs(user.id);
+            if (!running || !songs.length) return null;
+            const children = await songCards(songs.slice(0, SONG_LIMIT));
+            return running && children.length ? { type: "stack", gap: 6, children } : null;
+        },
+    },
+
     renderProfileSection: {
-        includeModal: true,
-        async render({ userId, isModal }) {
-            if ((!isModal && settings.store.collapseSongList) || UserStore.getUser(userId)?.bot) return null;
+        async render({ userId }) {
+            if (settings.store.collapseSongList || UserStore.getUser(userId)?.bot) return null;
             const songs = userId === UserStore.getCurrentUser()?.id ? getSavedSongs() : await fetchRemoteSongs(userId);
             if (!running || !songs.length) return null;
-            const limit = isModal ? SONG_LIMIT : Math.max(1, Math.min(3, settings.store.profileSongsLimit));
+            const limit = Math.max(1, Math.min(3, settings.store.profileSongsLimit));
             const children: Equicord.UiNode[] = [
                 { type: "heading", title: "Song Spotlight" },
                 ...await songCards(songs.slice(0, limit)),
@@ -528,7 +538,7 @@ definePlugin({
 
     gateway: {
         async "equicord:extension-click"({ slot, owner, action }: Equicord.UiClickEvent) {
-            if (owner !== "SongSpotlight" || !action || (slot !== "profile_collection" && slot !== "profile_section")) return;
+            if (owner !== "SongSpotlight" || !action || !["profile_collection", "profile_section", "profile_tab"].includes(slot)) return;
             if (action.includes(":")) return songAction(action);
             const user = UserStore.getUser(action);
             const own = action === UserStore.getCurrentUser()?.id;
