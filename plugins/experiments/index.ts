@@ -21,6 +21,28 @@ definePlugin({
     isModified: true,
     settings,
 
+    renderMessageAccessory({ message }) {
+        const text = message.content;
+        if (typeof text !== "string" || !text.includes("dev://") || (Number(message.flags) & 4)) return null;
+        const plain = text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60[^\x60\n]*\x60|\|\|[\s\S]*?(?:\|\||$)/g, " ");
+        const links = /(?:^|\s)(dev:\/\/(experiment|playground)\/([\w-]{1,128})(?:\/([a-zA-Z0-9-]{1,80}))?)(?=\s|[.,!?]?(?:\s|$))/g;
+        const seen = new Set<string>();
+        const children: Equicord.UiNode[] = [];
+        for (const [, url, kind, name, treatment] of plain.matchAll(links)) {
+            if (seen.has(url) || Object.hasOwn(Object.prototype, name)) continue;
+            if (kind === "playground" && (treatment || !["mana", "payments", "virtual-currency", "nitro", "mfa", "cms", "void"].includes(name))) continue;
+            seen.add(url);
+            const row: Equicord.UiNode[] = [
+                { type: "badge", text: kind === "experiment" ? "Experiment" : "Playground" },
+                { type: "text", text: name },
+            ];
+            if (treatment) row.push({ type: "text", text: "Treatment " + treatment, color: "muted" });
+            children.push({ type: "card", children: [{ type: "row", wrap: true, gap: 8, children: row }] });
+            if (children.length === 5) break;
+        }
+        return children.length ? { type: "stack", gap: 4, children } : null;
+    },
+
     headerBarButton: {
         icon: "icons/Wrench.svg",
         render: () => settings.store.toolbarDevMenu ? {
