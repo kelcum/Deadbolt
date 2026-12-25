@@ -168,7 +168,7 @@ declare namespace Equicord {
         | { type: "plugin_card"; name: string; isNew?: boolean; }
         | { type: "plugin_settings"; name: string; }
         | { type: "checkbox"; label: string; value: boolean; action: string; }
-        | { type: "text"; text: string; size?: number; weight?: number; color?: "text" | "muted" | "danger" | "positive" | "brand" | "link" | "warn" | string; width?: number; flexGrow?: number; }
+        | { type: "text"; text: string; tooltip?: string; size?: number; weight?: number; color?: "text" | "muted" | "danger" | "positive" | "brand" | "link" | "warn" | string; width?: number; flexGrow?: number; }
         | { type: "dot"; color?: string; size?: number; }
         | { type: "badge"; text: string; color?: string; bg?: string; }
         | { type: "user_mention"; userId: string; name?: string; }
