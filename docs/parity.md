@@ -241,7 +241,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | spotifyCrack | Idle activity uses session and presence data and respects track expiry. Listen Along is unchanged. Automatic pause filtering requires the request to reach the Discord REST hook. |
 | startupTimings | Server Trace displays and copies up to 128 lines of 512 characters from READY when available. Client timings use the Phoenix startup log. |
 | statusPresets | The account menu can keep the current text status and apply or delete presets beside Set/Edit Custom Status. No Keep button inside the editor. Saved timed statuses reuse the original duration. |
-| stickerBlocker | only scrubs stickers from live gateway messages, stickers in fetched message history still show; expression picker item cannot see the hovered sticker so it depends on a sticker id value (unclear) |
+| stickerBlocker | Filters live and cached messages. The picker needs a recognized guild sticker ID. Up to 200 messages retain removed stickers and 50 retain unblock buttons. |
 | stickerPaste | sticker is not inserted into the chat box, it is staged invisibly and attached to the next sent message |
 | streaks | streak badge in messages has no day streak tooltip (row and icon nodes take none) |
 | superReactionTweaks | superReactByDefault does not set the picker default, it turns every reaction PUT into a super reaction; play limit strips burst from incoming reactions instead of skipping animations, so they show as normal reactions (unclear) |

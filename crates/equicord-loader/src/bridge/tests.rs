@@ -4138,6 +4138,46 @@ fn message_logger_keeps_deletes_records_inline_edits_and_normalizes_nonces() {
 }
 
 #[test]
+fn sticker_blocker_targets_the_selected_sticker_and_restores_history() {
+    use crate::api::state;
+    let mut rig = Rig::new();
+    state::reset();
+    let plugin = "StickerBlocker";
+    settings_model::put("plugins.StickerBlocker.blockedStickers", json!("777"));
+    rig.builtin(plugin);
+    let msg = json!({"id":"55","channel_id":"22","sticker_items":[{"id":"777","name":"First"},{"id":"888","name":"Second"},{"id":"999","format_type":3}]});
+    state::ingest("MESSAGE_CREATE", &msg.to_string());
+    rig.after("equicord:messages-loaded", r#"{"channelId":"22"}"#);
+    let visible = || {
+        state::query("message", "22", "55")["sticker_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(visible(), ["888", "999"]);
+    for (id, label) in [("888", "Block Sticker"), ("777", "Unblock Sticker")] {
+        let menu = json!({"navId":"message","navIds":["message"],"channelId":"22","messageId":"55","stickerId":id,"children":[]});
+        let Some(Verdict::Replace(rows)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+            panic!("missing sticker menu")
+        };
+        assert!(rows.contains(label), "{rows}");
+        rig.click(
+            "context_menu",
+            plugin,
+            "add-sticker-block",
+            json!({"target":"message","channelId":"22","messageId":"55"}),
+        );
+    }
+    assert_eq!(visible(), ["999", "777"]);
+    rig.disable(plugin);
+    assert_eq!(visible(), ["999", "777", "888"]);
+    settings_model::put("plugins.StickerBlocker.blockedStickers", json!(""));
+    state::reset();
+}
+
+#[test]
 fn sticker_blocker_at_someone_sed_enhanced_and_message_burst() {
     let mut rig = Rig::new();
 
