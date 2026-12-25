@@ -515,7 +515,7 @@ declare namespace Equicord {
 
     interface OutgoingRestRequest {
         readonly method: "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
-        readonly url: string;
+        url: string;
         body: any;
     }
 
