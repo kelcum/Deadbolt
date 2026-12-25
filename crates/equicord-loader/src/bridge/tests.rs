@@ -15176,6 +15176,41 @@ fn declutter_updates_boost_and_account_rows_independently() {
 }
 
 #[test]
+fn equi_tweaks_hides_activity_tag_prompts_and_favorites_suggestions_independently() {
+    let mut rig = Rig::new();
+    let activity = "plugins.EquiTweaks.removeActivitySection";
+    let tag = "plugins.EquiTweaks.disableAdoptTagPrompt";
+    let suggestions = "plugins.EquiTweaks.removeChannelSuggestions";
+    let css = || {
+        crate::api::styles::list_styles()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|style| style["owner"] == "EquiTweaks")
+            .filter_map(|style| style["css"].as_str())
+            .collect::<String>()
+    };
+    settings_model::set(activity, true);
+    settings_model::set(tag, true);
+    settings_model::set(suggestions, false);
+    rig.builtin("EquiTweaks");
+    let first = css();
+    assert!(first.contains("#member-activity-section"));
+    assert!(first.contains("#guild-tag-available-coachmark-card"));
+    assert!(!first.contains("updated-coachmark") && !first.contains("favorites-suggestions"));
+    for (key, enabled) in [(tag, false), (activity, false), (suggestions, true)] {
+        settings_model::set(key, enabled);
+        rig.engine.handle(Task::Setting(key.to_owned()));
+    }
+    assert_eq!(css(), "#favorites-suggestions { display: none; }");
+    rig.disable("EquiTweaks");
+    assert!(css().is_empty());
+    for key in [activity, tag, suggestions] {
+        settings_model::remove(key);
+    }
+}
+
+#[test]
 fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();

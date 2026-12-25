@@ -4,6 +4,7 @@ import { isPluginEnabled } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { PresenceStore, UserStore } from "@api/Stores";
+import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { showAlert } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
@@ -33,6 +34,7 @@ const STANDING_CONFIG: Record<number, StandingMeta> = {
 
 let standing = STANDING_CONFIG[100];
 let soundpackToClassic: Record<string, string> | null = null;
+let removeStyle: (() => void) | undefined;
 const ownButtonLookup = new Map<string, OwnActivityButton>();
 
 function textProcessing(text: string): string {
@@ -160,6 +162,16 @@ const addAutoCorrectMenuItem: NavContextMenuPatchCallback = children => {
     }
 };
 
+function updateStyles() {
+    const hidden = [
+        settings.store.removeActivitySection && "#member-activity-section",
+        settings.store.disableAdoptTagPrompt && "#guild-tag-available-coachmark, #guild-tag-available-coachmark-card",
+        settings.store.removeChannelSuggestions && "#favorites-suggestions",
+    ].filter(Boolean);
+    removeStyle?.();
+    removeStyle = hidden.length ? registerStyle("equi-tweaks", hidden.join(", ") + " { display: none; }") : undefined;
+}
+
 const settings = definePluginSettings({
     noMirroredCamera: {
         type: OptionType.BOOLEAN,
@@ -170,7 +182,7 @@ const settings = definePluginSettings({
     removeActivitySection: {
         type: OptionType.BOOLEAN,
         description: "Removes the activity section above member list",
-        restartNeeded: true,
+        onChange: updateStyles,
         default: false,
     },
     showYourOwnActivityButtons: {
@@ -217,7 +229,7 @@ const settings = definePluginSettings({
     disableAdoptTagPrompt: {
         type: OptionType.BOOLEAN,
         description: "Disable the prompt to adopt tags",
-        restartNeeded: true,
+        onChange: updateStyles,
         default: false,
     },
     disableHolidayNotifications: {
@@ -246,8 +258,8 @@ const settings = definePluginSettings({
     },
     removeChannelSuggestions: {
         type: OptionType.BOOLEAN,
-        description: "Removes the Suggested channels category from the server sidebar",
-        restartNeeded: true,
+        description: "Hide suggested channels in Favorites",
+        onChange: updateStyles,
         default: false,
     },
     showAllBadges: {
@@ -328,11 +340,14 @@ definePlugin({
     },
 
     start() {
+        updateStyles();
         soundpackToClassic = null;
         if (settings.store.accountStandingButton) void fetchStandingMeta().then(cfg => standing = cfg);
     },
 
     stop() {
+        removeStyle?.();
+        removeStyle = undefined;
         soundpackToClassic = null;
         ownButtonLookup.clear();
     },
