@@ -1,8 +1,9 @@
 import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
 import { EquicordDevs } from "@utils/constants";
+import { openExternal } from "@utils/native";
 import definePlugin from "@utils/types";
 
-const MAGNET_RE = /magnet:\?\S+/g;
+const MAGNET_RE = /magnet:\?[^\s<>"`\\]+/g;
 
 definePlugin({
     name: "RichMagnetLinks",
@@ -13,20 +14,18 @@ definePlugin({
     start() {
         addMessageAccessory("RichMagnetLinks", ({ message }) => {
             if (typeof message.content !== "string") return null;
-            const links: string[] = message.content.match(MAGNET_RE) ?? [];
+            const links = (message.content.match(MAGNET_RE) ?? []).filter((link: string) =>
+                /[?&]xt=urn:[^:&]+:[^&]+/.test(link));
             if (!links.length) return null;
             return {
                 type: "row" as const,
                 gap: 4,
                 wrap: true,
-                children: links.map(link => {
-                    let filename = "unknown filename";
-                    try {
-                        const dn = new URLSearchParams(link.split("?")[1]).get("dn");
-                        if (dn) filename = decodeURIComponent(dn.replace(/\+/g, " "));
-                    } catch {}
+                children: links.map((link: string) => {
+                    const filename = new URLSearchParams(link.slice(8)).get("dn") || "unknown filename";
                     return {
                         type: "row" as const,
+                        action: link,
                         gap: 4,
                         align: "center" as const,
                         paddingX: 2,
@@ -39,6 +38,8 @@ definePlugin({
                     };
                 }),
             };
+        }, undefined, ({ action }) => {
+            if (action?.startsWith("magnet:?")) openExternal?.(action);
         });
     },
 
