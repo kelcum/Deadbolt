@@ -83,10 +83,10 @@ definePlugin({
         PRESENCE_UPDATE(d: Record<string, any>) {
             if (!d || typeof d !== "object") return;
             const timeoutMinutes = Number(settings.store.idleTimeout ?? 10);
-            if (timeoutMinutes === 0 && (d.afk === true || (d.status === "idle" && d.since != null))) {
+            if (timeoutMinutes === 0) {
                 resetIdle();
-                d.afk = false;
-                if (d.status === "idle") d.status = "online";
+                if (d.status !== "idle" || (d.afk !== true && d.since == null)) return;
+                d.status = "online";
                 d.since = null;
                 return d;
             }
@@ -137,7 +137,6 @@ definePlugin({
                 }
                 if (!manualOnlineConfirmed) {
                     d.status = "idle";
-                    d.afk = true;
                     d.since = idleSince;
                     const alreadyQueued =
                         getCurrentNotice()?.message === BACK_ONLINE_MESSAGE ||
