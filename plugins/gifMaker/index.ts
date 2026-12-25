@@ -62,13 +62,18 @@ const settings = definePluginSettings({
     },
 });
 
-const makeGif: Equicord.NavContextMenuPatchCallback = (children, { channelId, messageId, attachmentId }) => {
-    if (!channelId || !messageId) return;
+const makeGif: Equicord.NavContextMenuPatchCallback = (children, { channelId, messageId, attachmentId, emojiId }) => {
+    if (!channelId || !messageId || emojiId) return;
     const message = MessageStore.getMessage(channelId, messageId);
     const attachment = message?.attachments?.find((file: Record<string, string>) =>
-        (!attachmentId || file.id === attachmentId) && /\.(png|jpe?g|webp|gif)$/i.test(file.filename),
+        (!attachmentId || file.id === attachmentId) && (file.content_type
+            ? /^image\/(png|jpeg|webp|gif)(?:;|$)/i.test(file.content_type)
+            : /\.(png|jpe?g|webp|gif)$/i.test(file.filename)),
     );
     let url = attachment?.proxy_url ?? attachment?.url;
+    if (!url && !attachmentId) {
+        url = message?.content?.match(/\bhttps:\/\/[^\s<>]+?\.gif(?:[?#][^\s<>]*?)?(?=[.,!?)]*(?:$|[\s>]))/i)?.[0];
+    }
     if (!url && !attachmentId) {
         for (const embed of message?.embeds ?? []) {
             const image = embed.image ?? embed.thumbnail;
