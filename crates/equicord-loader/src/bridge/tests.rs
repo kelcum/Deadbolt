@@ -14670,6 +14670,59 @@ fn clips_enhancements_matches_the_last_word_without_the_video_extension() {
 }
 
 #[test]
+fn clip_upload_imports_unique_participants_and_preserves_manual_ids() {
+    let mut rig = Rig::new();
+    let plugin = "ClipUpload";
+    settings_model::set("plugins.ClipUpload.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ClipUpload\n"))
+        .unwrap();
+    rig.load(plugin, &["((equicord)=>{\n", code, r#"
+    })((store=>({...equicord,
+        stores:{...equicord.stores,activeChannelId:()=>"44",me:()=>({id:"10"}),channel:()=>({type:1})},
+        files:{...equicord.files,pickFiles:async()=>{
+            const footer = "75756964a1c8529933464db888f083f57a75a5ef".match(/../g).map(x=>parseInt(x,16));
+            const data = new TextEncoder().encode(JSON.stringify([{applicationName:"Game",applicationId:"11111111111111111",
+                users:["22222222222222222",{id:"33333333333333333"},"22222222222222222",null,"bad"]}]));
+            return [{name:"test.mp4",bytes:new Uint8Array([1,...footer,...data])}];
+        }},
+        ui:{...equicord.ui,modals:{...equicord.ui.modals,open(options){
+            let count = 0;
+            Promise.resolve().then(async()=>{
+                await options.onAction("Application ID","44444444444444444");
+                await options.onAction("metadata");
+                await options.onAction("Participant IDs","55555555555555555");
+                await options.onAction("metadata");
+            });
+            return {update:({body})=>store.set("fields"+count++,
+                Object.fromEntries(body.children.filter(x=>x.type==="input").map(x=>[x.id,x.value])))};
+        }}}
+    }))(equicord.storage));
+    "#].concat());
+    rig.before(
+        "equicord:context-menu-patch",
+        r#"{"navId":"channel-attach","navIds":["channel-attach"],"channelId":"44","children":[]}"#,
+    );
+    rig.click(
+        "context_menu",
+        plugin,
+        "upload-clip",
+        json!({"target":"channel-attach","channelId":"44"}),
+    );
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_eq!(data["fields0"]["Title"], "Game", "{data}");
+    assert_eq!(data["fields0"]["Application ID"], "44444444444444444");
+    assert_eq!(
+        data["fields0"]["Participant IDs"],
+        "22222222222222222, 33333333333333333"
+    );
+    assert_eq!(data["fields1"]["Participant IDs"], "55555555555555555");
+    rig.disable(plugin);
+}
+
+#[test]
 fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins() {
     let mut rig = Rig::new();
     played();
