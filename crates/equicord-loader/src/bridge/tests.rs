@@ -6114,6 +6114,56 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
 }
 
 #[test]
+fn who_reacted_renders_profiles_and_caches_history() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let plugin = "WhoReacted";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name WhoReacted\n"))
+        .unwrap();
+    settings_model::set("plugins.WhoReacted.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord)=>{\n",
+            code,
+            r#"
+    })({...equicord,
+        RestAPI:{...equicord.RestAPI,get:async req=>{
+            equicord.storage.set("request",req);
+            equicord.storage.set("calls",equicord.storage.get("calls",0)+1);
+            return {body:[{id:"77",username:"reactor",avatar:"test"}]};
+        }},
+        native:{...equicord.native,openUserProfile:id=>equicord.storage.set("profile",id)}
+    });"#,
+        ]
+        .concat(),
+    );
+    let message = json!({"reactions":[{"emoji":{"name":"party","id":"345"},"count":2}]});
+    let node = rig.message_accessory(plugin, 71, 72, message.clone());
+    assert_valid_ui_node(&node, plugin);
+    let row = &node["children"][0]["children"];
+    assert_eq!(row[1]["action"], "77");
+    assert_eq!(row[1]["children"][0]["name"], "reactor");
+    assert_eq!(row[2]["text"], "+1");
+    assert_eq!(
+        rig.storage(plugin)["request"]["url"],
+        "/channels/71/messages/72/reactions/party%3A345"
+    );
+    rig.after(
+        "equicord:extension-action",
+        &json!({"slot":"message_accessory","owner":plugin,"id":plugin,"action":"77","messageId":"72","channelId":"71"})
+            .to_string(),
+    );
+    assert_eq!(rig.storage(plugin)["profile"], "77");
+    rig.message_accessory(plugin, 71, 72, message);
+    assert_eq!(rig.storage(plugin)["calls"], 1);
+    rig.disable(plugin);
+    crate::api::state::reset();
+}
+
+#[test]
 fn voice_message_transcriber_shows_full_cached_history_and_clears_it() {
     let mut rig = Rig::new();
     let plugin = "VoiceMessageTranscriber";
