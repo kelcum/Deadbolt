@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 97 are at parity, 191 are partial, 71 are stubs and 3 have no upstream.
+Of 362 plugins, 97 are at parity, 192 are partial, 70 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -96,6 +96,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | declutter | Filters profile cosmetics, DM shortcuts, billing, the gift button and account controls. The emoji and profile hooks are Windows-only. Tooltip removal covers plugin user-area buttons. |
 | decor | Draws Decor assets over member list avatars. Other avatar surfaces, uploads and the in-app authorization flow are missing. |
 | directFileDownload | Downloads selected Discord attachments from the message and attachment menus. The inline download button still uses Phoenix's handler. Files over the fetch limit fall back to the browser. |
+| disableCallIdle | The native CallIdleManager hook skips the 180-second disconnect timer. The separate AFK channel move is unverified. |
 | disableCameras | unclear match: upstream forces self_video false in the RTC connection identify, port rewrites other users gateway voice states to self_video false, so their cameras may be hidden entirely instead of off by default and cannot be opened |
 | downloadAllAttachments | attachments over the 32 MiB plugin fetch limit fail, and large ones can exceed the 256 MiB plugin heap long before upstream's 1 GiB cap |
 | draftNavigator | lists only drafts of channels whose chat input was drawn since Phoenix started, not on arm64, no button on the settings page |
@@ -241,7 +242,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 
 | Plugin | Missing |
 | --- | --- |
-| disableCallIdle | only keeps outgoing presence non-idle while in voice; the client-side 3 minute DM call idle timeout and the client idle move to the AFK channel are not disabled (unclear whether presence rewriting affects either) |
 | discordDevBanner | format editor and preview only, no developer banner is shown in the client; build channel, number and hash are placeholders instead of the real Phoenix build |
 | dragFavoriteEmotes | metadata only, favorite emotes cannot be reordered by dragging |
 | dragify | settings only, dragging users, channels or servers into chat does nothing: no mention, link or invite insertion |
