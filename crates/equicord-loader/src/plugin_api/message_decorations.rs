@@ -1565,10 +1565,36 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
         g.into_any(hidden_wrapper(&g, orig), out.cast());
         return;
     }
+    let warning = super::message_accessories::content_warning(row_ch_id, row_msg_id);
+    if let Some(click) = warning
+        && (click || hovered_message_id() != row_msg_id)
+    {
+        let g = Gpui;
+        let mut bar = g.style(g.flex(g.div()), |style| {
+            style.width(1.0);
+            style.px::<4>(style.layout.padding, 8.0);
+            style.background([0.61, 0.06, 0.62, 0.12]);
+        });
+        let label = if click {
+            "Click to reveal message"
+        } else {
+            "Hover to reveal message"
+        };
+        bar = g.child(bar, g.text(label, 13.0, 500.0, [0.61, 0.06, 0.62, 1.0]));
+        bar = if click {
+            g.attach_left_click_ids(bar, [row_ch_id, row_msg_id], super::message_accessories::reveal)
+        } else {
+            g.attach_hover_id(bar, row_msg_id, &HOVERED_ROW_MSG_ID, on_row_hover_change)
+        };
+        let wrapper = g.child(g.flex_col(g.flex(g.div())), hidden_wrapper(&g, orig));
+        g.into_any(g.child(wrapper, bar), out.cast());
+        return;
+    }
     let accessories: Vec<_> = accessory_children.into_iter().flatten().collect();
     if decorations.is_empty()
         && nickname_icons.is_empty()
         && accessories.is_empty()
+        && warning.is_none()
         && popovers.is_empty()
         && !has_visual_override
         && !clicks
@@ -1608,7 +1634,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory
             style.px::<4>(style.layout.corner_radii, 4.0);
         }
     });
-    if !popovers.is_empty() && row_msg_id != 0 {
+    if (!popovers.is_empty() || warning.is_some()) && row_msg_id != 0 {
         outer = g.attach_hover_id(outer, row_msg_id, &HOVERED_ROW_MSG_ID, on_row_hover_change);
     }
     if clicks {

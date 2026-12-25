@@ -57,18 +57,12 @@ const settings = definePluginSettings({
     },
 });
 
-function hasTriggerWord(text: string): boolean {
-    if (!text || flaggedWords.length === 0) return false;
-    return flaggedWords.some(w => w.length > 0 && text.includes(w));
-}
-
-function maskTriggeredMessage(data: Record<string, any>) {
-    if (typeof data?.content !== "string" || !data.content) return;
-    if (data.content.startsWith("||") && data.content.endsWith("||")) return;
-    if (hasTriggerWord(data.content)) {
-        const escaped = data.content.replace(/\|\|/g, "\\|\\|");
-        return { ...data, content: `||${escaped}||` };
-    }
+function hasTriggerWord(message: Record<string, any>): boolean {
+    const matches = (text: unknown) => typeof text === "string" && flaggedWords.some(word => word && text.includes(word));
+    return matches(message.content)
+        || message.embeds?.some((embed: any) => matches(embed?.title) || matches(embed?.description))
+        || message.attachments?.some((file: any) => matches(file?.filename) || matches(file?.description))
+        || message.message_snapshots?.some((snapshot: any) => snapshot?.message && hasTriggerWord(snapshot.message));
 }
 
 definePlugin({
@@ -98,12 +92,9 @@ definePlugin({
         flaggedWords = [];
     },
 
-    gatewayBefore: {
-        MESSAGE_CREATE(data: Record<string, any>) {
-            return maskTriggeredMessage(data);
-        },
-        MESSAGE_UPDATE(data: Record<string, any>) {
-            return maskTriggeredMessage(data);
-        },
+    renderMessageAccessory({ message }) {
+        if (flaggedWords.length && hasTriggerWord(message)) {
+            return { type: "content_warning", onClick: settings.store.onClick };
+        }
     },
 });
