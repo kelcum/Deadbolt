@@ -8710,6 +8710,7 @@ fn export_messages_respects_the_open_text_setting() {
         .iter()
         .find(|(_, code)| code.starts_with("// @name ExportMessages\n"))
         .unwrap();
+    settings_model::set("plugins.ExportMessages.enabled", true);
     rig.load("ExportMessages", &[
         "((equicord) => {\n", code,
         r#"
@@ -8746,6 +8747,7 @@ fn favorite_emote_slider_moves_the_selected_item_before_saving() {
         .iter()
         .find(|(_, code)| code.starts_with("// @name DragFavoriteEmotes\n"))
         .unwrap();
+    settings_model::set("plugins.DragFavoriteEmotes.enabled", true);
     rig.load(
         "DragFavoriteEmotes",
         &[
@@ -8825,6 +8827,7 @@ fn dragify_inserts_only_on_a_drop_in_the_same_chat() {
         .iter()
         .find(|(_, code)| code.starts_with("// @name Dragify\n"))
         .unwrap();
+    settings_model::set("plugins.Dragify.enabled", true);
     rig.load("Dragify", &[
         "((equicord) => {\n", code,
         r#"
@@ -8875,6 +8878,7 @@ fn direct_file_download_uses_the_selected_discord_attachment() {
         .iter()
         .find(|(_, code)| code.starts_with("// @name DirectFileDownload\n"))
         .unwrap();
+    settings_model::set("plugins.DirectFileDownload.enabled", true);
     rig.load(
         "DirectFileDownload",
         &[
