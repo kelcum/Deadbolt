@@ -4747,6 +4747,33 @@ fn keyword_notify_matches_entries_injects_mention_and_manages_ui() {
 }
 
 #[test]
+fn message_logger_clears_only_the_selected_dm() {
+    use crate::api::state;
+    let mut rig = Rig::new();
+    rig.builtin("MessageLogger");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    state::ingest("CHANNEL_CREATE", r#"{"id":"10","type":1,"recipient_ids":["200"]}"#);
+    state::ingest("CHANNEL_CREATE", r#"{"id":"11","type":0,"guild_id":"20"}"#);
+    for (id, channel, author) in [(51, 10, 200), (52, 10, 100), (53, 11, 200)] {
+        let msg = json!({"id":id.to_string(),"channel_id":channel.to_string(),"author":{"id":author.to_string()},"content":"old"});
+        rig.before("MESSAGE_CREATE", &msg.to_string());
+        let edit = json!({"id":id.to_string(),"channel_id":channel.to_string(),"content":"new"});
+        rig.before("MESSAGE_UPDATE", &edit.to_string());
+        assert!(state::message_override(id).is_some_and(|row| row.has_history));
+    }
+    rig.click(
+        "context_menu",
+        "MessageLogger",
+        "vc-ml-clear-user",
+        json!({"target":"user-context","userId":"200"}),
+    );
+    assert!(state::message_override(51).is_none_or(|row| !row.has_history));
+    assert!(state::message_override(52).is_none_or(|row| !row.has_history));
+    assert!(state::message_override(53).is_some_and(|row| row.has_history));
+    state::reset();
+}
+
+#[test]
 fn message_logger_keeps_deletes_records_inline_edits_and_normalizes_nonces() {
     let mut rig = Rig::new();
     settings_model::set("plugins.MessageLogger.logDeletes", true);
