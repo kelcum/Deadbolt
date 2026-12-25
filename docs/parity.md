@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 101 are at parity, 223 are partial, 37 are stubs and 3 have no upstream.
+Of 364 plugins, 101 are at parity, 224 are partial, 36 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -215,6 +215,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | reviewDB | authorization, profile previews, pagination, editing, votes, moderation, unblock and appeals are wired. Confirmation is inline, emoji choices are limited and badge links are missing. API flows need live verification |
 | richMagnetLinks | clickable message accessories preserve exact topics and decode display names. Missing inline markdown placement and link nesting checks. Opening an installed handler needs a live check |
 | richPresence | one-time migration preserves custom display settings and skips accounts with existing connection details. Individual services still need live verification |
+| roleColorEverywhere | shows primary colors on user and role mentions below messages, shared with MentionAvatars. Missing inline and composer colors, gradients, message text, member headers, voice users, reactors and poll results |
 | rpcEditor | edits only the outbound presence update, not the local activity store, so your own client keeps showing the unedited activity (unclear) |
 | scheduledMessages | attachments are not scheduled (send hook has no uploads), no phantom messages in chat (only a status button on the latest message for the next item), no reactions on phantom messages |
 | sedEnhanced | does not edit the replied-to own message when replying, always targets the last own message |
@@ -290,7 +291,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | profileSets | only lists stored presets in an alert from a profile button; no settings tab, cannot save, load, update, rename, delete, reorder, export or import presets, no server section picker, no toolbox action |
 | quoter | no implementation, no quote image creation from a message, settings not read |
 | reactErrorDecoder | no implementation; Phoenix has no React so there are no minified React errors to decode |
-| roleColorEverywhere | settings only, nothing reads them; no role colors in mentions, member list headers, voice users, reactors, poll results or message text |
 | searchFix | search is a GET request whose URL cannot be rewritten, so offsets over 5000 are blocked with a toast instead of flipping sort order; the body rewrite path never applies to GET; magnifying glass error is avoided but results past 5000 are not reachable |
 | sekaiStickers | settings only, no chat bar button, no sticker maker modal, AutoCloseModal not read |
 | serverSearch | no implementation, no search button in the server list to open the quick switcher |
