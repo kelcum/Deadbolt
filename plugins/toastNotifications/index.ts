@@ -1,9 +1,10 @@
 import { showNotification } from "@api/Notifications";
+import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, PresenceStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs, EquicordDevs } from "@utils/constants";
-import { openChannel } from "@utils/native";
+import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const ID_REGEX = /^\d{17,20}$/;
@@ -145,6 +146,7 @@ const settings = definePluginSettings({
 interface ChannelInfo {
     id: string;
     name?: string;
+    icon?: string;
     type: number;
     guildId?: string;
     parentId?: string;
@@ -174,6 +176,7 @@ function recordChannel(ch: Record<string, any>, guildId?: string): void {
         : undefined;
     channels.set(ch.id, {
         id: ch.id,
+        icon: ch.icon,
         name: typeof ch.name === "string" ? ch.name : undefined,
         type: typeof ch.type === "number" ? ch.type : 0,
         guildId: typeof ch.guild_id === "string" ? ch.guild_id : guildId,
@@ -384,17 +387,16 @@ definePlugin({
 
             const author = msg.author.global_name || msg.author.username || "Unknown";
             let place = "";
+            let icon: string | undefined;
             if (ch.guildId) {
-                const guildName = GuildStore.getGuild(ch.guildId)?.name;
-                if (guildName && ch.name) place = ` in ${guildName} › #${ch.name}`;
-                else if (ch.name) place = ` in #${ch.name}`;
-                else if (guildName) place = ` in ${guildName}`;
+                const guild = GuildStore.getGuild(ch.guildId);
+                place = [guild?.name, ch.name && "#" + ch.name].filter(Boolean).join(" › ");
+                if (guild?.icon) icon = `https://cdn.discordapp.com/icons/${ch.guildId}/${guild.icon}.png?size=128`;
             } else if (ch.type === 3) {
+                const hash = ch.icon ?? cachedStoreCh?.icon;
+                if (hash) icon = `https://cdn.discordapp.com/channel-icons/${ch.id}/${hash}.png?size=128`;
                 const rawGroup = ch.name?.trim() || (ch.recipients?.slice(0, 3).join(", ") ?? "");
-                if (rawGroup) {
-                    const groupName = rawGroup.length > 20 ? `${rawGroup.slice(0, 20)}...` : rawGroup;
-                    place = ` in ${groupName}`;
-                }
+                place = rawGroup.length > 20 ? `${rawGroup.slice(0, 20)}...` : rawGroup;
             }
             const rawBody = typeof msg.content === "string" ? msg.content : "";
             let body = rawBody.length > 500 ? `${rawBody.slice(0, 500)}...` : rawBody;
@@ -403,13 +405,32 @@ definePlugin({
                 else if (Array.isArray(msg.sticker_items) && msg.sticker_items.length > 0) body = "[Sticker]";
                 else if (Array.isArray(msg.embeds) && msg.embeds.length > 0) body = "[Embed]";
             }
+            body = body.replace(/\|\|[\s\S]*?(?:\|\||$)/g, "[spoiler]")
+                .replace(/<@!?(\d+)>/g, (match, id) => {
+                    const user = msg.mentions?.find((mention: any) => mention.id === id) ?? UserStore.getUser(id);
+                    return user ? "@" + (user.global_name || user.username) : match;
+                })
+                .replace(/<#(\d+)>/g, (match, id) => {
+                    const name = channels.get(id)?.name ?? ChannelStore.getChannel(id)?.name;
+                    return name ? "#" + name : match;
+                })
+                .replace(/<a?:(\w+):\d+>/g, ":$1:");
             showNotification({
-                title: `${author}${place}`,
-                body,
-                icon: avatarUrl(msg.author),
+                title: place || author,
+                body: place ? `${author}: ${body}` : body,
+                icon: icon ?? avatarUrl(msg.author),
                 noPersist: true,
                 toast: toastOptions(),
                 onClick: () => openChannel?.(ch.id, ch.guildId),
+                onContextMenu() {
+                    if (!msg.id || UserStore.getCurrentUser()?.id !== currentSelfId) return;
+                    const target = { channel_id: ch.id, message_id: msg.id, guild_id: ch.guildId ?? null };
+                    if (!equicord.stores.unreadChannels([target]).length) return;
+                    void RestAPI.post({
+                        url: "/read-states/ack-bulk",
+                        body: { read_states: [{ channel_id: ch.id, message_id: msg.id, read_state_type: 0 }] },
+                    }).catch(() => showToast?.("Could not mark the message as read.", "danger"));
+                },
             });
         },
     },

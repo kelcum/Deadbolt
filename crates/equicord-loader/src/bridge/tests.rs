@@ -3878,6 +3878,56 @@ fn new_guild_settings_ignores_existing_guilds_and_handles_new_join() {
 }
 
 #[test]
+fn toast_context_menu_acknowledges_only_the_clicked_unread_message() {
+    use crate::api::state;
+    use crate::plugin_api::notifications::{CARDS, card};
+    use std::sync::atomic::Ordering;
+    let mut rig = Rig::new();
+    let calls = rig.record_rest();
+    state::reset();
+    let ready = r#"{"user":{"id":"100"},"private_channels":[{"id":"11","type":3,"name":"Friends","icon":"abc"}]}"#;
+    state::ingest("READY", ready);
+    rig.builtin("ToastNotifications");
+    rig.after("READY", ready);
+    CARDS.store(true, Ordering::Relaxed);
+    for id in ["12", "13", "14"] {
+        let msg = json!({"id":id,"channel_id":"11","author":{"id":"200","username":"T"},"content":"Hey <@300> ||secret|| <:smile:100>","mentions":[{"id":"300","username":"Bob"}]}).to_string();
+        state::ingest("MESSAGE_CREATE", &msg);
+        rig.after("MESSAGE_CREATE", &msg);
+    }
+    CARDS.store(false, Ordering::Relaxed);
+    let cards = card::drain();
+    assert_eq!(cards.len(), 3);
+    assert_eq!(cards[0].title, "Friends");
+    assert_eq!(cards[0].body, "T: Hey @Bob [spoiler] :smile:");
+    let dismiss = |rig: &mut Rig, index: usize, right: bool| {
+        rig.after(
+            card::CLOSE_EVENT,
+            &json!({"id":cards[index].id,"contextMenu":right}).to_string(),
+        );
+        rig.pump();
+    };
+    dismiss(&mut rig, 0, false);
+    dismiss(&mut rig, 0, true);
+    assert!(calls.lock().unwrap().is_empty());
+    dismiss(&mut rig, 1, true);
+    dismiss(&mut rig, 1, true);
+    state::ingest(
+        "READY",
+        r#"{"user":{"id":"999"},"private_channels":[{"id":"11","type":3,"last_message_id":"14"}]}"#,
+    );
+    dismiss(&mut rig, 2, true);
+    let requests = calls.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["path"], "/read-states/ack-bulk");
+    assert_eq!(
+        requests[0]["body"]["read_states"],
+        json!([{"channel_id":"11","message_id":"13","read_state_type":0}])
+    );
+    state::reset();
+}
+
+#[test]
 fn toast_notifications_read_both_guild_settings_formats() {
     use crate::plugin_api::notifications::{CARDS, card};
     use std::sync::atomic::Ordering;

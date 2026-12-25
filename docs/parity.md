@@ -251,7 +251,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | tidalEmbeds | Live and historical album and track rows use TIDAL metadata. The play button opens the embed in the browser. Missing inline playback. |
 | timezones | Search and preview IANA zones in the user menu. Message headers and the profile banner include full-date tooltips. Native placement and database sync need live verification. |
 | title | macOS uses the native window title hook. Windows follows Discord captions and restores the original on disable. Missing Linux support and live Windows verification. |
-| toastNotifications | the toast shows the author, place and plain text body with the avatar instead of the rendered message under a server or group icon header; right click dismisses without marking the message read; clicking does not open a voice channel's chat |
+| toastNotifications | Server and group headers, icons, mentions and masked spoilers. Right-clicking a card marks the message read. Missing full message rendering and opening voice channel chat on click. |
 | toggleVideoBind | Camera toggling needs live verification on Windows and Linux arm64. The bind can't be a right-side modifier (ShiftRight, ControlRight, AltRight, MetaRight), Pause, CapsLock, PrintScreen, ContextMenu, NumLock, ScrollLock or a numpad key, the keyboard API has no code for them |
 | toneIndicators | no inline tooltip on the indicator text, meanings shown as a message accessory instead; only live gateway messages are handled, not fetched history |
 | translate | the Translate context menu row translates the whole message, not the selected text |
