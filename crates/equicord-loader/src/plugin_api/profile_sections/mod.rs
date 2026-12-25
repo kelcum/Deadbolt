@@ -19,6 +19,8 @@ use crate::utils::flow::{self, Value};
 use crate::utils::image::{Chosen, Image, Survivors, choose};
 use crate::utils::ops::{Mem, Op, Reg};
 
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod leyline;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub(crate) mod tabs;
 
