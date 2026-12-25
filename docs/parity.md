@@ -236,7 +236,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | silentTyping | When filtering typing events, visible indicators use a main composer label or dots beside member and DM names. Other plugins can miss filtered events. The textarea menu is hooked on x86-64 only. |
 | snowfall | Image mode rotates three local SVG designs in discrete steps. Text flakes do not rotate. The overlay caps flakes at 512 and needs live verification on Windows arm64, Linux arm64 and Intel Mac. |
 | songSpotlight | Saved songs stay local. No Song Spotlight authorization or uploads. The full profile uses a section instead of a separate tab. Art and preview controls depend on available track metadata. |
-| sortFriendRequests | showDates does nothing (only registers CSS, no dates on requests); sorting works by reordering the READY relationships payload, whether Phoenix keeps that order is unclear |
+| sortFriendRequests | Settings list pending requests newest first. Dates also appear on pending users' profiles. Native Friends rows lack dates and may reorder the sorted READY entries. |
 | splitLargeMessages | no bypass of the client message length check or long-text-to-file conversion, so whether oversized messages reach the send hook is unclear; unsent parts go to the clipboard, never back into the chat box |
 | spotifyCrack | no free listen along (Spotify premium spoof missing); auto-pause block relies on the Discord REST hook seeing Spotify player pause calls, which is unclear |
 | startupTimings | no Server Trace section (READY _trace) |

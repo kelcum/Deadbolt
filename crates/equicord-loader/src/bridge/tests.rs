@@ -11130,6 +11130,56 @@ fn batch9_gateway_and_rest_plugins_watching_typing_unreads_friends_connections_a
 }
 
 #[test]
+fn sort_friends_orders_pending_requests_and_dates_profiles() {
+    use crate::api::state;
+    use crate::plugin_api::profile_sections::test_sections;
+    let mut rig = Rig::new();
+    state::reset();
+    let key = "plugins.SortFriends.showDates";
+    settings_model::set(key, true);
+    rig.builtin("SortFriends");
+    rig.pump();
+    let ready = json!({"user":{"id":"1"},"relationships":[
+        {"id":"222222222222222222","user":{"username":"Older"},"type":3,"since":"2024-01-10T12:00:00Z"},
+        {"id":"333333333333333333","type":1},
+        {"id":"4","user":{"username":"Newer"},"type":4,"since":"2025-02-12T12:00:00Z"}
+    ]});
+    let Some(Verdict::Replace(data)) = rig.before("READY", &ready.to_string()) else {
+        panic!("expected sorted requests")
+    };
+    let sorted: Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(sorted["relationships"][0]["id"], "4");
+    assert_eq!(sorted["relationships"][1]["id"], "333333333333333333");
+    assert_eq!(sorted["relationships"][2]["id"], "222222222222222222");
+    state::ingest("READY", &data);
+    rig.after("READY", &data);
+    let ui = rig.render_ui("SortFriends", "").unwrap();
+    let rows = &ui["children"];
+    assert_eq!(rows[1]["children"][0]["text"], "Newer");
+    assert!(rows[1]["children"][1]["text"].as_str().unwrap().contains("2025"));
+    assert_eq!(rows[2]["children"][0]["text"], "Older");
+    let pending = 222222222222222222;
+    let friend = 333333333333333333;
+    test_sections(pending, false);
+    test_sections(friend, false);
+    rig.pump();
+    assert!(
+        test_sections(pending, false)[0].2["text"]
+            .as_str()
+            .unwrap()
+            .contains("2024")
+    );
+    assert!(test_sections(friend, false).is_empty());
+    settings_model::set(key, false);
+    state::ingest("RELATIONSHIP_REMOVE", r#"{"id":"4"}"#);
+    rig.after("RELATIONSHIP_REMOVE", r#"{"id":"4"}"#);
+    let ui = rig.render_ui("SortFriends", "").unwrap();
+    assert_eq!(ui["children"].as_array().unwrap().len(), 2);
+    assert_eq!(ui["children"][1]["children"][1]["text"], "Incoming");
+    state::reset();
+}
+
+#[test]
 fn mutual_group_collection_lists_and_opens_each_shared_channel() {
     use crate::api::state;
     use crate::plugin_api::profile_sections::test_sections;
