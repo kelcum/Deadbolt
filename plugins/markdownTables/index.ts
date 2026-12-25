@@ -55,20 +55,25 @@ definePlugin({
                     children.push({
                         type: "row",
                         gap: 10,
-                        children: align.map((justify, column) => ({
-                            type: "row",
-                            width: widths[column],
-                            justify,
-                            children: [{
-                                type: "text",
-                                text: row[column] ?? "",
-                                size: 13,
-                                weight: header && index === 0 ? 600 : 400,
-                            }],
-                        })),
+                        children: align.map((justify, column) => {
+                            const cell = row[column] ?? "";
+                            const bold = /^\*\*([^*]+)\*\*$/.exec(cell);
+                            return {
+                                type: "row",
+                                width: widths[column],
+                                justify,
+                                children: [{
+                                    type: cell.includes("\n") || cell.includes("<t:") ? "markdown" : "text",
+                                    text: bold?.[1] ?? cell,
+                                    size: 13,
+                                    weight: bold || (header && index === 0) ? 600 : 400,
+                                }],
+                            };
+                        }),
                     });
                 }
-                nodes.push({ type: "card", gap: 5, children });
+                const scrollWidth = widths.reduce((sum, width) => sum + width, 0) + (widths.length - 1) * 10 + 18;
+                nodes.push({ type: "card", gap: 5, scrollWidth, children });
             }
             return nodes;
         }, undefined, ({ action, messageId }) => {

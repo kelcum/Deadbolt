@@ -159,7 +159,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | limitlessScreenshare | Settings support sorted resolution and FPS presets. The stream menus still lack sliders and preset selection, so they ignore these values and rounding. |
 | loadingQuotes | The native loading screen can mix Discord tips, plugin presets and custom quotes. Event quotes are not distinguished, so replaceEvents has no effect. Live startup needs verification. |
 | loginWithQR | no QR image decoding, cannot drop, choose or paste an image of the code, only a typed or pasted login link is accepted; no Scan QR Code entry in the settings sidebar |
-| markdownTables | Aligned tables and a per-table Raw toggle appear below the original text. Missing inline replacement, rich cell formatting and horizontal scrolling. Skips messages with spoiler markers and limits previews to 256 cells per message. |
+| markdownTables | Aligned tables below messages support per-table Raw toggles, bold cells and timestamps. Horizontal scrolling needs live verification. Missing inline replacement and mixed formatting. Skips spoiler messages and caps previews at 256 cells. |
 | mediaPlaybackSpeed | Voice and audio attachments have separate play, pause and speed controls using the plugin audio player. Native embed controls and video playback speed are unchanged. |
 | memberCount | The member list uses channel-specific online groups when updates identify a channel, otherwise the guild count. Missing thread sections and server tooltips. |
 | mentionAvatars | User avatars and role icons appear below messages. Plugin modal mentions use native avatars. Missing inline chat and composer icons and animated hover. Previews skip spoiler messages and show up to 20 distinct mentions. |
