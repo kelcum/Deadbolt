@@ -11,6 +11,7 @@ import { openChannel, openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const PERSISTED_TABS_KEY = "ChannelTabs_openChannels_v2";
+const nativeTabs = equicord.native.hasNativeChannelTabs?.() === true;
 const LEGACY_TABS_KEY = "ChannelTabs_openTabs";
 const PRESET_TABS_KEY = "ChannelTabs_presetTabs_v1";
 const LEGACY_BOOKMARKS_KEY = "ChannelTabs_bookmarks";
@@ -496,6 +497,14 @@ const settings = definePluginSettings({
     maxOpenTabs: { type: OptionType.SLIDER, description: "Maximum number of open tabs (0 = unlimited)", markers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], default: 0, restartNeeded: false },
 });
 
+if (nativeTabs) {
+    for (const [key, option] of Object.entries(settings.def)) {
+        if (!["tabSet", "showBookmarkBar", "bookmarkNotificationDot", "persistUnreadCountFallback"].includes(key)) {
+            Object.assign(option, { hidden: true });
+        }
+    }
+}
+
 function renderKeybindSettings(): Equicord.UiNode {
     const entries: Array<{
         key: keyof typeof DEFAULT_KEYBINDS;
@@ -642,6 +651,7 @@ function handleKeybindAction(action: string, value?: string): void {
 }
 
 function renderTabSetPreview(): Equicord.UiNode {
+    if (nativeTabs) return renderBookmarkRow() ?? { type: "text", text: "No bookmarks", color: "muted" };
     const presets = presetTabsByAccount[accountKey()] ?? [];
     const presetRow: Equicord.UiNode[] = presets.length
         ? presets.map((tab, i) => ({
@@ -689,6 +699,21 @@ function renderBookmarkRow(inline = false): Equicord.UiNode | null {
     const bookmarks = getBookmarks();
     const showDots = Boolean(settings.store.bookmarkNotificationDot);
     const items: Equicord.UiNode[] = [];
+
+    if (nativeTabs && inline) {
+        const current = SelectedChannelStore.getChannelId();
+        const saved = !!current && !!findBookmarkByChannelId(current);
+        items.push({
+            type: "button",
+            id: "bookmark-current",
+            label: "",
+            tooltip: saved ? "Remove Bookmark" : "Bookmark Channel",
+            icon: "icons/Star.svg",
+            active: saved,
+            action: "bookmark",
+            size: "small",
+        });
+    }
 
     bookmarks.forEach((item, index) => {
         if (inline && items.length > 3) return;
@@ -750,6 +775,7 @@ function renderBookmarkRow(inline = false): Equicord.UiNode | null {
 }
 
 function tabBarNode(inline = false): Equicord.UiNode {
+    if (nativeTabs) return renderTabSetPreview();
     const selected = getSelectedTab();
     const index = openTabs.findIndex(tab => tab.id === selectedTabId);
     const start = inline ? Math.max(0, Math.min(index - 1, openTabs.length - 3)) : 0;
@@ -828,7 +854,7 @@ function toggleBookmark(channelId: string) {
 function handleTabAction(action: string, valueOrChannelId?: string): void {
     if (action === "manage") {
         manager = openModal({
-            title: "Channel Tabs",
+            title: nativeTabs ? "Bookmarks" : "Channel Tabs",
             body: tabBarNode(),
             onAction(action) {
                 handleTabAction(action);
@@ -841,8 +867,8 @@ function handleTabAction(action: string, valueOrChannelId?: string): void {
         const id = SelectedChannelStore.getChannelId();
         if (id) openChannelTab(id, { switchToTab: true, bypassOneTabPerServer: true });
     } else if (action === "bookmark") {
-        const tab = getSelectedTab();
-        if (tab) toggleBookmark(tab.channelId);
+        const id = nativeTabs ? SelectedChannelStore.getChannelId() : getSelectedTab()?.channelId;
+        if (id) toggleBookmark(id);
     } else if (action === "compact") {
         const tab = getSelectedTab();
         if (tab) tab.compact = !tab.compact;
@@ -959,7 +985,7 @@ function openFromContext(event: Equicord.UiClickEvent): void {
 }
 
 const contextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, navId }) => {
-    const items: Equicord.ContextMenuRow[] = [
+    const items: Equicord.ContextMenuRow[] = nativeTabs ? [] : [
         { id: "open-link-in-tab", label: "Open in New Tab", icon: "icons/ChannelListPlus.svg", onClick: openFromContext },
     ];
     if (channelId && navId !== "user-context") {
@@ -970,6 +996,7 @@ const contextMenuPatch: NavContextMenuPatchCallback = (children, { channelId, na
             onClick: () => toggleBookmark(channelId),
         });
     }
+    if (!items.length) return;
     const group = findGroupChildrenByChildId("channel-copy-link", children);
     if (group) {
         group.push(...items);
@@ -1016,6 +1043,7 @@ async function hydrateFromStorage(expectedRun: number): Promise<void> {
 
     openTabs = [];
     selectedTabId = undefined;
+    if (nativeTabs) return;
 
     if (settings.store.onStartup === "preset") {
         const list = presetTabsByAccount[key];
@@ -1052,6 +1080,7 @@ async function hydrateFromStorage(expectedRun: number): Promise<void> {
 
 definePlugin({
     name: "ChannelTabs",
+    requiresRestart: true,
     description: "Group your commonly visited channels in tabs, like a browser",
     tags: ["Appearance", "Customisation", "Organisation", "Servers"],
     authors: [Devs.TheSun, Devs.TheKodeToad, EquicordDevs.keifufu, Devs.Nickyux, EquicordDevs.DiabeloDEV, EquicordDevs.justjxke, EquicordDevs.keircn],
@@ -1066,13 +1095,14 @@ definePlugin({
 
     async start() {
         const myRun = ++runId;
-        addKeyListener("keydown", handleKeyDown);
-
         loadedAccount = accountKey();
-        removeTabs = addHeaderBarButton("channel-tabs", () => ({
-            node: tabBarNode(true),
-            onAction: ({ action }) => handleTabAction(action ?? ""),
-        }));
+        if (!nativeTabs) {
+            addKeyListener("keydown", handleKeyDown);
+            removeTabs = addHeaderBarButton("channel-tabs", () => ({
+                node: tabBarNode(true),
+                onAction: ({ action }) => handleTabAction(action ?? ""),
+            }));
+        }
         removeBookmarks = addChannelToolbarButton("channel-bookmarks", () => {
             const node = renderBookmarkRow(true);
             return node ? { node, onAction: ({ action }) => handleTabAction(action ?? "") } : null;
@@ -1082,7 +1112,7 @@ definePlugin({
 
     stop() {
         runId++;
-        removeKeyListener("keydown", handleKeyDown);
+        if (!nativeTabs) removeKeyListener("keydown", handleKeyDown);
         removeTabs?.();
         removeBookmarks?.();
         removeTabs = removeBookmarks = undefined;
@@ -1102,6 +1132,7 @@ definePlugin({
 
     gateway: {
         "equicord:channel-select"({ channelId }: { channelId: string; }) {
+            if (nativeTabs) return;
             if (!channelId || loadedAccount !== accountKey()) return;
             if (isViewingViaBookmark && bookmarkChannel === channelId) return;
             isViewingViaBookmark = false;

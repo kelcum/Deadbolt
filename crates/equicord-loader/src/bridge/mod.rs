@@ -551,6 +551,7 @@ fn parse_cow(code: Cow<'static, str>, userplugin: bool) -> Result<Source, String
             "name" | "description" => manifest[field] = Value::from(value),
             "enabled" => enabled = value == "true",
             "required" => required = value == "true",
+            "requiresRestart" => manifest[field] = Value::Bool(value == "true"),
             "vencord" => vencord = value == "true",
             "modified" => modified = value == "true",
             "patch" => patches.push(serde_json::from_str(value).map_err(|err| format!("a @patch is not JSON: {err}"))?),
