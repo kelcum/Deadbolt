@@ -1551,9 +1551,22 @@ fn render_extension_node_at(
                     icon
                 };
                 if slot == "message_accessory"
-                    && owner == "MessageLinkTooltip"
                     && let Some(target) = node["hoverMessageId"].as_str().and_then(|id| id.parse().ok())
                 {
+                    if owner == "ValidReply" {
+                        static REPLY: AtomicU64 = AtomicU64::new(0);
+                        return g.attach_hover_id(icon, target, &REPLY, |message, entered, _| {
+                            if entered {
+                                bridge::dispatch_event(
+                                    "equicord:reply-hover",
+                                    serde_json::json!({"messageId": message.to_string()}),
+                                );
+                            }
+                        });
+                    }
+                    if owner != "MessageLinkTooltip" {
+                        return icon;
+                    }
                     static HOVERED: AtomicU64 = AtomicU64::new(0);
                     g.attach_hover_id(icon, target, &HOVERED, |message, entered, _| {
                         if entered {
