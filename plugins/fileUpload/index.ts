@@ -173,7 +173,7 @@ type UploadSource = string | { name: string; bytes: Uint8Array };
 
 const SUPPORTED_SERVICES = new Set([
     "catbox", "litterbox", "0x0", "tmpfiles", "tempsh", "gofile",
-    "zipline", "nest", "ezhost", "pixeldrain", "buzzheavier", "filebin", "sharex",
+    "zipline", "nest", "ezhost", "encryptinghost", "pixelvault", "pixeldrain", "buzzheavier", "filebin", "sharex", "webdav",
 ]);
 
 function buildMultipart(
@@ -373,6 +373,92 @@ async function tryUploadViaService(service: string, source: UploadSource): Promi
         return url;
     }
 
+    if (service === "pixelvault" || service === "encryptinghost") {
+        const vault = service === "pixelvault";
+        const key = (vault ? settings.store.pixelVaultKey : settings.store.encryptingHostKey).trim();
+        if (!key) throw new Error(`Enter a ${getServiceLabel(service)} upload key`);
+        const headers: Record<string, string> = {};
+        const fields: Record<string, string> = {};
+        if (vault) {
+            headers.Authorization = key;
+        } else {
+            const domains = JSON.parse(settings.store.encryptingHostDomains || "[]");
+            if (!Array.isArray(domains) || !domains.length || domains.some(d => typeof d !== "string" || !d.trim())) {
+                throw new Error("Enter a JSON list of Encrypting.host domains");
+            }
+            if (!equicord.native.randomHex) throw new Error("Random passwords unavailable");
+            fields.password = equicord.native.randomHex(16);
+            fields.userKey = key;
+            fields.urlStyle = settings.store.encryptingHostUrlStyle;
+            fields.domains = JSON.stringify(domains.map(domain => domain.trim()));
+            if (settings.store.encryptingHostTitle) fields.title = settings.store.encryptingHostTitle;
+            if (settings.store.encryptingHostColor) fields.color = settings.store.encryptingHostColor;
+            if (settings.store.encryptingHostFakelink) fields.fakelink = settings.store.encryptingHostFakelink;
+        }
+        const file = await resolveFileBytes(source);
+        const { body, contentType } = buildMultipart(fields, "file", file.name, file.bytes);
+        const res = await fetch(vault ? "https://pixelvault.co/" : "https://encrypting.host/upload", {
+            method: "POST",
+            headers: { ...headers, "Content-Type": contentType },
+            body,
+        });
+        if (!res.ok) throw new Error(`${getServiceLabel(service)} returned HTTP ${res.status}`);
+        const text = (await res.text()).trim();
+        const data = text.startsWith("{") ? JSON.parse(text) : undefined;
+        const url = URL.parse(data?.resource || data?.url || text);
+        if (url?.protocol !== "https:" || !url.hostname || url.username || url.password) throw new Error("Invalid upload URL");
+        return url.href;
+    }
+
+    if (service === "webdav") {
+        const { webdavUrl, webdavDirectory, webdavUsername, webdavPassword, webdavServerType, webdavShareType } = settings.store;
+        const base = URL.parse(webdavUrl.trim());
+        if (base?.protocol !== "https:" || !base.hostname || base.username || base.password || base.search || base.hash) {
+            throw new Error("Enter an HTTPS WebDAV folder URL without credentials or query parameters");
+        }
+        const headers: Record<string, string> = {};
+        if (webdavUsername || webdavPassword) {
+            if (!webdavUsername || !webdavPassword || webdavUsername.includes(":")) throw new Error("Check WebDAV credentials");
+            const credentials = new TextEncoder().encode(`${webdavUsername}:${webdavPassword}`);
+            headers.Authorization = `Basic ${btoa(String.fromCharCode(...credentials))}`;
+        }
+        const file = await resolveFileBytes(source);
+        const name = typeof source === "string" ? decodeURIComponent(file.name) : file.name;
+        const parts = [...webdavDirectory.split("/").filter(Boolean), name];
+        if (parts.some(part => !part || part === "." || part === ".." || /[\\/\x00-\x1f]/.test(part))) {
+            throw new Error("Invalid WebDAV path");
+        }
+        const path = parts.map(encodeURIComponent).join("/");
+        const url = `${base.href.replace(/\/+$/, "")}/${path}`;
+        const put = await fetch(url, {
+            method: "PUT",
+            headers: { ...headers, "Content-Type": "application/octet-stream", "If-None-Match": "*" },
+            body: file.bytes,
+        });
+        if (put.status === 412) throw new Error("A file with this name already exists");
+        if (!put.ok) throw new Error(`WebDAV returned HTTP ${put.status}`);
+        if (webdavServerType === "generic") return url;
+
+        const ownCloud = webdavServerType === "owncloud";
+        const root = base.origin + (base.pathname.match(/^(.*?)\/remote\.php\//)?.[1] ?? "");
+        const share = await fetch(`${root}/ocs/${ownCloud ? "v1" : "v2"}.php/apps/files_sharing/api/v1/shares?format=json`, {
+            method: "POST",
+            headers: { ...headers, "OCS-APIRequest": "true", "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ path: "/" + parts.join("/"), shareType: "3", permissions: "1" }).toString(),
+        });
+        const result = await share.json<any>().catch(() => null);
+        const data = result?.ocs?.data;
+        if (!share.ok || !data?.token || result.ocs.meta?.status === "failure") {
+            throw new Error("File uploaded but no public link was created");
+        }
+        const token = encodeURIComponent(data.token);
+        const direct = `${root}/${ownCloud ? "remote.php/dav/public-files" : "public.php/dav/files"}/${token}`;
+        if (webdavShareType === "direct-download") return direct;
+        if (webdavShareType === "markdown") return `[${name.replace(/[\[\]\\]/g, "\\$&")}](${direct})`;
+        const page = data.url && URL.parse(data.url);
+        return page?.origin === base.origin && !page.username && !page.password ? page.href : `${root}/s/${token}`;
+    }
+
     if (service === "pixeldrain") {
         const file = await resolveFileBytes(source);
         const headers: Record<string, string> = {};
@@ -429,11 +515,11 @@ async function upload(source: UploadSource): Promise<string | null> {
     if (isImplemented) {
         candidates.push(selected);
     }
-    if (!settings.store.disableFallbacks && selected !== "sharex") {
+    if (!settings.store.disableFallbacks && selected !== "sharex" && selected !== "webdav") {
         const order = (settings.store.fallbackOrder || DEFAULT_FALLBACK_ORDER)
             .split(/[\n,]/)
             .map(s => s.trim())
-            .filter(s => SUPPORTED_SERVICES.has(s) && s !== "sharex");
+            .filter(s => SUPPORTED_SERVICES.has(s) && s !== "sharex" && s !== "webdav");
         for (const svc of order) {
             if (!candidates.includes(svc)) candidates.push(svc);
         }
@@ -458,7 +544,7 @@ async function upload(source: UploadSource): Promise<string | null> {
         }
         if (settings.store.autoCopy) {
             try {
-                copyToClipboard?.(out);
+                if (!copyToClipboard?.(out)) throw new Error("Clipboard unavailable");
                 showToast?.("Upload successful, URL copied to clipboard", "success");
             } catch {
                 showToast?.("Upload successful, but failed to copy URL", "warning");

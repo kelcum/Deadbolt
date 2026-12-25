@@ -837,6 +837,7 @@ declare namespace Equicord {
         spawnMpv?(url: string): boolean;
         downloadToDownloads?(url: string, filename?: string): boolean;
         downloadAttachments?(messageId: string, files: { name: string; urls: string[] }[]): boolean;
+        randomHex?(bytes: number): string;
         showItemInFolder?(path: string): boolean;
         copyToClipboard?(text: string): boolean;
         readClipboard?(): string;

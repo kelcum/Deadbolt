@@ -13374,6 +13374,142 @@ fn better_blocked_users_searches_only_blocks_and_opens_the_selected_profile() {
 }
 
 #[test]
+fn file_upload_uses_the_selected_host_and_shares_only_the_uploaded_path() {
+    let mut rig = Rig::new();
+    plugins::natives::register("randomHex", plugins::natives::random_hex);
+    assert!(plugins::natives::random_hex(&json!([257])).is_err());
+    let plugin = "FileUpload";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name FileUpload\n"))
+        .unwrap();
+    settings_model::set("plugins.FileUpload.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord, fetch) => {\n",
+            code,
+            r#"
+            })({
+                ...equicord,
+                files:{...equicord.files, async pickFiles() {
+                    equicord.storage.set("calls", []);
+                    equicord.storage.set("copied", "");
+                    return [{name:"a b.png",bytes:new Uint8Array([65,66,67])}];
+                }},
+                native: {...equicord.native, showToast(text) { equicord.storage.set("toast", text); },
+                    copyToClipboard(text) { equicord.storage.set("copied",text); return true; }},
+                composer:{insertText() {throw new Error("unexpected insert");}}
+            }, async (url, {method, headers, body}) => {
+                const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+                const calls = equicord.storage.get("calls");
+                calls.push({url, method, headers, text});
+                equicord.storage.set("calls", calls);
+                return {ok:!(url.includes("fail.invalid") && method === "POST"),status:200,
+                    text:async () => JSON.stringify({resource:"https://media.invalid/item"}),
+                    json:async () => ({ocs:{data:{token:"link", url:"https://cloud.invalid/apps/s/link"}}})};
+            });"#,
+        ]
+        .concat(),
+    );
+    let upload = |rig: &mut Rig| {
+        rig.before(
+            "equicord:context-menu-patch",
+            r#"{"navId":"channel-attach","navIds":["channel-attach"],"children":[]}"#,
+        );
+        rig.click(
+            "context_menu",
+            plugin,
+            "file-upload-manual",
+            json!({"target":"channel-attach"}),
+        );
+        rig.pump();
+        rig.storage(plugin)
+    };
+    settings_model::put("plugins.FileUpload.serviceType", json!("pixelvault"));
+    settings_model::put("plugins.FileUpload.pixelVaultKey", json!("example"));
+    let pixel = upload(&mut rig);
+    let request = &pixel["calls"][0];
+    assert_eq!(request["url"], "https://pixelvault.co/");
+    assert_eq!(request["headers"]["Authorization"], "example");
+    assert!(request["text"].as_str().unwrap().contains("filename=\"a b.png\""));
+    assert_eq!(pixel["copied"], "https://media.invalid/item");
+    settings_model::put("plugins.FileUpload.serviceType", json!("encryptinghost"));
+    settings_model::put("plugins.FileUpload.encryptingHostKey", json!("example"));
+    let encrypted = upload(&mut rig);
+    assert_eq!(encrypted["calls"][0]["url"], "https://encrypting.host/upload");
+    let body = encrypted["calls"][0]["text"].as_str().unwrap();
+    let password = body
+        .split_once("name=\"password\"\r\n\r\n")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap();
+    assert_eq!(password.len(), 32);
+    assert!(password.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert!(body.contains("name=\"userKey\"\r\n\r\nexample"));
+    settings_model::put("plugins.FileUpload.serviceType", json!("webdav"));
+    settings_model::put(
+        "plugins.FileUpload.webdavUrl",
+        json!("https://cloud.invalid/apps/remote.php/dav/files/test/"),
+    );
+    settings_model::put("plugins.FileUpload.webdavUsername", json!("user"));
+    settings_model::put("plugins.FileUpload.webdavPassword", json!("test"));
+    settings_model::put("plugins.FileUpload.webdavDirectory", json!("/foo bar/baz/"));
+    let next = upload(&mut rig);
+    let put = &next["calls"][0];
+    assert_eq!(put["method"], "PUT");
+    assert_eq!(put["text"], "ABC");
+    assert_eq!(put["headers"]["Authorization"], "Basic dXNlcjp0ZXN0");
+    assert_eq!(
+        put["url"],
+        "https://cloud.invalid/apps/remote.php/dav/files/test/foo%20bar/baz/a%20b.png"
+    );
+    assert_eq!(
+        next["calls"][1]["text"],
+        "path=%2Ffoo+bar%2Fbaz%2Fa+b.png&shareType=3&permissions=1"
+    );
+    assert!(next["calls"][1]["url"].as_str().unwrap().contains("/apps/ocs/v2.php/"));
+    assert_eq!(next["copied"], "https://cloud.invalid/apps/s/link");
+    settings_model::put("plugins.FileUpload.webdavServerType", json!("owncloud"));
+    settings_model::put("plugins.FileUpload.webdavShareType", json!("markdown"));
+    let own = upload(&mut rig);
+    assert!(own["calls"][1]["url"].as_str().unwrap().contains("/apps/ocs/v1.php/"));
+    assert_eq!(
+        own["copied"],
+        "[a b.png](https://cloud.invalid/apps/remote.php/dav/public-files/link)"
+    );
+    settings_model::put("plugins.FileUpload.webdavServerType", json!("generic"));
+    let generic = upload(&mut rig);
+    assert_eq!(generic["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(generic["copied"], put["url"]);
+    settings_model::put("plugins.FileUpload.webdavServerType", json!("nextcloud"));
+    settings_model::put("plugins.FileUpload.webdavUrl", json!("https://fail.invalid/dav/"));
+    let failed = upload(&mut rig);
+    assert_eq!(failed["calls"].as_array().unwrap().len(), 2);
+    assert_eq!(failed["copied"], "");
+    assert!(failed["toast"].as_str().unwrap().contains("no public link"));
+    settings_model::put("plugins.FileUpload.webdavDirectory", json!("../private"));
+    let invalid = upload(&mut rig);
+    assert_eq!(invalid["calls"], json!([]));
+    assert_eq!(invalid["copied"], "");
+    for key in [
+        "serviceType",
+        "pixelVaultKey",
+        "encryptingHostKey",
+        "webdavUrl",
+        "webdavUsername",
+        "webdavPassword",
+        "webdavDirectory",
+        "webdavServerType",
+        "webdavShareType",
+    ] {
+        settings_model::remove(&format!("plugins.FileUpload.{key}"));
+    }
+}
+
+#[test]
 fn batch8_tools_palette_themes_search_and_media_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
