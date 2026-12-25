@@ -194,7 +194,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | onePingPerDM | reads existing unread DMs on startup and reconnect, including lazy group DMs. The silent flag also suppresses desktop notifications and alwaysPlaySound can duplicate Phoenix audio |
 | openInMpv | targets the selected attachment when the menu supplies its ID, otherwise uses the first video. Missing openOnClick and the video hover button |
 | orbolayBridge | uses voice member nicknames and waits for late user records. Disconnect still sends a gateway voice state update without invoking Phoenix's native leave action |
-| partyMode | Typing confetti needs live verification on Windows arm64, Linux arm64 and Intel Mac. No native combo display, sounds or screen shake. Uses printable keys anywhere in Phoenix and a local combo timeout |
+| partyMode | typing confetti and a fading combo counter use a local timeout. Printable keys still count when text focus is unknown. Missing sounds and screen shake. Needs live verification on Windows arm64, Linux arm64 and Intel Mac |
 | permissionsViewer | no right-click menu on roles and users in the modal (copy role ID, view as role, copy user ID); profile button opens the roles modal instead of the per-permission popout showing which role grants each permission, with its sort toggle and role details |
 | pictureInPicture | no picture in picture; the button opens the video in the external browser and copies its URL, loop not applied, button sits in the message popover instead of next to the video download button |
 | pinIcon | icon only for pinned messages seen over the gateway or cached at start (50 per channel, 200 total); messages loaded later from history get no icon (unclear) |
