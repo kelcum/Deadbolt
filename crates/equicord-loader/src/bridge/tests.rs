@@ -6301,6 +6301,15 @@ fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
     );
     let plugin = "IRememberYou";
     let key = "rememberedUsers";
+    for (id, name, kind) in [("40", "reply", 0), ("41", "forward", 1)] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({"id":id,"channel_id":"10","author":{"id":id,"username":name}}).to_string(),
+        );
+        rig.before("equicord:rest-before",&json!({"method":"POST","url":"/channels/10/messages","body":{"message_reference":{"message_id":id,"type":kind}}}).to_string());
+    }
+    let all = rig.render_ui(plugin, key).unwrap().to_string();
+    assert!(all.contains("reply") && !all.contains("forward"), "{all}");
     rig.ui_action(plugin, key, "filter", Some("ALIce"));
     let results = rig.render_ui(plugin, key).unwrap();
     let rows = results["children"][1]["children"][0]["children"].as_array().unwrap();

@@ -197,15 +197,12 @@ definePlugin({
     },
 
     onBeforeRestRequest(req) {
-        if (req.method !== "POST" || !/^\/channels\/(\d+)\/messages(?:\?|$)/.test(req.url)) return;
+        if (req.method !== "POST") return;
+        const channelId = req.url.match(/^\/channels\/(\d+)\/messages(?:\?|$)/)?.[1];
         const ref = req.body?.message_reference;
-        if (ref?.channel_id && ref?.message_id) {
-            const replied = MessageStore.getMessage(String(ref.channel_id), String(ref.message_id));
-            if (replied?.author) {
-                const guildId = ChannelStore.getChannel(String(ref.channel_id))?.guild_id;
-                remember(replied.author, guildId);
-            }
-        }
+        if (!channelId || !ref?.message_id || ref.type === 1) return;
+        const replied = MessageStore.getMessage(String(ref.channel_id ?? channelId), String(ref.message_id));
+        if (replied?.author) remember(replied.author, ChannelStore.getChannel(channelId)?.guild_id);
     },
 
     gateway: {
