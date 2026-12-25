@@ -46,7 +46,7 @@ The API exists, the port does not use it yet.
 
 ### UI
 
-- Navigate the full settings window from the toolbox. IconViewer and ThemeLibrary open their tabs in a GPUI modal. How to open an Equicord page through `user_settings::OpenUserSettings` remains unverified.
+- Open the full settings window from the toolbox and route commandPalette to Discord settings pages. `openEquicordSettings` opens core Equicord pages in a modal or launches QuickCSS. IconViewer and ThemeLibrary use separate modals. The `user_settings::OpenUserSettings` route still needs verification.
 - Allow text selection in viewRaw code blocks.
 - Verify live overlay rendering for snowfall, cursorBuddy and partyMode on Windows arm64, Linux arm64 and Intel Mac. Check cursor alignment, idle redraw and click-through.
 - Verify hideChatButtons on Linux and Windows arm64 in a running client. Both passed offline composer checks. Verify other native actions before suppressing the toggle.
