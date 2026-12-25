@@ -2775,7 +2775,13 @@ fn clear_urls_cleans_with_cached_rules_then_fetched_ones() {
 
 #[test]
 fn relationship_notifier_toasts_removals_offline_and_live() {
+    use crate::plugin_api::notifications::{CARDS, card};
+
     let mut rig = Rig::new();
+    plugins::natives::register("openUserProfile", |args| {
+        settings_model::put("test.relationshipProfile", args[0].clone());
+        Ok(json!(true))
+    });
     crate::plugin_api::notifications::clear_log();
     std::fs::create_dir_all(rig.home.join("plugins-data")).unwrap();
     std::fs::write(
@@ -2790,7 +2796,10 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
     )
     .unwrap();
     rig.builtin("RelationshipNotifier");
-    rig.after("READY", r#"{"user":{"id":"5"}}"#);
+    rig.after(
+        "READY",
+        r#"{"user":{"id":"5"},"guilds":[{"id":"11"}],"merged_members":[[{"user_id":"5","roles":["61","62"]}]]}"#,
+    );
     let bodies = [
         json!({ "id": "5", "username": "me" }),
         json!([{ "id": "11", "name": "Kept Server" }, { "id": "12", "name": "New Server" }]),
@@ -2847,11 +2856,29 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
     assert_eq!(names("groups"), json!({"21":"a, b"}));
     assert_eq!(stored("friends"), json!({"friends":["31","41"],"requests":["42"]}));
 
+    rig.after(
+        "GUILD_MEMBER_UPDATE",
+        r#"{"guild_id":"11","user":{"id":"6"},"roles":[]}"#,
+    );
+    rig.after(
+        "GUILD_MEMBER_UPDATE",
+        r#"{"guild_id":"11","user":{"id":"5"},"roles":["62"]}"#,
+    );
+    assert_eq!(drain_bodies(), [r#"You lost the role(s) "61" in Kept Server"#]);
+
     rig.after("GUILD_DELETE", r#"{"id":"12","unavailable":true}"#);
     rig.after("GUILD_DELETE", r#"{"id":"11"}"#);
     rig.after("GUILD_CREATE", r#"{"id":"13","properties":{"name":"Joined"}}"#);
     rig.after("GUILD_DELETE", r#"{"id":"13"}"#);
+    card::drain();
+    CARDS.store(true, std::sync::atomic::Ordering::Relaxed);
     rig.after("RELATIONSHIP_REMOVE", r#"{"id":"31","type":1}"#);
+    CARDS.store(false, std::sync::atomic::Ordering::Relaxed);
+    let cards = card::drain();
+    assert_eq!(cards.len(), 1);
+    rig.after(card::CLICK_EVENT, &json!({"id":cards[0].id}).to_string());
+    assert_eq!(settings_model::value("test.relationshipProfile"), Some(json!("31")));
+    settings_model::remove("test.relationshipProfile");
     rig.after("RELATIONSHIP_REMOVE", r#"{"id":"42","type":3}"#);
     rig.after("CHANNEL_RECIPIENT_REMOVE", r#"{"channel_id":"21","user":{"id":"6"}}"#);
     rig.after("CHANNEL_RECIPIENT_REMOVE", r#"{"channel_id":"21","user":{"id":"5"}}"#);
