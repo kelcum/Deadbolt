@@ -10817,6 +10817,37 @@ fn more_user_tags_combines_bot_and_role_badges_and_clears_the_header_rule() {
 }
 
 #[test]
+fn reply_timestamp_uses_the_original_message_and_skips_deleted_targets() {
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    rig.builtin("ReplyTimestamp");
+    let original = json!({"id":"90","channel_id":"23","timestamp":"2026-01-01T11:12:13"});
+    crate::api::state::ingest("MESSAGE_CREATE", &original.to_string());
+    for (id, source, time) in [
+        (91, Some(original), "[11:12]"),
+        (92, None, "[11:12]"),
+        (93, Some(Value::Null), ""),
+    ] {
+        let mut message = json!({"id":id.to_string(),"channel_id":"23","type":19,"timestamp":"2026-01-01T12:00:00","message_reference":{"message_id":"90"}});
+        if let Some(source) = source {
+            message["referenced_message"] = source;
+        }
+        crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+        let slot = "message_decoration";
+        message_accessories::resolve_nodes(slot, 23, id, extensions::visible_for_slot(slot));
+        rig.pump();
+        let nodes = message_accessories::resolve_nodes(slot, 23, id, extensions::visible_for_slot(slot));
+        if time.is_empty() {
+            assert!(nodes.is_empty());
+        } else {
+            assert_eq!(nodes[0].meta["node"]["children"][1]["text"], time);
+        }
+    }
+    crate::api::state::reset();
+}
+
+#[test]
 fn custom_timestamps_refresh_the_label_when_layout_changes() {
     use crate::plugin_api::{extensions, message_accessories};
     let mut rig = Rig::new();
