@@ -1,3 +1,4 @@
+import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, RelationshipStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
@@ -210,6 +211,8 @@ function handleMessageEvent(msg: Record<string, any>) {
             msg.referenced_message = {
                 ...msg.referenced_message,
                 content: "↓ Replying to blocked message",
+                attachments: [],
+                embeds: [],
             };
         }
         return msg;
@@ -249,6 +252,20 @@ definePlugin({
         RELATIONSHIP_REMOVE(r: { id?: string; }) {
             if (typeof r?.id === "string") discordBlocked.delete(r.id);
         },
+    },
+
+    renderMessageAccessory({ message, channelId, messageId }) {
+        const guildId = resolveGuildId(message);
+        if (shouldHideMessageFrom(message.author?.id, guildId)) return { type: "hide_message" };
+        const reply = message.referenced_message;
+        if (!reply || !isLocallyBlocked(reply.author?.id, guildId)) return;
+        if (settings.store.blockedReplyDisplay === "hideReply") {
+            updateMessage(channelId, messageId, { referenced_message: null, message_reference: null });
+        } else if (reply.content !== "↓ Replying to blocked message") {
+            updateMessage(channelId, messageId, {
+                referenced_message: { ...reply, content: "↓ Replying to blocked message", attachments: [], embeds: [] },
+            });
+        }
     },
 
     gatewayBefore: {
