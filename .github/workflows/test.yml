@@ -72,6 +72,11 @@ jobs:
                   RUSTC: missing-rustc
               run: node scripts/rushc.mjs --release
 
+            - name: Test with pinned Stardust
+              if: hashFiles('stardust.json') != ''
+              run: >-
+                  node scripts/stardust.mjs test -- bridge::engine::
+
     Images:
         name: Images tool
         runs-on: ubuntu-latest
