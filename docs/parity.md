@@ -83,7 +83,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | consoleShortcuts | Uses the selected channel, guild and message stores and supports store lookup. Browser debugging and Webpack helpers are unavailable. |
 | contentWarning | Checks text, reply previews, polls, embeds, attachment names and descriptions, and forwards. Covers whole rows with a hover or click placeholder. Native blur is missing and the first render can precede filtering. |
 | copyEmojiMarkdown | Copies selected Unicode, shortcodes and custom emoji markup. A custom shortcode resolves only when the message has one matching emoji. The picker still needs a cached guild emoji and a native emoji ID. |
-| copyFileContents | Adds per-file buttons and a file picker for messages with several text files, including forwards. The native preview modal lacks a copy button. |
+| copyFileContents | Adds per-file buttons and a file picker for messages with several text files, including forwards. Each copied file shows a checkmark and ignores repeat clicks for two seconds. The native preview modal lacks a copy button. |
 | copyStatusUrls | Adds links to user and activity menus and requests missing button URLs on click. Right click on the activity button itself is missing. |
 | crashHandler | Closes a failed plugin dialog and identifies its owner. Users can open Home from the notification. Other client state and native crashes are outside this recovery path. |
 | cursorBuddy | Supports Oneko colors and idle animations. Horse window shake is missing. Overlay rendering needs live checks on Windows arm64, Linux arm64 and Intel Mac. |
