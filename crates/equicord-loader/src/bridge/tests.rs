@@ -6979,11 +6979,6 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
             .find(|e| e["id"] == id)
             .map(|e| e["meta"]["label"].clone())
     };
-    assert!(
-        label("show-timeout-duration-m_batch4")
-            .and_then(|l| l.as_str().map(|l| l.ends_with(" timeout remaining")))
-            .unwrap_or(false)
-    );
     assert_eq!(label("user-messages-pronouns-m_batch4"), Some(json!("they/them")));
     let decorations = || {
         let entries = crate::plugin_api::extensions::visible_for_slot("message_decoration");
@@ -6992,6 +6987,30 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     decorations();
     crate::plugin_api::nickname_icons::test_icons(200);
     rig.pump();
+    let clock = decorations()
+        .into_iter()
+        .find(|e| e.owner == "ShowTimeoutDuration")
+        .unwrap();
+    let parts = &clock.meta["node"]["children"];
+    assert_eq!(parts[0]["tooltip"], parts[1]["text"]);
+    assert!(parts[1]["text"].as_str().unwrap().ends_with(" timeout remaining"));
+    settings_model::put("plugins.ShowTimeoutDuration.displayStyle", json!("tooltip"));
+    crate::plugin_api::message_accessories::refresh_decorations(None);
+    decorations();
+    rig.pump();
+    let clock = decorations()
+        .into_iter()
+        .find(|e| e.owner == "ShowTimeoutDuration")
+        .unwrap();
+    assert_eq!(clock.meta["node"]["type"], "icon");
+    rig.after(
+        "GUILD_MEMBER_UPDATE",
+        r#"{"guild_id":"g1","user":{"id":"200"},"communication_disabled_until":null}"#,
+    );
+    decorations();
+    rig.pump();
+    assert!(!decorations().iter().any(|e| e.owner == "ShowTimeoutDuration"));
+    settings_model::write_quiet("plugins.ShowTimeoutDuration.displayStyle", None);
     let decoration = decorations()
         .into_iter()
         .find(|e| e.owner == "PlatformIndicators")
