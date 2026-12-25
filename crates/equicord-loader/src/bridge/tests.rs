@@ -9703,6 +9703,52 @@ fn batch7_rest_and_navigation_plugins_husk_dms_and_newplugins() {
 }
 
 #[test]
+fn notification_titles_skip_focused_muted_and_disabled_alerts() {
+    use crate::api::state;
+    use crate::plugin_api::notifications::{CARDS, card};
+
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "READY",
+        r#"{"user":{"id":"100"},"guilds":[{"id":"12","name":"Club","channels":[{"id":"34","name":"chat","type":0}]}]}"#,
+    );
+    state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"56","channel_id":"34","guild_id":"12","content":"hi","author":{"id":"78","username":"Amy"}}"#,
+    );
+    rig.builtin("NotificationTitle");
+    settings_model::put("notifications.useNative", json!("never"));
+    CARDS.store(true, std::sync::atomic::Ordering::Relaxed);
+    card::drain();
+    for (focused, mut entry) in [
+        (true, json!({})),
+        (false, json!({"muted":true})),
+        (false, json!({"message_notifications":2})),
+        (
+            false,
+            json!({"muted":true,"mute_config":{"end_time":"2000-01-01T00:00:00Z"}}),
+        ),
+    ] {
+        entry["channel_id"] = json!("34");
+        state::ingest(
+            "USER_GUILD_SETTINGS_UPDATE",
+            &json!({"guild_id":"12","channel_overrides":[entry]}).to_string(),
+        );
+        rig.after(
+            "equicord:notification",
+            &json!({"channelId":"34","messageId":"56","focused":focused}).to_string(),
+        );
+    }
+    CARDS.store(false, std::sync::atomic::Ordering::Relaxed);
+    settings_model::remove("notifications.useNative");
+    state::reset();
+    let cards = card::drain();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].title, "AMY\n(#CHAT, CLUB)");
+}
+
+#[test]
 fn auto_jump_opens_the_channel_of_a_notification_unless_focused_or_muted() {
     let mut rig = Rig::new();
     static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
