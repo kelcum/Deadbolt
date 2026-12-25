@@ -32,8 +32,7 @@ interface DecorPreset {
     authorIds?: string[];
 }
 
-let userDecorations: Record<string, string> = {};
-const fetchedAt = new Map<string, number>();
+const nextFetch = new Map<string, number>();
 const fetchQueue = new Set<string>();
 let fetchTimer: number | undefined;
 let cdnUrl = DEFAULT_CDN_URL;
@@ -115,12 +114,13 @@ async function fetchDecorUsers(ids: string[]): Promise<void> {
         const map = await res.json<Record<string, string | null>>();
         if (map && typeof map === "object") {
             const now = Date.now();
+            const images: Record<string, string | null> = {};
             for (const uid of ids) {
-                fetchedAt.set(uid, now);
+                nextFetch.set(uid, now + DECORATION_FETCH_COOLDOWN);
                 const asset = map[uid];
-                if (typeof asset === "string" && asset) userDecorations[uid] = asset;
-                else delete userDecorations[uid];
+                images[uid] = typeof asset === "string" && asset ? decorateUrl(asset) : null;
             }
+            equicord.native.setMemberDecorations?.(images);
         }
     } catch (e) {
         log.error("Failed to fetch Decor users", e);
@@ -146,15 +146,16 @@ async function fetchOwnDecorations(): Promise<void> {
 
 function queueUserFetch(userId: string, force = false): void {
     if (!userId || !active) return;
-    const last = fetchedAt.get(userId);
-    if (!force && last && Date.now() - last < DECORATION_FETCH_COOLDOWN) return;
+    const now = Date.now();
+    if (!force && (nextFetch.get(userId) ?? 0) > now) return;
+    nextFetch.set(userId, now + 60_000);
     fetchQueue.add(userId);
     if (fetchTimer === undefined) {
         fetchTimer = setTimeout(() => {
             fetchTimer = undefined;
             const batch = [...fetchQueue];
             fetchQueue.clear();
-            if (batch.length) void fetchDecorUsers(batch);
+            for (let i = 0; i < batch.length; i += 50) void fetchDecorUsers(batch.slice(i, i + 50));
         }, 300);
     }
 }
@@ -172,7 +173,6 @@ async function loadPresets(): Promise<void> {
 
 async function selectDecoration(decoration: Decoration | null): Promise<void> {
     if (selectedDecoration === decoration) return;
-    selectedDecoration = decoration;
     const boundary = `----EquicordDecor${Date.now().toString(36)}`;
     const body =
         `--${boundary}\r\n` +
@@ -180,18 +180,19 @@ async function selectDecoration(decoration: Decoration | null): Promise<void> {
         `${decoration?.hash ?? "null"}\r\n` +
         `--${boundary}--\r\n`;
     const meId = UserStore.getCurrentUser()?.id || "";
-    if (meId) {
-        if (decoration) userDecorations[meId] = decorationToAsset(decoration);
-        else delete userDecorations[meId];
-        fetchedAt.set(meId, Date.now());
-    }
+    if (!meId) return;
     try {
         await fetchAuthApi("/users/@me/decoration", {
             method: "PUT",
             headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
             body,
         });
+        if (!active || meId !== UserStore.getCurrentUser()?.id) return;
+        selectedDecoration = decoration;
+        nextFetch.set(meId, Date.now() + DECORATION_FETCH_COOLDOWN);
+        equicord.native.setMemberDecorations?.({ [meId]: decoration ? decorateUrl(decorationToAsset(decoration)) : null });
     } catch (e) {
+        showToast?.("Could not update decoration", "danger");
         log.error("Failed to set Decor decoration", e);
     }
 }
@@ -435,13 +436,18 @@ definePlugin({
             fetchTimer = undefined;
         }
         fetchQueue.clear();
-        fetchedAt.clear();
-        userDecorations = {};
+        nextFetch.clear();
+        equicord.native.setMemberDecorations?.(null);
         presets = [];
         ownDecorations = [];
         selectedDecoration = null;
         cdnUrl = DEFAULT_CDN_URL;
         clientId = DEFAULT_CLIENT_ID;
+    },
+
+    renderMemberListDecorator({ user, type }) {
+        if (type === "guild" && user?.id) queueUserFetch(user.id);
+        return null;
     },
 
     gateway: {

@@ -272,6 +272,7 @@ fn on_attach() {
         status.push(patches::custom_user_colors::install(host));
         status.push(patches::better_activities::install(host));
         status.push(patches::banners_everywhere::install(host));
+        status.push(patches::decor::install(host));
         status.push(patches::no_role_headers::install(host));
         status.push(patches::force_owner_crown::install(host));
         status.push(patches::clickable_roles::install(host));
