@@ -1301,12 +1301,12 @@ definePlugin({
     start() {
         const target = Settings.plugins.RichPresence;
         if (!target._migrated) {
-            const configured = Object.entries(settings.def).filter(([key, option]) => {
+            const configured = new Set(Object.entries(settings.def).filter(([key, option]) => {
                 if (!key.includes("_") || target[key] == null) return false;
                 if ("default" in option) return target[key] !== option.default;
                 if ("options" in option) return target[key] !== option.options.find(item => "default" in item && item.default)?.value;
                 return false;
-            });
+            }).map(([key]) => key));
             for (const [name, prefix, fields] of [
                 ["AudioBookShelfRichPresence", "abs", ["serverUrl", "username", "password"]],
                 ["StatsfmPresence", "sfm", ["username", "shareUsername", "shareSong", "hideWithSpotify", "hideWithExternalRPC", "statusName", "nameFormat", "useListeningStatus", "missingArt", "showStatsFmLogo", "alwaysHideArt"]],
@@ -1315,11 +1315,13 @@ definePlugin({
                 ["TosuRPC", "tosu", []],
             ] as const) {
                 const source = Settings.plugins[name];
-                if (!source || configured.some(([key]) => key.startsWith(prefix + "_"))) continue;
+                if (!source) continue;
+                if (["serverUrl", "username", "password", "apiKey", "userId"].some(field => configured.has(`${prefix}_${field}`))) continue;
                 if (source.enabled) target[prefix + "_enabled"] = true;
                 for (const field of fields) {
                     const key = field === "showStatsFmLogo" ? "showLogo" : field === "overrideRichPresenceType" ? "overrideType" : field;
-                    if (source[field] != null) target[prefix + "_" + key] = source[field];
+                    const destination = `${prefix}_${key}`;
+                    if (source[field] != null && !configured.has(destination)) target[destination] = source[field];
                 }
             }
             target._migrated = true;
