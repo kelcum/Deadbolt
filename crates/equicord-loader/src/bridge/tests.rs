@@ -8850,6 +8850,36 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
 }
 
 #[test]
+fn better_youtube_embeds_updates_history_and_keeps_each_description() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.BetterYouTubeEmbeds.youtubeDescription", true);
+    rig.builtin("BetterYouTubeEmbeds");
+    crate::api::state::ingest("MESSAGE_CREATE", &json!({
+        "id": "92", "channel_id": "91", "embeds": [{"type":"video","video":{"url":"https://youtube.com/embed/123456789ab?start=8"}}]
+    }).to_string());
+    let entries = crate::plugin_api::extensions::visible_for_slot("message_accessory");
+    crate::plugin_api::message_accessories::resolve(91, 92, entries, || None);
+    rig.pump();
+    let node = rig.message_accessory(
+        "BetterYouTubeEmbeds",
+        91,
+        93,
+        json!({"embeds": [
+            {"type":"video","description":"Short"},
+            {"type":"video","rawDescription":"Long enough to need a separate button"},
+            {"type":"image","description":"Not a video"}
+        ]}),
+    );
+    assert_eq!(node["children"].as_array().unwrap().len(), 2);
+    assert_eq!(node["children"][0]["text"], "Short");
+    assert_eq!(node["children"][1]["action"], "91:93:1");
+    assert_eq!(
+        crate::api::state::query("message", "91", "92")["embeds"][0]["video"]["url"],
+        "https://www.youtube-nocookie.com/embed/123456789ab?start=8"
+    );
+}
+
+#[test]
 fn better_settings_groups_native_rows_and_keeps_other_actions() {
     let mut rig = Rig::new();
     rig.builtin("BetterSettings");
