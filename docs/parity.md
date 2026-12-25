@@ -247,7 +247,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | superReactionTweaks | Premium users can default to Super Reactions and switch back in MoreQuickReactions. The limit filters incoming burst colors without changing reaction types. Missing the native picker default and simultaneous animation limit. |
 | supportHelper | Debug info includes Phoenix version, channel, build ID, loader build date, debug and age warnings, activity sharing and embed checks. Missing crash reason, contributor DM warning, support message guards and update prompts. Plugin list upload unverified live. |
 | textReplace | Rules apply to live and historical rows once the author and original text are cached. Up to 32 replacements can be displayed at once. Native history rendering needs live verification. |
-| themeLibrary | name search shows up to 50 themes, no filters, previews, install, likes, info modal or authorization flow. Toolbox opens the tab in a modal |
+| themeLibrary | Paged catalog, author and tag search, filters, previews, info, like counts and online theme add/remove. Missing sign-in, voting and submission. Toolbox opens the tab in a modal. |
 | tidalEmbeds | no in-message playable TIDAL player, a button opens the embed in the browser; native TIDAL embed only replaced on live gateway messages |
 | timezones | Set Local Timezone has no timezone picker, it only takes a timezone from the clipboard or the system timezone; message header time has no hover tooltip with the full date; profile time is a profile section button with a dialog instead of the time drawn on the banner |
 | title | window title prefix only applied on macOS (NSWindow setTitle hook), nothing on Windows or Linux |
