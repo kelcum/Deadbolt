@@ -399,7 +399,7 @@ declare namespace Equicord {
         headerBarButton?: Equicord.HeaderBarButtonData;
         /** Added near Member Since in user profiles. Higher priorities render first. */
         renderProfileSection?: { render: Equicord.ProfileSectionFactory; priority?: number; includeModal?: boolean; };
-        renderProfileTab?: { label: string; render: Equicord.ProfileTabFactory; priority?: number; };
+        renderProfileTab?: { label: string; render: Equicord.ProfileTabFactory; priority?: number; isVisible?: Equicord.ProfileTabVisibility; };
         /** Added after the profile sections. Higher priorities render first. */
         renderProfileCollection?: { render: Equicord.ProfileCollectionFactory; priority?: number; };
     }
@@ -1295,13 +1295,15 @@ declare namespace Equicord {
 
     interface ProfileTabProps extends ProfileSectionProps {
         readonly user: Record<string, any> & { readonly id: string; };
+        readonly isSelected: boolean;
     }
 
+    type ProfileTabVisibility = (props: ProfileTabProps) => boolean | Promise<boolean>;
     type ProfileTabResult = ProfileSection | { label: string; content: ProfileSection; };
     type ProfileTabFactory = (props: ProfileTabProps) => ProfileTabResult | Promise<ProfileTabResult>;
 
     interface ProfileTabRegistry {
-        addProfileTab(id: string, label: string, render: ProfileTabFactory, priority?: number): void;
+        addProfileTab(id: string, label: string, render: ProfileTabFactory, priority?: number, isVisible?: ProfileTabVisibility): void;
         removeProfileTab(id: string): boolean;
     }
 

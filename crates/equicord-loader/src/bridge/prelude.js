@@ -2051,7 +2051,7 @@
             const profileTabFactories = new Map();
             let stopRenderingProfileSections;
             function answerProfileSections({ userId, isSideBar, isModal = false, request, factories }) {
-                for (const [owner, id, isCollection, isTab = false] of factories) {
+                for (const [owner, id, isCollection, isTab = false, isSelected = false] of factories) {
                     if (owner !== manifest.name) continue;
                     const render = (isTab ? profileTabFactories : isCollection ? profileCollectionFactories : profileSectionFactories).get(id);
                     if (!render) continue;
@@ -2060,6 +2060,7 @@
                         let label;
                         try {
                             const props = isCollection || isTab ? { user: stores.user(userId) ?? { id: userId }, userId, isSideBar, isModal } : { userId, isSideBar, isModal };
+                            if (isTab) props.isSelected = isSelected;
                             let result = await render(props);
                             if (isTab && result && typeof result === "object" && !result.type && "content" in result) {
                                 label = typeof result.label === "string" ? result.label.trim() : "";
@@ -2080,11 +2081,15 @@
                 stopRenderingProfileSections = undefined;
             }
             const profileTabs = Object.freeze({
-                addProfileTab(id, label, render, priority = 0) {
+                addProfileTab(id, label, render, priority = 0, isVisible) {
                     if (typeof id !== "string" || !id.trim() || typeof label !== "string" || !label.trim() || typeof render !== "function") {
                         throw new TypeError("A profile tab needs an id, a label and a render function.");
                     }
-                    profileTabFactories.set(id, render);
+                    if (isVisible !== undefined && typeof isVisible !== "function") throw new TypeError("Profile tab visibility must be a function.");
+                    profileTabFactories.set(id, isVisible ? async props => {
+                        if (!await isVisible(props)) return null;
+                        return props.isSelected ? render(props) : { type: "text", text: "Loading...", color: "muted" };
+                    } : render);
                     stopRenderingProfileSections ??= listen("after")("equicord:render-profile-sections", answerProfileSections);
                     const encodedPriority = Math.abs(priority) === Infinity ? String(priority) : priority;
                     host.extensionOp("addProfileSection", JSON.stringify({ id, label: label.trim(), priority: encodedPriority, isTab: true }));
@@ -3137,8 +3142,8 @@
                 equicord.ui.profileSections.addProfileSection(manifest.name, render.bind(plugin), priority, includeModal);
             }
             if (plugin.renderProfileTab) {
-                const { label, render, priority } = plugin.renderProfileTab;
-                equicord.ui.profileTabs.addProfileTab(manifest.name, label, render.bind(plugin), priority);
+                const { label, render, priority, isVisible } = plugin.renderProfileTab;
+                equicord.ui.profileTabs.addProfileTab(manifest.name, label, render.bind(plugin), priority, isVisible?.bind(plugin));
             }
             if (plugin.renderProfileCollection) {
                 const { render, priority } = plugin.renderProfileCollection;
