@@ -54,6 +54,7 @@ struct Draft {
 struct Pane {
     channel: u64,
     handle: [u64; 4],
+    selection: [usize; 2],
     seen: Instant,
 }
 
@@ -270,7 +271,7 @@ pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
     // SAFETY: the caller's promise. The lookup takes the App's entity map and the two halves of the editor's id,
     // and returns null for a released or leased entity. The text is a String at the located offset, checked before
     // it is read, and the editor is not changed while it is drawn.
-    let (handle, bytes) = unsafe {
+    let (handle, bytes, selection) = unsafe {
         let app = (cx as *const usize).read();
         let handle = ((pane + fields.editor) as *const [u64; 4]).read_unaligned();
         let state = editor_state(fields, app, handle[0]);
@@ -278,26 +279,46 @@ pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
             return;
         }
         let [pointer, len] = (state.add(fields.text) as *const [usize; 2]).read_unaligned();
-        if len > TEXT_LIMIT || pointer == 0 && len != 0 {
+        if len > TEXT_LIMIT || pointer == 0 {
             return;
         }
-        (handle, std::slice::from_raw_parts(pointer as *const u8, len))
+        let selection = EDITS
+            .get()
+            .map(|edits| (state.add(edits.selection) as *const [usize; 2]).read_unaligned())
+            .filter(|[start, end]| start < end && *end <= len)
+            .unwrap_or_default();
+        (handle, std::slice::from_raw_parts(pointer as *const u8, len), selection)
     };
-    let switched = {
+    let previous = {
         let mut panes = PANES.lock().unwrap_or_else(|error| error.into_inner());
         if panes.len() >= MOST_PANES && !panes.contains_key(&handle[0]) {
             panes.clear();
         }
         let seen = Instant::now();
-        panes
-            .insert(handle[0], Pane { channel, handle, seen })
-            .is_none_or(|pane| pane.channel != channel)
+        panes.insert(
+            handle[0],
+            Pane {
+                channel,
+                handle,
+                selection,
+                seen,
+            },
+        )
     };
+    let switched = previous.as_ref().is_none_or(|pane| pane.channel != channel);
     let mut drafts = DRAFTS.lock().unwrap_or_else(|error| error.into_inner());
     let changed = drafts
         .get(&channel)
         .map_or(!bytes.is_empty(), |draft| draft.text.as_bytes() != bytes);
     if !changed && !switched {
+        if previous.is_some_and(|pane| pane.selection != selection) {
+            let Some(draft) = drafts.get(&channel) else { return };
+            let selected = selection_length(&draft.text, selection);
+            let length = draft.text.encode_utf16().count();
+            drop(drafts);
+            let data = json!({ "channelId": channel.to_string(), "selected": selected, "length": length });
+            gateway::emit("equicord:draft-selection", &data.to_string());
+        }
         return;
     }
     if changed && !drafts.contains_key(&channel) && drafts.len() >= MOST_CHANNELS {
@@ -307,7 +328,8 @@ pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
         }
     }
     let text = String::from_utf8_lossy(bytes).into_owned();
-    let data = json!({ "channelId": channel.to_string(), "draft": text }).to_string();
+    let selected = selection_length(&text, selection);
+    let data = json!({ "channelId": channel.to_string(), "draft": text, "selected": selected }).to_string();
     if changed {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -316,6 +338,10 @@ pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
     }
     drop(drafts);
     gateway::emit("equicord:draft-change", &data);
+}
+
+fn selection_length(text: &str, [start, end]: [usize; 2]) -> usize {
+    text.get(start..end).map_or(0, |part| part.encode_utf16().count())
 }
 
 /// # Safety
@@ -582,6 +608,16 @@ mod tests {
         assert!(drafts[&1].text.is_empty());
         assert_eq!(drafts[&2].text, "unopened");
         assert!(!drafts.contains_key(&3));
+    }
+
+    #[test]
+    fn selection_uses_javascript_string_lengths() {
+        let text = "a🦀é";
+        assert_eq!(super::selection_length(text, [1, 5]), 2);
+        assert_eq!(super::selection_length(text, [1, 7]), 3);
+        assert_eq!(super::selection_length(text, [2, 5]), 0);
+        assert_eq!(super::selection_length(text, [5, 5]), 0);
+        assert_eq!(super::selection_length(text, [0, 8]), 0);
     }
 
     #[test]

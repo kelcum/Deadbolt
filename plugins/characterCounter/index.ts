@@ -15,19 +15,23 @@ const settings = definePluginSettings({
     },
 });
 
-function syncCounter(channelId = SelectedChannelStore.getChannelId(), draft?: string) {
-    const text = draft ?? (channelId ? DraftStore.getDraft(channelId, DraftType.ChannelMessage) : "");
-    if (!text) {
+function syncCounter(channelId = SelectedChannelStore.getChannelId(), length?: number, selected = 0) {
+    length ??= channelId ? DraftStore.getDraft(channelId, DraftType.ChannelMessage).length : 0;
+    if (!length) {
         removeChatBarButton(BUTTON_ID);
         return;
     }
     const charMax = UserStore.getCurrentUser()?.premium_type === 2 ? 4000 : 2000;
-    const percentage = text.length / charMax * 100;
+    const percentage = length / charMax * 100;
     const color = !settings.store.colorEffects || percentage < 50 ? "muted" : percentage < 75 ? "warn" : percentage < 90 ? "#f57731" : "danger";
     addChatBarButton(BUTTON_ID, {
         chat: "main",
-        node: { type: "text", text: `${text.length}/${charMax}`, size: 12, color },
+        node: { type: "text", text: `${selected ? selected + "/" : ""}${length}/${charMax}`, size: 12, color },
     });
+}
+
+function updateCounter({ channelId, draft, length, selected }: { channelId: string; draft?: string; length?: number; selected?: number; }) {
+    if (channelId === SelectedChannelStore.getChannelId()) syncCounter(channelId, draft?.length ?? length, selected);
 }
 
 definePlugin({
@@ -47,9 +51,8 @@ definePlugin({
     },
 
     gateway: {
-        "equicord:draft-change"({ channelId, draft }: { channelId: string; draft: string; }) {
-            if (channelId === SelectedChannelStore.getChannelId()) syncCounter(channelId, draft);
-        },
+        "equicord:draft-change": updateCounter,
+        "equicord:draft-selection": updateCounter,
         USER_UPDATE() {
             syncCounter();
         },

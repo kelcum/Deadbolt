@@ -72,6 +72,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Check a user's permissions in a guild or channel | `PermissionStore.can` and `PermissionStore.computePermissions` from `@api/Stores`, with `PermissionsBits` from `@utils/constants` | `plugins/betterRoleContext` |
 | Check whether Phoenix's window is in the foreground | `WindowStore.isFocused` | `plugins/moyai` |
 | Read or watch the chat input's text by channel | `DraftStore.getDraft` and `DraftStore.getDrafts` from `@api/Stores`, the `equicord:draft-change` event | `plugins/draftNavigator` |
+| Count selected characters | `equicord:draft-change` includes `selected`. Selection changes without edits emit `equicord:draft-selection` with `channelId`, `selected` and `length` in UTF-16 units. | `plugins/characterCounter` |
 | Insert text at the cursor of the chat input, or replace the whole draft | `insertTextIntoChatInputBox` from `@utils/discord`, `equicord.composer.setDraft` | `plugins/quickMention` |
 | Read, watch or set streamer mode | `StreamerModeStore.enabled`, the `equicord:streamer-mode` event, `setStreamerMode` from `@utils/native` | `plugins/streamerModeOnStream` |
 | Draw users' banners behind their member list rows | `setMemberBanners` from `@utils/native` | `plugins/bannersEverywhere` |
