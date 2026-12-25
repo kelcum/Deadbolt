@@ -20,10 +20,21 @@ static PHOENIX_PACKAGE: LazyLock<Value> = LazyLock::new(|| {
     });
     #[cfg(windows)]
     let version = product_version(&exe);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let version = bundle_version(&exe);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let version = None::<String>;
     serde_json::json!({ "channel": channel, "version": version })
 });
+
+#[cfg(any(test, target_os = "macos"))]
+fn bundle_version(exe: &std::path::Path) -> Option<String> {
+    let plist = std::fs::read_to_string(exe.parent()?.parent()?.join("Info.plist")).ok()?;
+    let (_, value) = plist.split_once("<key>CFBundleShortVersionString</key>")?;
+    let (version, _) = value.trim_start().strip_prefix("<string>")?.split_once("</string>")?;
+    (version.split('.').count() >= 3 && version.split('.').all(|part| part.parse::<u32>().is_ok()))
+        .then(|| version.to_owned())
+}
 
 #[cfg(windows)]
 fn product_version(exe: &std::path::Path) -> Option<String> {
@@ -702,6 +713,21 @@ mod tests {
             "magnet:?xt=urn:x:1\n",
         ] {
             assert!(!super::is_magnet_url(url));
+        }
+    }
+
+    #[test]
+    fn reads_phoenix_bundle_version() {
+        let Some(path) = std::env::var_os("EQUICORD_TEST_MACHO") else {
+            return;
+        };
+        let path = std::path::Path::new(&path);
+        if path
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .is_some_and(|dir| dir == "MacOS")
+        {
+            assert!(super::bundle_version(path).is_some());
         }
     }
 

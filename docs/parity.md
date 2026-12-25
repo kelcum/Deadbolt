@@ -99,7 +99,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | directFileDownload | Reuses individual download rows for Discord attachments and groups files without a matching row. The inline download button still uses Phoenix's handler. Files over the fetch limit fall back to the browser. |
 | disableCallIdle | The native CallIdleManager hook skips the 180-second disconnect timer. The separate AFK channel move is unverified. |
 | disableCameras | Hides other users' video in guild and DM call snapshots and voice updates. Uses gateway states instead of the RTC identify patch. Manually reopening a camera is unverified. |
-| discordDevBanner | Shows the configured banner in the header. Uses the Phoenix binary ID for {buildHash}. The client version and build number are available on Windows. |
+| discordDevBanner | Shows the configured banner in the header. Uses the Phoenix binary ID for {buildHash} and text symbols for icons. The client version and build number come from Windows product metadata or the macOS bundle. |
 | downloadAllAttachments | attachments over the 32 MiB plugin fetch limit fail, and large ones can exceed the 256 MiB plugin heap long before upstream's 1 GiB cap |
 | draftNavigator | Lists saved drafts and opens from settings, the toolbox and the chat bar. On arm64, unsaved changes are missing until Phoenix writes drafts to disk. |
 | dragFavoriteEmotes | Select an emote in the editor and drag its position slider to reorder favorites. Direct dragging in the native picker is missing. |
