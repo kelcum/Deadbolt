@@ -6114,6 +6114,37 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
 }
 
 #[test]
+fn voice_message_transcriber_shows_full_cached_history_and_clears_it() {
+    let mut rig = Rig::new();
+    let plugin = "VoiceMessageTranscriber";
+    let text = "long transcript ".repeat(30);
+    let dir = rig.home.join("plugins-data");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("VoiceMessageTranscriber.json"),
+        json!({"whisperCache":{"123456789012345678":text}}).to_string(),
+    )
+    .unwrap();
+    settings_model::set("plugins.VoiceMessageTranscriber.embed", true);
+    settings_model::set("plugins.VoiceMessageTranscriber.maintainHorizontal", true);
+    rig.builtin(plugin);
+    let node = rig.message_accessory(
+        plugin,
+        234567890123456789,
+        123456789012345678,
+        json!({"flags":8192,"attachments":[{"url":"https://example.org/audio.ogg","content_type":"audio/ogg"}]}),
+    );
+    assert_valid_ui_node(&node, plugin);
+    assert_eq!(node["width"], 300);
+    assert_eq!(node["children"][0]["text"], text);
+    rig.ui_action(plugin, "deleteModalFiles", "clear", None);
+    assert_eq!(rig.storage(plugin)["whisperCache"], json!({}));
+    settings_model::remove("plugins.VoiceMessageTranscriber.embed");
+    settings_model::remove("plugins.VoiceMessageTranscriber.maintainHorizontal");
+    crate::api::state::reset();
+}
+
+#[test]
 fn background_voice_player_seeks_changes_speed_and_releases_the_player() {
     use crate::plugin_api::extensions::{all_entries, visible_for_slot};
     use crate::plugin_api::message_accessories::{POPOVER, resolve_nodes};
