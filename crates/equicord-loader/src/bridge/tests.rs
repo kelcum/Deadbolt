@@ -21908,6 +21908,24 @@ fn keep_current_channel_restores_on_switch_and_waits_for_the_guild() {
     state::ingest("GUILD_CREATE", guild);
     rig.after("GUILD_CREATE", guild);
     assert_eq!(CHANNELS.lock().unwrap().len(), 1);
+    let ready = r#"{"user":{"id":"400"},"guilds":[]}"#;
+    state::ingest("READY", ready);
+    rig.after("READY", ready);
+    let dm = r#"{"id":"33","type":1,"recipient_ids":["5"]}"#;
+    state::ingest("CHANNEL_CREATE", dm);
+    rig.after("CHANNEL_CREATE", dm);
+    rig.after("CHANNEL_CREATE", dm);
+    rig.after("equicord:channel-select", r#"{"channelId":"45","guildId":"20"}"#);
+    let ready = r#"{"user":{"id":"500"},"guilds":[]}"#;
+    state::ingest("READY", ready);
+    rig.after("READY", ready);
+    let thread = r#"{"id":"45","guild_id":"20","type":11,"parent_id":"21"}"#;
+    state::ingest("THREAD_CREATE", thread);
+    rig.after("THREAD_CREATE", thread);
+    assert_eq!(
+        CHANNELS.lock().unwrap().as_slice(),
+        [json!(["21", "20"]), json!(["33", null]), json!(["45", "20"])]
+    );
     state::reset();
 }
 

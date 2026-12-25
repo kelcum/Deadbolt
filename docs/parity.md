@@ -152,7 +152,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | iRememberYou | Groups users by server with avatars, profile actions and search. Includes replies without a channel ID and skips forwards. The list is in plugin settings. Initial collection matches upstream's 1000 members per owned server. |
 | ircColors | Colors cached message authors and guild member names. Preserving role colors affects only plain member names when the renderer exposes a verified color tag. Native colors need live verification. |
 | jumpToTop | Uses native Phoenix navigation and skips forum posts. Requests the first message before jumping. The fallback to the channel ID still needs live verification. |
-| keepCurrentChannel | Restores the last selected channel on startup and account change, including guilds loaded after READY. Favorites fallback and live account switching need verification. |
+| keepCurrentChannel | Restores the last selection on startup and account change, including guilds, DMs and threads loaded after READY. Favorites fallback and live account switching need verification. |
 | keyboardNavigation | The hotkey opens a searchable palette with native settings pages and Quick CSS. Missing server navigation, settings folder and update checks. |
 | keywordNotify | Match history opens messages through native Phoenix navigation. The inbox tab and rendered message previews are missing. |
 | lastActive | Check channel, thread and user menu labels on hover and at rest for `#aa6746` |
