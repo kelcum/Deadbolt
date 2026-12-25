@@ -43,7 +43,9 @@ static SELECT_FAVORITES: AtomicBool = AtomicBool::new(false);
 static MODE_OFFSET: AtomicUsize = AtomicUsize::new(0);
 
 fn current() -> Option<ExtensionEntry> {
-    extensions::visible_for_slot(SLOT).into_iter().next()
+    extensions::visible_for_slot(SLOT)
+        .into_iter()
+        .find(|entry| entry.owner != "GifCollections")
 }
 
 pub(crate) fn redraw() {
@@ -89,6 +91,14 @@ fn close_providers(app: *mut c_void) {
 
 fn click(action: &str, app: *mut c_void) {
     match action {
+        "collections" => {
+            if let Some(entry) = extensions::visible_for_slot(SLOT)
+                .into_iter()
+                .find(|entry| entry.owner == "GifCollections")
+            {
+                dispatch(&entry, action, None);
+            }
+        }
         "providers" => {
             PROVIDERS_OPEN.fetch_xor(true, Relaxed);
         }
@@ -574,7 +584,13 @@ unsafe extern "C-unwind" fn render(
     context: *const *mut c_void,
 ) -> *mut [u64; 4] {
     let original = ORIGINAL.get().expect("GIF picker renderer installed before use");
-    let Some(entry) = current().filter(|_| gpui::controls_ready()) else {
+    let entries = extensions::visible_for_slot(SLOT);
+    let collections = entries.iter().find(|entry| entry.owner == "GifCollections");
+    let only_collections = collections.is_some_and(|entry| entry.meta["onlyCollections"] == true);
+    let provider = entries
+        .iter()
+        .find(|entry| entry.owner != "GifCollections" && !only_collections);
+    if entries.is_empty() || !gpui::controls_ready() {
         VIEW.store(0, Relaxed);
         // SAFETY: forward all arguments to the native renderer.
         return unsafe { original(out, view, window, context) };
@@ -596,22 +612,38 @@ unsafe extern "C-unwind" fn render(
         PROVIDERS_OPEN.store(false, Relaxed);
         SCROLL_REQUEST.store(u64::MAX, Relaxed);
         set_draft("");
-        dispatch(&entry, "open", None);
+        if let Some(entry) = provider {
+            dispatch(entry, "open", None);
+        }
     }
     let g = Gpui;
-    let favorites = NATIVE_FAVORITES.load(Relaxed);
+    let favorites = provider.is_some() && NATIVE_FAVORITES.load(Relaxed);
     let body = gpui::render_with_app(app, || {
         gpui::with_window(app, window, || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if favorites {
-                    let back = button(&g, g.text("← Browse GIFs", 12.0, 500.0, TEXT), "browse", FIELD);
-                    g.child(g.stack(GAP), back)
-                } else {
+                let picker = provider.filter(|_| !favorites).map(|entry| {
                     // SAFETY: the native picker borrows Window for this render.
                     let height = unsafe { Gpui::layout_viewport(window) }
                         .map_or(HEIGHT, |[_, height]| (height - 120.0).clamp(64.0, HEIGHT));
                     content(&g, &entry.meta, height)
+                });
+                if collections.is_none()
+                    && let Some(picker) = picker
+                {
+                    return picker;
                 }
+                let mut panel = g.stack(GAP);
+                if collections.is_some() {
+                    let label = g.text("GIF Collections", 12.0, 500.0, TEXT);
+                    panel = g.child(panel, button(&g, label, "collections", FIELD));
+                }
+                if favorites {
+                    let back = button(&g, g.text("← Browse GIFs", 12.0, 500.0, TEXT), "browse", FIELD);
+                    panel = g.child(panel, back);
+                } else if let Some(picker) = picker {
+                    panel = g.child(panel, picker);
+                }
+                panel
             }))
         })
     });
@@ -621,9 +653,9 @@ unsafe extern "C-unwind" fn render(
         // SAFETY: fall back before writing to the native return slot.
         return unsafe { original(out, view, window, context) };
     };
-    if favorites {
+    if favorites || (provider.is_none() && !only_collections) {
         let mode_offset = MODE_OFFSET.load(Relaxed);
-        if SELECT_FAVORITES.swap(false, Relaxed) && mode_offset != 0 {
+        if SELECT_FAVORITES.swap(false, Relaxed) && favorites && mode_offset != 0 {
             // SAFETY: view is the live GifPicker. The native favourites locator
             // verified the mode field used by the BetterGifPicker hook.
             unsafe { crate::patches::better_gif_picker::set_favorites_mode(view.cast(), mode_offset) };

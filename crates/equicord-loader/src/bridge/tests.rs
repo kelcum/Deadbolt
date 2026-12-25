@@ -8251,6 +8251,64 @@ fn auto_jump_opens_the_channel_of_a_notification_unless_focused_or_muted() {
 }
 
 #[test]
+fn gif_collections_move_and_send_the_selected_gif_from_the_picker() {
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name GifCollections\n"))
+        .unwrap();
+    settings_model::set("plugins.GifCollections.enabled", true);
+    settings_model::set("plugins.GifCollections.onlyShowCollections", true);
+    rig.load(
+        "GifCollections",
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            stores: {...equicord.stores, activeChannelId: () => "123"},
+            dataStore: {
+                ...equicord.dataStore,
+                get: async () => [{name:"gc:A",gifs:["https://example.org/a.gif"]},{name:"gc:B",gifs:[]}],
+                set: async (_, cols) => equicord.storage.set("counts", cols.map(c => c.gifs.length))
+            },
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                Promise.resolve().then(async () => {
+                    for (const action of ["open:0","move:0","open:0","back","open:1","send:0"])
+                        await options.onAction(action);
+                });
+                return { update() {}, close() {} };
+            }}}
+        });"#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    let entries = crate::plugin_api::extensions::list(Some("gif_picker"), None);
+    let picker = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["owner"] == "GifCollections")
+        .unwrap();
+    assert_eq!(picker["meta"]["onlyCollections"], true);
+    rig.after(
+        "equicord:extension-action",
+        r#"{"slot":"gif_picker","owner":"GifCollections","id":"gif-collections","action":"collections"}"#,
+    );
+    rig.pump();
+    assert_eq!(rig.storage("GifCollections")["counts"], json!([0, 1]));
+    let requests = rest.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["path"], "/channels/123/messages");
+    assert_eq!(requests[0]["body"]["content"], "https://example.org/a.gif");
+    settings_model::set("plugins.GifCollections.onlyShowCollections", false);
+    rig.disable("GifCollections");
+}
+
+#[test]
 fn ghosted_rechecks_filtered_dms_without_waiting_for_another_message() {
     let mut rig = Rig::new();
     crate::api::state::reset();
