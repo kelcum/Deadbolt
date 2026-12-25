@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 97 are at parity, 201 are partial, 63 are stubs and 3 have no upstream.
+Of 364 plugins, 97 are at parity, 202 are partial, 62 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -123,6 +123,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | followVoiceUser | moves by sending raw gateway op 4 instead of Phoenix voice channel selection, unclear whether Phoenix actually connects audio in the new channel (docs/plugin-api-needs.md marks it untested) |
 | frequentQuickSwitcher | tracks channel visits locally and opens a searchable top-20 frequent channels switcher via Ctrl+Shift+K, header bar button or toolbox; replacing Phoenix's native Ctrl+K quick switcher results and reading Discord's synced guildAndChannelFrecency proto remain missing |
 | friendCodes | lists, creates, copies and revokes friend codes through a modal, header bar button, toolbox action and plugin settings using /users/@me/invites; embedding directly inside Phoenix's native Add Friend tab remains missing |
+| friendTags | manages tags, user context menus and opens a &tag switcher modal from the toolbox or header bar to open tagged users' DMs and profiles; filtering inside Phoenix's native Ctrl+K quick switcher remains missing |
 | gameActivityToggle | does not change the synced showCurrentGame user setting, only filters game activities from this client presence, so other clients and the Discord setting are unaffected |
 | ghosted | ghost icon is a nickname icon on the author instead of on the DM list entry and never shows for group DMs; ghosted users list is a text confirm dialog with only Clear All, no per DM clear button or click to open the DM |
 | gifMaker | Make GIF resizes, captions and exports the first supported message image attachment. Three system font families. No Google Fonts, speech bubbles, video, embeds, GIF picker, image menu, edited preview or send |
@@ -254,7 +255,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | f8break | metadata only, F8 does not pause the client |
 | fixCodeblockGap | only registers web CSS for pre/br elements, unclear whether the Phoenix CSS engine has such elements; markdown parse rule that swallows the newline after a codeblock not changed |
 | fixSpotifyEmbeds | volume is applied through the audio processor, which per equicord.d.ts covers plugin audio and Discord sounds, not Spotify embed playback; unclear whether Phoenix embed audio passes through it |
-| friendTags | tags can be managed but the quick switcher & filter (the plugin purpose) is not implemented, so tags are never used |
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
 | gifCollections | collections never appear in the GIF picker so saved GIFs cannot be browsed or sent; no rename, move, collection or gif info, remove gif or delete collection items; onlyShowCollections and stopWarnings not read; Add To Collection shows on any message with attachments or embeds since the menu context has no clicked image |
