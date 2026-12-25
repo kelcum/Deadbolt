@@ -302,6 +302,7 @@ unsafe extern "C-unwind" fn on_dialog_press(
 
 // The mouse down, up, move and exit listener Vecs. DISMISS's mouse_down is the second drain, the up Vec on Windows.
 fn pointer_vectors() -> Option<[usize; 4]> {
+    OVERLAY.get()?;
     #[cfg(all(windows, target_arch = "x86_64"))]
     return super::surface_hooks::surface_input::POINTER
         .get()
@@ -1417,6 +1418,11 @@ impl Gpui {
         self.attach_listener(div, up, [release as usize, 0, 0], &RELEASE_CALLBACK)
     }
 
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    pub(crate) fn clicks_ready() -> bool {
+        super::is_ready() && pointer_vectors().is_some()
+    }
+
     pub fn attach_left_click_owned(&self, div: Div, arg: &str, handler: fn(&str, *mut c_void)) -> Div {
         self.attach_mouse_up(
             div,
@@ -2094,6 +2100,15 @@ mod tests {
 
     fn record(arg: &str, _: *mut c_void) {
         *CLICKED.lock().unwrap() = arg.to_owned();
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    fn unavailable_clicks_skip_listener_allocation() {
+        assert!(!Gpui::clicks_ready());
+        let bytes = [42; size_of::<Div>()];
+        let result = Gpui.attach_mouse_up(Div(bytes), || panic!("unexpected listener"), &OWNED_LEFT_CLICK_CALLBACK);
+        assert_eq!(result.0, bytes);
     }
 
     #[test]

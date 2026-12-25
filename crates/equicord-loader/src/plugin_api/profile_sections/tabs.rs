@@ -118,7 +118,7 @@ struct Widgets {
 
 impl Panel {
     pub(super) fn new(user: u64) -> Option<Self> {
-        if !gpui::is_ready() || !crate::plugin_api::extensions::is_snowflake(user) {
+        if !Gpui::clicks_ready() || !crate::plugin_api::extensions::is_snowflake(user) {
             return None;
         }
         let Resolved { tabs, selected, .. } = resolve(user, View::Tabs);
