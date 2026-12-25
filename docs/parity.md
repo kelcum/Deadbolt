@@ -141,7 +141,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | ignoreCalls | Ignore This Call is in the DM or group menu while ringing. The incoming call popup still lacks the button. |
 | iLoveSpam | Clears flags on gateway events and cached messages when history loads. Search, profiles and uncached history still need a native flag check. |
 | imageFilename | The message hover menu shows and copies filenames or full URLs. Individual images still need direct hover tooltips. |
-| imageLink | only rewrites live MESSAGE_CREATE and UPDATE events, messages loaded from channel history or search still hide the link; also edits message content with a zero width space instead of changing rendering |
+| imageLink | Appends a zero width space to live and cached messages when history loads. Search and older history need a native rendering change. |
 | inRole | /inrole is a text command that shows a toast with up to 12 names instead of the members modal and has no role picker option; modal rows copy the ID instead of being mentions that open profiles; role menu row cannot see the clicked role so it opens a role picker; does not turn on developer mode for the role menu |
 | invisibleChat | uses its own zero width XOR encoding instead of StegCloak, so messages are not compatible with upstream InvisibleChat users; no hidden message indicator in the message content; messages outside the cached last 50 of a channel show the Decrypt button even without a hidden message |
 | inviteDefaults | forces the values on every invite create request instead of setting the invite dialog defaults, so changes made in the dialog are overwritten and the dialog does not show the defaults |
