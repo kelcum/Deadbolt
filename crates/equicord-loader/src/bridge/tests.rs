@@ -14630,6 +14630,46 @@ fn limitless_screenshare_validates_and_sorts_presets() {
 }
 
 #[test]
+fn clips_enhancements_matches_the_last_word_without_the_video_extension() {
+    let mut rig = Rig::new();
+    let plugin = "ClipsEnhancements";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name ClipsEnhancements\n"))
+        .unwrap();
+    settings_model::set("plugins.ClipsEnhancements.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord)=>{\n",
+            code,
+            r#"
+        })({...equicord, stores:{...equicord.stores,me:()=>({id:"10"}),presence:()=>({activities:[
+            {name:"Other Game",type:0,application_id:"11"},
+            {name:"Space Quest",type:0,application_id:"22"}
+        ]})}});
+    "#,
+        ]
+        .concat(),
+    );
+    let request = json!({"method":"POST","url":"/channels/1/attachments","body":{"files":[
+        {"is_clip":true,"filename":"Replay Quest.MP4","title":" "},
+        {"is_clip":true,"filename":"Replay Quest.m4v","application_id":"33"},
+        {"filename":"Replay Quest.mp4"},
+        {"is_clip":true,"title":"Unrelated","filename":"Replay Quest.mp4"}
+    ]}});
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &request.to_string()) else {
+        panic!("missing clip game");
+    };
+    let files = &serde_json::from_str::<Value>(&out).unwrap()["body"]["files"];
+    assert_eq!(files[0]["application_id"], "22");
+    assert_eq!(files[1]["application_id"], "33");
+    assert!(files[2]["application_id"].is_null());
+    assert!(files[3]["application_id"].is_null());
+    rig.disable(plugin);
+}
+
+#[test]
 fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins() {
     let mut rig = Rig::new();
     played();
