@@ -8851,12 +8851,12 @@ fn batch7_rest_and_navigation_plugins_husk_dms_and_newplugins() {
 
 #[test]
 fn auto_jump_opens_the_channel_of_a_notification_unless_focused_or_muted() {
+    let mut rig = Rig::new();
     static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     crate::plugins::natives::register("openChannel", |args| {
         OPENED.lock().unwrap().push(args.to_string());
         Ok(json!(true))
     });
-    let mut rig = Rig::new();
     crate::api::state::reset();
     crate::api::state::ingest(
         "READY",
@@ -13535,6 +13535,67 @@ fn a_context_menu_patch_moves_and_removes_rows_and_gets_the_clicks_of_rows_it_ad
     );
     assert_eq!(rig.storage("CtxMenuPatchTest")["mark"], json!("2"));
     rig.disable("CtxMenuPatchTest");
+}
+
+#[test]
+fn jump_to_top_skips_forum_posts_and_ignores_late_responses() {
+    use crate::api::{rest, state};
+    use crate::plugin_api::extensions;
+
+    let mut rig = Rig::new();
+    const CHANNEL: u64 = 100000000000000100;
+    const POST: u64 = 100000000000000101;
+    static JUMPS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    plugins::natives::register("openChannel", |args| {
+        JUMPS.lock().unwrap().push(args.clone());
+        Ok(Value::Bool(true))
+    });
+    state::reset();
+    state::ingest(
+        "CHANNEL_CREATE",
+        r#"{"id":"100000000000000100","type":0,"guild_id":"300"}"#,
+    );
+    state::ingest(
+        "CHANNEL_CREATE",
+        r#"{"id":"100000000000000101","type":11,"parent_id":"400"}"#,
+    );
+    state::ingest("CHANNEL_CREATE", r#"{"id":"400","type":15}"#);
+    extensions::record_hovered_message(0, CHANNEL, 0);
+    rig.builtin("JumpToTop");
+    let mut count = 0;
+    rest::set_test_mock(Some(move |_: &Value| {
+        count += 1;
+        if count == 2 {
+            extensions::record_hovered_message(0, POST, 0);
+        }
+        let text = r#"[{"id":"900"}]"#.to_owned();
+        Ok(rest::Response {
+            status: 200,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    for _ in 0..2 {
+        rig.click("header_bar", "JumpToTop", "jump-to-top", json!({}));
+        rig.pump();
+    }
+    assert_eq!(
+        JUMPS.lock().unwrap().as_slice(),
+        [json!([CHANNEL.to_string(), "300", "900"])]
+    );
+    rig.after(
+        "equicord:channel-select",
+        &json!({"channelId":POST.to_string()}).to_string(),
+    );
+    assert!(
+        extensions::all_entries()
+            .iter()
+            .any(|entry| entry.owner == "JumpToTop" && entry.meta["visible"] == false)
+    );
+    extensions::clear_active_channel();
+    rest::clear_test_mock();
+    state::reset();
 }
 
 #[test]
