@@ -3045,6 +3045,39 @@ fn desktop_message_notifications_fall_back_to_cards_and_skip_muted_dms() {
 }
 
 #[test]
+fn i_love_spam_preserves_high_flags_and_scrubs_cached_replies() {
+    use crate::api::state;
+
+    let mut rig = Rig::new();
+    state::reset();
+    rig.builtin("ILoveSpam");
+    let flags = (1u64 << 36) | 8;
+    for id in ["11", "12"] {
+        state::ingest(
+            "MESSAGE_CREATE",
+            &json!({
+                "id":"300", "channel_id":id, "content":"test",
+                "author":{"id":"200","public_flags":flags | (1 << 20)},
+                "referenced_message":{"author":{"id":"201","flags":1048577}},
+                "mentions":[{"id":"202","public_flags":1048576}]
+            })
+            .to_string(),
+        );
+    }
+    rig.after("equicord:messages-loaded", r#"{"channelId":"11"}"#);
+    let message = state::query("message", "11", "300");
+    assert_eq!(message["author"]["public_flags"], flags);
+    assert_eq!(message["referenced_message"]["author"]["flags"], 1);
+    assert_eq!(message["mentions"][0]["public_flags"], 0);
+    assert_eq!(message["content"], "test");
+    assert_eq!(
+        state::query("message", "12", "300")["author"]["public_flags"],
+        flags | (1 << 20)
+    );
+    state::reset();
+}
+
+#[test]
 fn gateway_rewriters_ilovespam_disable_cameras_show_song_name_and_no_nitro_upsell() {
     let mut rig = Rig::new();
     rig.builtin("ILoveSpam");
