@@ -235,6 +235,7 @@ declare namespace Equicord {
 
     /** What a context menu was opened on. */
     interface ContextMenuContext {
+        isSearchResult?: boolean;
         navId: string;
         selectedText?: string;
         activityId?: string;

@@ -2180,6 +2180,7 @@
                 const answers = data.answers[manifest.name] = {};
                 const context = enrichClick({
                     navId: data.navId,
+                    isSearchResult: data.isSearchResult,
                     selectedText: data.selectedText,
                     activityId: data.activityId,
                     applicationId: data.applicationId,
@@ -2217,6 +2218,7 @@
                 if (!patches.size && !globalPatches.size) return;
                 const context = enrichClick({
                     navId: data.navId,
+                    isSearchResult: data.isSearchResult,
                     selectedText: data.selectedText,
                     activityId: data.activityId,
                     applicationId: data.applicationId,
