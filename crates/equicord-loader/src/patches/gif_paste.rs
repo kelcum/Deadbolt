@@ -57,8 +57,7 @@ extern "C-unwind" fn gif_paste_detour(
     cx: *mut c_void,
 ) {
     let effective = if settings_model::get_or("plugins.GifPaste.enabled", false) {
-        // Normal click inserts the GIF URL into the composer; Shift+click inverts to send.
-        insert_into_composer ^ 1
+        1
     } else {
         insert_into_composer
     };

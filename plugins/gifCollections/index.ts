@@ -2,6 +2,7 @@ import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/Co
 import * as DataStore from "@api/DataStore";
 import { pickJson, saveJson } from "@api/Files";
 import { addGifPickerButton } from "@api/GifPicker";
+import { isPluginEnabled } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { MessageStore, SelectedChannelStore } from "@api/Stores";
@@ -340,6 +341,7 @@ function doImportCollections(): void {
 
 function openCollections() {
     const channel = SelectedChannelStore.getChannelId();
+    const paste = isPluginEnabled("GifPaste");
     let selected: GifCollection | undefined;
     let moving: GifEntry | undefined;
     let targets: GifCollection[] = [];
@@ -365,7 +367,7 @@ function openCollections() {
                     type: "row", align: "center", gap: 8, children: [
                         { type: "image", src: gif.thumbnail || gif.src, width: 96, height: 72, radius: 4 },
                         { type: "text", text: `${gif.width} x ${gif.height}`, color: "muted" },
-                        { type: "button", id: `send-${i}`, label: "Send", action: `send:${i}`, disabled: !channel || channel === "0" },
+                        { type: "button", id: `send-${i}`, label: paste ? "Insert" : "Send", action: `send:${i}`, disabled: !channel || channel === "0" },
                         { type: "button", id: `copy-${i}`, label: "Copy Link", action: `copy:${i}`, variant: "secondary" },
                         { type: "button", id: `move-${i}`, label: "Move", action: `move:${i}`, variant: "secondary", disabled: collections.length < 2 },
                         { type: "button", id: `remove-${i}`, label: "Remove", action: `remove:${i}`, variant: "danger" },
@@ -463,6 +465,11 @@ function openCollections() {
                 } else if (kind === "send" && channel && channel !== "0") {
                     if (SelectedChannelStore.getChannelId() !== channel || !/^https:\/\/[^\s<>]+$/i.test(gif.url)) {
                         showToast?.("Check the selected channel and GIF link.", "danger");
+                        return;
+                    }
+                    if (paste || isPluginEnabled("GifPaste")) {
+                        equicord.composer.insertText(gif.url);
+                        modal.close();
                         return;
                     }
                     sending = true;
