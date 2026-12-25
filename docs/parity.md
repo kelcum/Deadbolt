@@ -225,7 +225,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | serverInfo | opens larger icons and banners, owner and member profiles, and shows up to three shared server icons. Mutual counts depend on cached member lists. Image zoom is missing |
 | serverSearch | server list search opens cached channels and DMs by server, name or ID. Uses a separate picker without native quick switcher ranking or special destinations |
 | showAllMessageButtons | forces delete and hides quick reacts. The plugin pin button checks cached pin permissions and supports DMs. Missing the full native Shift hover bar |
-| showBadgesInChat | badge icons have no hover tooltip (image nodes take none); Nitro badge only shows when the loader knows the author's premium_type |
+| showBadgesInChat | badge images have donor, contributor, Discord and Nitro tier tooltips. Nitro requires cached or message premium type. Native hover needs a live check |
 | showConnections | showOnModal has no effect |
 | showHiddenChannels | no hidden channel lock screen (topic, last message, slowmode, allowed users and roles, permission details), channelStyle (muted) not read, lock and eye markers are emoji in the channel name instead of icons, hidden voice channel connected users unclear |
 | showHiddenThings | works by faking Moderate Members and Manage Server on every role, so whether timeout icons, the invites paused tooltip and mod view appear is unclear, and it also exposes moderator and server settings controls that upstream does not |

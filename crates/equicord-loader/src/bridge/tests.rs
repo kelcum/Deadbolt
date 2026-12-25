@@ -11043,6 +11043,35 @@ fn more_user_tags_combines_bot_and_role_badges_and_clears_the_header_rule() {
 }
 
 #[test]
+fn chat_badges_name_donors_profile_flags_and_nitro_tiers() {
+    use crate::plugin_api::{badges, extensions, message_accessories};
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    badges::ingest_equicord_donors(
+        br#"{"123456789012345678":[{"tooltip":"Duck","badge":"https://example.com/duck.png"}]}"#,
+    );
+    rig.builtin("ShowBadgesInChat");
+    let slot = "message_decoration";
+    for (id, tier, label) in [
+        (1, 1, "Discord Nitro Classic"),
+        (2, 2, "Discord Nitro"),
+        (3, 3, "Discord Nitro Basic"),
+    ] {
+        let message = json!({"id":id.to_string(),"channel_id":"23","author":{"id":"123456789012345678","public_flags":513,"premium_type":tier}});
+        crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+        let render = || message_accessories::resolve_nodes(slot, 23, id, extensions::visible_for_slot(slot));
+        render();
+        rig.pump();
+        let entries = render();
+        let icons = entries[0].meta["node"]["children"].as_array().unwrap();
+        let tips: Vec<_> = icons.iter().map(|node| node["tooltip"].as_str().unwrap()).collect();
+        assert_eq!(tips, ["Duck", "Discord Staff", "Early Supporter", label]);
+        assert_eq!(icons[0]["src"], "https://example.com/duck.png");
+    }
+    crate::api::state::reset();
+}
+
+#[test]
 fn reply_timestamp_uses_the_original_message_and_skips_deleted_targets() {
     use crate::plugin_api::{extensions, message_accessories};
     let mut rig = Rig::new();
