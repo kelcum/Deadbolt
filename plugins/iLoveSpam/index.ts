@@ -59,6 +59,28 @@ function scrubUsers(users: any): boolean {
     return changed;
 }
 
+function scrubGuild(data: any): boolean {
+    let changed = scrubMembers(data?.members);
+    if (scrubMembers(data?.presences)) changed = true;
+    if (Array.isArray(data?.voice_states)) {
+        for (const voice of data.voice_states) {
+            if (clearSpammerFlag(voice?.member?.user)) changed = true;
+        }
+    }
+    return changed;
+}
+
+function scrubMerged(data: any): boolean {
+    let changed = scrubMembers(data?.merged_presences?.friends);
+    for (const groups of [data?.merged_members, data?.merged_presences?.guilds]) {
+        if (!Array.isArray(groups)) continue;
+        for (const group of groups) {
+            if (scrubMembers(group)) changed = true;
+        }
+    }
+    return changed;
+}
+
 definePlugin({
     name: "ILoveSpam",
     description: "Do not hide messages from 'likely spammers'",
@@ -105,10 +127,10 @@ definePlugin({
             if (clearSpammerFlag(data?.user)) return data;
         },
         GUILD_MEMBERS_CHUNK(data: any) {
-            if (scrubMembers(data?.members)) return data;
+            if (scrubGuild(data)) return data;
         },
         GUILD_CREATE(data: any) {
-            if (scrubMembers(data?.members)) return data;
+            if (scrubGuild(data)) return data;
         },
         GUILD_MEMBER_LIST_UPDATE(data: any) {
             if (!Array.isArray(data?.ops)) return;
@@ -129,11 +151,15 @@ definePlugin({
         VOICE_STATE_UPDATE(data: any) {
             if (clearSpammerFlag(data?.member?.user)) return data;
         },
+        READY_SUPPLEMENTAL(data: any) {
+            if (scrubMerged(data)) return data;
+        },
         READY(data: any) {
             let changed = scrubUsers(data?.users);
+            if (scrubMerged(data)) changed = true;
             if (Array.isArray(data?.guilds)) {
                 for (const g of data.guilds) {
-                    if (scrubMembers(g?.members)) changed = true;
+                    if (scrubGuild(g)) changed = true;
                 }
             }
             if (Array.isArray(data?.private_channels)) {
