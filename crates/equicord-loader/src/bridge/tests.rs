@@ -16153,6 +16153,69 @@ fn unmodified_keybinds_require_known_non_text_focus() {
 }
 
 #[test]
+fn timezones_picker_searches_saves_and_clears_a_local_zone() {
+    use crate::api::state;
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    state::reset();
+    plugins::natives::register("resolveTimeZone", plugins::natives::resolve_time_zone);
+    settings_model::set("plugins.Timezones.enabled", true);
+    settings_model::set("plugins.Timezones.useDatabase", false);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name Timezones\n"))
+        .unwrap();
+    rig.load("Timezones",&[
+        "((equicord) => {\n",code,r#"
+        })({...equicord,
+            dataStore:{...equicord.dataStore,get:async () => ({}),set:async (key,value) => equicord.storage.set(key,value)},
+            ui:{...equicord.ui,modals:{...equicord.ui.modals,open(options) {
+                Promise.resolve().then(() => {
+                    if (options.footer?.length) options.onAction("clear");
+                    else {
+                        options.onAction("search","new york");
+                        options.onAction(equicord.storage.get("picker").children[1].children[0].action);
+                    }
+                });
+                return {close:options.onClose,update:next => equicord.storage.set("picker",next.body)};
+            }}}
+        });
+        "#,
+    ].concat());
+    rig.pump();
+    let user = "200000000000000000";
+    let menu = json!({"navId":"user-context","navIds":["user-context"],"userId":user,"children":[]});
+    let click = |rig: &mut Rig| {
+        rig.before("equicord:context-menu-patch", &menu.to_string());
+        rig.click(
+            "context_menu",
+            "Timezones",
+            "set-timezone",
+            json!({"target":"user-context","userId":user}),
+        );
+    };
+    click(&mut rig);
+    let data = rig.storage("Timezones");
+    assert_valid_ui_node(&data["picker"], "Timezones");
+    assert_eq!(data["timezones-local-map"][user], "America/New_York");
+    state::ingest(
+        "MESSAGE_CREATE",
+        &json!({"id":"42","channel_id":"23","author":{"id":user},"timestamp":"2024-01-01T01:00:00Z"}).to_string(),
+    );
+    let slot = "message_decoration";
+    let render = || message_accessories::resolve_nodes(slot, 23, 42, extensions::visible_for_slot(slot));
+    render();
+    rig.pump();
+    let nodes = render();
+    let tooltip = &nodes[0].meta["node"]["tooltip"];
+    assert!(tooltip.as_str().unwrap().contains("2023"), "{tooltip}");
+    click(&mut rig);
+    assert_eq!(rig.storage("Timezones")["timezones-local-map"], json!({}));
+    settings_model::remove("plugins.Timezones.useDatabase");
+    state::reset();
+}
+
+#[test]
 fn timezones_shows_local_or_the_remote_time_and_offset_for_known_profiles() {
     use crate::plugin_api::profile_sections::test_sections;
 

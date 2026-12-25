@@ -1,14 +1,16 @@
 import * as DataStore from "@api/DataStore";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { showNotification } from "@api/Notifications";
 import { addProfileSection, removeProfileSection } from "@api/ProfileSections";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, UserStore } from "@api/Stores";
-import { readClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
-import { confirmAction } from "@utils/modal";
+import { openModal } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
+
+declare const EQUICORD_TIME_ZONES: string;
 
 const STORE_KEY = "timezones-local-map";
 const UPSTREAM_STORE_KEY = "vencord-timezones";
@@ -21,6 +23,7 @@ let loadedDatabase = "";
 let pendingDatabase: Promise<boolean> | undefined;
 let customZoneInput = "";
 let started = false;
+let picker: Equicord.CustomModalHandle | undefined;
 
 const PROFILE_ID = "timezones-profile";
 
@@ -409,6 +412,8 @@ definePlugin({
 
     stop() {
         started = false;
+        picker?.close();
+        picker = undefined;
         removeProfileSection(PROFILE_ID);
         databaseZones = {};
         loadedDatabase = "";
@@ -428,8 +433,10 @@ definePlugin({
         }
         const zone = effectiveZone(targetUserId);
         const parsedDate = typeof message.timestamp === "string" ? new Date(message.timestamp) : new Date();
-        const formatted = zone && formatTimeForZone(zone, Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate);
-        return formatted ? { type: "text", text: formatted, size: 12, color: "muted" } : null;
+        if (!zone) return null;
+        const date = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+        const formatted = formatTimeForZone(zone, date);
+        return formatted ? { type: "text", text: formatted, tooltip: formatLongTimeForZone(zone, date) ?? undefined, size: 12, color: "muted" } : null;
     },
 
     contextMenus: {
@@ -441,47 +448,47 @@ definePlugin({
                 onClick() {
                     const user = UserStore.getUser(userId);
                     const displayName = user?.global_name || user?.username || userId;
-                    const clip = (readClipboard?.() || "").trim();
-                    const clipPreview = clip && !clip.includes(" ") ? formatTimeForZone(clip) : null;
-                    if (clipPreview) {
-                        confirmAction({
-                            title: `Set Timezone - ${displayName}`,
-                            body: `Assign clipboard timezone "${clip}"?\nCurrent local time: ${clipPreview}`,
-                            confirmText: `Set to ${clip}`,
-                            onConfirm() {
-                                localZones[userId] = clip;
-                                void persistLocalZones();
-                                showToast?.(`Timezones: set ${displayName} to ${clip} (${clipPreview}).`, "success");
-                            },
-                        });
-                        return;
+                    const zones = [...new Set([localZones[userId], getSystemTimezone(), "UTC", ...EQUICORD_TIME_ZONES.split("|")].filter(Boolean))];
+                    function body(query: string): Equicord.UiNode {
+                        const exact = query.trim().replaceAll(" ", "_");
+                        const needle = exact.toLowerCase();
+                        const rows: Equicord.UiNode[] = [];
+                        const now = new Date();
+                        const matches = exact && !zones.includes(exact) && formatTimeForZone(exact) ? [exact, ...zones] : zones;
+                        for (const zone of matches) {
+                            if (!zone.toLowerCase().includes(needle)) continue;
+                            const time = formatTimeForZone(zone, now, true);
+                            if (!time) continue;
+                            rows.push({ type: "button", id: "tz-" + rows.length, label: zone + " • " + time, action: "set:" + zone });
+                            if (rows.length === 16) break;
+                        }
+                        if (!rows.length) rows.push({ type: "text", text: "No matching timezones" });
+                        return {
+                            type: "stack", gap: 8, children: [
+                                { type: "input", id: "tz-search", placeholder: "Search cities or timezones", value: query, action: "search" },
+                                { type: "scroll", gap: 4, height: 300, children: rows },
+                            ],
+                        };
                     }
-                    const existing = localZones[userId];
-                    if (existing) {
-                        const formatted = formatTimeForZone(existing) || existing;
-                        confirmAction({
-                            title: `Timezone - ${displayName}`,
-                            body: `Stored timezone: ${existing}\nLocal time: ${formatted}\n\nTip: copy an IANA timezone (e.g. America/New_York) to change it.`,
-                            confirmText: "Clear Timezone",
-                            onConfirm() {
-                                delete localZones[userId];
-                                void persistLocalZones();
-                                showToast?.(`Timezones: cleared timezone for ${displayName}.`, "info");
-                            },
-                        });
-                        return;
-                    }
-                    const sysTz = getSystemTimezone();
-                    const sysPreview = formatTimeForZone(sysTz) || sysTz;
-                    confirmAction({
+                    picker?.close();
+                    const modal = picker = openModal({
                         title: `Set Timezone - ${displayName}`,
-                        body: `No timezone saved for ${displayName}.\nSet to your system timezone (${sysTz} - ${sysPreview})?`,
-                        confirmText: `Set ${sysTz}`,
-                        onConfirm() {
-                            localZones[userId] = sysTz;
-                            void persistLocalZones();
-                            showToast?.(`Timezones: set ${displayName} to ${sysTz}.`, "success");
+                        body: body(""),
+                        footer: localZones[userId] ? [{ label: "Clear Timezone", action: "clear", variant: "danger" }] : [],
+                        onAction(action, value) {
+                            if (!started || picker !== modal) return;
+                            if (action === "search") {
+                                modal.update({ body: body(value ?? "") });
+                                return;
+                            }
+                            if (action === "clear") delete localZones[userId];
+                            else if (action.startsWith("set:") && formatTimeForZone(action.slice(4))) localZones[userId] = action.slice(4);
+                            else return;
+                            modal.close();
+                            refreshMessageDecorations();
+                            void persistLocalZones().catch(() => showToast?.("Could not save timezone.", "danger"));
                         },
+                        onClose() { if (picker === modal) picker = undefined; },
                     });
                 },
             }]);

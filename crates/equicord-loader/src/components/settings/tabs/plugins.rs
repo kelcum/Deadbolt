@@ -1583,7 +1583,15 @@ fn render_extension_node_at(
             let size = node["size"].as_f64().unwrap_or(12.0) as f32;
             let weight = node["weight"].as_f64().unwrap_or(0.0) as f32;
             let color = crate::components::plugin_modal::parse_color(node["color"].as_str(), TEXT);
-            g.text(text, size, weight, color)
+            let label = g.text(text, size, weight, color);
+            if let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty())
+                && let Some(place) = next()
+            {
+                let wrapper = g.child(g.div(), label);
+                g.child(wrapper, g.cover_button(place, tooltip, 2, |_| {}))
+            } else {
+                label
+            }
         }
         "notice" => {
             let text = node["text"].as_str().unwrap_or_default();
