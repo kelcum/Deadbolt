@@ -9574,6 +9574,50 @@ fn message_accessory_factories_render_per_message_and_refresh_on_updater_calls()
 }
 
 #[test]
+fn user_voice_show_updates_other_participants_when_someone_leaves() {
+    use crate::api::state;
+    use crate::plugin_api::extensions;
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest(
+        "READY",
+        r#"{"user":{"id":"100"},"private_channels":[{"id":"21","type":3,"name":"Group"}]}"#,
+    );
+    for (id, name) in [("200", "Alice"), ("201", "Bob")] {
+        state::ingest(
+            "VOICE_STATE_UPDATE",
+            &json!({"user_id":id,"channel_id":"21","member":{"nick":name,"user":{"id":id,"username":name}}})
+                .to_string(),
+        );
+    }
+    rig.builtin("UserVoiceShow");
+    let tooltip = || {
+        extensions::all_entries()
+            .into_iter()
+            .find(|e| e.id == "user-voice-show-msg-200")
+            .unwrap()
+            .meta["tooltip"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let initial = tooltip();
+    assert!(
+        initial.contains("Participants (2)") && initial.contains("Alice") && initial.contains("Bob"),
+        "{initial}"
+    );
+    let leave = r#"{"user_id":"201","channel_id":null}"#;
+    state::ingest("VOICE_STATE_UPDATE", leave);
+    rig.after("VOICE_STATE_UPDATE", leave);
+    let remaining = tooltip();
+    assert!(
+        remaining.contains("Participants (1): Alice") && !remaining.contains("Bob"),
+        "{remaining}"
+    );
+    state::reset();
+}
+
+#[test]
 fn usrbg_loads_profile_banners_without_banners_everywhere_and_prefers_nitro() {
     use crate::plugin_api::profile_sections::{test_modal_sections, test_sections};
     let mut rig = Rig::new();
