@@ -12554,6 +12554,61 @@ fn batch7_profile_badges_roles_tags_and_mutuals_plugins() {
 }
 
 #[test]
+fn favorite_emoji_first_targets_the_clicked_emoji_and_orders_alias_choices() {
+    use crate::plugin_api::frecency;
+
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let plugin = "FavoriteEmojiFirst";
+    let favorite = "123456789012345678";
+    frecency::set(&frecency::emoji_order(&[favorite.to_owned()]));
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        &json!({
+            "id":"200", "channel_id":"100",
+            "message_snapshots":[{"message":{"content":"<:plain:223456789012345678> <a:happy:123456789012345678> 👍🏽 👍🏽"}}]
+        })
+        .to_string(),
+    );
+    rig.builtin(plugin);
+    rig.pump();
+    rig.ui_action(plugin, "aliases", "draftAlias", Some("yay"));
+    rig.ui_action(plugin, "aliases", "draftEmoji", Some("<a:old:123456789012345678>"));
+    rig.ui_action(plugin, "aliases", "add", None);
+    let editor = rig.render_ui(plugin, "aliases").unwrap();
+    assert_eq!(editor["children"][0]["children"][1]["action"], "edit:yay");
+    let id = "vc-emoji-alias-set";
+    for (nav, emoji) in [
+        ("message", None),
+        ("image-context", Some(favorite)),
+        ("image-context", Some("333")),
+    ] {
+        let menu = json!({
+            "navId":nav, "channelId":"100", "messageId":"200", "emojiId":emoji,
+            "rows":[{"owner":plugin,"target":nav,"id":id}], "answers":{}
+        });
+        let Some(Verdict::Replace(data)) = rig.before(crate::plugin_api::context_menu::OPEN_EVENT, &menu.to_string())
+        else {
+            panic!("missing alias menu");
+        };
+        let answer = &serde_json::from_str::<Value>(&data).unwrap()["answers"][plugin][id];
+        if emoji.is_none() {
+            let rows = answer["children"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0]["label"], "Edit alias :yay:");
+            assert_eq!(rows[1]["label"], "Set alias for :plain:");
+            assert_eq!(rows[2]["label"], "Set alias for 👍🏽");
+        } else if emoji == Some(favorite) {
+            assert_eq!(answer["label"], "Edit alias :yay:");
+        } else {
+            assert!(answer.is_null());
+        }
+    }
+    frecency::reset();
+    crate::api::state::reset();
+}
+
+#[test]
 fn batch7_chat_commands_aliases_translate_and_media_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();

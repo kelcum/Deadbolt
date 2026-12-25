@@ -1,7 +1,7 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { GuildStore, MessageStore } from "@api/Stores";
+import { FrecencyStore, GuildStore, MessageStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
@@ -11,7 +11,7 @@ const ALIAS_KEY = "FavoriteEmojiFirst_aliases";
 const UPSTREAM_ALIAS_KEY = "emoji-aliases";
 const ALIAS_NAME_RE = /^[a-z0-9_]{2,32}$/;
 
-let aliasMap: Record<string, string> = {};
+let aliasMap: Record<string, string> = Object.create(null);
 let draftAlias = "";
 let draftEmoji = "";
 let active = false;
@@ -49,43 +49,36 @@ function expandAliases(content: string): string {
     });
 }
 
-function extractEmojiFromSource(source: string): { target: string; suggestedAlias: string; } | null {
-    const trimmed = source.trim();
-    const customMatch = trimmed.match(/<(a?):([a-zA-Z0-9_]+):(\d{17,20})>/);
-    if (customMatch) {
-        const candidate = normalizeAlias(customMatch[2]);
-        return {
-            target: customMatch[0],
-            suggestedAlias: ALIAS_NAME_RE.test(candidate) ? candidate : `emoji_${customMatch[3].slice(-4)}`,
-        };
-    }
-    const urlMatch = trimmed.match(/\/emojis\/(\d{17,20})\.(png|gif|webp|jpe?g)/i);
-    if (urlMatch) {
-        const id = urlMatch[1];
-        const isAnimated = urlMatch[2].toLowerCase() === "gif" || trimmed.includes("animated=true");
-        let name = URL.parse(trimmed)?.searchParams.get("name") || "";
-        if (!name) {
-            for (const g of GuildStore.getGuilds()) {
-                const found = Array.isArray(g?.emojis) ? g.emojis.find((e: any) => String(e?.id) === id) : undefined;
-                if (found?.name) { name = String(found.name); break; }
+function editAlias(target: string, existing?: string) {
+    let input = existing ?? "";
+    const modal = openModal({
+        title: existing ? "Edit alias" : "Set alias",
+        size: "sm",
+        body: {
+            type: "stack",
+            gap: 8,
+            children: [
+                { type: "text", text: target },
+                { type: "input", id: "alias", action: "alias", value: input, placeholder: 'Alias, e.g. "sob"' },
+            ],
+        },
+        footer: [{ id: "save", label: "Save", action: "save", variant: "primary" }],
+        onAction(action, value) {
+            if (action === "alias") input = value ?? "";
+            if (action !== "save") return;
+            const key = normalizeAlias(input);
+            const error = validateAlias(input);
+            if (error) return showToast?.(error, "warning");
+            if (key !== existing && Object.hasOwn(aliasMap, key) && aliasMap[key] !== target) {
+                return showToast?.("Duplicate alias", "warning");
             }
-        }
-        const safeName = name.replace(/[^a-zA-Z0-9_]/g, "") || `emoji_${id.slice(-4)}`;
-        const candidate = normalizeAlias(safeName);
-        return {
-            target: `<${isAnimated ? "a" : ""}:${safeName}:${id}>`,
-            suggestedAlias: ALIAS_NAME_RE.test(candidate) ? candidate : `emoji_${id.slice(-4)}`,
-        };
-    }
-    const unicodeMatch = trimmed.match(/\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*/u);
-    if (unicodeMatch) {
-        const code = unicodeMatch[0].codePointAt(0)?.toString(16) ?? "uni";
-        return {
-            target: unicodeMatch[0],
-            suggestedAlias: `u_${code}`,
-        };
-    }
-    return null;
+            if (existing && existing !== key) delete aliasMap[existing];
+            aliasMap[key] = target;
+            persistAliases();
+            modal.close();
+            showToast?.(`Alias set for ${target}.`, "success");
+        },
+    });
 }
 
 const settings = definePluginSettings({
@@ -101,6 +94,14 @@ const settings = definePluginSettings({
                     justify: "between",
                     children: [
                         { type: "text", text: `:${alias}: → ${target}`, size: 13 },
+                        {
+                            type: "button",
+                            id: `edit-alias-${alias}`,
+                            label: "Edit",
+                            variant: "secondary",
+                            size: "small",
+                            action: `edit:${alias}`,
+                        },
                         {
                             type: "button",
                             id: `remove-alias-${alias}`,
@@ -184,6 +185,11 @@ const settings = definePluginSettings({
                 showToast?.(`Alias set: :${key}: -> ${target}`, "success");
                 return;
             }
+            if (action.startsWith("edit:")) {
+                const key = action.slice(5);
+                if (Object.hasOwn(aliasMap, key)) editAlias(aliasMap[key], key);
+                return;
+            }
             if (action.startsWith("remove:")) {
                 const key = action.slice(7);
                 if (Object.hasOwn(aliasMap, key)) {
@@ -216,7 +222,7 @@ const settings = definePluginSettings({
                     body: `Are you sure you want to delete all ${Object.keys(aliasMap).length} emoji alias(es)? This cannot be undone.`,
                     confirmText: "Delete all aliases",
                     onConfirm() {
-                        aliasMap = {};
+                        aliasMap = Object.create(null);
                         persistAliases();
                         showToast?.("Deleted all emoji aliases.", "success");
                     },
@@ -255,61 +261,54 @@ definePlugin({
             id: "vc-emoji-alias-set",
             label: "Set alias",
             render({ emojiId, selectedText, channelId, messageId }: Equicord.ContextMenuContext) {
-                let source = selectedText ?? "";
+                const raw = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+                const message = raw?.message_snapshots?.[0]?.message ?? raw;
+                const content: string = typeof message?.content === "string" ? message.content : "";
+                const targets = new Map<string, string>();
                 if (emojiId) {
-                    for (const guild of GuildStore.getGuilds()) {
-                        const emoji = guild.emojis?.find((e: any) => e.id === emojiId);
-                        if (!emoji) continue;
-                        source = `<${emoji.animated ? "a" : ""}:${emoji.name}:${emojiId}>`;
-                        break;
+                    let emoji = message?.reactions?.find((r: any) => r.emoji?.id === emojiId)?.emoji;
+                    if (!emoji) {
+                        for (const guild of GuildStore.getGuilds()) {
+                            emoji = guild.emojis?.find((e: any) => e.id === emojiId);
+                            if (emoji) break;
+                        }
                     }
-                } else if (!source && channelId && messageId) {
-                    const content = MessageStore.getMessage(channelId, messageId)?.content;
-                    const matches = content?.match(/<a?:\w+:\d+>|\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*/gu);
-                    if (matches?.length === 1) source = matches[0];
+                    const token = content.match(/<a?:\w+:\d+>/g)?.find((s: string) => s.endsWith(`:${emojiId}>`));
+                    if (emoji?.name) targets.set(emojiId, `<${emoji.animated ? "a" : ""}:${emoji.name}:${emojiId}>`);
+                    else if (token) targets.set(emojiId, token);
+                } else {
+                    const source = selectedText || content;
+                    const url = selectedText?.trim().match(/^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/emojis\/(\d{17,20})\.(gif|webp|png)(?:\?\S*)?$/i);
+                    if (url) {
+                        const [, id, ext] = url;
+                        const params = URL.parse(url[0])?.searchParams;
+                        const animated = ext === "gif" || params?.get("animated") === "true";
+                        const name = params?.get("name")?.replace(/[^a-zA-Z0-9_]/g, "") || `emoji_${id.slice(-4)}`;
+                        targets.set(id, `<${animated ? "a" : ""}:${name}:${id}>`);
+                    } else {
+                        const tokens = /<a?:\w+:(\d+)>|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|\u200D\p{Extended_Pictographic})*/gu;
+                        for (const [token, id] of source.matchAll(tokens)) targets.set(id ?? token, token);
+                    }
                 }
-                const extracted = extractEmojiFromSource(source);
-                if (!extracted) return null;
-                const { target } = extracted;
-                const existing = Object.keys(aliasMap).find(key => aliasMap[key] === target);
-                return {
-                    label: existing ? "Edit alias" : "Set alias",
-                    onClick() {
-                        let input = existing ?? "";
-                        const modal = openModal({
-                            title: "Set alias",
-                            size: "sm",
-                            body: {
-                                type: "stack",
-                                gap: 8,
-                                children: [
-                                    { type: "text", text: target },
-                                    { type: "input", id: "alias", action: "alias", value: input, placeholder: 'Alias, e.g. "sob"' },
-                                ],
-                            },
-                            footer: [{ id: "save", label: "Save", action: "save", variant: "primary" }],
-                            onAction(action, value) {
-                                if (action === "alias") input = value ?? "";
-                                if (action !== "save") return;
-                                const key = normalizeAlias(input);
-                                const error = validateAlias(input);
-                                if (error) return showToast?.(error, "warning");
-                                if (Object.hasOwn(aliasMap, key) && aliasMap[key] !== target) {
-                                    return showToast?.("Duplicate alias", "warning");
-                                }
-                                if (existing && existing !== key) delete aliasMap[existing];
-                                aliasMap[key] = target;
-                                persistAliases();
-                                modal.close();
-                                showToast?.(`Alias set for ${target}.`, "success");
-                            },
-                        });
-                    },
-                };
+                if (!targets.size) return null;
+                const favorites = new Set(FrecencyStore.getCurrentValue()?.favoriteEmojis.emojis);
+                const items = [...targets].sort(([a], [b]) => Number(favorites.has(b)) - Number(favorites.has(a)))
+                    .map(([id, target], index) => {
+                        const existing = Object.keys(aliasMap).find(key => aliasMap[key] === target ||
+                            (/^\d+$/.test(id) && aliasMap[key].endsWith(`:${id}>`)));
+                        const name = target.match(/^<a?:(\w+):\d+>$/)?.[1];
+                        return {
+                            id: `alias-${index}`,
+                            label: existing ? `Edit alias :${existing}:` : `Set alias for ${name ? `:${name}:` : target}`,
+                            onClick: () => editAlias(target, existing),
+                        };
+                    });
+                return items.length === 1 ? { label: items[0].label, onClick: items[0].onClick } : { children: items };
             },
         };
         cleanups.push(
             addContextMenuItem("expression-picker", menuItem),
+            addContextMenuItem("image-context", menuItem),
             addContextMenuItem("message", menuItem),
             addContextMenuItem("message-actions", menuItem),
             addContextMenuItem("textarea-context", menuItem),
@@ -320,7 +319,7 @@ definePlugin({
         active = false;
         currentRunId++;
         while (cleanups.length) cleanups.pop()?.();
-        aliasMap = {};
+        aliasMap = Object.create(null);
         draftAlias = "";
         draftEmoji = "";
     },
