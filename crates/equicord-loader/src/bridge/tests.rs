@@ -11013,7 +11013,10 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
         "MESSAGE_CREATE",
         r#"{"id":"m1","channel_id":"dm1","author":{"id":"200","username":"alice","bot":false},"content":"before"}"#,
     );
-    rig.after("MESSAGE_UPDATE", r#"{"id":"m1","channel_id":"dm1","content":"after"}"#);
+    rig.after(
+        "MESSAGE_UPDATE",
+        r#"{"id":"m1","channel_id":"dm1","content":"-# note (edited)\nafter"}"#,
+    );
     rig.after("MESSAGE_DELETE", r#"{"id":"m1","channel_id":"dm1"}"#);
     rig.after("CALL_UPDATE", r#"{"channel_id":"dm1","ringing":["100"]}"#);
 
@@ -11023,6 +11026,8 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
         .clone();
     assert_eq!(mle_logs.len(), 2, "expected edit + delete entries: {mle_logs:?}");
     assert_eq!(mle_logs[0]["kind"], "edited");
+    assert_eq!(mle_logs[0]["content"], "before -> -# note (edited)\nafter");
+    assert_eq!(mle_logs[1]["content"], "-# note (edited)\nafter");
     assert_eq!(mle_logs[1]["kind"], "deleted");
     let remove = r#"{"owner":"MessageLogger","target":"message","id":"ml-remove-history","messageId":"m1"}"#;
     rig.after("equicord:context-menu-click", remove);
