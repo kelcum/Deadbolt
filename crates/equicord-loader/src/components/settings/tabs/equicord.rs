@@ -47,12 +47,12 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
-pub(super) fn open(target: &OsStr) {
+pub(crate) fn open(target: &OsStr) {
     let target: Vec<u16> = target.encode_wide().chain([0]).collect();
     // ShellExecute can pump window messages. Keep it outside the GPUI callback.
     std::thread::spawn(move || {
         let empty = std::ptr::null();
-        // SAFETY: target remains a null-terminated folder or HTTPS URL through the call.
+        // SAFETY: target stays null-terminated through the call.
         let result = unsafe { ShellExecuteW(std::ptr::null_mut(), empty, target.as_ptr(), empty, empty, 1) };
         if result <= 32 {
             log(&format!("settings: opening target failed ({result})"));
@@ -61,7 +61,7 @@ pub(super) fn open(target: &OsStr) {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn open(target: &OsStr) {
+pub(crate) fn open(target: &OsStr) {
     let mut command = std::process::Command::new("xdg-open");
     command.arg(target).env_remove("LD_PRELOAD");
     std::thread::spawn(move || {
@@ -72,7 +72,7 @@ pub(super) fn open(target: &OsStr) {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn open(target: &OsStr) {
+pub(crate) fn open(target: &OsStr) {
     let mut command = std::process::Command::new("/usr/bin/open");
     command.arg(target).env_remove("DYLD_INSERT_LIBRARIES");
     std::thread::spawn(move || {
