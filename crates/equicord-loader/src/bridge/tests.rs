@@ -4628,7 +4628,21 @@ fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
         ]
     });
     crate::api::state::ingest("GUILD_CREATE", &in_role_guild.to_string());
-    rig.after("READY", &json!({ "guilds": [in_role_guild] }).to_string());
+    rig.after(
+        "READY",
+        &json!({
+            "guilds": [in_role_guild, {"id":"other"}],
+            "merged_members": [
+                [{"user_id":"400","nick":"Carol","roles":["500"]}],
+                [{"user_id":"600","nick":"Dave","roles":["500"]}]
+            ]
+        })
+        .to_string(),
+    );
+    rig.after(
+        "GUILD_MEMBER_UPDATE",
+        r#"{"guild_id":"g_inrole","user_id":"400","nick":"Caroline"}"#,
+    );
     let cmd = json!({ "channelId": "c_inrole", "content": "/inrole <@&500>", "nonce": "1" }).to_string();
     assert!(matches!(rig.before("equicord:send", &cmd), Some(Verdict::Drop)));
     let (sender, tasks) = channel::<Task>();
@@ -4645,7 +4659,11 @@ fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
         .map(Value::to_string)
         .find(|body| body.contains("inrole-members"))
         .expect("InRole should open the members modal");
-    assert!(body.contains("Alice") && !body.contains("Bob"), "{body}");
+    assert!(
+        body.contains("Alice") && body.contains("Caroline") && body.contains("user_mention"),
+        "{body}"
+    );
+    assert!(!body.contains("Bob") && !body.contains("Dave"), "{body}");
     plugins::unregister("InRole");
 
     // SaveFavoriteGIFs
