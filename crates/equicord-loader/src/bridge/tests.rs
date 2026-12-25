@@ -1948,6 +1948,79 @@ fn bundled_plugins_load_and_start() {
 }
 
 #[test]
+fn silent_typing_preserves_the_visible_list_or_composer() {
+    use crate::plugin_api::member_list_decorators::{Row, for_row};
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "READY",
+        r#"{"user":{"id":"1"},"private_channels":[{"id":"77","type":1,"recipient_ids":["2"]}]}"#,
+    );
+    rig.builtin("SilentTyping");
+    rig.after("equicord:channel-select", r#"{"channelId":"41"}"#);
+    let guild = r#"{"channel_id":"41","guild_id":"55","user_id":"2","member":{"nick":"Alex"}}"#;
+    let dm = r#"{"channel_id":"77","user_id":"2"}"#;
+    let rows = json!({"rows":[
+        {"type":"guild","guildId":"55","userId":"2","channelId":"","isOwner":false},
+        {"type":"dm","guildId":"","userId":"","channelId":"77","isOwner":false}
+    ]})
+    .to_string();
+    let member = Row::Member {
+        guild: 55,
+        user: 2,
+        owner: false,
+    };
+    let direct = Row::Dm { channel: 77 };
+    assert!(for_row(member).is_empty());
+    assert!(for_row(direct).is_empty());
+    let label = || {
+        crate::plugin_api::extensions::visible_for_slot("chat_button")
+            .into_iter()
+            .find(|e| e.id == "silent-typing-users")
+            .map(|e| e.meta["node"]["text"].clone())
+    };
+    assert!(!matches!(rig.before("TYPING_START", guild), Some(Verdict::Drop)));
+    let result = rig.before(
+        "equicord:send",
+        r#"{"channelId":"41","content":"/silent-typing chat-bar-indicators: true","nonce":"2"}"#,
+    );
+    rig.engine.fire_all_timers();
+    rig.pump();
+    assert!(matches!(result, Some(Verdict::Drop)));
+    assert!(settings_model::get_or(
+        "plugins.SilentTyping.hideChatBoxTypingIndicators",
+        false
+    ));
+    for event in [guild, dm] {
+        assert!(matches!(rig.before("TYPING_START", event), Some(Verdict::Drop)));
+    }
+    rig.after("equicord:member-decorators", &rows);
+    assert_eq!(for_row(member).len(), 1);
+    assert_eq!(for_row(direct).len(), 1);
+    assert_eq!(label(), None);
+    rig.after("READY", "{}");
+    settings_model::set("plugins.SilentTyping.hideChatBoxTypingIndicators", false);
+    settings_model::set("plugins.SilentTyping.hideMembersListTypingIndicators", true);
+    assert!(!matches!(rig.before("TYPING_START", dm), Some(Verdict::Drop)));
+    assert!(matches!(rig.before("TYPING_START", guild), Some(Verdict::Drop)));
+    rig.after("equicord:member-decorators", &rows);
+    assert!(for_row(member).is_empty());
+    assert_eq!(label(), Some(json!("Alex is typing...")));
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"41","author":{"id":"2"}}"#);
+    assert_eq!(label(), None);
+    settings_model::set("plugins.SilentTyping.hideMembersListTypingIndicators", false);
+    settings_model::set("plugins.SilentTyping.hideDmListTypingIndicators", true);
+    rig.after("equicord:channel-select", r#"{"channelId":"77"}"#);
+    assert!(matches!(rig.before("TYPING_START", dm), Some(Verdict::Drop)));
+    assert!(label().is_some());
+    rig.after("equicord:member-decorators", &rows);
+    assert!(for_row(direct).is_empty());
+    rig.disable("SilentTyping");
+    assert_eq!(label(), None);
+    crate::api::state::reset();
+}
+
+#[test]
 fn silent_typing_follows_its_setting_and_the_plugin_switch() {
     static CALLS: Mutex<Vec<(bool, bool)>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();
