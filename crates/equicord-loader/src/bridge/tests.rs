@@ -2789,6 +2789,36 @@ fn send_handlers_can_add_flags() {
 }
 
 #[test]
+fn timestamp_picker_clamps_leap_days_and_keeps_local_time() {
+    let mut rig = Rig::new();
+    let plugin = "SendTimestamps";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name SendTimestamps\n"))
+        .unwrap();
+    settings_model::set("plugins.SendTimestamps.enabled", true);
+    rig.load(plugin, &["((equicord) => {\n",code,r#"
+        })({...equicord,ui:{...equicord.ui,modals:{...equicord.ui.modals,open(opts) {
+            Promise.resolve().then(() => {
+                for(const [action,value] of [["year","2028"],["month","1"],["day","31"],["month","2"],["hour","14"],["minute","5"],["format:R"],["year","2029"]]) opts.onAction(action,value);
+            });
+            return {update({body}) {
+                const [date,time] = body.children;
+                const [year,month,day] = date.children;
+                const stamp = body.children.at(-1).children[1].text;
+                equicord.storage.set(year.value,[month.value,day.value,day.options.length,time.children[0].value,time.children[2].value,stamp]);
+                equicord.storage.set("expected"+year.value,"<t:"+ new Date(Number(year.value),1,year.value==="2028"?29:28,14,5).getTime()/1000 +":R>");
+            }};
+        }}}});
+    "#].concat());
+    rig.click("chat_button", plugin, "send-timestamp", json!({}));
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_eq!(data["2028"], json!(["2", "29", 29, "14", "5", data["expected2028"]]));
+    assert_eq!(data["2029"], json!(["2", "28", 28, "14", "5", data["expected2029"]]));
+}
+
+#[test]
 fn send_timestamps_turn_times_into_markdown() {
     let mut rig = Rig::new();
     rig.load(
