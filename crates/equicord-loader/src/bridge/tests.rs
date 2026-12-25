@@ -4138,6 +4138,47 @@ fn message_logger_keeps_deletes_records_inline_edits_and_normalizes_nonces() {
 }
 
 #[test]
+fn sticker_paste_previews_and_removes_only_the_selected_channels_sticker() {
+    let mut rig = Rig::new();
+    rig.builtin("StickerPaste");
+    let select =
+        |rig: &mut Rig, channel: &str| rig.after("equicord:channel-select", &json!({"channelId":channel}).to_string());
+    let preview = || {
+        crate::plugin_api::extensions::visible_for_slot("chat_button")
+            .iter()
+            .any(|e| e.id == "staged-sticker")
+    };
+    let pick = r#"{"method":"POST","url":"/channels/1/messages","body":{"sticker_ids":["77"]}}"#;
+    let event = "equicord:rest-before";
+    select(&mut rig, "1");
+    assert!(matches!(rig.before(event, pick), Some(Verdict::Drop)));
+    assert!(preview());
+    select(&mut rig, "2");
+    assert!(!preview());
+    select(&mut rig, "1");
+    assert!(preview());
+    rig.click(
+        "chat_button",
+        "StickerPaste",
+        "staged-sticker",
+        json!({"channelId":"1"}),
+    );
+    assert!(!preview());
+    assert!(matches!(rig.before(event, pick), Some(Verdict::Drop)));
+    let Some(Verdict::Replace(msg)) = rig.before(
+        event,
+        r#"{"method":"POST","url":"/channels/1/messages","body":{"content":"test"}}"#,
+    ) else {
+        panic!("missing sticker")
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&msg).unwrap()["body"]["sticker_ids"],
+        json!(["77"])
+    );
+    assert!(!preview());
+}
+
+#[test]
 fn sticker_blocker_targets_the_selected_sticker_and_restores_history() {
     use crate::api::state;
     let mut rig = Rig::new();
