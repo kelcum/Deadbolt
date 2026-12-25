@@ -2598,6 +2598,15 @@ fn message_colors_render_hex_rgb_and_hsl_in_all_three_modes() {
     assert_eq!(nodes[0]["bg"], "#fafafa");
     assert_eq!(nodes[0]["color"], "#000000");
     assert_eq!(nodes[1]["color"], "#ffffff");
+    let contrast = rig.message_accessory(
+        plugin,
+        52,
+        504,
+        json!({"content":"#737373 rgb(114,114,114) hsl(240,100%,50%)"}),
+    );
+    assert_eq!(contrast["children"][0]["color"], "#000000");
+    assert_eq!(contrast["children"][1]["color"], "#ffffff");
+    assert_eq!(contrast["children"][2]["color"], "#000000");
     for (key, value) in [("renderType", 0), ("blockView", 2)] {
         let key = format!("plugins.MessageColors.{key}");
         settings_model::put(&key, json!(value));

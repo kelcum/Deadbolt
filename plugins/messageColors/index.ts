@@ -65,6 +65,7 @@ definePlugin({
                 const [label, fn, args] = match;
                 if (plain[match.index - 1] === "\\") continue;
                 let rgb: number[];
+                let hslLightness: number | undefined;
                 if (!fn) {
                     if (label.length === 4 && !settings.store.enableShortHexCodes) continue;
                     const hex = label.length === 4 ? label.slice(1).replace(/./g, "$&$&") : label.slice(1);
@@ -78,6 +79,7 @@ definePlugin({
                         const [hue, saturation, lightness] = parts.map(p => parseInt(p, 10));
                         if (saturation > 100 || lightness > 100) continue;
                         const light = lightness / 100;
+                        hslLightness = light * 255;
                         const chroma = saturation / 100 * Math.min(light, 1 - light);
                         rgb = [0, 8, 4].map(offset => {
                             const k = (offset + hue / 30) % 12;
@@ -96,7 +98,7 @@ definePlugin({
                 const color = "#" + rgb.map(channel => channel.toString(16).padStart(2, "0")).join("");
                 const { renderType, blockView } = settings.store;
                 if (renderType === RenderType.BACKGROUND) {
-                    const light = rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114 >= 128000;
+                    const light = (hslLightness ?? (rgb[0] * 2126 + rgb[1] * 7152 + rgb[2] * 722) / 10000) >= 115;
                     children.push({ type: "badge", text: label, bg: color, color: light ? "#000000" : "#ffffff" });
                 } else if (renderType === RenderType.BLOCK) {
                     const block: Equicord.UiNode = { type: "text", text: "■", size: 16, color };
