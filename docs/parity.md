@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 97 are at parity, 196 are partial, 66 are stubs and 3 have no upstream.
+Of 362 plugins, 97 are at parity, 197 are partial, 65 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -115,6 +115,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fastDeleteChannels | holding keyBind with reqCtrl/reqShift/reqAlt lets a single left-click on a keyed channel row delete it immediately, alongside the context menu confirm fallback; inline trash icon overlay on channel rows and non-x64 keybind support remain missing |
 | favEmojiFirst | favorite emojis are not put first in emoji autocomplete (the plugin namesake); aliases are not offered in autocomplete, only expanded on send/edit; Set alias menu gets no clicked emoji from the menu context so it cannot label or place the row per emoji like upstream |
 | favoriteAnything | favorites kept in local DataStore instead of the synced Discord favorite GIFs protobuf; no per-attachment or per-embed star button, the message menu toggles every attachment at once; localThumbnails never read; Files tab in the expression picker and filtering favorites out of the GIF tab missing |
+| fileUpload | uploads local files from the attachment menu and re-hosts message/image URLs via Catbox, Litterbox, 0x0, tmpfiles, temp.sh, GoFile, Zipline, Nest, E-Z Host, PixelDrain, Buzzheavier, Filebin and ShareX (JSON and multipart), with auto-copy and chat input insertion; S3, WebDAV, Encrypting.host, PixelVault, draft attachment interception, paste auto-upload, progress bar and APNG-to-GIF remain missing |
 | findReply | no bottom bar navigator to step between replies, several replies are listed in a dialog instead; hideButtonIfNoReply only knows the cached last 50 messages of a channel, so older messages always show the button |
 | fixImagesQuality | only rewrites proxy URLs in live MESSAGE_CREATE/UPDATE, not history loaded over REST; image modal original resolution not handled; freeze (animated=false) when unfocused not kept; unclear whether Phoenix keeps the rewritten URL or re-adds its own size params |
 | followVoiceUser | moves by sending raw gateway op 4 instead of Phoenix voice channel selection, unclear whether Phoenix actually connects audio in the new channel (docs/plugin-api-needs.md marks it untested) |
@@ -247,7 +248,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | Plugin | Missing |
 | --- | --- |
 | f8break | metadata only, F8 does not pause the client |
-| fileUpload | only re-hosts remote URLs via Catbox, Litterbox or ShareX; Zipline, Nest, EzHost, encrypting host, S3, 0x0, Gofile, PixelVault, PixelDrain, WebDAV not implemented; no local file upload (Choose File) and no Upload to Host submenu of draft attachments since composer uploads and a file picker are not exposed; no upload interception of attachments, paste auto-upload, Discord size limit bypass (setting only toggled), progress bar, autoSend/autoFormat, APNG to GIF |
 | fixCodeblockGap | only registers web CSS for pre/br elements, unclear whether the Phoenix CSS engine has such elements; markdown parse rule that swallows the newline after a codeblock not changed |
 | fixSpotifyEmbeds | volume is applied through the audio processor, which per equicord.d.ts covers plugin audio and Discord sounds, not Spotify embed playback; unclear whether Phoenix embed audio passes through it |
 | frequentQuickSwitcher | metadata only, quick switcher results are not replaced with your most frequent channels |
