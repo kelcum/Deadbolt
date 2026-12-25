@@ -1628,6 +1628,51 @@ fn render_extension_node_at(
             let content = g.rich_text(&[(text, None)], 12.0, color, |_| {});
             g.notice(icon, color, content)
         }
+        "slider" => {
+            let action = node["action"].as_str().unwrap_or("slider");
+            let Some((_, token)) = control(next, slot, owner, id, action) else {
+                return g.div();
+            };
+            let markers: Vec<_> = node["markers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_f64)
+                .take(256)
+                .collect();
+            let marks: Vec<_> = markers
+                .iter()
+                .map(|&marker| (marker as f32, marker.to_string()))
+                .collect();
+            let joined = markers.iter().map(f64::to_string).collect::<Vec<_>>().join(",");
+            let stick = node["stickToMarkers"] != false;
+            let arg = format!("{stick}\x1f{joined}\x1f{token}");
+            let value = node["value"].as_f64().unwrap_or_default();
+            g.slider(
+                value as f32,
+                &marks,
+                node["disabled"] == true,
+                &value.to_string(),
+                &arg,
+                |arg, fraction, _| {
+                    let mut parts = arg.splitn(6, '\x1f');
+                    let (Some(stick), Some(markers), Some(slot), Some(owner), Some(id), Some(action)) = (
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                    ) else {
+                        return;
+                    };
+                    let markers: Vec<f64> = markers.split(',').filter_map(|s| s.parse().ok()).collect();
+                    if let Some(value) = slider_value(&markers, stick == "true", fraction) {
+                        dispatch_ext_action(slot, owner, id, action, Some(&value.to_string()));
+                    }
+                },
+            )
+        }
         "switch" => {
             let action = node["action"].as_str().unwrap_or("toggle");
             let Some((place, token)) = control(next, slot, owner, id, action) else {

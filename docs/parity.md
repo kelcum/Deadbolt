@@ -274,7 +274,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | voiceButtons | Per-user member and DM list actions for voice participants, including separate hide and disable modes. Missing voice panel placement, position control, local controls for others, soundboard and video toggles. Self chat opens the DM page externally. |
 | voiceChannelLog | Updates open logs and pages through 200 stored entries. Soundboard previews use the configured volume. Save uses the selected filename extension in Downloads without a file dialog or transcoding. |
 | voiceMessages | Uploads an existing Ogg Opus file with duration from the final granule and a flat fallback waveform. Missing recording, waveform analysis, reply and silent-send integration. Clipboard links remain a separate option. |
-| voiceMessagesInBackground | native voice message player is not kept playing across chats, playback starts from a separate popover button; mini player has only play and pause, no seek bar, speed cycle or stop button; playback rate not synced from Discord |
+| voiceMessagesInBackground | Toolbar mini player supports pause, seek, speed, stop and return to channel. Start from the message popover. Native playback and speed changes do not sync with it. |
 | voiceRejoin | rejoin only queues a raw op 4 voice state on the gateway, whether Phoenix then connects voice audio is unclear |
 | waitForSlot | join when a slot opens only queues a raw op 4 voice state on the gateway, whether Phoenix connects voice is unclear |
 
