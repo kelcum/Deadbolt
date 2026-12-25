@@ -19,6 +19,7 @@ declare namespace Equicord {
     };
 
     type FrecencySettings = {
+        guildAndChannelFrecency: { guildAndChannels: Record<string, { totalUses: number; }>; };
         favoriteEmojis: { emojis: string[]; };
         favoriteGifs: {
             gifs: Record<string, { format: number; src: string; width: number; height: number; order: number; }>;

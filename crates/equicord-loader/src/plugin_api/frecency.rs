@@ -92,6 +92,33 @@ pub fn current() -> String {
         return "null".to_owned();
     };
     let fields = records(&proto);
+    let mut channels = serde_json::Map::new();
+    for (_, entry, _) in fields
+        .iter()
+        .filter(|r| r.0 == 12 && r.2[0] & 7 == 2)
+        .flat_map(|r| records(r.1))
+        .filter(|r| r.0 == 1 && r.2[0] & 7 == 2)
+    {
+        let entry = records(entry);
+        let Some(id) = entry
+            .iter()
+            .rfind(|r| r.0 == 1 && r.2[0] & 7 == 1)
+            .and_then(|r| r.1.try_into().ok())
+            .map(u64::from_le_bytes)
+        else {
+            continue;
+        };
+        let uses = entry
+            .iter()
+            .filter(|r| r.0 == 2 && r.2[0] & 7 == 2)
+            .flat_map(|r| records(r.1))
+            .filter(|r| r.0 == 1 && r.2[0] & 7 == 0)
+            .filter_map(|r| varint(&mut { r.1 }).and_then(|v| u32::try_from(v).ok()))
+            .next_back()
+            .unwrap_or_default();
+        channels.insert(id.to_string(), json!({ "totalUses": uses }));
+    }
+    let channels = Value::Object(channels);
     let emojis: Vec<_> = fields
         .iter()
         .filter(|r| r.0 == 5)
@@ -132,7 +159,7 @@ pub fn current() -> String {
     }
     let gifs: Vec<String> = gifs.iter().map(|(url, gif)| format!("{}:{gif}", json!(url))).collect();
     format!(
-        r#"{{"favoriteGifs":{{"gifs":{{{}}},"hideTooltip":{hide_tooltip}}},"favoriteEmojis":{{"emojis":{}}}}}"#,
+        r#"{{"favoriteGifs":{{"gifs":{{{}}},"hideTooltip":{hide_tooltip}}},"favoriteEmojis":{{"emojis":{}}},"guildAndChannelFrecency":{{"guildAndChannels":{channels}}}}}"#,
         gifs.join(","),
         json!(emojis)
     )
@@ -162,6 +189,37 @@ mod tests {
         ]
         .concat();
         len(1, &[len(1, url.as_bytes()), len(2, &value)].concat())
+    }
+
+    #[test]
+    fn channel_frecency_keeps_snowflakes_and_survives_unrelated_updates() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let id = 1234567890123456789u64;
+        let entry = [vec![9], id.to_le_bytes().to_vec(), len(2, &[8, 0xac, 2, 24, 3])].concat();
+        set(&base64_encode(&len(12, &[len(1, &entry), len(1, &[8, 9])].concat())));
+        ingest(
+            "USER_SETTINGS_PROTO_UPDATE",
+            &json!({
+                "settings": {"type":2,"proto":emoji_order(&["wave".into()])}, "partial":true
+            }),
+        );
+        let value: Value = serde_json::from_str(&current()).unwrap();
+        assert_eq!(
+            value["guildAndChannelFrecency"]["guildAndChannels"],
+            json!({"1234567890123456789":{"totalUses":300}})
+        );
+        ingest(
+            "USER_SETTINGS_PROTO_UPDATE",
+            &json!({
+                "settings": {"type":2,"proto":base64_encode(&len(12, &[]))}, "partial":true
+            }),
+        );
+        let value: Value = serde_json::from_str(&current()).unwrap();
+        assert_eq!(value["guildAndChannelFrecency"]["guildAndChannels"], json!({}));
+        assert_eq!(value["favoriteEmojis"]["emojis"], json!(["wave"]));
+        reset();
     }
 
     #[test]

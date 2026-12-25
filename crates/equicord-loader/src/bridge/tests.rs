@@ -6873,6 +6873,58 @@ fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
 }
 
 #[test]
+fn frequent_quick_switcher_ranks_synced_visits_and_keeps_the_active_filter() {
+    let mut rig = Rig::new();
+    let plugin = "FrequentQuickSwitcher";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name FrequentQuickSwitcher\n"))
+        .unwrap();
+    settings_model::set("plugins.FrequentQuickSwitcher.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({...equicord,
+            dataStore: {...equicord.dataStore, get: async () => ({"100000000000000001":10,"100000000000000002":2})},
+            stores: {...equicord.stores,
+                channel: id => id === "missing" ? undefined : {name:id === "other" ? "Other" : "Test " + id},
+                frecency: () => undefined,
+                loadFrecency: async () => ({guildAndChannelFrecency:{guildAndChannels:{
+                    "100000000000000001":{totalUses:1}, "100000000000000003":{totalUses:40},
+                    missing:{totalUses:90}, other:{totalUses:50}
+                }}})
+            },
+            ui: {...equicord.ui, modals:{...equicord.ui.modals, open(opts) {
+                equicord.storage.set("initial", opts.body.children[1].children[0].action);
+                Promise.resolve().then(() => opts.onAction("query", "TeST"));
+                return {update({body}) {
+                    equicord.storage.set("rows",body.children[1].children.map(row => row.action));
+                }};
+            }}}
+        });"#,
+        ]
+        .concat(),
+    );
+    rig.pump();
+    let key = r#"{"key":"k","code":"KeyK","ctrl":true,"textInputFocused":false}"#;
+    assert!(matches!(rig.before("equicord:keydown", key), Some(Verdict::Drop)));
+    rig.pump();
+    let saved = rig.storage(plugin);
+    assert_eq!(saved["initial"], "open:100000000000000001");
+    assert_eq!(
+        saved["rows"],
+        json!([
+            "open:100000000000000003",
+            "open:100000000000000002",
+            "open:100000000000000001"
+        ])
+    );
+}
+
+#[test]
 fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
     let mut rig = Rig::new();
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -6976,7 +7028,7 @@ fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
     );
     assert_eq!(
         crate::plugin_api::frecency::current(),
-        r#"{"favoriteGifs":{"gifs":{},"hideTooltip":false},"favoriteEmojis":{"emojis":[]}}"#
+        r#"{"favoriteGifs":{"gifs":{},"hideTooltip":false},"favoriteEmojis":{"emojis":[]},"guildAndChannelFrecency":{"guildAndChannels":{}}}"#
     );
     plugins::unregister("TestFrecency");
     plugins::unregister("SaveFavoriteGIFs");

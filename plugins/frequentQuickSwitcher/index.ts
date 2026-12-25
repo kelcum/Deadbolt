@@ -1,6 +1,6 @@
 import * as DataStore from "@api/DataStore";
 import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
-import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
+import { ChannelStore, FrecencyStore, GuildStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { openChannel } from "@utils/native";
@@ -48,31 +48,31 @@ function formatChannelLabel(channel: Record<string, any>): { title: string; subt
     };
 }
 
-function getFrequentChannels(query: string): { id: string; guildId: string | null; title: string; subtitle: string; uses: number; }[] {
-    const q = query.trim().toLowerCase();
-    const out: { id: string; guildId: string | null; title: string; subtitle: string; uses: number; }[] = [];
-    for (const [id, uses] of Object.entries(counts)) {
+function getFrequentChannels(synced: Equicord.FrecencySettings | undefined) {
+    const visits = { ...counts };
+    for (const [id, item] of Object.entries(synced?.guildAndChannelFrecency?.guildAndChannels ?? {})) {
+        if (item.totalUses > 0) visits[id] = item.totalUses;
+    }
+    const out: { id: string; title: string; subtitle: string; uses: number; }[] = [];
+    for (const [id, uses] of Object.entries(visits)) {
         if (!uses || uses <= 0) continue;
         const ch = ChannelStore.getChannel(id);
         if (!ch) continue;
         const { title, subtitle } = formatChannelLabel(ch);
-        if (q && !title.toLowerCase().includes(q) && !subtitle.toLowerCase().includes(q)) continue;
-        out.push({
-            id,
-            guildId: ch.guild_id ? String(ch.guild_id) : null,
-            title,
-            subtitle,
-            uses,
-        });
+        out.push({ id, title, subtitle, uses });
     }
     out.sort((a, b) => b.uses - a.uses || a.title.localeCompare(b.title));
-    return out.slice(0, MAX_RESULTS);
+    return out;
 }
 
 function openFrequentSwitcher(): void {
     let query = "";
+    let closed = false;
+    const synced = FrecencyStore.getCurrentValue();
+    let channels = getFrequentChannels(synced);
     const buildBody = (): Equicord.UiNode => {
-        const results = getFrequentChannels(query);
+        const q = query.trim().toLowerCase();
+        const results = channels.filter(item => item.title.toLowerCase().includes(q) || item.subtitle.toLowerCase().includes(q)).slice(0, MAX_RESULTS);
         const rows: Equicord.UiNode[] = results.length
             ? results.map(item => ({
                 type: "button",
@@ -83,7 +83,7 @@ function openFrequentSwitcher(): void {
             }))
             : [{
                 type: "text",
-                text: Object.keys(counts).length
+                text: query || Object.keys(counts).length
                     ? "No frequent channels match that filter."
                     : "Visit channels to build your frequent channels list.",
                 color: "muted",
@@ -102,6 +102,9 @@ function openFrequentSwitcher(): void {
         title: "Frequent Channels",
         size: "md",
         body: buildBody(),
+        onClose() {
+            closed = true;
+        },
         onAction(action, value) {
             if (action === "query") {
                 query = value ?? "";
@@ -116,13 +119,19 @@ function openFrequentSwitcher(): void {
             }
         },
     });
+    if (!synced) {
+        void FrecencyStore.load().then(value => {
+            if (closed || !active) return;
+            channels = getFrequentChannels(value);
+            modal.update({ body: buildBody() });
+        }).catch(() => {});
+    }
 }
 
 function handleKeydown(e: KeyboardEvent): void {
-    if (e.textInputFocused) return;
-    if (e.code === "KeyK" && (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey) {
-        openFrequentSwitcher();
-    }
+    if (e.textInputFocused || e.code !== "KeyK" || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    e.preventDefault();
+    if (!e.repeat) openFrequentSwitcher();
 }
 
 definePlugin({
@@ -140,14 +149,15 @@ definePlugin({
         render: () => ({
             icon: "icons/Clock.svg",
             label: "Frequent Channels",
-            tooltip: "Frequent Channels (Ctrl+Shift+K)",
+            tooltip: "Frequent Channels (Ctrl+K)",
             onClick: openFrequentSwitcher,
         }),
     },
 
     async start() {
+        counts = {};
         active = true;
-        addKeyListener("keydown", handleKeydown, { passive: true });
+        addKeyListener("keydown", handleKeydown);
         const saved = await DataStore.get<Record<string, number>>(STORE_KEY);
         if (!active) return;
         if (saved && typeof saved === "object") {
@@ -165,6 +175,7 @@ definePlugin({
         if (saveTimer !== undefined) {
             clearTimeout(saveTimer);
             saveTimer = undefined;
+            void DataStore.set(STORE_KEY, counts);
         }
     },
 
