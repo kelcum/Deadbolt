@@ -205,7 +205,7 @@ Use `renderProfileSection: { render, priority }` in the manifest, or `addProfile
 
 ### Full profile tabs
 
-On Windows and Linux x86-64, plugin tabs appear alongside the full profile's native tabs. Higher priorities come first. Return `null` to hide the tab for that user. The profile keeps its native content until a plugin tab is selected. Clicking a native tab returns to Discord's content.
+On Windows and Linux x86-64, the full profile shows plugin tabs in priority order, highest first. Return `null` to hide the tab for that user. The profile keeps its native content until a plugin tab is selected. In the GPUI layout, click a native tab to return. In the Leyline layout, plugin tabs appear in a separate row and the Profile button returns to the native tabs.
 
 ```ts
 renderProfileTab: {

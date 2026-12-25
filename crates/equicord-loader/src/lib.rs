@@ -331,8 +331,12 @@ fn on_attach() {
     #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
     if let Some(image) = host.as_ref() {
         status.push(match crate::plugin_api::profile_sections::tabs::install(image) {
-            Ok(()) => "profile_tabs: hooked the full profile tab body".into(),
+            Ok(()) => "profile_tabs: hooked the GPUI tab body".into(),
             Err(err) => format!("profile_tabs: {err}"),
+        });
+        status.push(match crate::plugin_api::profile_sections::leyline::install(image) {
+            Ok(()) => "profile_tabs: hooked the Leyline tab body".into(),
+            Err(err) => format!("profile_tabs: Leyline {err}"),
         });
     }
     #[cfg(all(windows, target_arch = "x86_64"))]

@@ -118,6 +118,8 @@ struct AccessoryView {
 
 enum HostedContent {
     Accessory(AccessoryView),
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    ProfileTabs(crate::plugin_api::profile_sections::tabs::Panel),
     Decorations(HeaderDecorations),
     Icon(&'static str, f32, [f32; 4]),
     #[cfg(any(
@@ -215,6 +217,13 @@ unsafe extern "C-unwind" fn eq_accessory_render(
     let g = Gpui;
     let state = match state {
         HostedContent::Accessory(state) => state,
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+        HostedContent::ProfileTabs(panel) => {
+            if let Ok(node) = std::panic::catch_unwind(|| panel.render()) {
+                g.into_any(node, out.cast());
+            }
+            return out;
+        }
         #[cfg(any(
             all(target_arch = "x86_64", any(windows, target_os = "linux")),
             all(target_os = "macos", target_arch = "aarch64")
@@ -337,12 +346,21 @@ pub(crate) fn append_icon(node: usize, path: &'static str, size: f32, color: [f3
     append_view(node, HostedContent::Icon(path, size, color))
 }
 
-fn append_view(node: usize, content: HostedContent) -> usize {
-    let Some(targets) = TARGETS.get() else { return node };
+fn prepare_view(content: HostedContent) -> Option<(PreparedView, &'static Targets)> {
+    let targets = TARGETS.get()?;
     let workspace = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
-        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()));
-    let Some(workspace) = workspace else { return node };
-    let Some(view) = PreparedView::new(content, workspace.get() as usize, targets) else {
+        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))?;
+    Some((PreparedView::new(content, workspace.get() as usize, targets)?, targets))
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub(crate) fn profile_tabs_box(panel: crate::plugin_api::profile_sections::tabs::Panel) -> Option<usize> {
+    let (view, targets) = prepare_view(HostedContent::ProfileTabs(panel))?;
+    Some(view.into_node(targets))
+}
+
+fn append_view(node: usize, content: HostedContent) -> usize {
+    let Some((view, targets)) = prepare_view(content) else {
         return node;
     };
     view.append_to(node, targets)
@@ -357,14 +375,7 @@ pub(crate) fn append_popover_buttons(node: usize, entries: Vec<ExtensionEntry>, 
 }
 
 pub(crate) fn decorations_box(decorations: HeaderDecorations, fill: impl FnOnce(usize) -> usize) -> Option<usize> {
-    let targets = TARGETS.get()?;
-    let workspace = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
-        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))?;
-    let view = PreparedView::new(
-        HostedContent::Decorations(decorations),
-        workspace.get() as usize,
-        targets,
-    )?;
+    let (view, targets) = prepare_view(HostedContent::Decorations(decorations))?;
     // SAFETY: the native constructor creates an owned Leyline box.
     let node = fill(unsafe { (targets.empty_box)() });
     Some(view.append_to(node, targets))
