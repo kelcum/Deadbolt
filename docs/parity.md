@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 100 are at parity, 214 are partial, 47 are stubs and 3 have no upstream.
+Of 364 plugins, 100 are at parity, 215 are partial, 46 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -172,6 +172,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | messageTranslate | Translates visible history. Up to 32 cached messages can show text replacements at once. Other rows use separate translations. Subtext lacks Discord formatting. |
 | middleClickTweaks | The editor paste hook respects the time limit. Focus mode needs the x64 Windows or Linux focus locator. Pasting outside the editor is unpatched. |
 | moreCommands | imgtogif and friendcloud save local GIF and PNG files. Missing a draft upload prompt and the uwuEverything setting. Avatar clouds are limited to 100 users. |
+| moreQuickReactions | The message menu and hover button open a configurable reaction grid. Uses favorites or session usage. Missing native inline replacement and Discord's full frequency ranking. |
 | moreUserTags | tags are plain pills, not Discord's own tag component; dontShowBotTag and noAppsAllowed not read (no patch of the BOT tag text); tag settings stored apart from settings.store.tagSettings; permissions only known for members the loader has seen |
 | musicControls | Spotify playback controls and polling only on macOS through AppleScript, Windows and Linux fall back to presence data; no song, artist and album context menus (copy name or link, view cover), no volume slider, no lyrics context menu (copy lyric, provider switch) or lyrics modal |
 | mutualGroupDMs | no mutual groups tab with count in the profile, list is plain text in a dialog, only the most recent group can be opened, no group icons |
@@ -270,7 +271,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
 | instantScreenshare | Uses native mute and deafen controls. Only requests stream creation. Desktop capture, source selection, keybind, audio and preview integration are still missing. |
-| moreQuickReactions | no implementation, settings only; reaction count, frequent emojis, rows, columns, compact mode and scroll not read |
 | moreStickers | only pack import, export and removal in settings; no sticker picker tab or chat bar button, stickers cannot be sent, promptToUpload not read, no GIF conversion, no dynamic pack sets |
 | mutedServersActivityBadge | no implementation, activity badge still hidden for muted servers |
 | noDevtoolsWarning | no implementation; unclear whether Phoenix has a devtools warning or token hiding to disable |
