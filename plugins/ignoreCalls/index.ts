@@ -56,15 +56,23 @@ function intercept(call: Call) {
         return;
     }
 
+    const previous = rings.get(id);
     const update = {
         ...call,
+        message_id: call.message_id ?? previous?.update.message_id,
         ...(Array.isArray(call.ringing) ? { ringing: call.ringing.filter(uid => uid !== selfId) } : {}),
         ...(Array.isArray(call.ongoing_rings) ? { ongoing_rings: call.ongoing_rings.filter(uid => uid !== selfId) } : {}),
     };
-    const previous = rings.get(id);
-    const dismissed = !!previous?.dismissed && previous.update.message_id === call.message_id;
+    const dismissed = !!previous?.dismissed && previous.update.message_id === update.message_id;
     rings.set(id, { update, dismissed });
     if (dismissed || isChannelIgnored(id)) return update;
+}
+
+function dismiss(id: string, messageId: string | undefined) {
+    const current = rings.get(id);
+    if (!current || current.dismissed || current.update.message_id !== messageId) return;
+    dispatchGatewayEvent("CALL_UPDATE", current.update);
+    current.dismissed = true;
 }
 
 function isUserDmChannel(channel: Record<string, any> | undefined, userId: string): boolean {
@@ -109,10 +117,7 @@ const ContextMenuPatch: NavContextMenuPatchCallback = (children, context) => {
             id: "vc-ignore-current-call",
             label: "Ignore This Call",
             onClick() {
-                const current = rings.get(id);
-                if (!current || current.dismissed || current.update.message_id !== ring.update.message_id) return;
-                dispatchGatewayEvent("CALL_UPDATE", current.update);
-                current.dismissed = true;
+                dismiss(id, ring.update.message_id);
             },
         }]);
     }
@@ -122,7 +127,9 @@ const ContextMenuPatch: NavContextMenuPatchCallback = (children, context) => {
             label: "Temporarily Ignore Calls",
             checked: temporary.has(id),
             onClick() {
-                if (!temporary.delete(id)) temporary.add(id);
+                if (temporary.delete(id)) return;
+                temporary.add(id);
+                if (ring) dismiss(id, ring.update.message_id);
             },
         },
         {
@@ -133,6 +140,7 @@ const ContextMenuPatch: NavContextMenuPatchCallback = (children, context) => {
                 const list = permanent();
                 if (!list.delete(id)) list.add(id);
                 settings.store.permanentlyIgnoredUsers = [...list].join(", ");
+                if (list.has(id) && ring) dismiss(id, ring.update.message_id);
             },
         },
     ]);

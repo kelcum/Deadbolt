@@ -2876,6 +2876,10 @@ fn ignoring_one_call_only_stops_the_current_local_ring() {
         Some(Verdict::Replace(_))
     ));
     assert!(matches!(
+        rig.before("CALL_UPDATE", r#"{"channel_id":"12","ongoing_rings":["5","7"]}"#),
+        Some(Verdict::Replace(data)) if serde_json::from_str::<Value>(&data).unwrap()["ongoing_rings"] == json!(["7"])
+    ));
+    assert!(matches!(
         rig.before("CALL_CREATE", r#"{"channel_id":"12","message_id":"2","ringing":["5"]}"#),
         Some(Verdict::Pass)
     ));
@@ -2883,6 +2887,40 @@ fn ignoring_one_call_only_stops_the_current_local_ring() {
     assert!(
         matches!(rig.before("equicord:context-menu-patch", &menu),Some(Verdict::Replace(rows)) if !rows.contains("vc-ignore-current-call"))
     );
+    state::reset();
+}
+
+#[test]
+fn ignoring_future_calls_also_dismisses_the_current_ring() {
+    use crate::api::{gateway, state};
+    let mut rig = Rig::new();
+    state::reset();
+    rig.builtin("IgnoreCalls");
+    rig.after("READY", r#"{"user":{"id":"5"}}"#);
+    for (channel, action) in [("12", "vc-ignore-calls-temp"), ("13", "vc-ignore-calls-perm")] {
+        state::ingest("CHANNEL_CREATE", &json!({"id":channel,"type":3}).to_string());
+        let call = json!({"channel_id":channel,"message_id":"1","ringing":["5","6"]}).to_string();
+        assert!(matches!(rig.before("CALL_CREATE", &call), Some(Verdict::Pass)));
+        let menu =
+            json!({"navId":"gdm-context","navIds":["gdm-context"],"channelId":channel,"children":[]}).to_string();
+        rig.before("equicord:context-menu-patch", &menu);
+        gateway::enable_local();
+        rig.click(
+            "context_menu",
+            "IgnoreCalls",
+            action,
+            json!({"target":"gdm-context","channelId":channel}),
+        );
+        let frame = gateway::next_local_frame();
+        gateway::disable_local();
+        let event: Value = serde_json::from_slice(&frame.unwrap().bytes).unwrap();
+        assert_eq!(
+            event["d"],
+            json!({"channel_id":channel,"message_id":"1","ringing":["6"]})
+        );
+        rig.after("CALL_DELETE", &json!({"channel_id":channel}).to_string());
+        assert!(matches!(rig.before("CALL_CREATE", &call), Some(Verdict::Replace(_))));
+    }
     state::reset();
 }
 

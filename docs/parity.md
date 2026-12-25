@@ -140,7 +140,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | homeTyping | Shows three animated dots over Home for DM and group typing. The overlay and Home click target need live verification. |
 | iconViewer | Searches native icon names and previews sizes with a native color menu or custom hex colors. No function search, CSS variable browser or image export. |
 | ignoreActivities | Settings can toggle current applications by ID and import the selected CustomRPC profile. The launcher lacks a toggle. Registered games need an ID from the menu. Executable path matching and re-enabling game detection are missing. |
-| ignoreCalls | Ignore This Call is in the DM or group menu while ringing. The incoming call popup still lacks the button. |
+| ignoreCalls | Ignore This Call and both longer ignore options in the DM or group menu stop the current ring locally. The incoming call popup still lacks the button. |
 | iLoveSpam | Clears flags on gateway events and cached messages when history loads. Search, profiles and uncached history still need a native flag check. |
 | imageFilename | The message hover menu shows and copies filenames or full URLs. Individual images still need direct hover tooltips. |
 | imageLink | Appends a zero width space to live and cached messages when history loads. Search and older history need a native rendering change. |
