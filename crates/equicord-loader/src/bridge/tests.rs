@@ -18106,7 +18106,10 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
     "#,code,r#"
         })({
             ...equicord,
-            native:{...equicord.native, showToast:message => equicord.storage.set("toast",message)},
+            native:{...equicord.native,
+                showToast:message => equicord.storage.set("toast",message),
+                openExternal:url => equicord.storage.set("opened",url)
+            },
             audio:{...equicord.audio, playAudio(url, options) {
                 players.push(options);
                 return {stop(){},delete(){}};
@@ -18134,8 +18137,9 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
     rig.pump();
     let full = test_tabs(user).0;
     assert_eq!(full[0].0, "Song Spotlight");
+    let cover = &full[0].1["children"][0]["children"][0];
     assert_eq!(
-        full[0].1["children"][0]["children"][0],
+        cover["children"][0],
         json!({"type":"image","src":"https://example.org/art.png","size":40,"radius":5})
     );
     assert_eq!(
@@ -18143,6 +18147,9 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
         "open:https://music.apple.com/song/34"
     );
     let id = json!([user, plugin]).to_string();
+    dispatch_ext_action("profile_tab", plugin, &id, cover["action"].as_str().unwrap(), None);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["opened"], "https://music.apple.com/song/12");
     for index in [0, 1] {
         let action = full[0].1["children"][index]["children"][2]["action"].as_str().unwrap();
         dispatch_ext_action("profile_tab", plugin, &id, action, None);
@@ -18169,6 +18176,123 @@ fn song_spotlight_limits_popout_cards_and_shows_the_full_profile_list() {
     );
     assert_eq!(rig.storage(plugin)["toast"], "Failed to play song preview!");
     settings_model::write_quiet("plugins.SongSpotlight.profileSongsLimit", None);
+}
+
+#[test]
+fn song_spotlight_menus_stage_additions_and_confirm_removals() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::profile_sections::{dispatch_tab_action, select_tab, test_tabs};
+
+    let mut rig = Rig::new();
+    let plugin = "SongSpotlight";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name SongSpotlight\n"))
+        .unwrap();
+    settings_model::set("plugins.SongSpotlight.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            r#"
+            let confirm;
+            equicord.gateway.on("test:confirm", () => confirm());
+            ((equicord, fetch) => {
+            "#,
+            code,
+            r#"
+            })({
+                ...equicord,
+                stores: { ...equicord.stores, me: () => ({id:"848339671629299742"}) },
+                native: { ...equicord.native,
+                    copyToClipboard(text) { equicord.storage.set("copy",text); return true; },
+                    showToast(message) { equicord.storage.set("toast",message); }
+                },
+                ui: { ...equicord.ui,
+                    modals: { ...equicord.ui.modals,
+                        open({body}) { equicord.storage.set("opened",body); },
+                        confirm({onConfirm}) { confirm = onConfirm; }
+                    }
+                }
+            }, async () => ({ok:true,headers:{get:()=>null},json:async()=>["https://example.org/a.mp3"]}));
+            "#,
+        ]
+        .concat(),
+    );
+    let me = 848339671629299742;
+    let other = 1 << 50;
+    let url = "https://example.org/a.mp3";
+    for user in [other, me] {
+        test_tabs(user);
+        rig.pump();
+        select_tab(user, Some((plugin, plugin)));
+        rig.pump();
+    }
+    let other_id = json!([other, plugin]).to_string();
+    let tabs = test_tabs(other).0;
+    let action = tabs[0].1["children"][0]["contextAction"].as_str().unwrap();
+    dispatch_tab_action(plugin, &other_id, action, None, None);
+    dispatch_tab_action(
+        plugin,
+        &other_id,
+        "menu:https://example.org/stale.mp3",
+        None,
+        Some([1.0, 2.0]),
+    );
+    rig.pump();
+    assert!(visible_for_slot("window_menu").is_empty());
+    dispatch_tab_action(plugin, &other_id, action, None, Some([11.0, 22.0]));
+    rig.pump();
+    let menu = visible_for_slot("window_menu").pop().unwrap();
+    assert_eq!(menu.meta["x"], 11);
+    assert_eq!(menu.meta["y"], 22);
+    assert_eq!(menu.meta["menu"][0]["id"], "copy-link");
+    assert_eq!(menu.meta["menu"][1]["id"], "add-song");
+    let click = |rig: &mut Rig, item: &str| {
+        let event = json!({"slot":"window_menu","owner":plugin,"id":menu.id,"item":item});
+        rig.after("equicord:extension-menu", &event.to_string());
+        rig.pump();
+    };
+    click(&mut rig, "copy-link");
+    assert_eq!(rig.storage(plugin)["copy"], url);
+    assert_eq!(rig.storage(plugin)["toast"], "Copied song link.");
+    click(&mut rig, "add-song");
+    assert_eq!(
+        rig.storage(plugin)["opened"],
+        json!({"type":"plugin_settings","name":plugin})
+    );
+    assert!(rig.storage(plugin)["songs"].is_null());
+    assert_eq!(rig.render_ui(plugin, "manager").unwrap()["children"][2]["value"], url);
+    rig.ui_action(plugin, "manager", "add-song", None);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["songs"], json!([url]));
+    click(&mut rig, "add-song");
+    assert_eq!(rig.storage(plugin)["toast"], "Song is already in your Spotlight.");
+    let own_id = json!([me, plugin]).to_string();
+    let own = test_tabs(me).0;
+    let remove = own[0].1["children"][0]["contextAction"].as_str().unwrap();
+    dispatch_tab_action(plugin, &own_id, remove, None, Some([33.0, 44.0]));
+    rig.pump();
+    let personal = visible_for_slot("window_menu").pop().unwrap();
+    assert_eq!(personal.meta["menu"][1]["id"], "remove-song");
+    assert_eq!(personal.meta["x"], 33);
+    assert_eq!(personal.meta["y"], 44);
+    click(&mut rig, "remove-song");
+    assert_eq!(rig.storage(plugin)["songs"], json!([url]));
+    rig.ui_action(plugin, "manager", "add-song", Some("https://example.org/b.mp3"));
+    rig.ui_action(plugin, "manager", "up:1", None);
+    rig.after("test:confirm", "{}");
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["songs"], json!(["https://example.org/b.mp3"]));
+    for index in 1..6 {
+        let track = format!("https://example.org/{index}.mp3");
+        rig.ui_action(plugin, "manager", "add-song", Some(&track));
+    }
+    dispatch_tab_action(plugin, &other_id, action, None, Some([11.0, 22.0]));
+    rig.pump();
+    click(&mut rig, "add-song");
+    assert_eq!(rig.storage(plugin)["toast"], "You can save at most 6 songs.");
+    assert_eq!(rig.render_ui(plugin, "manager").unwrap()["children"][7]["value"], "");
+    rig.disable(plugin);
 }
 
 #[test]
