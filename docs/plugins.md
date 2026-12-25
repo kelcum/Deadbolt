@@ -219,7 +219,7 @@ renderProfileTab: {
 
 Return `{ label, content }` from `render` to override the tab name for this profile. For example, `{ label: items.length + " Items", content: items }` shows the count and rows from one render. Returning plain content uses the registered label again.
 
-For multiple tabs use `addProfileTab(id, label, render, priority)` and `removeProfileTab(id)` from `@api/ProfileTabs`. IDs belong to the plugin. Manifest tabs use the plugin name as their ID. Actions fire `equicord:extension-click` with slot `profile_tab`, the plugin owner, tab ID, profile user ID and action. Cache network results since renders can repeat.
+For multiple tabs use `addProfileTab(id, label, render, priority)` and `removeProfileTab(id)` from `@api/ProfileTabs`. IDs belong to the plugin. Manifest tabs use the plugin name as their ID. Actions fire `equicord:extension-click` with slot `profile_tab`, the plugin owner, tab ID, profile user ID and action. The selected tab renders again after the click handler, so update its state before awaiting other work. Cache network results since renders can repeat.
 
 ## Member list decorators
 

@@ -325,6 +325,31 @@ fn resolve(user: u64, view: View) -> Resolved {
         .pending
         .extend(factories.iter().cloned().map(|key| (key, request)));
     drop(registry);
+    dispatch_render(user, view, request, factories);
+    result
+}
+
+pub(crate) fn refresh_tab(user: u64, owner: &str, id: &str) {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    let request = registry.next_request;
+    let Some(profile) = registry.profiles.get_mut(&(user, View::Tabs)) else {
+        return;
+    };
+    let Some(key) = profile
+        .selected
+        .as_ref()
+        .filter(|key| key.owner == owner && key.id == id)
+        .cloned()
+    else {
+        return;
+    };
+    profile.pending.insert(key.clone(), request);
+    registry.next_request += 1;
+    drop(registry);
+    dispatch_render(user, View::Tabs, request, vec![key]);
+}
+
+fn dispatch_render(user: u64, view: View, request: u64, factories: Vec<Key>) {
     let factories: Vec<_> = factories
         .into_iter()
         .map(|key| (key.owner, key.id, key.kind == Kind::Collection, key.kind == Kind::Tab))
@@ -339,11 +364,10 @@ fn resolve(user: u64, view: View) -> Resolved {
     });
     if !crate::bridge::try_dispatch_event("equicord:render-profile-sections", event) {
         let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(profile) = registry.profiles.get_mut(&key) {
+        if let Some(profile) = registry.profiles.get_mut(&(user, view)) {
             profile.pending.retain(|_, pending| *pending != request);
         }
     }
-    result
 }
 
 fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
