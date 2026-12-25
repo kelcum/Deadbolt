@@ -3654,6 +3654,26 @@ fn no_reply_mention_and_invite_defaults_mutate_rest_requests() {
     assert_eq!(parsed["body"]["max_uses"], 5);
     assert_eq!(parsed["body"]["temporary"], true);
 
+    for body in [
+        json!({"max_age":0,"max_uses":1,"temporary":false}),
+        json!({"target_type":2,"target_application_id":"123"}),
+    ] {
+        let request = json!({"method":"POST","url":"/channels/10/invites","body":body});
+        match rig.before("equicord:rest-before", &request.to_string()) {
+            Some(Verdict::Pass) => {}
+            Some(Verdict::Replace(out)) => assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["body"], body),
+            _ => panic!("invite should pass"),
+        }
+    }
+    let request = json!({"method":"POST","url":"/channels/10/invites","body":{"max_age":0}});
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &request.to_string()) else {
+        panic!("missing invite defaults");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["body"],
+        json!({"max_age":0,"max_uses":5,"temporary":true})
+    );
+
     settings_model::put("plugins.InviteDefaults.inviteDuration", json!(604800));
     settings_model::put("plugins.InviteDefaults.maxUses", json!(0));
     settings_model::set("plugins.InviteDefaults.temporaryMembership", false);
