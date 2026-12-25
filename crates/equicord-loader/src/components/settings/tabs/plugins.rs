@@ -746,6 +746,14 @@ pub(crate) fn new_plugin_card(g: &Gpui, name: &str, is_new: bool) -> Div {
     );
     controls = g.child(controls, settings);
     let toggle = g.switch_with(plugin.name, "", "", plugin.enabled(), plugin.required, set_in_modal);
+    let toggle = if plugin.required {
+        g.child(
+            toggle,
+            g.cover_button_owned(plugin.name, "", "Required by Equicord", 0, |_| {}),
+        )
+    } else {
+        toggle
+    };
     controls = g.child(controls, toggle);
     card_content(g, plugin, controls, 90.0, false)
 }

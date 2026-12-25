@@ -9527,6 +9527,8 @@ fn new_plugins_manager_tracks_disabled_plugins_and_setting_keys() {
 
     rig.engine
         .load(parse("// @name TestNew\nequicord.definePlugin({});", false).unwrap());
+    rig.engine
+        .load(parse("// @name TestCore\n// @required true\nequicord.definePlugin({});", true).unwrap());
     for name in ["TestExisting", "TestNew"] {
         assert!(!plugins::all().into_iter().find(|p| p.name == name).unwrap().enabled());
     }
@@ -9543,7 +9545,9 @@ fn new_plugins_manager_tracks_disabled_plugins_and_setting_keys() {
         opened[0]["children"][1]["children"],
         json!([
             { "type": "plugin_card", "name": "TestNew", "isNew": true },
-            { "type": "plugin_card", "name": "TestExisting", "isNew": false }
+            { "type": "plugin_card", "name": "TestExisting", "isNew": false },
+            { "type": "text", "text": "Required Plugins", "weight": 600 },
+            { "type": "plugin_card", "name": "TestCore", "isNew": true }
         ])
     );
 }

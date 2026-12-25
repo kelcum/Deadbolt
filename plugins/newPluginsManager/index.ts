@@ -1,4 +1,5 @@
 import * as DataStore from "@api/DataStore";
+import { isPluginRequired } from "@api/PluginManager";
 import { Settings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
@@ -21,6 +22,13 @@ let activeModal: Equicord.CustomModalHandle | undefined;
 function showChanges(changes: PluginChange[], known: PluginSettings): void {
     const title = `New Plugins and Settings (${changes.length})`;
     let hide = false;
+    const cards: Equicord.UiNode[] = [];
+    const required: Equicord.UiNode[] = [];
+    for (const { name, isNew } of changes) {
+        const group = isPluginRequired(name) ? required : cards;
+        group.push({ type: "plugin_card", name, isNew });
+    }
+    if (required.length) cards.push({ type: "text", text: "Required Plugins", weight: 600 }, ...required);
 
     const body = (): Equicord.UiNode => ({
         type: "stack",
@@ -38,7 +46,7 @@ function showChanges(changes: PluginChange[], known: PluginSettings): void {
                 id: "new-plugins",
                 maxHeight: 408,
                 gap: 8,
-                children: changes.map(({ name, isNew }) => ({ type: "plugin_card", name, isNew })),
+                children: cards,
             },
             {
                 type: "row",
