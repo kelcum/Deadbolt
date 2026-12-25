@@ -1,7 +1,8 @@
 import { sendGatewayPayload } from "@api/Gateway";
+import { addKeyListener, KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { ChannelStore, PermissionStore, UserStore, VoiceActions } from "@api/Stores";
+import { ChannelStore, PermissionStore, UserStore, VoiceActions, VoiceStateStore, WindowStore } from "@api/Stores";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { selfVoiceState, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -75,9 +76,13 @@ const settings = definePluginSettings({
     },
     keybindScreenshare: {
         type: OptionType.BOOLEAN,
-        description: "Screenshare by keybind in discord keybind settings",
-        restartNeeded: true,
+        description: "Enable the screenshare shortcut",
         default: false,
+    },
+    shortcut: {
+        type: OptionType.STRING,
+        description: "Shortcut to request or stop a stream, for example Ctrl+Shift+S",
+        default: "",
     },
     focusDiscord: {
         type: OptionType.BOOLEAN,
@@ -94,10 +99,21 @@ const settings = definePluginSettings({
 
 let lastChannelId: string | null = null;
 let hasStreamed = false;
-let isStreaming = false;
 let streamKey: string | null = null;
 
-function triggerStreamCreate(guildId: string | null, channelId: string): void {
+function requestStream(channelId: string, join?: Record<string, any>): void {
+    const channel = ChannelStore.getChannel(channelId);
+    if (!channel || channel.type === 13) return;
+    if (channel.type !== 1 && channel.type !== 3 && !PermissionStore.can(PermissionsBits.STREAM, channel)) return;
+    if (join) {
+        const voice = selfVoiceState?.();
+        if (settings.store.autoDeafen && !join.self_deaf && !voice?.deaf) {
+            if (!voice || !VoiceActions.toggleSelfDeaf()) return;
+        } else if (settings.store.autoMute && !join.self_mute && !join.self_deaf && !voice?.mute && !voice?.deaf) {
+            if (!voice || !VoiceActions.toggleSelfMute()) return;
+        }
+    }
+    const guildId = channel.guild_id ?? join?.guild_id;
     const type = guildId ? "guild" : "call";
     sendGatewayPayload(18, {
         type,
@@ -108,9 +124,29 @@ function triggerStreamCreate(guildId: string | null, channelId: string): void {
     hasStreamed = true;
 }
 
+function handleShortcut(event: KeyboardEvent) {
+    if (!settings.store.keybindScreenshare || event.repeat || !settings.store.shortcut.trim()) return;
+    const parts = settings.store.shortcut.toLowerCase().split("+").map(key => key.trim());
+    const key = parts.pop();
+    if (!key || key !== event.key.toLowerCase() || parts.some(part => !["ctrl", "shift", "alt", "meta"].includes(part))) return;
+    if (parts.includes("ctrl") !== !!event.ctrlKey || parts.includes("shift") !== !!event.shiftKey
+        || parts.includes("alt") !== !!event.altKey || parts.includes("meta") !== !!event.metaKey) return;
+    if (event.textInputFocused !== false && !event.ctrlKey && !event.metaKey && !event.altKey) return;
+    if (settings.store.focusDiscord && !WindowStore.isFocused()) return;
+    const me = UserStore.getCurrentUser();
+    if (!me?.id) return;
+    const channelId = lastChannelId ?? VoiceStateStore.getVoiceStateForUser(me.id)?.channel_id;
+    if (!channelId) return;
+    if (streamKey) {
+        if (streamKey.endsWith(`:${channelId}:${me.id}`)) sendGatewayPayload(19, { stream_key: streamKey });
+        return;
+    }
+    requestStream(channelId);
+}
+
 definePlugin({
     name: "InstantScreenshare",
-    description: "Instantly screenshare when joining a voice channel with support for desktop sources, windows, and video input devices (cameras, capture cards)",
+    description: "Request a stream on voice join or by shortcut. Desktop capture is not connected yet.",
     tags: ["Media", "Voice"],
     authors: [Devs.HAHALOSAH, Devs.thororen, EquicordDevs.mart],
     settings,
@@ -126,48 +162,40 @@ definePlugin({
     },
 
     start() {
-        lastChannelId = null;
-        hasStreamed = false;
-        isStreaming = false;
-        streamKey = null;
+        addKeyListener("keydown", handleShortcut, { passive: true });
     },
 
     stop() {
+        removeKeyListener("keydown", handleShortcut);
         lastChannelId = null;
         hasStreamed = false;
-        isStreaming = false;
         streamKey = null;
     },
 
     gateway: {
+        READY() {
+            lastChannelId = null;
+            hasStreamed = false;
+            streamKey = null;
+        },
         STREAM_CREATE(data: Record<string, any>) {
             const me = UserStore.getCurrentUser();
-            if (typeof data?.stream_key === "string" && (!me?.id || data.stream_key.endsWith(`:${me.id}`))) {
+            if (me?.id && typeof data?.stream_key === "string" && data.stream_key.endsWith(`:${me.id}`)) {
                 streamKey = data.stream_key;
-                isStreaming = true;
             }
         },
         STREAM_DELETE(data: Record<string, any>) {
-            const me = UserStore.getCurrentUser();
-            if (
-                typeof data?.stream_key === "string"
-                && (data.stream_key === streamKey || (me?.id && data.stream_key.endsWith(`:${me.id}`)))
-            ) {
-                streamKey = null;
-                isStreaming = false;
-            }
+            if (data?.stream_key === streamKey) streamKey = null;
         },
         VOICE_STATE_UPDATE(data: Record<string, any>) {
             const me = UserStore.getCurrentUser();
             if (!me?.id || data?.user_id !== me.id) return;
 
             const channelId: string | null = data.channel_id ?? null;
-            const guildId: string | null = data.guild_id ?? null;
 
             if (!channelId) {
                 lastChannelId = null;
                 hasStreamed = false;
-                isStreaming = false;
                 streamKey = null;
                 return;
             }
@@ -175,20 +203,8 @@ definePlugin({
             if (channelId === lastChannelId && hasStreamed) return;
             lastChannelId = channelId;
 
-            const channel = ChannelStore.getChannel(channelId);
-            if (!channel || channel.type === 13) return;
-            if (channel.type !== 1 && channel.type !== 3 && !PermissionStore.can(PermissionsBits.STREAM, channel)) return;
-
-            if (!settings.store.instantScreenshare || !settings.store.toolboxManagement) return;
-
-            if (isStreaming && streamKey && streamKey.endsWith(`:${me.id}`)) return;
-            const voice = selfVoiceState?.();
-            if (settings.store.autoDeafen && !data.self_deaf && !voice?.deaf) {
-                if (!voice || !VoiceActions.toggleSelfDeaf()) return;
-            } else if (settings.store.autoMute && !data.self_mute && !data.self_deaf && !voice?.mute && !voice?.deaf) {
-                if (!voice || !VoiceActions.toggleSelfMute()) return;
-            }
-            triggerStreamCreate(guildId, channelId);
+            if (!settings.store.instantScreenshare || !settings.store.toolboxManagement || streamKey) return;
+            requestStream(channelId, data);
         },
     },
 });

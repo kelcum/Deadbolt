@@ -12307,6 +12307,33 @@ fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
         rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
     }
     assert_eq!(*TOGGLES.lock().unwrap(), ["mute", "deafen"]);
+    settings_model::set("plugins.InstantScreenshare.instantScreenshare", false);
+    settings_model::set("plugins.InstantScreenshare.keybindScreenshare", true);
+    settings_model::set("plugins.InstantScreenshare.focusDiscord", false);
+    settings_model::put("plugins.InstantScreenshare.shortcut", json!("Ctrl + Shift + S"));
+    let shortcut = r#"{"key":"s","ctrl":true,"shift":true}"#;
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc-stream"}"#);
+    rig.after("equicord:keydown", r#"{"key":"s","ctrl":true}"#);
+    rig.after(
+        "equicord:keydown",
+        r#"{"key":"s","ctrl":true,"shift":true,"repeat":true}"#,
+    );
+    rig.after("STREAM_CREATE", r#"{"stream_key":"call:vc-stream:200"}"#);
+    rig.after("equicord:keydown", shortcut);
+    rig.after("STREAM_CREATE", r#"{"stream_key":"call:vc-stream:100"}"#);
+    rig.after("STREAM_DELETE", r#"{"stream_key":"call:old:100"}"#);
+    rig.after("equicord:keydown", shortcut);
+    let sent = crate::api::gateway::drain_queued_sends();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(serde_json::from_str::<Value>(&sent[0]).unwrap()["op"], 18);
+    let stop: Value = serde_json::from_str(&sent[1]).unwrap();
+    assert_eq!(stop["op"], 19);
+    assert_eq!(stop["d"]["stream_key"], "call:vc-stream:100");
+    assert_eq!(*TOGGLES.lock().unwrap(), ["mute", "deafen"]);
+    settings_model::set("plugins.InstantScreenshare.instantScreenshare", true);
+    settings_model::set("plugins.InstantScreenshare.keybindScreenshare", false);
+    settings_model::set("plugins.InstantScreenshare.focusDiscord", true);
+    settings_model::put("plugins.InstantScreenshare.shortcut", json!(""));
     settings_model::set("plugins.InstantScreenshare.autoMute", false);
     rig.disable("InstantScreenshare");
 
