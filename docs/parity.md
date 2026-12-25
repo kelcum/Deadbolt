@@ -254,7 +254,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | toastNotifications | Server and group headers, icons, mentions and masked spoilers. Right-clicking a card marks the message read. Missing full message rendering and opening voice channel chat on click. |
 | toggleVideoBind | Windows distinguishes right modifiers and numpad digits and operators on focused key events. Lock keys, Pause, PrintScreen and ContextMenu depend on Phoenix forwarding the key. Other platforms lack side and numpad detection. Camera toggling needs live verification. |
 | toneIndicators | Live and historical rows show hoverable indicators below the message. Missing inline tooltips on the original text. |
-| translate | the Translate context menu row translates the whole message, not the selected text |
+| translate | The message menu translates the selection when Phoenix supplies it. The hover button translates the full message. Native selection coverage needs live verification. |
 | unindent | received code blocks only unindented on live gateway messages, not in fetched history |
 | universalMention | no users added to the mention autocomplete, typed @name is only rewritten to a mention on send |
 | urlHighlighter | pattern colors not applied, matching URLs are only underlined or bolded via markdown; only live gateway messages are processed, not fetched history |

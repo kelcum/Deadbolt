@@ -5623,6 +5623,9 @@ fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
     crate::api::rest::set_test_mock(Some(move |req: &Value| {
         let path = req["path"].as_str().unwrap_or("");
         if path.starts_with("https://translate.googleapis.com/") {
+            if path.contains("q=selected") {
+                post_sink.lock().unwrap().push(req.clone());
+            }
             let text = json!({ "sentences": [{ "trans": "Hola mundo", "orig": "Hello world" }] }).to_string();
             return Ok(crate::api::rest::Response {
                 status: 200,
@@ -5657,6 +5660,18 @@ fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
         assert_eq!(calls[0]["body"]["content"], "Hola mundo");
     }
     settings_model::set("plugins.Translate.autoTranslate", false);
+    let menu = json!({"navId":"message","navIds":["message"],"channelId":"77","messageId":"88","selectedText":"selected","children":[{"id":"copy-text"}]});
+    rig.before("equicord:context-menu-patch", &menu.to_string());
+    rig.click(
+        "context_menu",
+        "Translate",
+        "vc-trans",
+        json!({"target":"message","channelId":"77","messageId":"88"}),
+    );
+    let calls = posted.lock().unwrap();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1]["path"].as_str().unwrap().contains("q=selected"));
+    drop(calls);
     settings_model::put("plugins.Translate.sentOutput", json!("en"));
     plugins::unregister("Translate");
     crate::api::rest::clear_test_mock();
