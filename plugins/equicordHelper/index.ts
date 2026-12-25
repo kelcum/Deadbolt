@@ -106,6 +106,8 @@ definePlugin({
 
             for (const link of extractPluginLinks(msg)) {
                 const name = Object.keys(plugins).find(p => p.toLowerCase() === link.name.toLowerCase());
+                const required = !!name && isPluginRequired(name);
+                const unavailable = "This plugin is unavailable in this build of Equicord.";
                 nodes.push({
                     type: "card",
                     children: [{
@@ -114,15 +116,16 @@ definePlugin({
                         children: [
                             name
                                 ? { type: "button", id: `settings-${name}`, label: "", icon: "icons/Settings.svg", tooltip: "Settings", action: `settings:${name}` }
-                                : { type: "icon", icon: "icons/Warning.svg" },
+                                : { type: "icon", icon: "icons/Warning.svg", tooltip: unavailable },
+                            ...(required ? [{ type: "icon" as const, icon: "icons/Lock.svg", tooltip: "Equicord requires this plugin." }] : []),
                             {
                                 type: "switch",
                                 id: `card-${link.name}`,
                                 label: name ?? link.name,
-                                description: name ? plugins[name].description : link.description || "This plugin is not on this version of Equicord. Try updating!",
+                                description: name ? plugins[name].description : link.description || unavailable,
                                 value: !!name && isPluginEnabled(name),
-                                disabled: !name || isPluginRequired(name),
-                                action: `card:${name}`,
+                                disabled: !name || required,
+                                action: name ? `card:${name}` : "",
                             },
                         ],
                     }],
@@ -137,6 +140,7 @@ definePlugin({
                 openModal({ title: name, size: "lg", body: { type: "plugin_settings", name } });
                 return;
             }
+            if ((kind !== "toggle" && kind !== "card") || isPluginRequired(name)) return;
             const wasEnabled = isPluginEnabled(name);
             if (kind === "toggle" && pluginRequiresRestart(plugins[name])) {
                 confirmAction({

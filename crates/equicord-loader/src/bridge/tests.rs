@@ -13999,6 +13999,38 @@ fn equicord_helper_only_offers_plugin_cards_from_support_members_or_equibot() {
             "message {id}"
         );
     }
+    let message = json!({
+        "id":"116", "channel_id":"123", "guild_id":"1173279886065029291",
+        "author":{"id":"456"}, "member":{"roles":["1509542478905213088"]},
+        "embeds":[
+            {"url":"https://equicord.org/plugins/EquicordHelper"},
+            {"url":"https://equicord.org/plugins/AbsentPlugin", "description":"Example description"}
+        ]
+    });
+    crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+    let cards = || message_accessories::resolve(123, 116, extensions::visible_for_slot("message_accessory"), || None);
+    cards();
+    rig.pump();
+    let row = cards()
+        .into_iter()
+        .filter_map(|row| row.entry)
+        .find(|entry| entry.owner == "EquicordHelper")
+        .unwrap();
+    let node = row.meta["node"].to_string();
+    assert!(node.contains("Equicord requires this plugin."), "{node}");
+    assert!(node.contains("This plugin is unavailable in this build of Equicord."));
+    assert!(node.contains("Example description"));
+    assert_eq!(node.matches("\"disabled\":true").count(), 2);
+    rig.click(
+        "message_accessory",
+        "EquicordHelper",
+        "EquicordHelper",
+        json!({"action":"card:EquicordHelper"}),
+    );
+    assert_eq!(
+        settings_model::value("plugins.EquicordHelper.enabled"),
+        Some(json!(true))
+    );
     rig.disable("EquicordHelper");
     crate::api::state::reset();
 }
