@@ -111,7 +111,7 @@ function trackInfo(url: string): Promise<TrackInfo> {
 }
 
 function togglePreview(url: string) {
-    if (playingUrl === url && activePlayer) {
+    if (playingUrl === url) {
         stopPreview();
         return;
     }
@@ -126,7 +126,18 @@ function togglePreview(url: string) {
                 if (isValidSongUrl(url)) openExternal?.(url);
                 return;
             }
-            activePlayer = playAudio(previewUrl, { volume: effectivePreviewVolume() });
+            function finished(error?: Error) {
+                if (activePlayer !== player) return;
+                activePlayer = null;
+                playingUrl = null;
+                if (error) showToast?.("Failed to play song preview!", "critical");
+            }
+            const player = playAudio(previewUrl, {
+                volume: effectivePreviewVolume(),
+                onEnded: finished,
+                onError: finished,
+            });
+            activePlayer = player;
         })
         .catch(() => {
             if (playingUrl === url) playingUrl = null;
@@ -187,9 +198,11 @@ async function songCards(songs: string[]): Promise<Equicord.UiNode[]> {
         if (cover?.startsWith("https://")) children.push({ type: "image", src: cover, size: 40, radius: 5 });
         const details: Equicord.UiNode[] = [{ type: "text", text: title || labelForUrl(url), weight: 600, size: 13 }];
         if (artist) details.push({ type: "text", text: artist, size: 12, color: "muted" });
-        children.push({ type: "stack", gap: 2, children: details });
+        children.push({ type: "stack", gap: 2, flexGrow: 1, children: details });
         if (preview?.startsWith("https://")) children.push({
-            type: "button", id: "preview-" + index, label: "", icon: "icons/Play.svg", tooltip: "Play or stop preview",
+            type: "button", id: "preview-" + index, label: "",
+            icon: playingUrl === url ? "icons/Stop.svg" : "icons/Play.svg",
+            tooltip: playingUrl === url ? "Stop preview" : "Play preview",
             action: "preview:" + url, size: "small", variant: "secondary",
         });
         children.push({
