@@ -32,11 +32,10 @@ if (!compiler && existsSync(pin)) {
         await mkdir(cache, { recursive: true });
         const dir = await mkdtemp(join(cache, "download-"));
         try {
-            const archive = join(dir, name);
             const bundle = join(dir, "bundle");
-            await writeFile(archive, data);
+            await writeFile(join(dir, name), data);
             await mkdir(bundle);
-            execFileSync("tar", ["-xzf", archive, "-C", bundle], { stdio: "inherit" });
+            execFileSync("tar", ["-xzf", name, "-C", "bundle"], { cwd: dir, stdio: "inherit" });
             for (const file of ["bin/rushc" + exe, "bin/cargo" + exe, "lib/rustlib/src/rust/library/core/src/lib.rs"]) {
                 if (!existsSync(join(bundle, file))) throw new Error(`${name} is missing ${file}`);
             }
