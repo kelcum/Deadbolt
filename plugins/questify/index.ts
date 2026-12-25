@@ -64,8 +64,9 @@ let removeBtn: (() => void) | null = null;
 const cleanups: (() => void)[] = [];
 let fetchTimer: number | null = null;
 let sequentialTimer: number | null = null;
-let alertPlayer: Equicord.AudioPlayer | null = null;
+const alertPlayers = new Map<string, Equicord.AudioPlayer>();
 const knownQuestIds = new Set<string>();
+let excludedIds: Set<string> | undefined;
 const notifiedCompletedQuests = new Set<string>();
 const questCache = new Map<string, any>();
 const activeAutoCompletes = new Map<string, ActiveAutoComplete>();
@@ -269,11 +270,12 @@ function sortAndGroupQuests(quests: any[], ignored: Set<string>): any[] {
     return out;
 }
 
-function stopAlertPlayer(): void {
-    if (!alertPlayer) return;
-    try { alertPlayer.stop(); } catch {}
-    try { alertPlayer.delete(); } catch {}
-    alertPlayer = null;
+function stopAlertPlayer(key: string): void {
+    const player = alertPlayers.get(key);
+    if (!player) return;
+    try { player.stop(); } catch {}
+    try { player.delete(); } catch {}
+    alertPlayers.delete(key);
 }
 
 function isPlayableAudio(raw: string): boolean {
@@ -285,12 +287,13 @@ function isPlayableAudio(raw: string): boolean {
     }
 }
 
-function playAlertSound(soundName: unknown, volumeRaw: unknown): void {
+function playAlertSound(soundName: unknown, volumeRaw: unknown, key = "quest"): void {
     if (typeof soundName !== "string") return;
     const url = soundName.trim();
     if (!url || !isPlayableAudio(url)) return;
-    stopAlertPlayer();
-    alertPlayer = playAudio(url, { volume: Math.max(0, Math.min(100, Number(volumeRaw))) });
+    stopAlertPlayer(key);
+    const player = playAudio(url, { volume: Math.max(0, Math.min(100, Number(volumeRaw))) });
+    if (player) alertPlayers.set(key, player);
 }
 
 function syncQuestButton(unclaimedCount?: number): void {
@@ -789,13 +792,18 @@ const settings = definePluginSettings({
                     { type: "switch", id: "q-notif-complete", label: "Notify when a Quest completes", value: Boolean(settings.store.notifyOnQuestComplete), action: "toggle-complete" },
                     { type: "switch", id: "q-notif-new", label: "Notify when new Quests are detected", value: Boolean(settings.store.notifyOnNewQuests), action: "toggle-new" },
                     { type: "switch", id: "q-notif-excl", label: "Notify on new excluded Quests", value: Boolean(settings.store.notifyOnNewExcludedQuests), action: "toggle-excl" },
+                    { type: "input", id: "q-excluded-sound", value: String(settings.store.newExcludedQuestAlertSound ?? ""), placeholder: "Excluded Quest sound name or HTTPS URL", action: "excluded-sound" },
+                    { type: "text", text: `Excluded Quest volume: ${settings.store.newExcludedQuestAlertVolume}%` },
+                    { type: "slider", id: "q-excluded-volume", value: Number(settings.store.newExcludedQuestAlertVolume), markers: [0, 25, 50, 75, 100], stickToMarkers: false, action: "excluded-volume" },
                 ],
             };
         },
-        onAction(action: string) {
+        onAction(action: string, value?: string) {
             if (action === "toggle-complete") settings.store.notifyOnQuestComplete = !settings.store.notifyOnQuestComplete;
             else if (action === "toggle-new") settings.store.notifyOnNewQuests = !settings.store.notifyOnNewQuests;
             else if (action === "toggle-excl") settings.store.notifyOnNewExcludedQuests = !settings.store.notifyOnNewExcludedQuests;
+            else if (action === "excluded-sound") settings.store.newExcludedQuestAlertSound = value ?? "";
+            else if (action === "excluded-volume" && Number.isFinite(Number(value))) settings.store.newExcludedQuestAlertVolume = Math.max(0, Math.min(100, Number(value)));
         },
     },
     notifyOnQuestComplete: { type: OptionType.BOOLEAN, description: "Show a notification when a Quest is completed.", default: true, hidden: true },
@@ -806,7 +814,7 @@ const settings = definePluginSettings({
     questFetchInterval: { type: OptionType.NUMBER, description: "The interval in seconds to fetch Quests from Discord.", default: 2700, hidden: true },
     newQuestAlertSound: { type: OptionType.CUSTOM, description: "Optional https:// audio URL to play when new Quests are detected.", default: "", hidden: true },
     newQuestAlertVolume: { type: OptionType.NUMBER, description: "The volume for the new Quest alert sound.", default: 100, hidden: true },
-    newExcludedQuestAlertSound: { type: OptionType.CUSTOM, description: "The sound to play when new excluded Quests are detected.", default: null, hidden: true },
+    newExcludedQuestAlertSound: { type: OptionType.STRING, description: "The sound to play when new excluded Quests are detected.", default: "", hidden: true },
     newExcludedQuestAlertVolume: { type: OptionType.NUMBER, description: "The volume for the new excluded Quest alert sound.", default: 100, hidden: true },
     questTiles: {
         type: OptionType.COMPONENT,
@@ -986,14 +994,46 @@ function formatQuestsList(rawQuests: any[], checkNew: boolean = false): { count:
     return { count: sorted.length, lines };
 }
 
+async function loadQuests(checkNew: boolean) {
+    const { body } = await RestAPI.get<{ quests?: any[]; excluded_quests?: { id?: string; quest_id?: string }[] }>("/quests/@me");
+    if (!running || settings.store.disableQuestsEverything || !Array.isArray(body?.quests)) return;
+    const result = formatQuestsList(body.quests, checkNew);
+    if (!Array.isArray(body.excluded_quests)) return result;
+
+    const previous = excludedIds;
+    const current = new Set(body.excluded_quests.map(q => q?.id ?? q?.quest_id).filter((id): id is string =>
+        typeof id === "string" && QUEST_SNOWFLAKE_RE.test(id)));
+    excludedIds = current;
+    if (!checkNew || !previous || !(settings.store.notifyOnNewExcludedQuests || settings.store.newExcludedQuestAlertSound)) return result;
+
+    const names: string[] = [];
+    let requested = false;
+    for (const id of current) {
+        if (previous.has(id) || getIgnoredSet().has(id)) continue;
+        if (requested) await new Promise(resolve => setTimeout(resolve, 1000));
+        if (!running || settings.store.disableQuestsEverything) return result;
+        if (!excludedIds?.has(id)) continue;
+        requested = true;
+        const config = await RestAPI.get<any>(`/quests/${id}`).then(res => res.body).catch(() => null);
+        if (!config || !running || !excludedIds?.has(id)) continue;
+        const quest = { id, config: config.config ?? config };
+        if (!getIgnoredSet().has(id) && !isHiddenByRelevancy(quest) && !isNotificationPrevented(quest)) names.push(normalizeQuestName(quest));
+    }
+    if (!names.length || !running || settings.store.disableQuestsEverything) return result;
+    if (settings.store.notifyOnNewExcludedQuests) {
+        showNotification({
+            title: names.length === 1 ? "New Excluded Quest" : "New Excluded Quests",
+            body: names.join(", "),
+        });
+    }
+    playAlertSound(settings.store.newExcludedQuestAlertSound, settings.store.newExcludedQuestAlertVolume, "excluded");
+    return result;
+}
+
 async function pollQuests(): Promise<void> {
     if (!running || settings.store.disableQuestsEverything) return;
     try {
-        const res = await RestAPI.get<{ quests?: any[] }>("/quests/@me");
-        if (!running) return;
-        if (Array.isArray(res.body?.quests)) {
-            formatQuestsList(res.body.quests, true);
-        }
+        await loadQuests(true);
     } catch {
         // Ignore background poll failure
     }
@@ -1001,9 +1041,9 @@ async function pollQuests(): Promise<void> {
 
 async function fetchQuestsAndRenderModal(): Promise<void> {
     try {
-        const res = await RestAPI.get<any>("/quests/@me");
-        const raw: any[] = Array.isArray(res.body?.quests) ? res.body.quests : [];
-        const { count, lines } = formatQuestsList(raw, false);
+        const result = await loadQuests(false);
+        if (!result) return;
+        const { count, lines } = result;
         if (!lines.length) {
             showToast?.("Questify: no active Quests available.", "info");
             return;
@@ -1054,10 +1094,7 @@ async function runQuestContextAction(action: "enroll" | "ignore" | "copy", qid: 
 async function openQuestPickerModal(action: "enroll" | "ignore" | "copy"): Promise<void> {
     if (questCache.size === 0) {
         try {
-            const res = await RestAPI.get<any>("/quests/@me");
-            if (!running) return;
-            const raw: any[] = Array.isArray(res.body?.quests) ? res.body.quests : [];
-            formatQuestsList(raw, false);
+            await loadQuests(false);
         } catch {
             // Fall through to empty-cache guidance
         }
@@ -1231,7 +1268,8 @@ definePlugin({
         running = false;
         questList?.close();
         questList = undefined;
-        stopAlertPlayer();
+        for (const key of alertPlayers.keys()) stopAlertPlayer(key);
+        excludedIds = undefined;
         stopAllAutoCompletes(true);
         while (cleanups.length) cleanups.pop()?.();
         removeBtn?.();
