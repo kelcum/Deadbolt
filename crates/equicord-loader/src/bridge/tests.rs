@@ -1779,6 +1779,59 @@ fn message_events_classify_unavailable_restricted_and_external_emojis() {
 }
 
 #[test]
+fn message_click_actions_choose_reactions_and_open_existing_threads() {
+    let mut rig = Rig::new();
+    static OPENED: Mutex<Value> = Mutex::new(Value::Null);
+    plugins::natives::register("openChannel", |args| {
+        *OPENED.lock().unwrap() = args.clone();
+        Ok(json!(true))
+    });
+    let plugin = "MessageClickActions";
+    settings_model::put(
+        "plugins.MessageClickActions.singleClickOthersAction",
+        json!("OPEN_THREAD"),
+    );
+    settings_model::put("plugins.MessageClickActions.singleClickOthersModifier", json!("SHIFT"));
+    settings_model::set("plugins.MessageClickActions.addAdditionalReacts", true);
+    crate::api::state::ingest(
+        "READY",
+        r#"{"user":{"id":"10"},"guilds":[{"id":"30","channels":[{"id":"20","guild_id":"30","type":0}]}]}"#,
+    );
+    rig.builtin(plugin);
+    let picker = rig.render_ui(plugin, "reactEmoji").unwrap();
+    assert_valid_ui_node(&picker, plugin);
+    let choice = &picker["children"][0]["children"][0];
+    let action = choice["action"].as_str().unwrap();
+    rig.ui_action(plugin, "reactEmoji", action, None);
+    assert_eq!(
+        rig.render_ui(plugin, "reactEmoji").unwrap()["children"][1]["value"],
+        choice["label"]
+    );
+    rig.ui_action(plugin, "additionalReactEmojis", action, None);
+    assert_eq!(
+        rig.render_ui(plugin, "additionalReactEmojis").unwrap()["children"][1]["value"],
+        choice["label"]
+    );
+    rig.ui_action(plugin, "additionalReactEmojis", action, None);
+    assert_eq!(
+        rig.render_ui(plugin, "additionalReactEmojis").unwrap()["children"][1]["value"],
+        ""
+    );
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"40","channel_id":"20","author":{"id":"50"},"flags":32}"#,
+    );
+    for shift in [false, true] {
+        let click = json!({"messageId":"40","channelId":"20","event":{"type":"click","detail":1,"shiftKey":shift}});
+        rig.before("equicord:message-click", &click.to_string());
+        if !shift {
+            assert_eq!(*OPENED.lock().unwrap(), Value::Null);
+        }
+    }
+    assert_eq!(*OPENED.lock().unwrap(), json!(["40", "30"]));
+}
+
+#[test]
 fn message_events_pass_options_and_clicks() {
     let mut rig = Rig::new();
     rig.load(

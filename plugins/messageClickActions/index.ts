@@ -6,10 +6,37 @@ import { addSurfacePropsProvider } from "@api/SurfaceClasses";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { insertTextIntoChatInputBox } from "@utils/discord";
-import { openExternal, showToast } from "@utils/native";
+import { openChannel, openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const MAX_ADDITIONAL_REACT_EMOJIS = 8;
+const QUICK_REACTIONS = ["👍", "👎", "❤️", "😂", "💀", "🔥", "🎉", "👀"];
+
+function reactionPicker(value: string, extra: boolean): Equicord.UiNode {
+    const selected = value.split(/[,\n]/).map(emoji => emoji.trim()).filter(Boolean);
+    const id = extra ? "mca-extra" : "mca-emoji";
+    return {
+        type: "stack",
+        gap: 6,
+        children: [
+            {
+                type: "row",
+                gap: 4,
+                wrap: true,
+                children: QUICK_REACTIONS.map((emoji, index) => ({
+                    type: "button",
+                    id: id + index,
+                    label: emoji,
+                    size: "small",
+                    variant: selected.includes(emoji) ? "primary" : "secondary",
+                    disabled: extra && !selected.includes(emoji) && selected.length >= MAX_ADDITIONAL_REACT_EMOJIS,
+                    action: "pick:" + emoji,
+                })),
+            },
+            { type: "input", id, value, multiline: extra, placeholder: "💀 or name:id", action: extra ? "set-extra" : "set-emoji" },
+        ],
+    };
+}
 
 const ACTIONS = [
     { label: "None", value: "NONE" },
@@ -125,16 +152,12 @@ const settings = definePluginSettings({
         default: "💀" as string,
         description: "Emoji to use for react actions.",
         render(): Equicord.UiNode {
-            return {
-                type: "input",
-                id: "mca-emoji",
-                value: settings.store.reactEmoji,
-                placeholder: "💀 or name:id",
-                action: "set-emoji",
-            };
+            return reactionPicker(settings.store.reactEmoji, false);
         },
         onAction(action: string, value?: string) {
-            if (action === "set-emoji" && typeof value === "string") {
+            if (action.startsWith("pick:")) {
+                settings.store.reactEmoji = action.slice(5);
+            } else if (action === "set-emoji" && typeof value === "string") {
                 settings.store.reactEmoji = value.trim() || "💀";
             }
         },
@@ -150,17 +173,15 @@ const settings = definePluginSettings({
         description: `Additional emojis to add when using React action (comma/newline separated, max ${MAX_ADDITIONAL_REACT_EMOJIS})`,
         render(): Equicord.UiNode | null {
             if (!settings.store.addAdditionalReacts) return null;
-            return {
-                type: "input",
-                id: "mca-extra",
-                value: settings.store.additionalReactEmojis,
-                multiline: true,
-                placeholder: `comma/newline separated, max ${MAX_ADDITIONAL_REACT_EMOJIS}`,
-                action: "set-extra",
-            };
+            return reactionPicker(settings.store.additionalReactEmojis, true);
         },
         onAction(action: string, value?: string) {
-            if (action === "set-extra" && typeof value === "string") {
+            if (action.startsWith("pick:")) {
+                const emoji = action.slice(5);
+                const selected = new Set(settings.store.additionalReactEmojis.split(/[,\n]/).map(e => e.trim()).filter(Boolean));
+                if (!selected.delete(emoji) && selected.size < MAX_ADDITIONAL_REACT_EMOJIS) selected.add(emoji);
+                settings.store.additionalReactEmojis = [...selected].join(", ");
+            } else if (action === "set-extra" && typeof value === "string") {
                 settings.store.additionalReactEmojis = value;
             }
         },
@@ -263,8 +284,9 @@ definePlugin({
             : count === 2 ? s.doubleClickModifier : s.tripleClickModifier;
         const modifiers = [held, event.shiftKey && "SHIFT", event.ctrlKey && "CTRL", event.altKey && "ALT"].filter(Boolean);
         if (action === "NONE" || (modifier === "NONE" ? modifiers.length : !modifiers.includes(modifier))) return;
-        if (count === 2 && channel.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) return;
-        if (action === "EDIT" || action === "REPLY" || action === "OPEN_THREAD") return;
+        if (action === "EDIT" || action === "REPLY") return;
+        const threadId = msg.thread?.id ?? (msg.flags & 32 ? msg.id : undefined);
+        if (action === "OPEN_THREAD" && (!threadId || !openChannel)) return;
         if (action === "DELETE" && !own && !PermissionStore.can(PermissionsBits.MANAGE_MESSAGES, channel)
             && msg.interaction_metadata?.authorizing_integration_owners?.[1] !== me) return;
         held = "";
@@ -273,6 +295,7 @@ definePlugin({
             const path = `/channels/${channel.id}/messages/${msg.id}`;
             const link = `https://discord.com/channels/${channel.guild_id ?? "@me"}/${channel.id}/${msg.id}`;
             if (action === "DELETE") await RestAPI.del(path);
+            else if (action === "OPEN_THREAD") openChannel?.(threadId, channel.guild_id);
             else if (action === "OPEN_TAB") openExternal?.(link);
             else if (action === "QUOTE") {
                 if (msg.flags & 64) return showToast?.("Cannot quote this message type", "danger");

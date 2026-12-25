@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 99 are at parity, 212 are partial, 50 are stubs and 3 have no upstream.
+Of 364 plugins, 99 are at parity, 213 are partial, 49 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -162,6 +162,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | memberCount | The member list uses channel-specific online groups when updates identify a channel, otherwise the guild count. Missing thread sections and server tooltips. |
 | mentionAvatars | User avatars and role icons appear below messages. Plugin modal mentions use native avatars. Missing inline chat and composer icons and animated hover. Previews skip spoiler messages and show up to 20 distinct mentions. |
 | messageBurst | Replies, uploads, stickers and TTS stay separate. Cancelling a merged send can still leave a failed message in chat. |
+| messageClickActions | Click actions include copying, quoting, reacting, pinning, deleting and opening existing threads. Missing native edit, reply and thread creation, selected-text quotes and a full emoji picker. |
 | messageFetchTimer | no hover text on the chat bar button, Phoenix ignores tooltips on custom-drawn chat buttons |
 | messageLinkEmbeds | preview is an injected rich embed, not the linked message drawn in chat style; automod embed mode only changes the footer instead of the compact automod style; messageBackgroundColor only sets a fixed embed color |
 | messageLogger | edit history modal only from a View Edit History context menu item instead of clicking the edited marker; message menu rows still use context menu items, not patches; edit, reply and other buttons are not removed from the menu of deleted messages |
@@ -268,7 +269,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fullSearchContext | search results do not get the full message context menu, port only adds Copy Author ID to the normal message-actions menu; unclear if Phoenix search results open that menu |
 | fullVcPfp | only registers web CSS for data-selenium-video-tile selectors that no Phoenix surface exposes, voice tiles do not get full avatars; speaking avatar variant not used |
 | instantScreenshare | Uses native mute and deafen controls. Only requests stream creation. Desktop capture, source selection, keybind, audio and preview integration are still missing. |
-| messageClickActions | settings only, no single, double or triple click actions on messages and no react emoji picker setting |
 | messageColors | only registers web CSS, color codes in messages are never parsed or rendered as text color, block or background |
 | messageLinkTooltip | only registers web CSS, no message preview tooltip on links, replies or forwards |
 | moreQuickReactions | no implementation, settings only; reaction count, frequent emojis, rows, columns, compact mode and scroll not read |
