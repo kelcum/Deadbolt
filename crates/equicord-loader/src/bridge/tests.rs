@@ -16846,6 +16846,50 @@ fn a_shift_click_on_the_translate_button_toggles_auto_translate() {
 }
 
 #[test]
+fn expression_manager_only_offers_the_selected_image_or_emoji() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        &json!({
+            "id":"222", "channel_id":"111", "message_snapshots":[{"message":{"attachments":[
+                {"id":"33","url":"https://example.invalid/image.png","filename":"image.png"},
+                {"id":"44","url":"https://example.invalid/log.txt","content_type":"text/plain"}
+            ]}}]
+        })
+        .to_string(),
+    );
+    let plugin = "ExpressionManager";
+    rig.builtin(plugin);
+    let rest = rig.record_rest();
+    let upload = "vc-em-upload-as-emoji";
+    let clone = "vc-em-clone";
+    for (nav, id, field, value, message, visible) in [
+        ("image-context", upload, "attachmentId", "33", None, true),
+        ("image-context", upload, "attachmentId", "44", None, false),
+        ("image-context", upload, "attachmentId", "55", None, false),
+        ("message", upload, "attachmentId", "44", Some("222"), false),
+        ("message", upload, "attachmentId", "33", Some("222"), true),
+        ("image-context", clone, "emojiId", "66", None, true),
+        ("image-context", clone, "attachmentId", "33", None, false),
+        ("expression-picker", clone, "emojiId", "66", None, true),
+    ] {
+        let menu = json!({
+            "navId":nav, "channelId":"111", "messageId":message, (field):value,
+            "rows":[{"owner":plugin,"target":nav,"id":id}], "answers":{}
+        });
+        let Some(Verdict::Replace(data)) = rig.before(crate::plugin_api::context_menu::OPEN_EVENT, &menu.to_string())
+        else {
+            panic!("missing menu response");
+        };
+        let answer = &serde_json::from_str::<Value>(&data).unwrap()["answers"][plugin][id];
+        assert_eq!(answer.is_object(), visible, "{menu} {data}");
+    }
+    assert!(rest.lock().unwrap().is_empty());
+    crate::api::state::reset();
+}
+
+#[test]
 fn menu_rows_use_only_the_current_role_or_expression() {
     let mut rig = Rig::new();
     crate::api::state::reset();
