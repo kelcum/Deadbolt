@@ -7083,6 +7083,24 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
         .clone();
     assert_eq!(embeds.len(), 1);
     assert_eq!(embeds[0]["title"], "Midnight City");
+    let album = rig.message_accessory(
+        "TidalEmbeds",
+        101,
+        105,
+        json!({
+            "content":"https://tidal.com/album/2468",
+            "embeds":[{"url":"https://tidal.com/album/2468?share=1"},{"url":"https://example.invalid/"}]
+        }),
+    );
+    assert_eq!(
+        album["action"],
+        "https://embed.tidal.com/albums/2468?disableAnalytics=true"
+    );
+    rig.pump();
+    let history = crate::api::state::query("message", "101", "105");
+    assert_eq!(history["embeds"].as_array().unwrap().len(), 2);
+    assert_eq!(history["embeds"][0]["url"], "https://example.invalid/");
+    assert_eq!(history["embeds"][1]["title"], "Midnight City");
     let invite = rig.message_accessory("BetterInvites", 101, 102, serde_json::from_str(&m).unwrap());
     assert_eq!(
         invite["children"][0]["children"][1]["text"],
