@@ -1363,12 +1363,22 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     let updated = false;
                     json!({ "ok": updated, "id": id })
                 }
-                "closeCustom" => {
+                "closeCustom" | "actionFailed" => {
+                    let failed = op == "actionFailed";
                     let id = payload["id"].as_u64().unwrap_or(0);
+                    if failed
+                        && (!plugins::is_enabled("CrashHandler", false, true)
+                            || !settings_model::get_or("plugins.CrashHandler.attemptToPreventCrashes", true))
+                    {
+                        return json!({ "ok": false, "id": id }).to_string();
+                    }
                     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                     let closed = crate::components::plugin_modal::close_custom(id, &owner);
                     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                     let closed = false;
+                    if closed && failed {
+                        super::dispatch_event("equicord:modal-failed", json!({ "owner": owner }));
+                    }
                     json!({ "ok": closed, "id": id })
                 }
                 _ => Value::Null,

@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 95 are at parity, 183 are partial, 81 are stubs and 3 have no upstream.
+Of 362 plugins, 95 are at parity, 184 are partial, 80 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -82,6 +82,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | copyEmojiMarkdown | Uses the Phoenix emoji table for selected Unicode and shortcode text. Custom emoji require a cached ID and picker menus may lack selected text. |
 | copyFileContents | Adds per-file buttons and a file picker for messages with several text files, including forwards. The native preview modal lacks a copy button. |
 | copyStatusUrls | Adds cached activity links to user and activity menus. Uncached button URLs and right click on the button itself are missing. |
+| crashHandler | Closes a failed plugin dialog and identifies its owner. Users can open Home from the notification. Other client state and native crashes are outside this recovery path. |
 | cursorBuddy | Overlay needs live verification on Windows arm64, Linux arm64 and Intel Mac, no Oneko recoloring or idle animations, no horse window shake |
 | customCommands | no MessageTags settings migration |
 | customIdle | idle timeout only rewrites outgoing presence: values under 10 min cannot make Phoenix go idle earlier, and for longer values the blocked idle is never re-sent once the timeout passes (unclear); decoupling phone notification afk not done |
@@ -236,7 +237,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterAudioPlayer | no oscilloscope or spectrograph visualizer on audio players, only settings and CSS |
 | betterBanReasons | custom reasons not added to the ban modal options, isTextInputDefault not read; only applies a reason delete duration when the typed reason matches |
 | commandPalette | no palette: hotkey never registered, no command list, search, navigation, status, theme, plugin management, custom commands or DM sending |
-| crashHandler | listens for an APP_CRASH gateway event the loader never emits (unclear, nothing in Rust); no crash recovery: drafts, expression picker, context menus, modals, layers, devtools not reset, navigate-to-home setting does nothing, no update prompt |
 | customFolderIcons | icon is applied through a web DOM CSS selector (data-list-item-id, folderIconWrapper), unclear whether the Phoenix CSS engine exposes those on folders, so the icon likely never shows; menu is on guild-context with no folder id in its context; no URL input, size slider or preview modal (clipboard URL and confirm dialog instead) |
 | customStatusTimeouts | settings only, no extra timeout presets added to the status menu and Forever ordering not applied |
 | customTimestamps | settings editor with preview only, formats are never applied to message timestamps, tooltips, aria labels or <t:> markdown tooltips |

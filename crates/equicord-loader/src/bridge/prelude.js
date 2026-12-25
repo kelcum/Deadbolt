@@ -2840,7 +2840,14 @@
                                 const handler = o.onAction;
                                 unsubAction = listen("after")("equicord:modal-action", payload => {
                                     if (!payload || payload.owner !== manifest.name || payload.id !== id) return;
-                                    guard(`modal:${id}:action`, () => handler(String(payload.action ?? ""), payload.value));
+                                    guard(`modal:${id}:action`, async () => {
+                                        try {
+                                            await handler(String(payload.action ?? ""), payload.value);
+                                        } catch (error) {
+                                            host.modalOp("actionFailed", JSON.stringify({ id }));
+                                            throw error;
+                                        }
+                                    });
                                 });
                             }
                             unsubClose = listen("after")("equicord:modal-close", payload => {
