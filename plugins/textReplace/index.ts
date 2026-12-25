@@ -1,10 +1,10 @@
 import { pickJson, saveJson } from "@api/Files";
 import { refreshMessageAccessories } from "@api/MessageAccessories";
-import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { createMessageDisplay } from "@utils/messageDisplay";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -109,7 +109,7 @@ function validateRegex(find: string): string | null {
     }
 }
 
-const displayed = new Map<string, { channelId: string; original: string; text: string; }>();
+const display = createMessageDisplay();
 let selfId: string | null = null;
 let testInput = "";
 const searchQueries: Record<RuleKind, string> = { stringRules: "", regexRules: "" };
@@ -539,13 +539,6 @@ const settings = definePluginSettings({
     },
 });
 
-function restore(messageId: string) {
-    const item = displayed.get(messageId);
-    if (!item) return;
-    updateMessage(item.channelId, messageId, { __equicordDisplayContent: { original: item.original, text: item.original } });
-    displayed.delete(messageId);
-}
-
 definePlugin({
     name: "TextReplace",
     description: "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server",
@@ -561,7 +554,7 @@ definePlugin({
     },
 
     stop() {
-        for (const id of displayed.keys()) restore(id);
+        display.restoreAll();
         selfId = null;
         testInput = "";
         searchQueries.stringRules = "";
@@ -570,12 +563,10 @@ definePlugin({
     },
 
     gateway: {
+        ...display.gateway,
         READY(data: { user?: { id?: string; }; }) {
-            displayed.clear();
+            display.gateway.READY();
             selfId = data.user?.id ?? null;
-        },
-        MESSAGE_DELETE({ id }) {
-            displayed.delete(id);
         },
     },
 
@@ -583,18 +574,7 @@ definePlugin({
         const me = selfId ?? UserStore.getCurrentUser()?.id;
         const original = message.content;
         if (!me || !original || !message.author?.id || message.author.id === me) return null;
-        const previous = displayed.get(messageId);
-        if (previous && previous.original !== original) displayed.delete(messageId);
-        const text = applyRules(original, "othersMessages");
-        if (text === original) {
-            restore(messageId);
-            return null;
-        }
-        if (previous && previous.original === original && previous.text === text) return null;
-        if (!displayed.has(messageId) && displayed.size >= 32) restore(displayed.keys().next().value!);
-        if (updateMessage(channelId, messageId, { __equicordDisplayContent: { original, text } })) {
-            displayed.set(messageId, { channelId, original, text });
-        }
+        display.set(channelId, messageId, original, applyRules(original, "othersMessages"));
         return null;
     },
 

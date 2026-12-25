@@ -257,7 +257,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | translate | The message menu translates the selection when Phoenix supplies it. The hover button translates the full message. Native selection coverage needs live verification. |
 | typingIndicator | The channel toolbar shows active channels and threads in this server with avatars, dots and name tooltips. Missing sidebar placement and dot animation. |
 | typingTweaks | Composer row shows avatars, role colors and grouped names. Self display depends on a typing event from the gateway. Missing native row replacement and clickable profiles. |
-| unindent | received code blocks only unindented on live gateway messages, not in fetched history |
+| unindent | Trims code blocks on send, edit and display of cached messages. Up to 32 incoming rows can be replaced at once. Other plugins replacing the same text may override it. |
 | universalMention | no users added to the mention autocomplete, typed @name is only rewritten to a mention on send |
 | urlHighlighter | pattern colors not applied, matching URLs are only underlined or bolded via markdown; only live gateway messages are processed, not fetched history |
 | userMessagesPronouns | pronouns only added to live gateway messages, not fetched history; falls back to PronounDB lookups instead of the Discord profile pronouns (unclear) |

@@ -2646,6 +2646,8 @@ fn write_upper_case_skips_blocked_words() {
 
 #[test]
 fn unindent_trims_code_blocks_on_send_and_edit() {
+    use crate::api::{gateway, state};
+    use crate::plugin_api::{extensions, message_accessories};
     let mut rig = Rig::new();
     rig.builtin("Unindent");
     assert_eq!(
@@ -2658,7 +2660,31 @@ fn unindent_trims_code_blocks_on_send_and_edit() {
         rig.before("equicord:edit", &edit),
         Some(Verdict::Replace(json)) if serde_json::from_str::<Value>(&json).unwrap() == json!({ "channelId": "1", "messageId": "2", "content": "```\nx\n```" })
     ));
-    plugins::unregister("Unindent");
+    state::reset();
+    gateway::enable_local();
+    let channel = 100000000000000010u64;
+    let id = 111111111111111123u64;
+    let original = "example\n```rs\n\tlet a = 1;\n\t  b();\n```";
+    state::ingest(
+        "MESSAGE_CREATE",
+        &json!({"id":id.to_string(),"channel_id":channel.to_string(),"content":original}).to_string(),
+    );
+    let content = || {
+        let frame = gateway::next_local_frame().unwrap();
+        let event: Value = serde_json::from_slice(&frame.bytes).unwrap();
+        event["d"]["content"].clone()
+    };
+    message_accessories::resolve(channel, id, extensions::visible_for_slot("message_accessory"), || None);
+    rig.pump();
+    assert_eq!(content(), "example\n```rs\nlet a = 1;\n  b();\n```");
+    assert_eq!(
+        state::query("message", &channel.to_string(), &id.to_string())["content"],
+        original
+    );
+    rig.disable("Unindent");
+    assert_eq!(content(), original);
+    gateway::disable_local();
+    state::reset();
 }
 
 #[test]
