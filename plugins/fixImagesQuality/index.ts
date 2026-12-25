@@ -1,3 +1,4 @@
+import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -16,7 +17,7 @@ function upgradeImageUrl(rawUrl: unknown, width?: number, height?: number): stri
     if (typeof rawUrl !== "string" || !rawUrl.startsWith("https://")) return null;
     try {
         const url = new URL(rawUrl);
-        if (!url.pathname.startsWith("/attachments/")) return null;
+        if (!["media.discordapp.net", "cdn.discordapp.com"].includes(url.hostname) || !url.pathname.startsWith("/attachments/")) return null;
         if (settings.store.originalImagesInChat) {
             url.hostname = "cdn.discordapp.com";
             url.searchParams.delete("width");
@@ -26,7 +27,8 @@ function upgradeImageUrl(rawUrl: unknown, width?: number, height?: number): stri
             return url.toString();
         }
         if (typeof width === "number" && typeof height === "number" && width > 0 && height > 0) {
-            url.searchParams.set("animated", "true");
+            if (url.searchParams.get("animated") !== "false") url.searchParams.set("animated", "true");
+            else if (/\.gif$/i.test(url.pathname)) url.searchParams.set("format", "webp");
             const pixels = width * height;
             if (pixels <= PIXEL_LIMIT) {
                 url.searchParams.delete("width");
@@ -45,11 +47,11 @@ function upgradeImageUrl(rawUrl: unknown, width?: number, height?: number): stri
     return null;
 }
 
-function upgradeMessage(msg: Record<string, any>): boolean {
-    if (!msg || typeof msg !== "object") return false;
-    let changed = false;
+function imagePatch(msg: Record<string, any>) {
+    if (!msg || typeof msg !== "object") return;
+    const patch: Record<string, any> = {};
     if (Array.isArray(msg.attachments)) {
-        for (const att of msg.attachments) {
+        for (const [index, att] of msg.attachments.entries()) {
             if (!att) continue;
             const isImage =
                 (typeof att.content_type === "string" && att.content_type.startsWith("image/")) ||
@@ -57,33 +59,42 @@ function upgradeMessage(msg: Record<string, any>): boolean {
             if (!isImage) continue;
             const next = upgradeImageUrl(att.proxy_url, att.width, att.height);
             if (next && next !== att.proxy_url) {
-                att.proxy_url = next;
-                changed = true;
+                patch.attachments ??= [...msg.attachments];
+                patch.attachments[index] = { ...att, proxy_url: next };
             }
         }
     }
     if (Array.isArray(msg.embeds)) {
-        for (const embed of msg.embeds) {
+        for (const [index, embed] of msg.embeds.entries()) {
             for (const key of ["image", "thumbnail"]) {
                 const media = embed?.[key];
                 if (!media?.proxy_url) continue;
                 const next = upgradeImageUrl(media.proxy_url, media.width, media.height);
                 if (next && next !== media.proxy_url) {
-                    media.proxy_url = next;
-                    changed = true;
+                    patch.embeds ??= [...msg.embeds];
+                    patch.embeds[index] = { ...patch.embeds[index], [key]: { ...media, proxy_url: next } };
                 }
             }
         }
     }
     if (msg.referenced_message && typeof msg.referenced_message === "object") {
-        if (upgradeMessage(msg.referenced_message)) changed = true;
+        const changes = imagePatch(msg.referenced_message);
+        if (changes) patch.referenced_message = { ...msg.referenced_message, ...changes };
     }
     if (Array.isArray(msg.message_snapshots)) {
-        for (const snap of msg.message_snapshots) {
-            if (snap?.message && upgradeMessage(snap.message)) changed = true;
+        for (const [index, snap] of msg.message_snapshots.entries()) {
+            const changes = imagePatch(snap?.message);
+            if (!changes) continue;
+            patch.message_snapshots ??= [...msg.message_snapshots];
+            patch.message_snapshots[index] = { ...snap, message: { ...snap.message, ...changes } };
         }
     }
-    return changed;
+    if (Object.keys(patch).length) return patch;
+}
+
+function upgradeMessage(message: Record<string, any>) {
+    const patch = imagePatch(message);
+    if (patch) return { ...message, ...patch };
 }
 
 definePlugin({
@@ -95,11 +106,13 @@ definePlugin({
     settings,
 
     gatewayBefore: {
-        MESSAGE_CREATE(data: Record<string, any>) {
-            if (upgradeMessage(data)) return data;
-        },
-        MESSAGE_UPDATE(data: Record<string, any>) {
-            if (upgradeMessage(data)) return data;
-        },
+        MESSAGE_CREATE: upgradeMessage,
+        MESSAGE_UPDATE: upgradeMessage,
+    },
+
+    renderMessageAccessory({ message, channelId, messageId }) {
+        const patch = imagePatch(message);
+        if (patch) updateMessage(channelId, messageId, patch);
+        return null;
     },
 });
