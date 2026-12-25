@@ -143,7 +143,10 @@ extern "C" fn send_event_detour(this: Id, sel: Sel, event: Id) {
                 if (cmd_opt || ctrl_shift) && devtools::toggle() {
                     return;
                 }
-            } else if code == KEY_F1 && settings_model::get_or("plugins.NoF1.enabled", false) {
+            } else if code == KEY_F1
+                && mods & (MOD_SHIFT | MOD_CTRL | MOD_OPT | MOD_CMD) == 0
+                && settings_model::get_or("plugins.NoF1.enabled", false)
+            {
                 return;
             }
         } else if ev_type == NS_EVENT_TYPE_LEFT_MOUSE_DOWN {

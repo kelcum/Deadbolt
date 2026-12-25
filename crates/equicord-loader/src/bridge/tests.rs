@@ -9985,6 +9985,36 @@ fn saved_ban_reasons_respect_the_selected_delete_duration() {
 }
 
 #[test]
+fn no_f1_only_consumes_plain_help_while_enabled() {
+    let mut rig = Rig::new();
+    rig.builtin("NoF1");
+    for key in ["f1", "F1"] {
+        let event = json!({"key":key,"keyChar":null,"ctrl":false,"alt":false,"shift":false,"meta":false});
+        assert!(matches!(
+            rig.before("equicord:keydown", &event.to_string()),
+            Some(Verdict::Drop)
+        ));
+        for modifier in ["ctrl", "alt", "shift", "meta"] {
+            let mut modified = event.clone();
+            modified[modifier] = json!(true);
+            assert!(matches!(
+                rig.before("equicord:keydown", &modified.to_string()),
+                Some(Verdict::Pass)
+            ));
+        }
+    }
+    assert!(matches!(
+        rig.before("equicord:keydown", r#"{"key":"f10"}"#),
+        Some(Verdict::Pass)
+    ));
+    rig.disable("NoF1");
+    assert!(!matches!(
+        rig.before("equicord:keydown", r#"{"key":"f1"}"#),
+        Some(Verdict::Drop)
+    ));
+}
+
+#[test]
 fn keyboard_navigation_opens_native_settings_from_search() {
     let mut rig = Rig::new();
     let (_, code) = BUILTIN
