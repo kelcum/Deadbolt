@@ -6685,6 +6685,63 @@ fn no_pending_count_preserves_request_rows() {
 }
 
 #[test]
+fn show_hidden_things_displays_cached_details_without_changing_roles() {
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    let plugin = "ShowHiddenThings";
+    crate::api::state::reset();
+    rig.builtin(plugin);
+    let guild = json!({"id":"222","features":["INVITES_DISABLED"],"roles":[{"id":"333","position":1,"name":"Reader","permissions":"0"}],
+        "members":[{"user":{"id":"111","username":"Test"},"roles":["333"],"communication_disabled_until":"2099-01-01T00:00:00Z"}]});
+    assert!(!matches!(
+        rig.before("GUILD_CREATE", &guild.to_string()),
+        Some(Verdict::Replace(_))
+    ));
+    crate::api::state::ingest("GUILD_CREATE", &guild.to_string());
+    rig.after("GUILD_CREATE", &guild.to_string());
+    let badges = || extensions::visible_for_slot("server_list");
+    assert_eq!(badges()[0].meta["tooltip"], "Invites paused");
+    let menu = json!({"navId":"user-context","navIds":["user-context"],"guildId":"222","userId":"111","children":[]});
+    let Some(Verdict::Replace(rows)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+        panic!("missing menu")
+    };
+    assert!(rows.contains("member-details"));
+    rig.click(
+        "context_menu",
+        plugin,
+        "member-details",
+        json!({"target":"user-context","guildId":"222","userId":"111"}),
+    );
+    rig.pump();
+    assert!(
+        crate::components::plugin_modal::OPENED
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Reader")
+    );
+    let slot = "message_decoration";
+    let render = |id| message_accessories::resolve_nodes(slot, 23, id, extensions::visible_for_slot(slot));
+    for (id, active) in [(50, true), (51, false)] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({"id":id.to_string(),"channel_id":"23","guild_id":"222","author":{"id":"111"}}).to_string(),
+        );
+        render(id);
+        rig.pump();
+        assert_eq!(!render(id).is_empty(), active);
+        rig.after(
+            "GUILD_MEMBER_UPDATE",
+            r#"{"guild_id":"222","user":{"id":"111"},"communication_disabled_until":null}"#,
+        );
+    }
+    rig.after("GUILD_UPDATE", r#"{"id":"222","features":[]}"#);
+    assert!(badges().is_empty());
+}
+
+#[test]
 fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     let mut rig = Rig::new();
 
@@ -6737,15 +6794,13 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     // Forum defaults overridden
     assert_eq!(v["guilds"][0]["channels"][2]["default_forum_layout"], 2);
     assert_eq!(v["guilds"][0]["channels"][2]["default_sort_order"], 1);
-    // Role permissions granted USE_VAD + MODERATE_MEMBERS + MANAGE_GUILD
     let perms: u64 = v["guilds"][0]["roles"][0]["permissions"]
         .as_str()
         .unwrap()
         .parse()
         .unwrap();
     assert_ne!(perms & (1 << 25), 0);
-    assert_ne!(perms & (1 << 40), 0);
-    assert_ne!(perms & (1 << 5), 0);
+    assert_eq!(perms & ((1 << 40) | (1 << 5)), 0);
 
     settings_model::put("plugins.OverrideForumDefaults.defaultLayout", json!(1));
     settings_model::put("plugins.OverrideForumDefaults.defaultSortOrder", json!(0));
