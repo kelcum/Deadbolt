@@ -18527,7 +18527,8 @@ fn channel_badges_read_the_current_thread_state() {
     use crate::plugin_api::extensions;
     let mut rig = Rig::new();
     let id = "300000000000000001";
-    let thread = json!({ "id": id, "guild_id": "20", "type": 11, "name": "Test", "thread_metadata": {"locked": true} });
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"321","guild_id":"20","type":0,"nsfw":true}"#);
+    let thread = json!({ "id": id, "guild_id": "20", "type": 11, "parent_id":"321", "name": "Test", "thread_metadata": {"locked": true} });
     crate::api::state::ingest("THREAD_CREATE", &thread.to_string());
     extensions::record_active_channel(id.parse().unwrap());
     settings_model::set("plugins.ChannelBadges.oneBadgePerChannel", true);
@@ -18540,6 +18541,26 @@ fn channel_badges_read_the_current_thread_state() {
         .unwrap();
     assert_eq!(badge.meta["node"]["type"], "badge");
     assert_eq!(badge.meta["node"]["text"], "Locked");
+    assert_eq!(badge.meta["tooltip"], "This channel is locked.");
+    for option in ["showLockedBadge", "showPublicThreadBadge"] {
+        let key = format!("plugins.ChannelBadges.{option}");
+        settings_model::set(&key, false);
+        rig.engine.handle(Task::Setting(key));
+        rig.after("equicord:render-header-bar", "{}");
+        rig.pump();
+        let badge = extensions::all_entries()
+            .into_iter()
+            .find(|entry| entry.owner == "ChannelBadges");
+        if option == "showLockedBadge" {
+            assert_eq!(badge.unwrap().meta["node"]["text"], "NSFW");
+        } else {
+            assert_eq!(badge.unwrap().meta["visible"], false);
+        }
+    }
+    for option in ["oneBadgePerChannel", "showLockedBadge", "showPublicThreadBadge"] {
+        settings_model::remove(&format!("plugins.ChannelBadges.{option}"));
+    }
+    rig.disable("ChannelBadges");
     extensions::clear_active_channel();
     crate::api::state::reset();
 }
