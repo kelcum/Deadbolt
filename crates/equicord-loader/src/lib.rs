@@ -275,6 +275,7 @@ fn on_attach() {
         status.push(patches::channel_tabs::install(host));
         #[cfg(all(windows, target_arch = "x86_64"))]
         status.push(patches::declutter::install(host));
+        status.push(patches::picture_in_picture::install(host));
         status.push(patches::plain_folder_icon::install(host));
         status.push(patches::color_sighted::install(host));
         status.push(patches::custom_user_colors::install(host));

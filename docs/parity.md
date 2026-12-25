@@ -196,7 +196,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | orbolayBridge | uses voice member nicknames and waits for late user records. Disconnect still sends a gateway voice state update without invoking Phoenix's native leave action |
 | partyMode | typing confetti and a fading combo counter use a local timeout. Printable keys still count when text focus is unknown. Missing sounds and screen shake. Needs live verification on Windows arm64, Linux arm64 and Intel Mac |
 | permissionsViewer | right-click role and user ID copying needs live verification. Profile permissions include granting roles, sort and details in a modal. Missing View as Role |
-| pictureInPicture | no picture in picture; the button opens the video in the external browser and copies its URL, loop not applied, button sits in the message popover instead of next to the video download button |
+| pictureInPicture | enables Phoenix sticky media playback where available without changing saved preferences. Needs live verification. Missing the manual video button and loop setting support |
 | pinIcon | icon only for pinned messages seen over the gateway or cached at start (50 per channel, 200 total); messages loaded later from history get no icon (unclear) |
 | platformIndicators | icons in messages and profiles have no tooltip, colorMobileIndicator does not make the avatar mobile status follow the user status |
 | previewMessage | no attachment preview, not on arm64, the button follows the chat input that changed last rather than each one |
