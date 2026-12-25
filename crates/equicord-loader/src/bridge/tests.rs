@@ -18295,12 +18295,15 @@ fn github_repos_switches_and_sorts_groups_inside_each_profile() {
         }, async url => {
             equicord.storage.set("requested", true);
             const group = url.split("/")[4];
-            const count = group === "person" ? 8 : group === "zeta" ? 3 : 1;
-            const data = url.endsWith("/orgs") ? [{login:"alpha"},{login:"zeta"}] :
+            const count = group === "person" ? 30 : group === "zeta" ? 3 : 1;
+            const data = url.endsWith("/orgs") ? [
+                {login:"alpha"}, {login:"zeta",avatar_url:"https://example.org/team.png"},
+                ...Array.from({length:28}, (_, i) => ({login:"zz" + i}))
+            ] :
                 url.includes("/repos?") ? Array.from({length:count}, (_, i) => ({
                     name:"repo"+i, description:"Project "+i, html_url:"https://github.com/"+group+"/repo"+i,
                     language:"Rust", stargazers_count:i
-                })) : {login:"person",public_repos:8};
+                })) : {login:"person",public_repos:30,avatar_url:"https://example.org/person.png"};
             return {ok:true, json:async()=>data};
         });
         "#,
@@ -18319,28 +18322,44 @@ fn github_repos_switches_and_sorts_groups_inside_each_profile() {
     rig.pump();
     let tabs = test_tabs(user).0;
     let rows = &tabs[0].1["children"];
-    assert_eq!(rows[0]["children"][1]["label"], "zeta (3)");
+    let selector = &rows[0]["children"];
+    let groups = selector[0]["children"].as_array().unwrap();
+    assert_eq!(groups.len(), 31);
+    assert_eq!(groups[0]["active"], true);
+    assert_eq!(groups[0]["children"][0]["src"], "https://example.org/person.png");
+    assert_eq!(groups[1]["children"][0]["src"], "https://example.org/team.png");
+    assert_eq!(groups[1]["children"][1]["text"], "zeta");
+    assert_eq!(groups[1]["children"][2]["text"], "3");
+    assert_eq!(selector[1]["label"], "Most repos");
+    assert_eq!(groups.last().unwrap()["action"], "group:zz27");
     let card = &rows[1]["children"];
     assert_eq!(
         card[0]["children"][0]["src"],
         "https://cdn.jsdelivr.net/gh/devicons/devicon@develop/icons/rust/rust-original.svg"
     );
     let details = &card[1]["children"];
-    assert_eq!(details[0]["text"], "person/repo7");
-    assert_eq!(details[1]["text"], "Project 7");
+    assert_eq!(details[0]["text"], "person/repo29");
+    assert_eq!(details[1]["text"], "Project 29");
     assert_eq!(details[2]["children"][1]["text"], "Rust");
-    assert_eq!(details[2]["children"][3]["text"], "7");
+    assert_eq!(details[2]["children"][3]["text"], "29");
     assert_eq!(card[2]["icon"], "icons/LinkExternalSmall.svg");
-    assert_eq!(rows[8]["action"], "open:https://github.com/person/repo0");
+    assert_eq!(rows[30]["action"], "open:https://github.com/person/repo0");
+    assert_eq!(rows[31]["action"], "open:https://github.com/person?tab=repositories");
     let id = json!([user, plugin]).to_string();
-    for action in ["group:zeta", "sort"] {
+    for action in [
+        groups[1]["action"].as_str().unwrap(),
+        selector[1]["action"].as_str().unwrap(),
+    ] {
         dispatch_ext_action("profile_tab", plugin, &id, action, None);
         rig.pump();
     }
     let tabs = test_tabs(user).0;
     let rows = &tabs[0].1["children"];
-    assert_eq!(rows[0]["children"][1]["label"], "alpha (1)");
-    assert_eq!(rows[0]["children"][2]["variant"], "primary");
+    let groups = &rows[0]["children"][0]["children"];
+    assert_eq!(groups[1]["children"][0]["text"], "alpha");
+    assert_eq!(groups[1]["children"][1]["text"], "1");
+    assert_eq!(groups[2]["active"], true);
+    assert_eq!(rows[0]["children"][1]["label"], "A-Z");
     assert_eq!(rows[1]["action"], "open:https://github.com/zeta/repo2");
     dispatch_ext_action("profile_tab", plugin, &id, rows[1]["action"].as_str().unwrap(), None);
     rig.pump();
@@ -18355,7 +18374,7 @@ fn github_repos_switches_and_sorts_groups_inside_each_profile() {
     rig.pump();
     let tabs = test_tabs(user + 1).0;
     let row = &tabs[0].1["children"][1];
-    assert_eq!(row["action"], "open:https://github.com/person/repo7");
+    assert_eq!(row["action"], "open:https://github.com/person/repo29");
     assert_eq!(row["children"][1]["children"].as_array().unwrap().len(), 2);
     for key in metadata {
         settings_model::write_quiet(key, None);

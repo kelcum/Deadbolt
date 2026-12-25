@@ -127,6 +127,47 @@ function repoCard(repo: GitHubRepo, group?: string): Equicord.UiNode {
     };
 }
 
+function groupSelector(groups: RepoGroup[], activeGroup: RepoGroup, sortMode: RepoSortMode): Equicord.UiNode {
+    return {
+        type: "row",
+        gap: 8,
+        align: "center",
+        justify: "between",
+        children: [
+            {
+                type: "row",
+                gap: 4,
+                wrap: true,
+                flexGrow: 1,
+                children: groups.map((group): Equicord.UiNode => ({
+                    type: "row",
+                    gap: 4,
+                    align: "center",
+                    paddingX: 8,
+                    paddingY: 4,
+                    radius: 6,
+                    active: group.key === activeGroup.key,
+                    action: `group:${group.key}`,
+                    children: [
+                        ...(group.avatarUrl ? [{ type: "image", src: group.avatarUrl, size: 16, radius: 8 } as Equicord.UiNode] : []),
+                        { type: "text", text: group.label, size: 13, weight: 500 },
+                        { type: "text", text: String(group.repos.length), size: 12, color: "muted" },
+                    ],
+                })),
+            },
+            ...(groups.length > 2 ? [{
+                type: "button",
+                id: "sort",
+                label: sortMode === "count" ? "Most repos" : "A-Z",
+                tooltip: sortMode === "count" ? "Sorted by repo count. Click to sort A-Z" : "Sorted A-Z. Click to sort by repo count",
+                icon: "icons/ArrowsUpDown.svg",
+                size: "small",
+                action: "sort",
+            } as Equicord.UiNode] : []),
+        ],
+    };
+}
+
 function openUserReposModal(loaded: LoadedProfile) {
     try {
         let activeKey = PERSONAL_GROUP_KEY;
@@ -134,49 +175,9 @@ function openUserReposModal(loaded: LoadedProfile) {
         const buildBody = (): Equicord.UiNode => {
             const sorted = sortGroups(loaded.groups, sortMode);
             const activeGroup = sorted.find(g => g.key === activeKey) ?? sorted[0];
-            const canSort = sorted.length > 2;
             if (!activeGroup) return { type: "text", text: "No public repositories.", color: "muted" };
             const children: Equicord.UiNode[] = [];
-            if (sorted.length > 1 || canSort) {
-                children.push({
-                    type: "row",
-                    gap: 8,
-                    align: "center",
-                    justify: "between",
-                    children: [
-                        {
-                            type: "row",
-                            gap: 4,
-                            wrap: true,
-                            flexGrow: 1,
-                            children: sorted.map((group): Equicord.UiNode => ({
-                                type: "row",
-                                gap: 4,
-                                align: "center",
-                                paddingX: 8,
-                                paddingY: 4,
-                                radius: 6,
-                                active: group.key === activeGroup.key,
-                                action: `group:${group.key}`,
-                                children: [
-                                    ...(group.avatarUrl ? [{ type: "image", src: group.avatarUrl, size: 16, radius: 8 } as Equicord.UiNode] : []),
-                                    { type: "text", text: group.label, size: 13, weight: 500 },
-                                    { type: "text", text: String(group.repos.length), size: 12, color: "muted" },
-                                ],
-                            })),
-                        },
-                        ...(canSort ? [{
-                            type: "button",
-                            id: "sort",
-                            label: sortMode === "count" ? "Most repos" : "A-Z",
-                            tooltip: sortMode === "count" ? "Sorted by repo count. Click to sort A-Z" : "Sorted A-Z. Click to sort by repo count",
-                            icon: "icons/ArrowsUpDown.svg",
-                            size: "small",
-                            action: "sort",
-                        } as Equicord.UiNode] : []),
-                    ],
-                });
-            }
+            if (sorted.length > 1) children.push(groupSelector(sorted, activeGroup, sortMode));
             children.push({
                 type: "scroll",
                 id: "github-repos-list",
@@ -235,21 +236,11 @@ definePlugin({
             ];
             if (!profile.loaded.groups.length) return { type: "text", text: "No public repositories.", color: "muted" };
             const view = tabViews.get(userId);
-            const groups = sortGroups(profile.loaded.groups, view?.sort ?? "count");
+            const sort = view?.sort ?? "count";
+            const groups = sortGroups(profile.loaded.groups, sort);
             const group = groups.find(g => g.key === view?.group) ?? groups[0];
             const rows: Equicord.UiNode[] = [];
-            if (groups.length > 1) {
-                const controls = groups.map((g): Equicord.UiNode => ({
-                    type: "button", id: g.key, label: `${g.label} (${g.repos.length})`,
-                    variant: g === group ? "primary" : "secondary", action: `group:${g.key}`,
-                }));
-                if (groups.length > 2) {
-                    controls.push({
-                        type: "button", id: "sort", label: view?.sort === "alpha" ? "A-Z" : "Most repos", action: "sort",
-                    });
-                }
-                rows.push({ type: "row", gap: 4, wrap: true, children: controls });
-            }
+            if (groups.length > 1) rows.push(groupSelector(groups, group, sort));
             rows.push(...group.repos.map(repo => repoCard(repo, group.label)));
             rows.push({
                 type: "button", id: "github", label: "View on GitHub",
