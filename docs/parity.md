@@ -65,7 +65,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterSettings | Groups recognized English settings rows with separators and moves Log Out last. Nested menus and fade controls are missing. Preloading reads user settings and themes only. |
 | betterTimeMention | The chat bar clock offers seven formats for the last duration or zoned time on clients with composer edits. Native autocomplete rows are missing. Send and edit still use default formats for unconverted expressions. |
 | betterUploadButton | Single click opens the file picker. Right click uses the native attachment menu. The hit area and menu still need live verification. |
-| betterYoutubeEmbeds | blockAds not read, fixBlockedEmbeds only rewrites embed URLs to youtube-nocookie and does not restore blocked players (unclear); description is a message accessory, not inside the embed |
+| betterYoutubeEmbeds | Rewrites YouTube player URLs on live and loaded messages and expands each video description separately below the message. Ad filtering, Watch Together and blocked player recovery are missing. |
 | blockKeywords | only live gateway messages are filtered, messages loaded from history are not; matches are replaced with placeholder text instead of being collapsed like a blocked user message |
 | blurNsfw | uses Phoenix media obscuring, so media is revealed by click rather than hover and blurAmount only toggles it on or off (no pixel radius) |
 | cleanChannelName | the channel settings show the cleaned name while editing (saving keeps the original name unless you change it), Keep Original Name and ignoredChannels apply live only to channels whose payload came this session, the others at their next update |

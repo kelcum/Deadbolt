@@ -4,7 +4,7 @@ import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
-const YOUTUBE_EMBED_RE = /^https:\/\/www\.youtube\.com\/embed\/([\w-]{11})(?:[?#]|$)/i;
+const YOUTUBE_EMBED_RE = /^https:\/\/(?:www\.)?youtube\.com\/embed\/([\w-]{11})(?:[?#]|$)/i;
 
 const expandedDescriptions = new Set<string>();
 
@@ -32,7 +32,7 @@ const settings = definePluginSettings({
 function toNocookieEmbedUrl(rawUrl: unknown): string | undefined {
     if (typeof rawUrl !== "string" || !YOUTUBE_EMBED_RE.test(rawUrl)) return;
     const parsed = URL.parse(rawUrl);
-    if (!parsed || parsed.hostname.toLowerCase() !== "www.youtube.com") return;
+    if (!parsed) return;
     parsed.hostname = "www.youtube-nocookie.com";
     return parsed.toString();
 }
@@ -70,23 +70,39 @@ definePlugin({
     settings,
 
     start() {
-        if (!settings.store.youtubeDescription) return;
+        if (!settings.store.youtubeDescription && !settings.store.fixBlockedEmbeds) return;
         addMessageAccessory("BetterYouTubeEmbeds", ({ message, channelId, messageId }) => {
-            const description = message.embeds?.find((embed: Record<string, any>) => embed?.type === "video")?.description;
-            if (typeof description !== "string" || !description) return null;
-            if (description.length <= 20) return { type: "text", text: description };
-            return {
-                type: "button",
-                id: `better-youtube-description-${messageId}`,
-                label: expandedDescriptions.has(messageId) ? description : `${description.substring(0, 20)}...`,
-                tooltip: description,
-                size: "small",
-                variant: "secondary",
-                action: `${channelId}:${messageId}`,
-            };
+            const patch = rewriteBlockedEmbeds(message);
+            if (patch) updateMessage(channelId, messageId, { embeds: patch.embeds });
+            if (!settings.store.youtubeDescription || !Array.isArray(message.embeds)) return null;
+            const rows: Equicord.UiNode[] = [];
+            for (const [index, embed] of message.embeds.entries()) {
+                if (embed?.type !== "video") continue;
+                const description = embed.rawDescription || embed.description;
+                if (typeof description !== "string" || !description) continue;
+                if (description.length <= 20) {
+                    rows.push({ type: "text", text: description });
+                    continue;
+                }
+                const key = `${channelId}:${messageId}:${index}`;
+                const expanded = expandedDescriptions.has(key);
+                rows.push({
+                    type: "button",
+                    id: `better-youtube-description-${messageId}-${index}`,
+                    label: expanded ? "Show less" : `${Array.from(description).slice(0, 20).join("")}...`,
+                    tooltip: description,
+                    size: "small",
+                    variant: "secondary",
+                    action: key,
+                });
+                if (expanded) rows.push({ type: "text", text: description });
+            }
+            return rows;
         }, undefined, event => {
-            const [channelId, messageId] = (event.action ?? "").split(":");
-            if (!expandedDescriptions.delete(messageId)) expandedDescriptions.add(messageId);
+            const key = event.action;
+            if (!key) return;
+            const [channelId, messageId] = key.split(":");
+            if (!expandedDescriptions.delete(key)) expandedDescriptions.add(key);
             updateMessage(channelId, messageId);
         });
     },
