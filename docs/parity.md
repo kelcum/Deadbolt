@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 96 are at parity, 187 are partial, 76 are stubs and 3 have no upstream.
+Of 362 plugins, 96 are at parity, 188 are partial, 75 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -76,6 +76,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | clientSideBlock | Hides blocked history rows and removes blocked reply media. Voice filtering drops the voice state. The channel, mutual friends and blocked count bar can remain visible. |
 | clipsEnhancements | Shares game detection with ClipUpload and respects manually selected games. Native capture durations, resolutions, frame rates and the settings shortcut are missing. |
 | clipUpload | Adds a local MP4 and M4V picker and a metadata dialog to the attachment menu. Limited to compatible files up to 32 MiB. No transcoding, metadata extraction or upload button inside previews. |
+| commandPalette | The shortcut opens search, navigation, Discord actions, plugin controls, calculator, custom commands and DMs. Settings shortcuts target Equicord pages. Native Discord settings routes and live navigation need verification. |
 | consoleJanitor | Filters plugin console levels, named loggers and noisy messages. Phoenix and host logs are unchanged. |
 | consoleShortcuts | Uses the selected channel, guild and message stores and supports store lookup. Browser debugging and Webpack helpers are unavailable. |
 | contentWarning | Covers whole native rows, including media and history, with hover or click reveal. Uses a placeholder instead of a blur. The first render can precede filtering. |
@@ -239,7 +240,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | --- | --- |
 | betterAudioPlayer | no oscilloscope or spectrograph visualizer on audio players, only settings and CSS |
 | betterBanReasons | custom reasons not added to the ban modal options, isTextInputDefault not read; only applies a reason delete duration when the typed reason matches |
-| commandPalette | no palette: hotkey never registered, no command list, search, navigation, status, theme, plugin management, custom commands or DM sending |
 | decor | Decor decorations are fetched but never rendered on any avatar (yours or others); no create decoration modal or image upload; OAuth opens a browser and needs a pasted token instead of the in-app authorize modal; no decoration context menu on grid items; picker is a select list capped at 80 entries |
 | directFileDownload | metadata only, download links are not intercepted to save files directly (unclear whether Phoenix already does this natively) |
 | disableCallIdle | only keeps outgoing presence non-idle while in voice; the client-side 3 minute DM call idle timeout and the client idle move to the AFK channel are not disabled (unclear whether presence rewriting affects either) |

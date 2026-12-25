@@ -485,22 +485,38 @@ fn render_section(sret: *mut u8, view: *mut u8, window: *mut core::ffi::c_void, 
     let content = gpui::render_with_app(app, || {
         gpui::remember_workspace(view, app);
         gpui::with_window(app, window, || {
-            match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
-                Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(&g, name, tabs::equicord::render),
-                Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => render_when_ready(&g, name, tabs::plugins::render),
-                Some(&(name, "DESKTOP_EQUICORD_THEMES", _)) => render_when_ready(&g, name, tabs::themes::render),
-                Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(&g, name, tabs::updater::render),
-                Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(&g, name, tabs::changelog::render),
-                Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => render_when_ready(&g, name, tabs::cloud::render),
-                Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
-                    render_when_ready(&g, name, tabs::backup_restore::render)
-                }
-                Some(&(name, ..)) => render_tab(&g, name, outer_scroll()),
-                _ => g.div(),
-            }
+            render_page(&g, page.wrapping_sub(FIRST_PAGE) as usize, outer_scroll())
         })
     });
     g.into_any(content, sret);
+}
+
+pub(crate) fn open_page(title: &str) -> bool {
+    let Some(&(name, ..)) = PAGE_LABELS[..CORE_PAGES].iter().find(|entry| entry.0 == title) else {
+        return false;
+    };
+    gpui::open_custom_view_modal(name, gpui::MODAL_SIZE_LG, |g, name| {
+        let Some(page) = PAGE_LABELS.iter().position(|entry| entry.0 == name) else {
+            return g.div();
+        };
+        render_page(g, page, None)
+    })
+}
+
+fn render_page(g: &gpui::Gpui, page: usize, scroll: Option<(f32, f32)>) -> gpui::Div {
+    match PAGE_LABELS.get(page) {
+        Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(g, name, tabs::equicord::render),
+        Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => render_when_ready(g, name, tabs::plugins::render),
+        Some(&(name, "DESKTOP_EQUICORD_THEMES", _)) => render_when_ready(g, name, tabs::themes::render),
+        Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(g, name, tabs::updater::render),
+        Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(g, name, tabs::changelog::render),
+        Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => render_when_ready(g, name, tabs::cloud::render),
+        Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
+            render_when_ready(g, name, tabs::backup_restore::render)
+        }
+        Some(&(name, ..)) => render_tab(g, name, scroll),
+        _ => g.div(),
+    }
 }
 
 fn render_when_ready(g: &gpui::Gpui, title: &'static str, render: fn(&gpui::Gpui) -> gpui::Div) -> gpui::Div {

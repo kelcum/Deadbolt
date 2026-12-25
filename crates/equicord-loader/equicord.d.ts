@@ -885,6 +885,7 @@ declare namespace Equicord {
         /** The banner hashes of the profiles the current account has cached, keyed by user id. */
         profileBanners?(): Record<string, { banner: string; fetchedAt: number; }>;
         listPluginSettings?(): Record<string, string[]>;
+        openEquicordSettings?(title: string): boolean;
         getDebugInfo?(): {
             equicordVersion: string;
             gitHash: string;
