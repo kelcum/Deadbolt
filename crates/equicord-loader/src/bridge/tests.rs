@@ -18182,8 +18182,10 @@ fn profile_collections_show_four_icons_when_no_overflow_tile_is_needed() {
         .unwrap();
     assert_eq!(github["count"], 1);
     assert_eq!(github["previews"][0]["text"], "L");
-    use crate::plugin_api::profile_sections::test_tabs;
+    use crate::plugin_api::profile_sections::{select_tab, test_tabs};
     test_tabs(org_user);
+    rig.pump();
+    select_tab(org_user, Some(("GitHubRepos", "GitHubRepos")));
     rig.pump();
     let tabs = test_tabs(org_user).0;
     let github = &tabs.iter().find(|(label, _)| label == "GitHub").unwrap().1;
@@ -18220,8 +18222,9 @@ fn github_repos_switches_and_sorts_groups_inside_each_profile() {
         })({
             ...equicord,
             native: { ...equicord.native, openExternal: url => equicord.storage.set("opened",url) },
-            stores: { ...equicord.stores, profile: () => ({ connected_accounts: [{ type:"github", name:"person" }] }) },
+            stores: { ...equicord.stores, profile: id => ({ connected_accounts: id.endsWith("4") ? [] : [{ type:"github", name:"person" }] }) },
         }, async url => {
+            equicord.storage.set("requested", true);
             const group = url.split("/")[4];
             const count = group === "person" ? 8 : group === "zeta" ? 3 : 1;
             const data = url.endsWith("/orgs") ? [{login:"alpha"},{login:"zeta"}] :
@@ -18238,13 +18241,18 @@ fn github_repos_switches_and_sorts_groups_inside_each_profile() {
     let user = 848339671629299742;
     test_tabs(user);
     test_tabs(user + 1);
+    test_tabs(user + 2);
+    rig.pump();
+    assert!(test_tabs(user + 2).0.is_empty());
+    assert_eq!(test_tabs(user).0[0].0, "GitHub");
+    assert!(rig.storage(plugin)["requested"].is_null());
+    select_tab(user, Some((plugin, plugin)));
     rig.pump();
     let tabs = test_tabs(user).0;
     let rows = &tabs[0].1["children"];
     assert_eq!(rows[0]["children"][1]["label"], "zeta (3)");
     assert_eq!(rows[1]["children"][1]["children"][1]["text"], "Project 7");
     assert_eq!(rows[8]["action"], "open:https://github.com/person/repo0");
-    select_tab(user, Some((plugin, plugin)));
     let id = json!([user, plugin]).to_string();
     for action in ["group:zeta", "sort"] {
         dispatch_ext_action("profile_tab", plugin, &id, action, None);
@@ -18258,6 +18266,7 @@ fn github_repos_switches_and_sorts_groups_inside_each_profile() {
     dispatch_ext_action("profile_tab", plugin, &id, rows[1]["action"].as_str().unwrap(), None);
     rig.pump();
     assert_eq!(rig.storage(plugin)["opened"], "https://github.com/zeta/repo2");
+    select_tab(user + 1, Some((plugin, plugin)));
     test_age_tabs(user + 1);
     test_tabs(user + 1);
     rig.pump();
@@ -18265,6 +18274,57 @@ fn github_repos_switches_and_sorts_groups_inside_each_profile() {
         test_tabs(user + 1).0[0].1["children"][1]["action"],
         "open:https://github.com/person/repo7"
     );
+    rig.disable(plugin);
+}
+
+#[test]
+fn github_repos_retries_a_failed_tab_without_reloading_on_each_render() {
+    use crate::components::settings::tabs::plugins::dispatch_ext_action;
+    use crate::plugin_api::profile_sections::{select_tab, test_age_tabs, test_tabs};
+    let mut rig = Rig::new();
+    let plugin = "GitHubRepos";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name GitHubRepos\n"))
+        .unwrap();
+    settings_model::set("plugins.GitHubRepos.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            "((equicord, fetch) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            stores: { ...equicord.stores, profile: () => ({ connected_accounts: [{ type:"github", name:"person" }] }) },
+        }, async url => {
+            if (url.includes("/repos?") && !equicord.storage.get("failed")) {
+                equicord.storage.set("failed", true);
+                throw Error("offline");
+            }
+            return {ok:true,json:async()=>[]};
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    let user = 848339671629299742;
+    test_tabs(user);
+    rig.pump();
+    select_tab(user, Some((plugin, plugin)));
+    rig.pump();
+    let retry = test_tabs(user).0[0].1["children"][1]["action"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(retry, "retry::person");
+    test_age_tabs(user);
+    test_tabs(user);
+    rig.pump();
+    assert_eq!(test_tabs(user).0[0].1["children"][1]["action"], retry);
+    dispatch_ext_action("profile_tab", plugin, &json!([user, plugin]).to_string(), &retry, None);
+    rig.pump();
+    assert_eq!(test_tabs(user).0[0].1["text"], "No public repositories.");
     rig.disable(plugin);
 }
 

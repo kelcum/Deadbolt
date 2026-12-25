@@ -129,7 +129,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | ghosted | DM decorators and the counter use the same filters. The list opens DMs and clears individual entries or all entries. Group DM placement still needs a live check. |
 | gifCollections | The GIF picker and toolbox open a collection browser with sending, rename, move, copy, remove and delete. Previews use images and lack video playback. No inline collection context menus. |
 | gifMaker | Message and image menus support attachments and embedded images. Speech bubbles use sliders. Preview shows the first edited frame. Missing video, Google Fonts, GIF picker editing and direct sending. |
-| githubRepos | The GitHub tab lists up to 30 public repositories per group with descriptions, language and stars. Switch organizations and sort by count or name inside the tab. The popout collection opens a separate dialog. |
+| githubRepos | A linked GitHub account adds a tab that loads up to 30 public repositories per group on selection. Switch organizations, sort by count or name, and retry failed loads inside the tab. The popout collection opens a separate dialog. |
 | globalBadges | Custom endpoints require HTTPS. Client filters apply to cached badges without another request. Round icons, copy actions and the server invite still need live checks. |
 | greetStickerPicker | The message menu opens a picker with six welcome stickers, greet mode and multi-greet. The native wave button is unchanged. |
 | hideAttachments | Reapplies saved choices when history loads. Restoring media outside the cached window may require fetching the original message. |
