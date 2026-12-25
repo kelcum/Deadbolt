@@ -3682,6 +3682,37 @@ fn text_replace_applies_string_regex_scopes_and_exempt_channels() {
 }
 
 #[test]
+fn blur_nsfw_uses_the_destination_thread_for_forwarded_media() {
+    use crate::api::state;
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest("CHANNEL_CREATE", r#"{"id":"100","nsfw":true,"type":0}"#);
+    state::ingest("CHANNEL_CREATE", r#"{"id":"101","parent_id":"100","type":11}"#);
+    rig.builtin("BlurNSFW");
+    let message = json!({"channel_id":"101","content":"forward","message_snapshots":[{"message":{
+        "attachments":[{"filename":"a.jpg"},{"filename":"notes.txt"},{"filename":"SPOILER_clip.mp4"}]
+    }}]})
+    .to_string();
+    let Some(Verdict::Replace(data)) = rig.before("MESSAGE_CREATE", &message) else {
+        panic!("missing media patch")
+    };
+    let parsed: Value = serde_json::from_str(&data).unwrap();
+    let files = &parsed["message_snapshots"][0]["message"]["attachments"];
+    assert_eq!(files[0]["filename"], "SPOILER_a.jpg");
+    assert_eq!(files[1]["filename"], "notes.txt");
+    assert_eq!(files[2]["filename"], "SPOILER_clip.mp4");
+    assert_eq!(parsed["content"], "forward");
+    assert!(matches!(rig.before("MESSAGE_UPDATE", &data), Some(Verdict::Pass)));
+    let ignored = "plugins.BlurNSFW.ignoredChannels";
+    settings_model::put(ignored, json!("100, 222"));
+    rig.engine.handle(Task::Setting(ignored.to_owned()));
+    assert!(matches!(rig.before("MESSAGE_CREATE", &message), Some(Verdict::Pass)));
+    settings_model::remove(ignored);
+    rig.disable("BlurNSFW");
+    state::reset();
+}
+
+#[test]
 fn block_keywords_drops_matching_messages_and_renders_regex_helper() {
     let mut rig = Rig::new();
     settings_model::put("plugins.BlockKeywords.blockedWords", json!("spoiler, leak"));

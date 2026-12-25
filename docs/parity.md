@@ -68,7 +68,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterTimeMention | The chat bar clock offers eight formats, including short date and time with seconds for second-based durations, and labels nearby days. Missing native autocomplete. Send and edit use default formats for unconverted expressions. |
 | betterYoutubeEmbeds | Rewrites YouTube player URLs on live and loaded messages and expands each video description separately below the message. Ad filtering, Watch Together and blocked player recovery are missing. |
 | blockKeywords | Ignore mode drops matching gateway events and hides matching history rows. Otherwise messages pass through and get a click-to-reveal row. Missing grouped counts. Native unread bar behavior remains unverified. |
-| blurNsfw | Applies spoiler filenames to loaded and live media and uses native obscuring. Reveal requires a click. The configured amount only toggles the blur. |
+| blurNsfw | Applies spoiler filenames to live and loaded media, including forwards based on the destination channel or thread parent. Native obscuring requires a click to reveal. The configured amount only toggles the blur. |
 | callTimer | Shows your connection time in the user area and optional timers on member rows and profiles. Native voice rows, hover cards and extra guild subscriptions are missing. |
 | channelBadges | Shows configured type, thread, NSFW and rules badges in the active channel toolbar. Channel list badges are missing. |
 | channelTabs | Uses Phoenix's tab bar and adds per-account bookmarks, folders and unread counts. The fallback bar handles older builds. Native tabs lack custom presets and placement. |
