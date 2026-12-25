@@ -168,16 +168,26 @@ const settings = definePluginSettings({
                     action: "set-ids",
                 },
             ];
-            if (ignored.length > 0) {
+            const activities = new Map(ignored.map(a => [a.id, a.name]));
+            for (const { application_id: id, name } of PresenceStore.getStatus()?.activities ?? []) {
+                if (id && !activities.has(id)) activities.set(id, name);
+            }
+            if (activities.size) {
                 children.push({ type: "divider" });
-                for (const act of ignored) {
+                for (const [id, name] of activities) {
+                    const hidden = ignored.some(a => a.id === id);
                     children.push({
                         type: "row",
                         gap: 8,
                         justify: "between",
                         children: [
-                            { type: "text", text: `${act.name || act.id} (${act.id})`, size: 12 },
-                            { type: "button", id: `unignore-${act.id}`, label: "Enable Activity", icon: "icons/Eye.svg", variant: "secondary", size: "small", action: `unignore:${act.id}` },
+                            { type: "text", text: name && name !== id ? `${name} (${id})` : id, size: 12 },
+                            {
+                                type: "button", id: `activity-${id}`, variant: "secondary", size: "small",
+                                label: hidden ? "Enable Activity" : "Disable Activity",
+                                icon: hidden ? "icons/Eye.svg" : "icons/EyeSlash.svg",
+                                action: hidden ? `unignore:${id}` : `ignore:${id}`,
+                            },
                         ],
                     });
                 }
@@ -188,6 +198,13 @@ const settings = definePluginSettings({
             if (action === "set-ids" && typeof value === "string") {
                 const ids = Array.from(new Set(value.split(",").map(id => id.trim()).filter(Boolean)));
                 Storage.set(IDS_KEY, ids.join(", "));
+                recalculateActivities();
+            } else if (action.startsWith("ignore:")) {
+                const id = action.slice("ignore:".length);
+                const activity = PresenceStore.getStatus()?.activities?.find(a => a.application_id === id);
+                const ignored = getIgnoredActivities();
+                if (!activity || ignored.some(a => a.id === id)) return;
+                settings.store.ignoredActivities = [...ignored, { id, name: activity.name || id, type: ActivitiesTypes.Embedded }];
                 recalculateActivities();
             } else if (action.startsWith("unignore:")) {
                 const targetId = action.slice("unignore:".length);
