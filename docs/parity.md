@@ -169,7 +169,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | messageLogger | A separate clickable edited marker opens history even with inline edits disabled. Phoenix's own edited label is unpatched. Deleted message menu filtering depends on English labels. |
 | messageLoggerEnhanced | Logs preserve multiline edits and respect mute filters and permanent removal. Missing chat restoration after refetch, local image downloads, folder selection and folder menu entries. |
 | messagePeek | DM rows show cached message previews below names, minute timestamps and activity after an hour. Missing uncached history fetches, rich activity rendering and mutes set before plugin startup. |
-| messageTranslate | only messages arriving over the gateway are translated, not history already loaded; no-orig mode cannot replace the message content, translation is shown in an accessory instead |
+| messageTranslate | Translates visible history. Up to 32 cached messages can show text replacements at once. Other rows use separate translations. Subtext lacks Discord formatting. |
 | middleClickTweaks | middle click paste blocking not implemented, pasteScope not read, pasteThreshold only used as the link open window |
 | moreCommands | imgtogif only replies that it is unavailable (needs GIF encoding, so no attachment option either), friendcloud sends a text list instead of an avatar cloud image, uwuEverything setting not read |
 | moreUserTags | tags are plain pills, not Discord's own tag component; dontShowBotTag and noAppsAllowed not read (no patch of the BOT tag text); tag settings stored apart from settings.store.tagSettings; permissions only known for members the loader has seen |
