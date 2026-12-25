@@ -80,7 +80,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | consoleShortcuts | Uses the selected channel, guild and message stores and supports store lookup. Browser debugging and Webpack helpers are unavailable. |
 | contentWarning | Covers whole native rows, including media and history, with hover or click reveal. Uses a placeholder instead of a blur. The first render can precede filtering. |
 | copyEmojiMarkdown | Uses the Phoenix emoji table for selected Unicode and shortcode text. Custom emoji require a cached ID and picker menus may lack selected text. |
-| copyFileContents | single message popover button copies only the first text attachment, other text attachments on the same message cannot be copied; no per-attachment or preview modal button |
+| copyFileContents | Adds per-file buttons and a file picker for messages with several text files, including forwards. The native preview modal lacks a copy button. |
 | cursorBuddy | Overlay needs live verification on Windows arm64, Linux arm64 and Intel Mac, no Oneko recoloring or idle animations, no horse window shake |
 | customCommands | no MessageTags settings migration |
 | customIdle | idle timeout only rewrites outgoing presence: values under 10 min cannot make Phoenix go idle earlier, and for longer values the blocked idle is never re-sent once the timeout passes (unclear); decoupling phone notification afk not done |
