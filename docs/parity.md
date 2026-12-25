@@ -253,7 +253,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | title | macOS uses the native window title hook. Windows follows Discord captions and restores the original on disable. Missing Linux support and live Windows verification. |
 | toastNotifications | Server and group headers, icons, mentions and masked spoilers. Right-clicking a card marks the message read. Missing full message rendering and opening voice channel chat on click. |
 | toggleVideoBind | Windows distinguishes right modifiers and numpad digits and operators on focused key events. Lock keys, Pause, PrintScreen and ContextMenu depend on Phoenix forwarding the key. Other platforms lack side and numpad detection. Camera toggling needs live verification. |
-| toneIndicators | no inline tooltip on the indicator text, meanings shown as a message accessory instead; only live gateway messages are handled, not fetched history |
+| toneIndicators | Live and historical rows show hoverable indicators below the message. Missing inline tooltips on the original text. |
 | translate | the Translate context menu row translates the whole message, not the selected text |
 | unindent | received code blocks only unindented on live gateway messages, not in fetched history |
 | universalMention | no users added to the mention autocomplete, typed @name is only rewritten to a mention on send |

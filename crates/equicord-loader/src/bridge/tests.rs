@@ -3878,6 +3878,35 @@ fn new_guild_settings_ignores_existing_guilds_and_handles_new_join() {
 }
 
 #[test]
+fn tone_indicators_render_cached_rows_and_refresh_custom_meanings() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let plugin = "ToneIndicators";
+    let custom = "plugins.ToneIndicators.customIndicators";
+    settings_model::put(custom, json!("jk=Kidding; srs=Really"));
+    rig.builtin(plugin);
+    let row = rig.message_accessory(
+        plugin,
+        101,
+        102,
+        json!({"content":"Hi /SRS! /srs /jk. /g `/s` || /j || /s/foo/bar/"}),
+    );
+    assert_valid_ui_node(&row, plugin);
+    let nodes = row["children"].as_array().unwrap();
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(nodes[0]["text"], "/SRS");
+    assert_eq!(nodes[0]["tooltip"], "Really");
+    assert_eq!(nodes[1]["tooltip"], "Kidding");
+    assert_eq!(nodes[2]["tooltip"], "Genuine");
+    settings_model::put(custom, json!("jk=Just kidding"));
+    rig.engine.handle(Task::Setting(custom.to_owned()));
+    let edit = rig.message_accessory(plugin, 101, 102, json!({"content":"Edited /jk"}));
+    assert_eq!(edit["children"][0]["tooltip"], "Just kidding");
+    settings_model::remove(custom);
+    crate::api::state::reset();
+}
+
+#[test]
 fn toggle_video_bind_matches_right_modifiers_and_numpad_codes() {
     let mut rig = Rig::new();
     let plugin = "ToggleVideoBind";
