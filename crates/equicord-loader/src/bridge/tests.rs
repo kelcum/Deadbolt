@@ -5128,6 +5128,86 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
 }
 
 #[test]
+fn message_translate_switches_display_modes_without_rewriting_history() {
+    use crate::api::{gateway, rest, state};
+    use crate::plugin_api::{extensions, message_accessories};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    let mut rig = Rig::new();
+    let plugin = "MessageTranslate";
+    let channel = 100000000000000010u64;
+    let id = 111111111111111123u64;
+    let mode = "plugins.MessageTranslate.showOriginal";
+    settings_model::put(mode, json!("no-orig"));
+    gateway::enable_local();
+    rest::set_test_mock(Some(|req: &Value| {
+        REQUESTS.fetch_add(1, Ordering::Relaxed);
+        assert!(req["path"].as_str().unwrap().contains("q=bonjour"));
+        let text = json!({"src":"fr","sentences":[{"trans":"hello"}]}).to_string();
+        Ok(rest::Response {
+            status: 200,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    state::ingest(
+        "MESSAGE_CREATE",
+        &json!({"id":id.to_string(),"channel_id":channel.to_string(),"author":{"id":"200"},"content":" bonjour "})
+            .to_string(),
+    );
+    rig.builtin(plugin);
+    let render = |rig: &mut Rig| {
+        let entries = extensions::visible_for_slot("message_accessory");
+        let rows = message_accessories::resolve(channel, id, entries, || None);
+        rig.pump();
+        rows.into_iter()
+            .filter_map(|row| row.entry)
+            .find(|entry| entry.owner == plugin)
+            .map(|entry| entry.meta["node"].clone())
+    };
+    let content = || {
+        let frame = gateway::next_local_frame().unwrap();
+        let event: Value = serde_json::from_slice(&frame.bytes).unwrap();
+        assert_eq!(event["t"], "MESSAGE_UPDATE");
+        event["d"]["content"].clone()
+    };
+    render(&mut rig);
+    render(&mut rig);
+    let indicator = render(&mut rig).unwrap();
+    assert_eq!(indicator["children"][0]["text"], "translated from fr");
+    assert_eq!(content(), "hello");
+    assert_eq!(
+        state::query("message", &channel.to_string(), &id.to_string())["content"],
+        " bonjour "
+    );
+    for (choice, expected) in [("orig-in-subtext", " bonjour "), ("trans-in-subtext", "hello")] {
+        settings_model::put(mode, json!(choice));
+        rig.engine.handle(Task::Setting(mode.to_owned()));
+        render(&mut rig);
+        let node = render(&mut rig).unwrap();
+        assert_eq!(node["children"][0]["children"][1]["text"], expected);
+    }
+    assert_eq!(content(), " bonjour ");
+    settings_model::put(mode, json!("no-orig"));
+    rig.engine.handle(Task::Setting(mode.to_owned()));
+    assert_eq!(content(), "hello");
+    rig.disable(plugin);
+    assert_eq!(content(), " bonjour ");
+    assert_eq!(REQUESTS.load(Ordering::Relaxed), 1);
+    assert!(!state::patch_message(
+        &channel.to_string(),
+        &id.to_string(),
+        &json!({"__equicordDisplayContent":{"original":"prior edit","text":"stale"}})
+    ));
+    assert!(!gateway::has_local_frames());
+    gateway::disable_local();
+    settings_model::remove(mode);
+    rest::clear_test_mock();
+    state::reset();
+}
+
+#[test]
 fn message_link_tooltips_load_on_hover_and_use_reply_and_forward_content() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static CALLS: AtomicUsize = AtomicUsize::new(0);

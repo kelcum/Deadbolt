@@ -1989,6 +1989,27 @@ pub fn patch_message(channel_id: &str, message_id: &str, patch: &Value) -> bool 
     let Some(fields) = patch.as_object() else {
         return false;
     };
+    if let Some(display) = fields.get("__equicordDisplayContent") {
+        let (Some(original), Some(text)) = (display["original"].as_str(), display["text"].as_str()) else {
+            return false;
+        };
+        return with_state(|state| {
+            let message = state.message(channel_id, message_id)?;
+            let source: Value = serde_json::from_str(&message.json).ok()?;
+            if source["content"].as_str() != Some(original) {
+                return None;
+            }
+            let guild = source["guild_id"]
+                .as_str()
+                .or_else(|| state.channels.get(channel_id)?.0.as_deref());
+            let fields = Map::from_iter([("content".to_owned(), Value::String(text.to_owned()))]);
+            Some(crate::api::gateway::queue_message_patch(
+                channel_id, message_id, guild, &fields, false,
+            ))
+        })
+        .flatten()
+        .unwrap_or(false);
+    }
     let mut updated = false;
     let mut refresh_after_delivery = false;
     let message_number = message_id.parse::<u64>().ok();
