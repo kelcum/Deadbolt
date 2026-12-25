@@ -5250,6 +5250,35 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
 }
 
 #[test]
+fn image_link_applies_once_to_cached_media_links() {
+    use crate::api::state;
+
+    let mut rig = Rig::new();
+    state::reset();
+    rig.builtin("ImageLink");
+    for (id, content) in [("1", "https://example.org/one"), ("2", "See https://example.org/two")] {
+        state::ingest(
+            "MESSAGE_CREATE",
+            &json!({
+                "id":id, "channel_id":"11", "content":content, "embeds":[{"type":"image","url":content}]
+            })
+            .to_string(),
+        );
+    }
+    for _ in 0..2 {
+        rig.after("equicord:messages-loaded", r#"{"channelId":"11"}"#);
+    }
+    let message = state::query("message", "11", "1");
+    assert_eq!(message["content"], "https://example.org/one\u{200b}");
+    assert_eq!(message["embeds"][0]["url"], "https://example.org/one");
+    assert_eq!(
+        state::query("message", "11", "2")["content"],
+        "See https://example.org/two"
+    );
+    state::reset();
+}
+
+#[test]
 fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_image_link_and_better_invites() {
     static OPENED: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
     crate::plugins::natives::register("openUserProfile", |args| {
