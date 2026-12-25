@@ -7305,6 +7305,33 @@ fn gateway_send_ui_extensions_notices_styles_and_message_updater_work_end_to_end
 }
 
 #[test]
+fn ignore_activities_imports_the_selected_custom_rpc_profile() {
+    let mut rig = Rig::new();
+    rig.builtin("IgnoreActivities");
+    let profiles = "plugins.CustomRPC.profiles";
+    let selected = "plugins.CustomRPC.selectedProfileId";
+    settings_model::put(
+        profiles,
+        json!([
+            {"id":"a","appID":"100000000000000000"},
+            {"id":"b","appID":"200000000000000000"},
+            {"id":"c","appID":""}
+        ]),
+    );
+    for id in ["b", "b", "c", "missing"] {
+        settings_model::put(selected, json!(id));
+        rig.ui_action("IgnoreActivities", "importCustomRPC", "import", None);
+    }
+    assert_eq!(
+        rig.storage("IgnoreActivities")["idsList"],
+        "200000000000000000, 100000000000000000"
+    );
+    settings_model::put(profiles, json!([]));
+    settings_model::put(selected, Value::Null);
+    crate::api::gateway::drain_queued_sends();
+}
+
+#[test]
 fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     let mut rig = Rig::new();
     crate::api::state::reset();
