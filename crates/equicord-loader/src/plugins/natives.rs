@@ -567,6 +567,14 @@ pub fn register_os() {
     register("getDebugInfo", get_debug_info);
     register("relaunch", relaunch);
     register("listPluginSettings", list_plugin_settings);
+    register("openEquicordSettings", |args| {
+        let title = args[0].as_str().ok_or("Expected a settings page")?;
+        if title == "QuickCSS" {
+            crate::components::settings::tabs::themes::open_quick_css_editor("");
+            return Ok(Value::Bool(true));
+        }
+        Ok(Value::Bool(crate::components::settings::open_page(title)))
+    });
     register("resolveTimeZone", resolve_time_zone);
     register("getSpotifyState", get_spotify_state);
     register("setLocalActivity", crate::plugin_api::local_activity::set);

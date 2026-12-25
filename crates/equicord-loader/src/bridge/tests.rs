@@ -8216,6 +8216,29 @@ fn batch8_content_warning_ghosted_drafts_and_collections_plugins() {
 }
 
 #[test]
+fn command_palette_runs_settings_shortcuts_and_releases_them_on_stop() {
+    let mut rig = Rig::new();
+    plugins::natives::register("openEquicordSettings", |args| {
+        settings_model::set("test.openedUpdater", args[0] == "Updater");
+        Ok(json!(true))
+    });
+    crate::api::datastore::set(
+        None,
+        "CommandPalette_hotkeys".into(),
+        json!({"equicord.updater": ["ctrl", "shift", "u"]}),
+    )
+    .unwrap();
+    rig.builtin("CommandPalette");
+    rig.pump();
+    let shortcut = r#"{"key":"u","ctrl":true,"shift":true}"#;
+    assert!(matches!(rig.before("equicord:keydown", shortcut), Some(Verdict::Drop)));
+    rig.pump();
+    assert!(settings_model::get("test.openedUpdater"));
+    rig.disable("CommandPalette");
+    assert!(!matches!(rig.before("equicord:keydown", shortcut), Some(Verdict::Drop)));
+}
+
+#[test]
 fn batch8_tools_palette_themes_search_and_media_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
