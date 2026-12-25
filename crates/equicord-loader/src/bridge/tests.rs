@@ -14906,6 +14906,53 @@ fn random_voice_menu_pages_servers_and_updates_filters_without_joining() {
 }
 
 #[test]
+fn draft_navigator_refreshes_channel_names_and_closes_on_account_switch() {
+    let mut rig = Rig::new();
+    let plugin = "DraftNavigator";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name DraftNavigator\n"))
+        .unwrap();
+    settings_model::set("plugins.DraftNavigator.enabled", true);
+    rig.load(
+        plugin,
+        &[
+            r#"
+        let account = "1", name = "before";
+        equicord.gateway.on("test:switch", data => { account = data.id; name = data.name; });
+        (equicord => {
+        "#,
+            code,
+            r#"
+        })({...equicord,
+            composer: {...equicord.composer, getDrafts: () => [{channelId:"42", draft:"private",timestamp:1}]},
+            stores: {...equicord.stores, me: () => ({id:account}), channel: () => ({name, type:0, guild_id:"20"})},
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                equicord.storage.set("body", options.body);
+                return {
+                    update: data => equicord.storage.set("body", data.body),
+                    close() { equicord.storage.set("body", "closed"); options.onClose(); },
+                };
+            }}}
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    rig.ui_action(plugin, "", "open", None);
+    rig.pump();
+    assert!(rig.storage(plugin)["body"].to_string().contains("#before"));
+    rig.after("test:switch", r#"{"id":"1","name":"after"}"#);
+    rig.after("CHANNEL_UPDATE", r#"{"id":"42","name":"after"}"#);
+    rig.pump();
+    assert!(rig.storage(plugin)["body"].to_string().contains("#after"));
+    rig.after("test:switch", r#"{"id":"2","name":"other"}"#);
+    rig.after("READY", r#"{"user":{"id":"2"}}"#);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["body"], "closed");
+}
+
+#[test]
 fn decor_previews_the_selected_frame_on_the_avatar_without_applying_it() {
     let mut rig = Rig::new();
     let plugin = "Decor";

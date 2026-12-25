@@ -377,7 +377,18 @@ unsafe fn editor_state(fields: &Fields, app: usize, id: u64) -> *mut u8 {
     }
 }
 
+pub(crate) fn clear_account() {
+    PANES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    DRAFTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 fn drafts() -> HashMap<u64, Draft> {
+    let Some(user) = state::query("me", "", "")["id"]
+        .as_str()
+        .and_then(|id| id.parse::<u64>().ok())
+    else {
+        return HashMap::new();
+    };
     let folder = |variable| {
         std::env::var_os(variable)
             .filter(|path| !path.is_empty())
@@ -398,14 +409,9 @@ fn drafts() -> HashMap<u64, Draft> {
             crate::phoenix_home(),
         ]
     };
-    let saved = state::query("me", "", "")["id"]
-        .as_str()
-        .and_then(|id| id.parse::<u64>().ok())
-        .and_then(|user| {
-            roots.into_iter().flatten().find_map(|root| {
-                std::fs::read_to_string(root.join("accounts").join(user.to_string()).join("drafts.json")).ok()
-            })
-        });
+    let saved = roots.into_iter().flatten().find_map(|root| {
+        std::fs::read_to_string(root.join("accounts").join(user.to_string()).join("drafts.json")).ok()
+    });
     let live = DRAFTS.lock().unwrap_or_else(|error| error.into_inner());
     merge_drafts(saved.as_deref().unwrap_or_default(), &live)
 }
@@ -643,6 +649,30 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use crate::utils::pins::{Offset, Pins};
+
+    #[test]
+    fn live_drafts_survive_reconnects_but_not_account_changes() {
+        use crate::api::state;
+
+        let _guard = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state::reset();
+        state::ingest("READY", r#"{"user":{"id":"100"}}"#);
+        super::DRAFTS.lock().unwrap().insert(
+            1,
+            super::Draft {
+                text: "private".into(),
+                timestamp: 1,
+            },
+        );
+        state::ingest("READY", r#"{"user":{"id":"100"}}"#);
+        assert_eq!(super::DRAFTS.lock().unwrap()[&1].text, "private");
+        state::ingest("READY", r#"{"user":{"id":"200"}}"#);
+        let empty = super::DRAFTS.lock().unwrap().is_empty();
+        state::reset();
+        assert!(empty);
+    }
 
     #[test]
     fn a_cleared_input_overrides_its_saved_draft_and_keeps_unopened_channels() {

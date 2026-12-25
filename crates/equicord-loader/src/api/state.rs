@@ -379,6 +379,7 @@ pub fn reset() {
     PENDING_HYDRATE.store(0, Ordering::Relaxed);
     crate::plugin_api::user_settings::reset();
     crate::plugin_api::frecency::reset();
+    crate::plugin_api::composer::clear_account();
 }
 
 fn record_user(state: &mut ClientState, user: &Value) {
@@ -804,6 +805,9 @@ pub fn ingest(event: &str, data_json: &str) {
             state.messages.clear();
             state.message_channel_order.clear();
             if let Some(user) = data.get("user") {
+                if state.me_id.as_deref() != user.get("id").and_then(Value::as_str) {
+                    crate::plugin_api::composer::clear_account();
+                }
                 state.me_id = user.get("id").and_then(Value::as_str).map(str::to_owned);
                 if let Some(id) = state.me_id.as_deref().and_then(|id| id.parse().ok())
                     && !state.ready_accounts.contains(&id)
@@ -969,6 +973,9 @@ pub fn ingest(event: &str, data_json: &str) {
         }
         "USER_UPDATE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
+                if state.me_id.as_deref() != Some(id) {
+                    crate::plugin_api::composer::clear_account();
+                }
                 state.me_id = Some(id.to_owned());
             }
             state.me = Some(compact(&data));
