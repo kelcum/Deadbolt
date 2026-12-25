@@ -29,6 +29,7 @@ struct RenderedRow {
     pending: HashMap<FactoryId, Pending>,
     nodes: HashMap<FactoryId, Value>,
     props: Value,
+    revealed: bool,
 }
 
 #[derive(Default)]
@@ -66,6 +67,7 @@ pub(crate) fn invalidate_slot(slot: &'static str, channel: u64, message: u64) ->
         return false;
     };
     row.sent = None;
+    row.revealed = false;
     row.pending.clear();
     true
 }
@@ -105,6 +107,27 @@ pub(crate) fn hides_message(channel: u64, message: u64) -> bool {
         .is_some_and(|row| row.nodes.values().any(|node| node["type"] == "hide_message"))
 }
 
+pub(crate) fn content_warning(channel: u64, message: u64) -> Option<bool> {
+    let cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let row = cache.as_ref()?.rows.get(&(ACCESSORY, channel, message))?;
+    if row.revealed {
+        return None;
+    }
+    row.nodes.values().find(|node| node["type"] == "content_warning")?["onClick"].as_bool()
+}
+
+pub(crate) fn reveal([channel, message]: [u64; 2], app: *mut core::ffi::c_void) {
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(row) = cache
+        .as_mut()
+        .and_then(|cache| cache.rows.get_mut(&(ACCESSORY, channel, message)))
+    {
+        row.revealed = true;
+    }
+    drop(cache);
+    crate::components::gpui::Gpui::notify_current_view(app);
+}
+
 pub(crate) fn resolve(
     channel: u64,
     message: u64,
@@ -114,10 +137,11 @@ pub(crate) fn resolve(
     let (resolved, request) = render(ACCESSORY, channel, message, entries, &Value::Null, |mut entry, node| {
         let position = entry.meta["position"].as_f64();
         let entry = if is_factory(&entry) {
-            node.filter(|node| node["type"] != "hide_message").map(|node| {
-                entry.meta["node"] = node.clone();
-                entry
-            })
+            node.filter(|node| !matches!(node["type"].as_str(), Some("hide_message" | "content_warning")))
+                .map(|node| {
+                    entry.meta["node"] = node.clone();
+                    entry
+                })
         } else {
             Some(entry)
         };

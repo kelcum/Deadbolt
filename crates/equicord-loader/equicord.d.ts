@@ -1171,7 +1171,7 @@ declare namespace Equicord {
         readonly channel?: Readonly<Record<string, any>>;
     }
 
-    type MessageAccessoryResult = UiNode | readonly UiNode[] | { type: "hide_message" } | string | number | boolean | null | undefined;
+    type MessageAccessoryResult = UiNode | readonly UiNode[] | { type: "hide_message" } | { type: "content_warning"; onClick: boolean } | string | number | boolean | null | undefined;
     type MessageAccessoryFactory = (props: MessageAccessoryProps, show: (node: MessageAccessoryResult) => void) => MessageAccessoryResult | Promise<MessageAccessoryResult>;
 
     interface MessageAccessoryRegistry extends UiSlotRegistry {

@@ -8154,18 +8154,26 @@ fn batch8_content_warning_ghosted_drafts_and_collections_plugins() {
         assert_valid_ui_node(&rig.render_ui(plugin, key).unwrap(), &format!("{plugin}.{key}"));
     }
 
-    // ContentWarning wraps matching MESSAGE_CREATE content in spoilers
     rig.ui_action("ContentWarning", "flagged", "word:0", Some("spider"));
-    let Some(Verdict::Replace(wrapped)) = rig.before(
-        "MESSAGE_CREATE",
-        r#"{"id":"m1","channel_id":"dm1","content":"huge spider ahead"}"#,
-    ) else {
-        panic!("ContentWarning should spoiler-wrap trigger word");
-    };
-    assert_eq!(
-        serde_json::from_str::<Value>(&wrapped).unwrap()["content"],
-        "||huge spider ahead||"
-    );
+    use crate::plugin_api::{extensions, message_accessories};
+    for (id, click, text) in [(31, false, "huge spider ahead"), (32, true, "")] {
+        let key = "plugins.ContentWarning.onClick";
+        settings_model::set(key, click);
+        rig.engine.handle(Task::Setting(key.to_owned()));
+        let row = json!({
+            "id": id.to_string(), "channel_id": "30", "content": text,
+            "attachments": [{"filename": if click { "spider.png" } else { "photo.png" }}]
+        });
+        crate::api::state::ingest("MESSAGE_CREATE", &row.to_string());
+        let entries = extensions::visible_for_slot("message_accessory");
+        message_accessories::resolve(30, id, entries, || None);
+        rig.pump();
+        assert_eq!(message_accessories::content_warning(30, id), Some(click));
+        assert_eq!(
+            crate::api::state::query("message", "30", &id.to_string())["content"],
+            text
+        );
+    }
 
     // Ghosted tracks unanswered DM and clears once user replies in that DM
     rig.after(
