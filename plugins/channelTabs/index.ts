@@ -121,8 +121,8 @@ function resolveChannelName(channelId: string): string {
     if (SPECIAL_PAGES[channelId]) return SPECIAL_PAGES[channelId].name;
     const ch = ChannelStore.getChannel(channelId);
     if (ch?.name) return String(ch.name);
-    if (Array.isArray(ch?.recipients) && ch.recipients.length > 0) {
-        const first = ch.recipients[0];
+    const first = ch?.recipients?.[0] ?? ch?.recipient_ids?.[0];
+    if (first) {
         const uid = typeof first === "string" ? first : first?.id;
         const user = uid ? UserStore.getUser(uid) : undefined;
         return user?.global_name || user?.username || first?.global_name || first?.username || channelId;
@@ -132,8 +132,8 @@ function resolveChannelName(channelId: string): string {
 
 function resolveDmChannelForUser(userId: string): string | undefined {
     for (const ch of ChannelStore.getChannels()) {
-        if (ch?.type === 1 && Array.isArray(ch.recipients)) {
-            const matches = ch.recipients.some((r: any) => String(typeof r === "string" ? r : r?.id ?? "") === userId);
+        if (ch?.type === 1) {
+            const matches = ch.recipient_ids?.includes(userId) || ch.recipients?.some((r: any) => (typeof r === "string" ? r : r?.id) === userId);
             if (matches && typeof ch.id === "string") return ch.id;
         }
     }
@@ -340,6 +340,10 @@ function closeTabById(id: number): boolean {
 }
 
 function formatTabLabel(tab: TabEntry, index: number): string {
+    if (tab.name === tab.channelId) {
+        tab.name = resolveChannelName(tab.channelId);
+        tab.guildId ??= ChannelStore.getChannel(tab.channelId)?.guild_id ?? null;
+    }
     const badge = getNotificationBadge([tab.channelId]);
     const compact = tab.compact && !(settings.store.compactAutoExpandSelected && tab.id === selectedTabId);
     const width = Math.max(4, Math.round((settings.store.widerTabsAndBookmarks ? 22 : 14) * settings.store.tabWidthScale / 100));

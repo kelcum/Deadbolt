@@ -8698,6 +8698,12 @@ fn channel_tabs_show_typing_until_the_last_author_sends() {
             .meta["node"]["children"]
             .to_string()
     };
+    assert!(tab(&mut rig).contains("123"));
+    crate::api::state::ingest(
+        "CHANNEL_UPDATE",
+        r#"{"id":"123","type":1,"recipients":[{"id":"200","username":"jules"}]}"#,
+    );
+    assert!(tab(&mut rig).contains("jules"));
     rig.after("TYPING_START", r#"{"channel_id":"123","user_id":"100"}"#);
     assert!(tab(&mut rig).contains("(mobile)"));
     for id in ["200", "300"] {
