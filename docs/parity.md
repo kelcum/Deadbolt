@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 97 are at parity, 195 are partial, 67 are stubs and 3 have no upstream.
+Of 362 plugins, 97 are at parity, 196 are partial, 66 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -111,6 +111,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | exportMessages | Saves UTF-8 text and can open the saved .txt file. The contacts button uses the channel toolbar and is not limited to Friends. |
 | expressionManager | clones, edits and deletes guild emojis/stickers via modals and REST, adds Clone Emoji, Upload as Emoji and sticker Copy/Open Link to message menus and supports external expressions with Copy ID rows; cloning stickers via multipart upload, forum-tag/image menus and Remove From Recents remain missing |
 | fakeNitro | disableEmbedPermissionCheck never read, the embed permission notice needs an async confirm before send which the sync send hook cannot wait for; APNG stickers not converted to GIF (only the first PNG frame decodes); nitro client gradient themes and custom app icons not unlocked; picker unlocking of locked emojis/stickers unclear; fake emoji/sticker transform only on live MESSAGE_CREATE/UPDATE, not loaded history; fake notices on transformed items missing; GIF sticker upload goes through a link instead of an attachment |
+| fakeProfileThemes | encodes and decodes 3y3 bio colors with nitroFirst support, color pickers and Copy 3y3 in plugin settings and a profile section card showing decoded colors; native profile card background recoloring and inline profile editor Copy 3y3 button remain missing |
 | fastDeleteChannels | no trash icon on channel rows shown while the keybind is held; keyBind, reqCtrl, reqShift, reqAlt never read; delete goes through a context menu item and a confirm dialog instead of one click |
 | favEmojiFirst | favorite emojis are not put first in emoji autocomplete (the plugin namesake); aliases are not offered in autocomplete, only expanded on send/edit; Set alias menu gets no clicked emoji from the menu context so it cannot label or place the row per emoji like upstream |
 | favoriteAnything | favorites kept in local DataStore instead of the synced Discord favorite GIFs protobuf; no per-attachment or per-embed star button, the message menu toggles every attachment at once; localThumbnails never read; Files tab in the expression picker and filtering favorites out of the GIF tab missing |
@@ -246,7 +247,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | Plugin | Missing |
 | --- | --- |
 | f8break | metadata only, F8 does not pause the client |
-| fakeProfileThemes | settings only: no decoding of 3y3 colors from bios into profile themes, no profile editor color pickers or copy-3y3 button, nitroFirst never read |
 | fileUpload | only re-hosts remote URLs via Catbox, Litterbox or ShareX; Zipline, Nest, EzHost, encrypting host, S3, 0x0, Gofile, PixelVault, PixelDrain, WebDAV not implemented; no local file upload (Choose File) and no Upload to Host submenu of draft attachments since composer uploads and a file picker are not exposed; no upload interception of attachments, paste auto-upload, Discord size limit bypass (setting only toggled), progress bar, autoSend/autoFormat, APNG to GIF |
 | fixCodeblockGap | only registers web CSS for pre/br elements, unclear whether the Phoenix CSS engine has such elements; markdown parse rule that swallows the newline after a codeblock not changed |
 | fixSpotifyEmbeds | volume is applied through the audio processor, which per equicord.d.ts covers plugin audio and Discord sounds, not Spotify embed playback; unclear whether Phoenix embed audio passes through it |
