@@ -245,7 +245,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | stickerPaste | A removable composer button represents the staged sticker. It depends on the picker request reaching the REST hook and does not use the native sticker tray. |
 | streaks | The message tooltip covers the flame icon. The number beside it has no separate hover target. |
 | superReactionTweaks | Premium users can default to Super Reactions and switch back in MoreQuickReactions. The limit filters incoming burst colors without changing reaction types. Missing the native picker default and simultaneous animation limit. |
-| supportHelper | debug info lacks the client version, release channel, build date, last crash reason and the activity sharing, link embeds, dev build and outdated checks; no contributor DM warning card, no unsupported install or outdated build guards on support messages, no update prompts; plugin list file upload not checked live |
+| supportHelper | Debug info includes Phoenix version, channel, build ID, loader build date, debug and age warnings, activity sharing and embed checks. Missing crash reason, contributor DM warning, support message guards and update prompts. Plugin list upload unverified live. |
 | talkInReverse | toggle starts enabled on every start, upstream starts disabled |
 | textReplace | rules for others messages only apply to live gateway messages, not to fetched message history |
 | themeLibrary | name search shows up to 50 themes, no filters, previews, install, likes, info modal or authorization flow. Toolbox opens the tab in a modal |
