@@ -1520,12 +1520,7 @@ fn render_extension_node_at(
             let text = node["text"].as_str().unwrap_or_default();
             let size = node["size"].as_f64().unwrap_or(12.0) as f32;
             let weight = node["weight"].as_f64().unwrap_or(0.0) as f32;
-            let color = match node["color"].as_str() {
-                Some("muted") => MUTED,
-                Some("danger") => RED,
-                Some("link") => LINK,
-                _ => TEXT,
-            };
+            let color = crate::components::plugin_modal::parse_color(node["color"].as_str(), TEXT);
             g.text(text, size, weight, color)
         }
         "notice" => {
