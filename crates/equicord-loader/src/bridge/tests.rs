@@ -14145,6 +14145,29 @@ fn direct_file_download_uses_the_selected_discord_attachment() {
     );
     rig.pump();
     assert_eq!(rig.storage("DirectFileDownload")["saved"], json!(["b.txt", 2]));
+    menu["attachmentId"] = Value::Null;
+    menu["children"] = json!([[
+        {"id":"save-attachment-2","label":"Save second","native":0},
+        {"id":"save-attachment-3","native":1},
+        {"id":"save-attachment-1","label":"Save first","native":2}
+    ]]);
+    let Some(Verdict::Replace(data)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+        panic!("missing per-file downloads");
+    };
+    let groups = &serde_json::from_str::<Value>(&data).unwrap()["children"];
+    assert_eq!(groups.as_array().unwrap().len(), 1);
+    assert_eq!(groups[0][0]["id"], "download-file-2");
+    assert_eq!(groups[0][0]["label"], "Save second");
+    assert_eq!(groups[0][1], menu["children"][0][1]);
+    assert_eq!(groups[0][2]["id"], "download-file-1");
+    rig.click(
+        "context_menu",
+        "DirectFileDownload",
+        "download-file-1",
+        json!({"target":"message"}),
+    );
+    rig.pump();
+    assert_eq!(rig.storage("DirectFileDownload")["saved"], json!(["a.txt", 1]));
     rig.disable("DirectFileDownload");
     crate::api::state::reset();
 }
