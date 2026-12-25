@@ -307,7 +307,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | vcPanelSettings | settings only, no volume sliders or device and camera selectors in the voice panel |
 | voiceMessageTranscriber | Displays and copies full cached transcripts in live and historical rows. No Whisper inference, language selection or model downloads. GPU and quantization settings have no runtime effect. |
 | whitelistedEmojis | Picker and guild menus manage a saved list with collapsible groups, previews and group removal. Incoming messages are unchanged. Native emoji autocomplete is still unfiltered. |
-| wigglyText | only registers web CSS keyframes, no markdown rule, <~ ~>, ^~ ~^ and )~ ~( text never wiggles; no example in settings |
+| wigglyText | Settings include copyable examples for all three directions. Web CSS keyframes do not animate Phoenix text. Missing native markdown parsing and per-character animation. |
 | zipPreview | ZIP contents are never read or listed, no folder browsing, no file previews or downloads; only shows filename and size and opens the link externally |
 
 ### No upstream
