@@ -4586,6 +4586,52 @@ fn command_plugins_google_that_friend_invites_custom_commands_more_commands_and_
 }
 
 #[test]
+fn scheduled_messages_keep_phantom_reactions_local() {
+    use crate::api::gateway;
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    crate::api::state::ingest("READY", r#"{"user":{"id":"100","username":"Alice"},"guilds":[]}"#);
+    let data = rig.home.join("plugins-data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("ScheduledMessages.json"),
+        json!({"scheduledQueue":[
+            {"id":"s1","channelId":"55","content":"later","sendAt":4102444800000_u64}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    gateway::enable_local();
+    rig.builtin("ScheduledMessages");
+    rig.pump();
+    let frame = gateway::next_local_frame();
+    gateway::disable_local();
+    let event: Value = serde_json::from_slice(&frame.unwrap().bytes).unwrap();
+    assert_eq!(event["t"], "MESSAGE_CREATE");
+    assert_eq!(event["d"]["content"], "later");
+    let id = event["d"]["id"].as_str().unwrap();
+    for (method, emoji, count) in [
+        ("PUT", "ok%3A789", 1),
+        ("PUT", "ok%3A789", 1),
+        ("PUT", "%FF", 1),
+        ("DELETE", "ok%3A789", 0),
+    ] {
+        let req = json!({"method":method,"url":format!("/channels/55/messages/{id}/reactions/{emoji}/@me")});
+        assert!(matches!(
+            rig.before("equicord:rest-before", &req.to_string()),
+            Some(Verdict::Drop)
+        ));
+        let queue = rig.storage("ScheduledMessages");
+        let reactions = queue["scheduledQueue"][0]["reactions"].as_array().unwrap();
+        assert_eq!(reactions.len(), count);
+        if count > 0 {
+            assert_eq!(reactions[0]["count"], 1);
+        }
+    }
+    assert!(rest.lock().unwrap().is_empty());
+}
+
+#[test]
 fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_timers() {
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();
