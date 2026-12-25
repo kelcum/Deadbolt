@@ -87,7 +87,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | copyStatusUrls | User and activity menus copy links and fetch missing button URLs on demand. Right-click handling requires a native button ID with the activity ID and index and a unique cached activity. The button format was located offline on Windows and Linux x86-64. Pointer delivery still needs a live check. |
 | crashHandler | Closes failed plugin dialogs and shows at most one notice per plugin per second. Home opens on click. Native crashes and other client state are outside this recovery path. |
 | cursorBuddy | Supports Oneko colors and idle animations, directional sprites, gradual horse fading and idle roaming. Horse window shake is missing. Overlay rendering needs live checks on Windows arm64, Linux arm64 and Intel Mac. |
-| customFolderIcons | Edit an HTTPS image URL and size from a server in the folder. The native rail uses a neutral background for solid icons. Folder menu integration and live rendering need verification. |
+| customFolderIcons | Edit an HTTPS image URL and size from a server in the folder. The native rail uses the folder color at 40% or full opacity, with a neutral fallback for solid icons. Direct folder menu support is missing. Live rendering needs verification. |
 | customIdle | Delays an outgoing idle update while retaining the phone notification flag. A shorter timeout cannot make Phoenix report idle earlier. |
 | customRPC | Includes toolbox actions and preview. Your own activity buttons appear in a profile section outside the native activity card. |
 | customStatusTimeouts | Adds sorted duration presets and Forever to the account menu. The native status picker is unchanged. |

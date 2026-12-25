@@ -60,6 +60,14 @@ unsafe extern "C-unwind" fn render_detour(
     }
 }
 
+fn folder_background(id: u64, solid: bool) -> Option<[f32; 4]> {
+    let Some(rgb) = crate::plugin_api::user_settings::folder_color(id) else {
+        return solid.then_some([0.0, 0.0, 0.2, 1.0]);
+    };
+    let (h, s, l, _) = crate::components::theme_engine::rgba_u32_to_hsl(rgb << 8);
+    Some([h / 360.0, s, l, if solid { 1.0 } else { 0.4 }])
+}
+
 unsafe extern "C-unwind" fn child_detour(parent: *mut Div, icon: *const [u64; 4]) -> Div {
     // SAFETY: the call target is saved before replacement.
     let original: Child = unsafe { std::mem::transmute(CHILD.load(Ordering::Acquire)) };
@@ -93,8 +101,8 @@ unsafe extern "C-unwind" fn child_detour(parent: *mut Div, icon: *const [u64; 4]
             style.put(style.layout.align_items, 4u8);
             style.put(style.layout.justify_content, 4u8);
             style.put(style.layout.overflow, [2u8; 2]);
-            if solid {
-                style.background([0.0, 0.0, 0.2, 1.0]);
+            if let Some(background) = folder_background(id, solid) {
+                style.background(background);
             }
         });
         let image = g.animated_cover_image(asset, 40.0 * size / 100.0, 0.0, id);
@@ -262,6 +270,43 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::utils::pins::{Offset, Pins};
+
+    #[test]
+    fn folder_background_tracks_cached_settings_and_signed_ids() {
+        use crate::plugin_api::user_settings;
+        use serde_json::json;
+
+        let _guard = settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        user_settings::reset();
+        user_settings::ingest(
+            "READY",
+            &json!({
+                "user_settings_proto": "",
+                "user_settings": {"guild_folders": [{"id":42,"color":16711680},{"id":43,"color":16777216}]}
+            }),
+        );
+        assert_eq!(folder_background(42, false), Some([0.0, 1.0, 0.5, 0.4]));
+        assert_eq!(folder_background(43, false), None);
+        assert_eq!(folder_background(43, true), Some([0.0, 0.0, 0.2, 1.0]));
+        user_settings::ingest(
+            "USER_SETTINGS_UPDATE",
+            &json!({"guild_folders":[{"id":"42","color":0}]}),
+        );
+        assert_eq!(folder_background(42, true), Some([0.0, 0.0, 0.0, 1.0]));
+        user_settings::update_setting(
+            "guildFolders",
+            "folders",
+            &json!([{"id":{"value":"-4"},"color":{"value":"255"}}]),
+        );
+        assert_eq!(folder_background(42, false), None);
+        assert_eq!(
+            folder_background((-4i64) as u64, true),
+            Some([2.0 / 3.0, 1.0, 0.5, 1.0])
+        );
+        user_settings::reset();
+    }
 
     #[test]
     fn locates_the_folder_icon() {
