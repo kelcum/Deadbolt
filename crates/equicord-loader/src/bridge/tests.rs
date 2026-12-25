@@ -574,6 +574,62 @@ fn plugins_cannot_see_each_other() {
 }
 
 #[test]
+fn icon_viewer_previews_and_copies_the_selected_icon() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name IconViewer\n"))
+        .unwrap();
+    settings_model::set("plugins.IconViewer.enabled", true);
+    rig.load(
+        "IconViewer",
+        &[
+            "((equicord) => {\n",
+            code,
+            r##"
+        })({
+            ...equicord,
+            iconNames: () => ["icons/Clock.svg", "icons/ClockPlus.svg"],
+            native: {...equicord.native, copyToClipboard(text) {
+                equicord.storage.set("copies", [...equicord.storage.get("copies", []), text]);
+                return true;
+            }},
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                Promise.resolve().then(() => {
+                    options.onAction("prev");
+                    options.onAction("copy-color");
+                    options.onAction("color", "#112233");
+                    options.onAction("copy-name");
+                    options.onAction("copy-path");
+                    options.onAction("copy-color");
+                });
+                return {update({body}) { equicord.storage.set("preview", body.children[0].children); }};
+            }}}
+        });
+        "##,
+        ]
+        .concat(),
+    );
+    rig.ui_action("IconViewer", "$tab", "search", Some("plus clock"));
+    let grid = rig.render_ui("IconViewer", "$tab").unwrap();
+    assert_eq!(grid["children"][1]["icons"], json!(["icons/ClockPlus.svg"]));
+    rig.ui_action("IconViewer", "$tab", "icons/ClockPlus.svg", None);
+    rig.pump();
+    let state = rig.storage("IconViewer");
+    assert_eq!(
+        state["copies"],
+        json!(["link", "ClockPlus", "icons/ClockPlus.svg", "#112233"])
+    );
+    let preview = state["preview"].as_array().unwrap();
+    assert_eq!(preview.len(), 6);
+    assert!(
+        preview
+            .iter()
+            .all(|node| node["icon"] == "icons/ClockPlus.svg" && node["color"] == "#112233")
+    );
+}
+
+#[test]
 fn settings_tabs_follow_plugin_lifetimes_and_route_actions() {
     use crate::components::settings::tab_title;
 
