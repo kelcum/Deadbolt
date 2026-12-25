@@ -2613,6 +2613,10 @@ fn message_colors_render_hex_rgb_and_hsl_in_all_three_modes() {
 #[test]
 fn message_click_actions_choose_reactions_and_open_existing_threads() {
     let mut rig = Rig::new();
+    plugins::natives::register("searchEmoji", |args| {
+        assert_eq!(args[0], "fire");
+        Ok(json!(["🔥"]))
+    });
     static OPENED: Mutex<Value> = Mutex::new(Value::Null);
     plugins::natives::register("openChannel", |args| {
         *OPENED.lock().unwrap() = args.clone();
@@ -2627,7 +2631,7 @@ fn message_click_actions_choose_reactions_and_open_existing_threads() {
     settings_model::set("plugins.MessageClickActions.addAdditionalReacts", true);
     crate::api::state::ingest(
         "READY",
-        r#"{"user":{"id":"10"},"guilds":[{"id":"30","channels":[{"id":"20","guild_id":"30","type":0}]}]}"#,
+        r#"{"user":{"id":"10"},"guilds":[{"id":"30","name":"Test","emojis":[{"id":"60","name":"firecat"}],"channels":[{"id":"20","guild_id":"30","type":0}]}]}"#,
     );
     rig.builtin(plugin);
     let picker = rig.render_ui(plugin, "reactEmoji").unwrap();
@@ -2647,6 +2651,20 @@ fn message_click_actions_choose_reactions_and_open_existing_threads() {
     rig.ui_action(plugin, "additionalReactEmojis", action, None);
     assert_eq!(
         rig.render_ui(plugin, "additionalReactEmojis").unwrap()["children"][1]["value"],
+        ""
+    );
+    rig.ui_action(plugin, "reactEmoji", "search", Some(":Fire:"));
+    let results = rig.render_ui(plugin, "reactEmoji").unwrap();
+    let choices = &results["children"][0]["children"];
+    assert_eq!(choices[0]["label"], "🔥");
+    assert_eq!(choices[1]["action"], "pick:firecat:60");
+    rig.ui_action(plugin, "reactEmoji", choices[1]["action"].as_str().unwrap(), None);
+    assert_eq!(
+        rig.render_ui(plugin, "reactEmoji").unwrap()["children"][1]["value"],
+        "firecat:60"
+    );
+    assert_eq!(
+        rig.render_ui(plugin, "additionalReactEmojis").unwrap()["children"][2]["value"],
         ""
     );
     crate::api::state::ingest(

@@ -1,7 +1,7 @@
 import { addKeyListener, type KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, migrateSettingFromStorage } from "@api/Settings";
-import { PermissionStore, SelectedChannelStore, UserStore } from "@api/Stores";
+import { GuildStore, PermissionStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { addSurfacePropsProvider } from "@api/SurfaceClasses";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
@@ -11,10 +11,25 @@ import definePlugin, { OptionType } from "@utils/types";
 
 const MAX_ADDITIONAL_REACT_EMOJIS = 8;
 const QUICK_REACTIONS = ["👍", "👎", "❤️", "😂", "💀", "🔥", "🎉", "👀"];
+const searches = { primary: "", extra: "" };
 
 function reactionPicker(value: string, extra: boolean): Equicord.UiNode {
     const selected = value.split(/[,\n]/).map(emoji => emoji.trim()).filter(Boolean);
     const id = extra ? "mca-extra" : "mca-emoji";
+    const search = extra ? searches.extra : searches.primary;
+    const query = search.trim().replace(/^:|:$/g, "").toLowerCase();
+    const choices = new Map<string, string>();
+    for (const emoji of query ? equicord.native.searchEmoji?.(query) ?? [] : QUICK_REACTIONS) choices.set(emoji, emoji);
+    if (query) {
+        for (const guild of GuildStore.getGuilds()) {
+            for (const emoji of guild.emojis ?? []) {
+                if (!emoji.id || !emoji.name?.toLowerCase().includes(query) || emoji.available === false) continue;
+                choices.set(`${emoji.name}:${emoji.id}`, `:${emoji.name}: (${guild.name})`);
+                if (choices.size >= 20) break;
+            }
+            if (choices.size >= 20) break;
+        }
+    }
     return {
         type: "stack",
         gap: 6,
@@ -23,10 +38,10 @@ function reactionPicker(value: string, extra: boolean): Equicord.UiNode {
                 type: "row",
                 gap: 4,
                 wrap: true,
-                children: QUICK_REACTIONS.map((emoji, index) => ({
+                children: [...choices].map(([emoji, label], index) => ({
                     type: "button",
                     id: id + index,
-                    label: emoji,
+                    label,
                     size: "small",
                     variant: selected.includes(emoji) ? "primary" : "secondary",
                     disabled: extra && !selected.includes(emoji) && selected.length >= MAX_ADDITIONAL_REACT_EMOJIS,
@@ -34,6 +49,7 @@ function reactionPicker(value: string, extra: boolean): Equicord.UiNode {
                 })),
             },
             { type: "input", id, value, multiline: extra, placeholder: "💀 or name:id", action: extra ? "set-extra" : "set-emoji" },
+            { type: "input", id: id + "-search", value: search, placeholder: "Search emoji", action: "search" },
         ],
     };
 }
@@ -155,7 +171,9 @@ const settings = definePluginSettings({
             return reactionPicker(settings.store.reactEmoji, false);
         },
         onAction(action: string, value?: string) {
-            if (action.startsWith("pick:")) {
+            if (action === "search") {
+                searches.primary = value ?? "";
+            } else if (action.startsWith("pick:")) {
                 settings.store.reactEmoji = action.slice(5);
             } else if (action === "set-emoji" && typeof value === "string") {
                 settings.store.reactEmoji = value.trim() || "💀";
@@ -176,7 +194,9 @@ const settings = definePluginSettings({
             return reactionPicker(settings.store.additionalReactEmojis, true);
         },
         onAction(action: string, value?: string) {
-            if (action.startsWith("pick:")) {
+            if (action === "search") {
+                searches.extra = value ?? "";
+            } else if (action.startsWith("pick:")) {
                 const emoji = action.slice(5);
                 const selected = new Set(settings.store.additionalReactEmojis.split(/[,\n]/).map(e => e.trim()).filter(Boolean));
                 if (!selected.delete(emoji) && selected.size < MAX_ADDITIONAL_REACT_EMOJIS) selected.add(emoji);
@@ -260,6 +280,7 @@ definePlugin({
         removeKeyListener("keydown", trackKey);
         removeKeyListener("keyup", trackKey);
         removeMouse?.();
+        searches.primary = searches.extra = "";
         held = "";
         down = 0;
         if (pending !== undefined) clearTimeout(pending);
