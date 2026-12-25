@@ -6114,6 +6114,68 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
 }
 
 #[test]
+fn background_voice_player_seeks_changes_speed_and_releases_the_player() {
+    use crate::plugin_api::extensions::{all_entries, visible_for_slot};
+    use crate::plugin_api::message_accessories::{POPOVER, resolve_nodes};
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let plugin = "VoiceMessagesInBackground";
+    settings_model::set("plugins.VoiceMessagesInBackground.enabled", true);
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name VoiceMessagesInBackground\n"))
+        .unwrap();
+    rig.load(
+        plugin,
+        &[
+            "((equicord)=>{\n",
+            code,
+            r#"
+        })({...equicord, native:{...equicord.native,showToast:()=>{}},audio:{...equicord.audio,createAudioPlayer:()=>({
+            play(){equicord.storage.set("paused",false)},pause(){equicord.storage.set("paused",true)},
+            duration:Promise.resolve(15),time:Promise.resolve(3),
+            seek(time){equicord.storage.set("position",time)},
+            set speed(value){equicord.storage.set("speed",value)},
+            delete(){equicord.storage.set("deleted",true)}
+        })}});
+    "#,
+        ]
+        .concat(),
+    );
+    let channel = 234567890123456789;
+    let id = 123456789012345678;
+    let message = json!({"channel_id":channel.to_string(),"id":id.to_string(),"flags":8192,"author":{"id":"100"},"attachments":[{"url":"https://example.org/test.ogg","duration_secs":10}]});
+    crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+    resolve_nodes(POPOVER, channel, id, visible_for_slot(POPOVER));
+    rig.pump();
+    rig.click(
+        "message_popover",
+        plugin,
+        plugin,
+        json!({"channelId":channel.to_string(),"messageId":id.to_string()}),
+    );
+    let panel = || {
+        all_entries()
+            .into_iter()
+            .find(|e| e.owner == plugin && e.slot == "header_bar")
+            .map(|e| e.meta["popout"].clone())
+    };
+    let node = panel().unwrap();
+    assert_valid_ui_node(&node, plugin);
+    assert_eq!(node["children"][2]["markers"], json!([0, 15]));
+    rig.click("header_bar", plugin, plugin, json!({"action":"toggle"}));
+    assert_eq!(rig.storage(plugin)["paused"], true);
+    rig.click("header_bar", plugin, plugin, json!({"action":"seek","value":"9.5"}));
+    assert_eq!(rig.storage(plugin)["position"], 9.5);
+    rig.click("header_bar", plugin, plugin, json!({"action":"speed"}));
+    assert_eq!(rig.storage(plugin)["speed"], 1.25);
+    rig.click("header_bar", plugin, plugin, json!({"action":"stop"}));
+    assert!(panel().is_none());
+    assert_eq!(rig.storage(plugin)["deleted"], true);
+    crate::api::state::reset();
+}
+
+#[test]
 fn voice_messages_validate_files_and_only_upload_to_the_confirmed_channel() {
     let mut rig = Rig::new();
     let plugin = "VoiceMessages";
