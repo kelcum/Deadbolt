@@ -6723,6 +6723,57 @@ fn no_pending_count_preserves_request_rows() {
 }
 
 #[test]
+fn show_roles_in_chat_can_restore_roles_even_after_hiding_every_role() {
+    use crate::plugin_api::{extensions, message_accessories};
+    let mut rig = Rig::new();
+    let plugin = "ShowRolesInChat";
+    crate::api::state::reset();
+    rig.builtin(plugin);
+    let guild = json!({"id":"222","roles":[{"id":"1","position":1,"name":"Reader"},{"id":"2","position":5,"name":"Writer","colors":{"primary_color":255}}]});
+    crate::api::state::ingest("GUILD_CREATE", &guild.to_string());
+    let message =
+        json!({"id":"42","channel_id":"23","guild_id":"222","author":{"id":"111"},"member":{"roles":["1","2"]}});
+    crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+    let slot = "message_decoration";
+    let render = || message_accessories::resolve_nodes(slot, 23, 42, extensions::visible_for_slot(slot));
+    let menu =
+        json!({"navId":"message","navIds":["message"],"channelId":"23","messageId":"42","guildId":"222","children":[]});
+    for (name, action) in [
+        ("Writer", "vc-hide-role-chat"),
+        ("Reader", "vc-hide-role-chat"),
+        ("", "vc-unhide-2"),
+        ("Writer", ""),
+    ] {
+        render();
+        rig.pump();
+        let nodes = render();
+        if name.is_empty() {
+            assert!(nodes.is_empty());
+        } else {
+            let icon = &nodes[0].meta["node"]["children"][0];
+            assert_eq!(icon["tooltip"], name);
+            if name == "Writer" {
+                assert_eq!(icon["color"], "#0000ff");
+            }
+        }
+        if action.is_empty() {
+            break;
+        }
+        let Some(Verdict::Replace(rows)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+            panic!("missing role menu")
+        };
+        assert!(rows.contains(action), "{rows}");
+        rig.click(
+            "context_menu",
+            plugin,
+            action,
+            json!({"target":"message","channelId":"23","messageId":"42","guildId":"222"}),
+        );
+    }
+    crate::api::state::reset();
+}
+
+#[test]
 fn show_hidden_things_displays_cached_details_without_changing_roles() {
     use crate::plugin_api::{extensions, message_accessories};
     let mut rig = Rig::new();

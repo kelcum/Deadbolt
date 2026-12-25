@@ -1,7 +1,8 @@
 import { addContextMenuItem } from "@api/ContextMenu";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { ChannelStore, GuildStore } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -41,6 +42,7 @@ function getHiddenRoleIds(): string[] {
 
 function setHiddenRoleIds(ids: string[]): void {
     settings.store.excludedRoles = [...new Set(ids.map(String))];
+    refreshMessageDecorations();
 }
 
 function roleColorHex(color: unknown): string | undefined {
@@ -97,6 +99,34 @@ definePlugin({
     authors: [EquicordDevs.lucabeyer],
     settings,
 
+    contextMenus: {
+        message(children, { channelId, guildId, messageId }) {
+            if (!channelId || !messageId) return;
+            const message = MessageStore.getMessage(channelId, messageId);
+            const author = message?.author;
+            if (!message || !author?.id || (author.bot && !settings.store.showBots)) return;
+            const guild = guildId ?? message.guild_id ?? ChannelStore.getChannel(channelId)?.guild_id;
+            const { roles } = getGuildMemberRoles(String(author.id), guild, message.member);
+            const hidden = new Set(getHiddenRoleIds());
+            const highest = roles.find(role => !hidden.has(String(role.id)));
+            if (highest) children.push({
+                id: "vc-hide-role-chat",
+                label: `Hide ${highest.name} in Chat`,
+                onClick: () => toggleRole(String(highest.id)),
+            });
+            const excluded = roles.filter(role => hidden.has(String(role.id)));
+            if (excluded.length) children.push({
+                id: "vc-unhide-roles-chat",
+                label: "Unhide Roles in Chat",
+                children: excluded.map(role => ({
+                    id: `vc-unhide-${role.id}`,
+                    label: role.name,
+                    onClick: () => toggleRole(String(role.id)),
+                })),
+            });
+        },
+    },
+
     start() {
         cleanups.push(
             addContextMenuItem("dev-context", {
@@ -131,7 +161,10 @@ definePlugin({
             gap: 4,
             align: "center",
             children: [
-                { type: "icon", icon: "icons/ShieldUser.svg", size: 14, color: settings.store.useRoleColor ? (roleColorHex(highest.color) ?? "default") : "default" },
+                {
+                    type: "icon", icon: "icons/ShieldUser.svg", size: 14, tooltip: highest.name,
+                    color: settings.store.useRoleColor ? (roleColorHex(highest.colors?.primary_color || highest.color) ?? "default") : "default",
+                },
                 { type: "text", text: String(highest.name || highest.id), size: 12, weight: 600 },
             ],
         };
