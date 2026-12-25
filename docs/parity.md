@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 364 plugins, 102 are at parity, 226 are partial, 33 are stubs and 3 have no upstream.
+Of 364 plugins, 102 are at parity, 227 are partial, 32 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -255,6 +255,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | toggleVideoBind | Windows distinguishes right modifiers and numpad digits and operators on focused key events. Lock keys, Pause, PrintScreen and ContextMenu depend on Phoenix forwarding the key. Other platforms lack side and numpad detection. Camera toggling needs live verification. |
 | toneIndicators | Live and historical rows show hoverable indicators below the message. Missing inline tooltips on the original text. |
 | translate | The message menu translates the selection when Phoenix supplies it. The hover button translates the full message. Native selection coverage needs live verification. |
+| typingIndicator | The channel toolbar shows active channels and threads in this server with avatars, dots and name tooltips. Missing sidebar placement and dot animation. |
 | unindent | received code blocks only unindented on live gateway messages, not in fetched history |
 | universalMention | no users added to the mention autocomplete, typed @name is only rewritten to a mention on send |
 | urlHighlighter | pattern colors not applied, matching URLs are only underlined or bolded via markdown; only live gateway messages are processed, not fetched history |
@@ -296,7 +297,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | shikiCodeblocks | no Shiki syntax highlighting, no codeblock header with language name or devicon, no copy button; only registers CSS for theme background and foreground colors; tryDiscordHighlighter and ignoredLanguages not read |
 | sidebarChat | sidebar is only a header bar panel listing 8 recent messages as text, no real chat view, no sending or live updates; popout just navigates via a discord:// link instead of opening a separate window; popoutAlwaysOnTop not read; no popout header bar button for the current channel |
 | themeAttributes | no per element attributes: no data-tab-id on tabs, no data-author-id, data-author-username or data-is-self on messages, no per avatar --avatar-url vars; only sets root CSS vars for your own user id, name and avatar |
-| typingIndicator | settings only, no typing indicator on channels or threads, no avatars or dots, no tooltip |
 | typingTweaks | settings only, no avatars or role colors in the typing indicator, no alternative several-users formatting, no amITyping |
 | unreadBadgeCount | settings only, no unread count badge on channels or threads |
 | userpfp | custom avatars are saved but never shown anywhere; UserPFP database never loaded; overrideServerAvatars and preferNitro not read; set avatar only via clipboard URL, no modal |
