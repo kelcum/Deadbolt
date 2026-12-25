@@ -263,7 +263,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | urlHighlighter | Live and cached messages show colored domain labels and bold or underlined links. Colors are below the message, not on the link itself. Cached embeds get labels only. |
 | userMessagesPronouns | Chat decorations use cached Discord profiles for live and historical messages, preferring server pronouns. Missing profiles stay blank. Placement follows the native decoration slot in both layouts. |
 | userpfp | Local HTTPS URLs and UserPFP repository images appear in profile sections and chat decorations. Native avatar replacement, data URLs and animation controls are missing. |
-| userVoiceShow | no indicator in the friends list; profile indicator is a button under Member Since instead of an icon by the nickname; tooltip only names the channel, no list of users in the channel; click opens a dialog instead of open channel and double click join |
+| userVoiceShow | Tooltips list up to 13 participants. Missing friends list indicator and profile nickname placement. Message and profile clicks still open a join dialog. |
 | usrbg | Shows banners in profile sections and feeds BannersEverywhere with Nitro priority. Missing native profile header replacement and voice backgrounds. |
 | validReply | only replies in live gateway messages are hydrated, replies in fetched history still show could not be loaded; deleted referenced messages are not marked deleted in the reply |
 | validUser | only mentions in live gateway messages are hydrated, not fetched history; no fetch on hover; fetched users get no profile fill-in (badges, banner, accent color, premium) |
