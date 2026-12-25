@@ -48,31 +48,31 @@ function shouldBlur(channel?: Record<string, any>): boolean {
     return (!id || !ignored.has(id)) && (!parentId || !ignored.has(parentId));
 }
 
-function spoilerAttachments(msg: Record<string, any>) {
-    if (getBlurPx() <= 0 || !msg || !Array.isArray(msg.attachments) || msg.attachments.length === 0) return;
-    const channelId = typeof msg.channel_id === "string" ? msg.channel_id : "";
-    if (!channelId) return;
-    const channel = ChannelStore.getChannel(channelId);
-    if (!shouldBlur(channel)) return;
-
-    let changed = false;
-    const attachments = msg.attachments.map((att: Record<string, any>) => {
-        if (!att || typeof att.filename !== "string" || att.filename.startsWith("SPOILER_")) return att;
-        const ct = typeof att.content_type === "string" ? att.content_type : "";
-        const isMedia = ct.startsWith("image/") || ct.startsWith("video/") || /\.(?:png|jpe?g|gif|webp|avif|mp4|mov|webm)$/i.test(att.filename);
-        if (!isMedia) return att;
-        changed = true;
-        return { ...att, filename: `SPOILER_${att.filename}` };
-    });
-
-    if (changed) {
-        return { ...msg, attachments };
+function spoilerAttachments(msg: Record<string, any>, channelId = msg?.channel_id): Record<string, any> | undefined {
+    if (!msg || !channelId || getBlurPx() <= 0 || !shouldBlur(ChannelStore.getChannel(channelId))) return;
+    const patch: Record<string, any> = {};
+    if (Array.isArray(msg.attachments)) {
+        for (const [index, att] of msg.attachments.entries()) {
+            if (typeof att?.filename !== "string" || att.filename.startsWith("SPOILER_")) continue;
+            if (!/^(image|video)\//i.test(att.content_type ?? "") && !/\.(?:png|jpe?g|gif|webp|avif|mp4|mov|webm)$/i.test(att.filename)) continue;
+            patch.attachments ??= [...msg.attachments];
+            patch.attachments[index] = { ...att, filename: `SPOILER_${att.filename}` };
+        }
     }
+    if (Array.isArray(msg.message_snapshots)) {
+        for (const [index, snapshot] of msg.message_snapshots.entries()) {
+            const inner = spoilerAttachments(snapshot?.message, channelId);
+            if (!inner) continue;
+            patch.message_snapshots ??= [...msg.message_snapshots];
+            patch.message_snapshots[index] = { ...snapshot, message: { ...snapshot.message, ...inner } };
+        }
+    }
+    if (patch.attachments || patch.message_snapshots) return patch;
 }
 
 definePlugin({
     name: "BlurNSFW",
-    description: "Blur attachments in NSFW channels until hovered",
+    description: "Obscure media in NSFW channels until clicked",
     tags: ["Privacy", "Appearance"],
     authors: [Devs.Ven],
     isVencord: true,
@@ -81,15 +81,17 @@ definePlugin({
 
     renderMessageAccessory({ message, channelId, messageId }) {
         const patch = spoilerAttachments(message);
-        if (patch) updateMessage(channelId, messageId, { attachments: patch.attachments });
+        if (patch) updateMessage(channelId, messageId, patch);
     },
 
     gatewayBefore: {
         MESSAGE_CREATE(data: Record<string, any>) {
-            return spoilerAttachments(data);
+            const patch = spoilerAttachments(data);
+            if (patch) return { ...data, ...patch };
         },
         MESSAGE_UPDATE(data: Record<string, any>) {
-            return spoilerAttachments(data);
+            const patch = spoilerAttachments(data);
+            if (patch) return { ...data, ...patch };
         },
     },
 });
