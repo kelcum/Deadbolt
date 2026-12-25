@@ -1082,6 +1082,7 @@ declare namespace Equicord {
         slot: string;
         owner: string;
         id: string;
+        pointer?: Pick<SurfacePointerEvent, "clientX" | "clientY">;
         label?: string;
         target?: string;
         action?: string;

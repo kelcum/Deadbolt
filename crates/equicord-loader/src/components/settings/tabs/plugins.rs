@@ -1144,7 +1144,7 @@ fn component_switch(token: &'static str, checked: bool) {
 
 pub(crate) fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: Option<&str>) {
     if slot == "profile_tab" {
-        crate::plugin_api::profile_sections::dispatch_tab_action(owner, id, action, value);
+        crate::plugin_api::profile_sections::dispatch_tab_action(owner, id, action, value, None);
         return;
     }
     if slot == "message_accessory"
@@ -1520,8 +1520,33 @@ fn render_extension_node_at(
                     render_extension_node_at(g, next, slot, owner, id, child, depth + 1),
                 );
             }
-            if let Some(token) = box_action(next, slot, owner, id, node) {
-                return g.attach_left_click_owned(container, &token, |token, _| ext_node_button(token));
+            let primary = box_action(next, slot, owner, id, node);
+            if let Some(token) = &primary {
+                container = g.attach_left_click_owned(container, token, |token, _| ext_node_button(token));
+            }
+            if slot == "profile_tab"
+                && let Some(action) = node["contextAction"].as_str().filter(|s| !s.is_empty())
+            {
+                if primary.is_some() {
+                    container = g.child(g.stack(0.0), container);
+                }
+                let token = action_token(slot, owner, id, action);
+                return g.attach_right_click_owned(container, &token, |token, _| {
+                    let mut parts = token.splitn(4, '\x1f').skip(1);
+                    let (Some(owner), Some(id), Some(action)) = (parts.next(), parts.next(), parts.next()) else {
+                        return;
+                    };
+                    let press = *crate::components::gpui::LAST_PRESS
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner());
+                    crate::plugin_api::profile_sections::dispatch_tab_action(
+                        owner,
+                        id,
+                        action,
+                        None,
+                        press.map(|p| p.0),
+                    );
+                });
             }
             container
         }
