@@ -4698,7 +4698,10 @@ fn keyword_notify_matches_entries_injects_mention_and_manages_ui() {
     }
     let recent = rig.render_ui("KeywordNotify", "keywords").unwrap();
     assert_valid_ui_node(&recent, "KeywordNotify.keywords");
-    assert!(recent.to_string().contains("Phoenix build 10"));
+    assert!(recent["children"].as_array().unwrap().iter().any(|card| {
+        let preview = &card["children"][1];
+        preview["type"] == "markdown" && preview["text"] == "Phoenix build 10"
+    }));
     assert!(!recent.to_string().contains("Phoenix build 01"));
     rig.ui_action("KeywordNotify", "keywords", "older", None);
     let older = rig.render_ui("KeywordNotify", "keywords").unwrap().to_string();
