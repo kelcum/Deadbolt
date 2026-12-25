@@ -8330,6 +8330,22 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     assert_eq!(parsed["poll"]["answers"][0]["poll_media"]["text"], "Yes");
     let poll = rig.message_accessory("BetterPollDetails", 103, 104, parsed.clone());
     assert_eq!(poll["children"][0]["children"][1]["text"], "3 votes, 75%");
+    let snapshot = json!({"message_snapshots":[{"message":{"poll":{
+        "answers":[
+            {"answer_id":1,"poll_media":{"emoji":{"name":"👍"}}},
+            {"answer_id":2,"poll_media":{"emoji":{"id":"456","name":"wave","animated":true},"text":"Wave"}}
+        ],
+        "results":{"answer_counts":[{"id":2,"count":1},{"id":9,"count":3}]}
+    }}}]});
+    let forwarded = rig.message_accessory("BetterPollDetails", 103, 107, snapshot);
+    assert_valid_ui_node(&forwarded, "BetterPollDetails");
+    assert_eq!(forwarded["children"][0]["children"][0]["text"], "👍");
+    assert_eq!(forwarded["children"][0]["children"][1]["text"], "0 votes, 0%");
+    assert_eq!(
+        forwarded["children"][1]["children"][0]["src"],
+        "https://cdn.discordapp.com/emojis/456.gif?size=64"
+    );
+    assert_eq!(forwarded["children"][1]["children"][2]["text"], "1 vote, 100%");
     assert_eq!(parsed["attachments"][0]["flags"], 8);
     assert_eq!(parsed["attachments"][0]["description"], "GIF - happy cat dance");
     assert_eq!(parsed["member"]["nick"], "Alex");

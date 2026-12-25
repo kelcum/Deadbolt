@@ -59,7 +59,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterInvites | Shows the inviter, relative expiry tooltip, server details and accessible cached channels. Missing non-member browsing of discoverable servers and integration into the native invite card. |
 | betterMutualServers | Requests missing members and adds the join date, two highest roles and remaining count to the native server name. Role colors and the overflow tooltip are missing. |
 | betterPlusReacts | Resolves custom emoji and Phoenix Unicode shortcodes on send. Autocomplete after multiple plus signs is unverified. |
-| betterPollDetails | Enables the native vote count renderer before voting. Falls back to accessory counts and percentages when the hook is unavailable. Native percentages and the extra results action still need checking. |
+| betterPollDetails | Enables native counts before voting. The fallback shows counts and percentages for text and emoji answers, including forwarded polls. Native percentages and hiding the tertiary action remain unverified. |
 | betterRoleContext | Single-action menus can identify a cached role by its Copy ID callback in other languages. The guild ID alone cannot distinguish @everyone. Member list headers, native role settings and menus without a recognized role ID still need work. |
 | betterRoleDot | Copies profile dot colors when either option is on. bothStyles adds a clickable member list dot for cached roles. Does not force name colors or handle standalone accessibility dots elsewhere. |
 | betterSearch | Translates ten filters in native guild and channel search parameters. Missing search bar suggestions and filter chips. The separate POST search path is unchanged. |
