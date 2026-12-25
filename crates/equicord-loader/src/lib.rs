@@ -267,6 +267,7 @@ fn on_attach() {
         status.push(patches::declutter::install(host));
         status.push(patches::plain_folder_icon::install(host));
         status.push(patches::color_sighted::install(host));
+        status.push(patches::custom_user_colors::install(host));
         status.push(patches::better_activities::install(host));
         status.push(patches::banners_everywhere::install(host));
         status.push(patches::no_role_headers::install(host));

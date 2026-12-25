@@ -1322,7 +1322,7 @@ fn decorations_in(
 
 thread_local! {
     static DELETED_TEXT_OVERRIDE: Cell<bool> = const { Cell::new(false) };
-    static RENDERING_ROW: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    pub(crate) static RENDERING_ROW: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
 static HEADER_DECORATIONS: AtomicBool = AtomicBool::new(false);
