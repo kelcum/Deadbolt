@@ -316,6 +316,89 @@ fn gif_maker_offers_supported_images_and_respects_the_selected_attachment() {
 }
 
 #[test]
+fn quick_reactions_use_session_counts_favorites_and_grid_limits() {
+    let mut rig = Rig::new();
+    let plugin = "MoreQuickReactions";
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name MoreQuickReactions\n"))
+        .unwrap();
+    for (key, value) in [
+        ("enabled", json!(true)),
+        ("reactionCount", json!(5)),
+        ("rows", json!(1)),
+        ("columns", json!(2)),
+        ("compactMode", json!(true)),
+        ("scroll", json!(true)),
+        ("frequentEmojis", json!(true)),
+    ] {
+        settings_model::put(&format!("plugins.{plugin}.{key}"), value);
+    }
+    rig.load(
+        plugin,
+        &[
+            "((equicord) => {\n",
+            code,
+            r#"
+        })({
+            ...equicord,
+            stores: {...equicord.stores,me: () => ({id:"100"}),channel: () => ({type:1}),
+                message: () => ({reactions:[{me:true,emoji:{name:"⭐"}}]}),
+                loadFrecency: async () => ({favoriteEmojis:{emojis:["🍏"]}})
+            },
+            RestAPI: {
+                del: path => equicord.storage.set("removed",decodeURIComponent(path)),
+                put: path => equicord.storage.set("added",decodeURIComponent(path))
+            },
+            ui: {...equicord.ui, modals: {...equicord.ui.modals, open(options) {
+                equicord.storage.set("grid",options.body);
+                Promise.resolve().then(() => options.onAction("pick-0"));
+                return {close: () => {}};
+            }}}
+        });
+        "#,
+        ]
+        .concat(),
+    );
+    rig.after("MESSAGE_REACTION_ADD", r#"{"user_id":"200","emoji":{"name":"☀️"}}"#);
+    rig.after("MESSAGE_REACTION_ADD", r#"{"user_id":"100","emoji":{"name":"⭐"}}"#);
+    let click = r#"{"slot":"context_menu","target":"message","owner":"MoreQuickReactions","id":"quick-reactions","messageId":"22","channelId":"11"}"#;
+    rig.after("equicord:context-menu-click", click);
+    rig.pump();
+    let data = rig.storage(plugin);
+    let grid = &data["grid"];
+    assert_valid_ui_node(grid, plugin);
+    assert_eq!(grid["type"], "scroll");
+    assert_eq!(grid["children"].as_array().unwrap().len(), 3);
+    assert_eq!(grid["children"][2]["children"].as_array().unwrap().len(), 1);
+    assert_eq!(grid["children"][0]["children"][0]["size"], "small");
+    assert_eq!(data["removed"], "/channels/11/messages/22/reactions/⭐/@me");
+    for setting in ["scroll", "frequentEmojis"] {
+        let key = format!("plugins.{plugin}.{setting}");
+        settings_model::set(&key, false);
+        rig.engine.handle(Task::Setting(key));
+    }
+    rig.after("equicord:context-menu-click", click);
+    rig.pump();
+    let data = rig.storage(plugin);
+    assert_eq!(data["grid"]["type"], "stack");
+    assert_eq!(data["grid"]["children"].as_array().unwrap().len(), 1);
+    assert_eq!(data["added"], "/channels/11/messages/22/reactions/🍏/@me");
+    rig.disable(plugin);
+    for key in [
+        "enabled",
+        "reactionCount",
+        "rows",
+        "columns",
+        "compactMode",
+        "scroll",
+        "frequentEmojis",
+    ] {
+        settings_model::remove(&format!("plugins.{plugin}.{key}"));
+    }
+}
+
+#[test]
 fn more_commands_resizes_gifs_and_builds_an_avatar_cloud() {
     use crate::api::{rest, state};
     let mut rig = Rig::new();
