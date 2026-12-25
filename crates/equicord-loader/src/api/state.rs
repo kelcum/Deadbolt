@@ -620,8 +620,10 @@ fn ready_self_member(ready: &Value, guild_index: usize, me_id: &str) -> Option<V
 }
 
 fn record_guild_settings(state: &mut ClientState, settings: &Value) {
-    let Some(id) = settings["guild_id"].as_str() else {
-        return;
+    let id = match &settings["guild_id"] {
+        Value::String(id) => id.as_str(),
+        Value::Null if settings["channel_overrides"].is_array() => "@me",
+        _ => return,
     };
     if let Some(previous) = state.guild_settings.get_mut(id)
         && let Ok(Value::Object(mut fields)) = serde_json::from_str(previous)

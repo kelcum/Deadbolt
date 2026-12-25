@@ -1,6 +1,6 @@
 import { refreshMemberListDecorators } from "@api/MemberListDecorators";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, MessageStore, PresenceStore, RelationshipStore, UserStore } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore, PresenceStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 import { timestampFromSnowflake } from "../shared/snowflake";
@@ -48,6 +48,7 @@ definePlugin({
     settings,
 
     start() {
+        GuildStore.getGuildSettings().forEach(ingestGuildSettings);
         timer = setInterval(() => refreshMemberListDecorators(), 60000);
     },
 
