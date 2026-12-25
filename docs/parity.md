@@ -292,7 +292,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | fixSpotifyEmbeds | volume is applied through the audio processor, which per equicord.d.ts covers plugin audio and Discord sounds, not Spotify embed playback; unclear whether Phoenix embed audio passes through it |
 | fullSearchContext | Windows and Linux x64 search results use the message menu patcher with the selected result's channel and message IDs. Adds missing jump, copy text, author ID and profile actions alongside native rows. Native reply and forward are missing. No arm64 hook or live check. |
 | fullVcPfp | Native QuickCSS targets call tile avatars and their image corners. Full tile coverage needs a visual check. No high-resolution image replacement or speaking avatar variant. |
-| instantScreenshare | Uses native mute and deafen controls. Only requests stream creation. Desktop capture, source selection, keybind, audio and preview integration are still missing. |
+| instantScreenshare | Voice join uses native mute and deafen controls. A configurable in-app shortcut requests a stream or stops the current user's stream. Desktop capture, source selection, Discord keybind settings, audio and preview integration are missing. |
 | noDevtoolsWarning | no implementation; unclear whether Phoenix has a devtools warning or token hiding to disable |
 | noOnboardingDelay | only web class CSS that zeroes animations, unclear it has any effect on Phoenix; the onboarding delay itself is not skipped |
 | normalizeMessageLinks | no implementation, copied message links are not normalized (unclear whether Phoenix ever uses canary or ptb hosts) |
