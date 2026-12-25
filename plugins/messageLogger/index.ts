@@ -973,34 +973,19 @@ definePlugin({
         for (const g of GuildStore.getGuilds()) recordGuildSelfRoles(g, selfId);
         applyDeleteStyle();
 
-        const onClearChannel = (event: Equicord.UiClickEvent, forceUserContext = false) => {
-            const isUserContext = forceUserContext || event.target === "user-context";
-            if (isUserContext) {
-                if (!event.userId) return;
-                const dmChannelIds = new Set<string>();
-                for (const ch of ChannelStore.getChannels()) {
-                    if (
-                        ch?.type === 1
-                        && ch?.id
-                        && (ch.recipient_ids?.includes(event.userId)
-                            || ch.recipients?.some((u: any) => String(u?.id ?? "") === event.userId))
-                    ) {
-                        dmChannelIds.add(String(ch.id));
-                    }
-                }
-                for (const entry of [...cache.values()]) {
-                    const matchesUser = entry.authorId === event.userId || dmChannelIds.has(entry.channelId);
-                    if (matchesUser && doesHaveHistory(entry)) clearMessageHistory(entry);
-                }
-                return;
+        function dmChannelId(userId?: string) {
+            if (!userId) return;
+            return ChannelStore.getChannels().find(ch => ch.type === 1 && (
+                ch.recipient_ids?.includes(userId) || ch.recipients?.some((u: any) => u?.id === userId)
+            ))?.id;
+        }
+
+        function onClearChannel({ channelId }: Equicord.UiClickEvent) {
+            if (!channelId) return;
+            for (const entry of cache.values()) {
+                if (entry.channelId === channelId && doesHaveHistory(entry)) clearMessageHistory(entry);
             }
-            if (!event.channelId && !event.userId) return;
-            for (const entry of [...cache.values()]) {
-                const matchesChannel = Boolean(event.channelId && entry.channelId === event.channelId);
-                const matchesUser = Boolean(!event.channelId && event.userId && entry.authorId === event.userId);
-                if ((matchesChannel || matchesUser) && doesHaveHistory(entry)) clearMessageHistory(entry);
-            }
-        };
+        }
 
         const renderClearChannel = ({ channelId }: Equicord.ContextMenuContext) =>
             [...cache.values()].some(entry => entry.channelId === channelId && doesHaveHistory(entry)) ? {} : null;
@@ -1072,15 +1057,11 @@ definePlugin({
                 label: "Clear Message Log",
                 danger: true,
                 after: ["Mark as Read", "Mark As Read"],
-                render({ userId }) {
-                    if (!userId) return null;
-                    const dmChannelIds = new Set(ChannelStore.getChannels()
-                        .filter((ch: any) => ch?.type === 1 && (ch.recipient_ids?.includes(userId) || ch.recipients?.some((u: any) => String(u?.id ?? "") === userId)))
-                        .map((ch: any) => String(ch.id)));
-                    return [...cache.values()].some(entry => (entry.authorId === userId || dmChannelIds.has(entry.channelId)) && doesHaveHistory(entry)) ? {} : null;
+                render(context) {
+                    return renderClearChannel({ ...context, channelId: dmChannelId(context.userId) });
                 },
                 onClick(event) {
-                    onClearChannel(event, true);
+                    onClearChannel({ ...event, channelId: dmChannelId(event.userId) });
                 },
             }),
             addContextMenuItem("gdm-context", {
