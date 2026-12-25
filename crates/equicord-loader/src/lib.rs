@@ -328,7 +328,7 @@ fn on_attach() {
     // Install the sidebar before Phoenix can open settings.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let settings = host.as_ref().map(components::settings::install);
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
     if let Some(image) = host.as_ref() {
         status.push(match crate::plugin_api::profile_sections::tabs::install(image) {
             Ok(()) => "profile_tabs: hooked the full profile tab body".into(),
