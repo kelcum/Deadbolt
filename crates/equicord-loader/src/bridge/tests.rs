@@ -12915,7 +12915,8 @@ fn mutual_group_collection_lists_and_opens_each_shared_channel() {
     let data = rig.storage(plugin);
     assert_eq!(data["rows"][0]["action"], "78");
     assert_eq!(data["opened"], "77");
-    use crate::plugin_api::profile_sections::{test_age_tabs, test_tabs};
+    use crate::components::settings::tabs::plugins::dispatch_ext_action;
+    use crate::plugin_api::profile_sections::{select_tab, test_age_tabs, test_tabs};
     let user = 848339671629299742;
     test_tabs(user);
     test_tabs(user + 1);
@@ -12944,15 +12945,30 @@ fn mutual_group_collection_lists_and_opens_each_shared_channel() {
             rig.pump();
             let tabs = test_tabs(user + 1).0;
             let rows = tabs[0].1["children"].as_array().unwrap();
-            assert_eq!(rows.len(), n.min(64));
+            assert_eq!(rows.len(), n);
             if n == 1 {
                 assert_eq!(tabs[0].0, "1 Mutual Group");
             } else {
                 assert_eq!(tabs[0].0, format!("{n} Mutual Groups"));
-                assert_eq!(rows[63]["action"] == "all", n > 64);
+                assert_eq!(rows[n - 1]["action"], "1001");
             }
         }
     }
+    let other = user + 1;
+    select_tab(other, Some((plugin, plugin)));
+    rig.pump();
+    let tabs = test_tabs(other).0;
+    let last = &tabs[0].1["children"][64];
+    assert_eq!(last["children"][0]["size"], 40);
+    assert_eq!(last["children"][0]["name"], "Group DM");
+    let id = json!([other, plugin]).to_string();
+    dispatch_ext_action("profile_tab", plugin, &id, last["action"].as_str().unwrap(), None);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["opened"], "1001");
+    state::ingest("CHANNEL_DELETE", r#"{"id":"1065","type":3}"#);
+    dispatch_ext_action("profile_tab", plugin, &id, "1065", None);
+    rig.pump();
+    assert_eq!(rig.storage(plugin)["opened"], "1001");
     rig.disable(plugin);
     state::reset();
 }
