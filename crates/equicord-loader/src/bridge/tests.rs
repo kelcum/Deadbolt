@@ -8804,6 +8804,35 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
 }
 
 #[test]
+fn better_settings_groups_native_rows_and_keeps_other_actions() {
+    let mut rig = Rig::new();
+    rig.builtin("BetterSettings");
+    let menu = json!({
+        "navId": "user-settings-cog",
+        "navIds": ["user-settings-cog"],
+        "children": [
+            [{"native": 0, "label": "Appearance"}, {"native": 1, "label": "Log Out"}],
+            [{"native": 2, "label": "Profiles"}, {"native": 3, "label": "Voice & Video"}],
+            [{"owner": "Other", "label": "Profiles", "id": "other"}, {"native": 4, "label": "Unknown"}]
+        ]
+    });
+    let Some(Verdict::Replace(data)) = rig.before("equicord:context-menu-patch", &menu.to_string()) else {
+        panic!("missing settings menu");
+    };
+    let rows = &menu["children"];
+    assert_eq!(
+        serde_json::from_str::<Value>(&data).unwrap()["children"],
+        json!([[rows[1][0]], [rows[0][0], rows[1][1]], rows[2], [rows[0][1]]])
+    );
+    let key = "plugins.BetterSettings.organizeMenu";
+    settings_model::put(key, json!(false));
+    rig.engine.handle(Task::Setting(key.to_owned()));
+    if let Some(Verdict::Replace(data)) = rig.before("equicord:context-menu-patch", &menu.to_string()) {
+        assert_eq!(&serde_json::from_str::<Value>(&data).unwrap()["children"], rows);
+    }
+}
+
+#[test]
 fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins() {
     let mut rig = Rig::new();
     played();

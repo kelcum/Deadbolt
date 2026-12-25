@@ -35,7 +35,7 @@ At parity: AudioPlayer, Badges, ChatButtons, Commands, ContextMenu, DataStore, H
 
 ## Plugins
 
-Of 362 plugins, 95 are at parity, 175 are partial, 89 are stubs and 3 have no upstream.
+Of 362 plugins, 95 are at parity, 176 are partial, 88 are stubs and 3 have no upstream.
 
 ### At parity
 
@@ -62,6 +62,7 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | betterRoleDot | Copies profile dot colors when either option is on. bothStyles adds a clickable member list dot for cached roles. Does not force name colors or handle standalone accessibility dots elsewhere. |
 | betterSearch | Translates ten filters in native guild and channel search parameters. Missing search bar suggestions and filter chips. The separate POST search path is unchanged. |
 | betterSessions | Shows a local timestamp in the Devices row when one is available. Notifications and View Devices open a separate dialog with custom names and NEW labels. Native rename controls, platform badges and the timestamp tooltip are missing. |
+| betterSettings | Groups recognized English settings rows with separators and moves Log Out last. Nested menus and fade controls are missing. Preloading reads user settings and themes only. |
 | betterTimeMention | no @time autocomplete rows to pick the timestamp format, text is rewritten on send with a fixed format instead |
 | betterUploadButton | right click does not open the attach menu (single and double click are swapped instead) |
 | betterYoutubeEmbeds | blockAds not read, fixBlockedEmbeds only rewrites embed URLs to youtube-nocookie and does not restore blocked players (unclear); description is a message accessory, not inside the embed |
@@ -227,7 +228,6 @@ accountPanelServerProfile, addAttachments, advancedPermissions, altKrispSwitch, 
 | --- | --- |
 | betterAudioPlayer | no oscilloscope or spectrograph visualizer on audio players, only settings and CSS |
 | betterBanReasons | custom reasons not added to the ban modal options, isTextInputDefault not read; only applies a reason delete duration when the typed reason matches |
-| betterSettings | organizeMenu not read (no categorized settings cog menu), disableFade is web CSS with no clear effect on Phoenix settings (unclear), eagerLoad only reads plugin settings and theme lists, not the settings menu |
 | callTimer | no implementation: no timer in the connection status panel, no per user timers in voice channels, no hover card duration |
 | channelBadges | no badges rendered on channels, only settings and CSS |
 | channelTabs | no tab bar or bookmark bar in the client UI (tabs only listed in plugin settings), tab and bookmark context menus, drag and drop, compact tabs, status indicators, tab sizing, bar position, animations; keybinds including number keys require Windows or Linux x64. Open in New Tab and persistence exist |
