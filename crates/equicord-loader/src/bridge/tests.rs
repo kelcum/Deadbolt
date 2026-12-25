@@ -3499,6 +3499,17 @@ fn anonymise_file_names_and_fix_file_extensions_rewrite_uploads() {
 }
 
 #[test]
+fn custom_commands_imports_message_tags_even_when_already_enabled() {
+    let mut rig = Rig::new();
+    let tags = json!({"greet": {"name":"greet", "message":"Hello"}});
+    settings_model::put("plugins.MessageTags.tagsList", tags.clone());
+    settings_model::set("plugins.CustomCommands.enabled", true);
+    rig.builtin("CustomCommands");
+    assert_eq!(settings_model::value("plugins.CustomCommands.tagsList"), Some(tags));
+    assert_eq!(settings_model::value("plugins.MessageTags.tagsList"), None);
+}
+
+#[test]
 fn command_plugins_google_that_friend_invites_custom_commands_more_commands_and_spotify_share() {
     let mut rig = Rig::new();
 
