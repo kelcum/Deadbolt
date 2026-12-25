@@ -248,6 +248,10 @@ pub(super) fn call(owner: &str, method: &str, args: &[Value]) -> Result<Value, S
                 );
                 return Ok(json!(true));
             }
+            if action == "refreshMessageAccessories" {
+                message_accessories::refresh_accessories(payload["messageId"].as_str());
+                return Ok(json!(true));
+            }
             if action == "refreshMessageDecorations" {
                 message_accessories::refresh_decorations(payload["userId"].as_str());
                 return Ok(json!(true));

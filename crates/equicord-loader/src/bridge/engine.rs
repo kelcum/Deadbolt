@@ -1108,6 +1108,10 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                 "messageDecorationResult" => json!({
                     "ok": message_accessories::accept(message_accessories::DECORATION, &owner, &payload)
                 }),
+                "refreshMessageAccessories" => {
+                    message_accessories::refresh_accessories(payload["messageId"].as_str());
+                    Value::Null
+                }
                 "refreshMessageDecorations" => {
                     message_accessories::refresh_decorations(payload["userId"].as_str());
                     Value::Null

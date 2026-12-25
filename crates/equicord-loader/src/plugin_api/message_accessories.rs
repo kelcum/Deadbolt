@@ -72,6 +72,28 @@ pub(crate) fn invalidate_slot(slot: &'static str, channel: u64, message: u64) ->
     true
 }
 
+pub(crate) fn refresh_accessories(message: Option<&str>) {
+    let Ok(message) = message.map(str::parse::<u64>).transpose() else {
+        return;
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(RenderCache { rows, .. }) = cache.as_mut() else {
+        return;
+    };
+    let mut redraw = false;
+    for (&(slot, _, id), row) in rows {
+        if slot == ACCESSORY && message.is_none_or(|value| value == id) {
+            row.sent = None;
+            row.pending.clear();
+            redraw = true;
+        }
+    }
+    drop(cache);
+    if redraw {
+        super::message_decorations::request_redraw();
+    }
+}
+
 pub(crate) fn refresh_decorations(author: Option<&str>) {
     let rows: Vec<RowId> = CACHE
         .lock()

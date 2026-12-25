@@ -1458,11 +1458,19 @@ fn render_extension_node_at(
             let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
             let justify = match node["justify"].as_str() {
                 Some("between") => SPACE_BETWEEN,
+                Some("center") => CENTER,
                 Some("end") => FLEX_END,
                 _ => START,
             };
             let wrap = node["wrap"].as_bool().unwrap_or(false);
             let mut container = row(g, gap, justify);
+            if let Some(width) = node["width"].as_f64() {
+                container = g.style(container, |style| {
+                    style.px::<1>(style.layout.size, width.clamp(0.0, 4096.0) as f32);
+                    style.px::<1>(style.layout.min_size, 0.0);
+                    style.flex_shrink(1.0);
+                });
+            }
             if wrap {
                 container = g.style(container, |style| style.put(style.layout.flex_wrap, 1u8));
             }
