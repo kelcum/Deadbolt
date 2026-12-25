@@ -16,7 +16,9 @@ function openMessage(guildId: string | null | undefined, channelId: string, mess
 }
 
 async function resolveGuildId(channelId: string, hint?: string | null): Promise<string | undefined> {
-    const known = ChannelStore.getChannel(channelId)?.guild_id ?? hint ?? undefined;
+    const channel = ChannelStore.getChannel(channelId);
+    if (channel?.type === 1 || channel?.type === 3) return;
+    const known = channel?.guild_id ?? hint ?? undefined;
     if (known) return known;
     try {
         const { body } = await RestAPI.get<{ guild_id?: string | null; }>({ url: `/channels/${channelId}` });
@@ -62,7 +64,7 @@ function channelHasRecipient(channel: Record<string, any> | undefined, userId: s
 
 function jumpToDm(event: Equicord.UiClickEvent, jump: (context: Equicord.UiClickEvent) => unknown) {
     let channel = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
-    if ((!channel || Number(channel.type) !== 1 || (event.userId && !channelHasRecipient(channel, event.userId))) && event.userId) {
+    if (channel?.type !== 3 && event.userId && !channelHasRecipient(channel, event.userId)) {
         channel = ChannelStore.getChannels().find(ch => Number(ch?.type) === 1 && channelHasRecipient(ch, event.userId!));
     }
     if (!channel || channel.guild_id) return;
@@ -78,11 +80,14 @@ async function jumpToMessageAuthor(event: Equicord.UiClickEvent, first: boolean)
     if (!authorId || !guildId) return;
 
     try {
-        const { body } = await RestAPI.get<{ messages?: { id: string; author?: { id?: string; }; }[][]; }>({
+        const { body } = await RestAPI.get<{ messages?: { id: string; channel_id?: string; author?: { id?: string; }; hit?: boolean; }[][]; }>({
             url: `/guilds/${guildId}/messages/search`,
             query: { channel_id: channelId, author_id: authorId, sort_by: "timestamp", sort_order: first ? "asc" : "desc" },
         });
-        const target = body?.messages?.flat().find(message => message.author?.id === authorId) ?? body?.messages?.[0]?.[0];
+        const matches = body?.messages?.flat().filter(message => message.hit !== false
+            && (!message.channel_id || message.channel_id === channelId)
+            && message.author?.id === authorId);
+        const target = matches?.find(message => message.hit) ?? matches?.[0];
         if (target?.id) openMessage(guildId, channelId, target.id);
         else showToast?.("No messages found from this user in this channel.", "critical");
     } catch {
@@ -103,19 +108,21 @@ const ChannelMenuPatch: NavContextMenuPatchCallback = (children, context) => {
     ]);
 };
 
-const UserMenuPatch: NavContextMenuPatchCallback = (children, { userId, channelId, guildId }) => {
+const UserMenuPatch: NavContextMenuPatchCallback = (children, context) => {
+    const { userId, channelId, guildId } = context;
     if (!userId || !channelId || guildId) return;
     children.push([
-        { id: "vc-jump-to-first", label: "Jump To First Message", onClick: event => jumpToDm(event, jumpToFirst) },
-        { id: "vc-jump-to-last", label: "Jump To Last Message", onClick: event => jumpToDm(event, jumpToLast) },
+        { id: "vc-jump-to-first", label: "Jump To First Message", onClick: event => jumpToDm({ ...event, ...context }, jumpToFirst) },
+        { id: "vc-jump-to-last", label: "Jump To Last Message", onClick: event => jumpToDm({ ...event, ...context }, jumpToLast) },
     ]);
 };
 
-const MessageMenuPatch: NavContextMenuPatchCallback = (children, { messageId, guildId }) => {
+const MessageMenuPatch: NavContextMenuPatchCallback = (children, context) => {
+    const { messageId, guildId } = context;
     if (!messageId || !guildId) return;
     children.push([
-        { id: "vc-jump-to-first-user", label: "Jump To First Message", onClick: event => jumpToMessageAuthor(event, true) },
-        { id: "vc-jump-to-last-user", label: "Jump To Last Message", onClick: event => jumpToMessageAuthor(event, false) },
+        { id: "vc-jump-to-first-user", label: "Jump To First Message", onClick: event => jumpToMessageAuthor({ ...event, ...context }, true) },
+        { id: "vc-jump-to-last-user", label: "Jump To Last Message", onClick: event => jumpToMessageAuthor({ ...event, ...context }, false) },
     ]);
 };
 

@@ -21912,6 +21912,71 @@ fn keep_current_channel_restores_on_switch_and_waits_for_the_guild() {
 }
 
 #[test]
+fn jump_to_uses_search_hits_and_keeps_the_group_dm_target() {
+    use crate::api::{rest, state};
+    static JUMPS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    state::reset();
+    state::ingest("CHANNEL_CREATE", r#"{"id":"30","type":3,"recipient_ids":["5"]}"#);
+    state::ingest("CHANNEL_CREATE", r#"{"id":"40","type":1,"recipient_ids":["5"]}"#);
+    state::ingest(
+        "MESSAGE_CREATE",
+        r#"{"id":"20","channel_id":"10","author":{"id":"5","username":"test"}}"#,
+    );
+    plugins::natives::register("openChannel", |args| {
+        JUMPS.lock().unwrap().push(args.clone());
+        Ok(Value::Bool(true))
+    });
+    rest::set_test_mock(Some(|request: &Value| {
+        let path = request["path"].as_str().unwrap();
+        let text = if path.starts_with("/guilds/80/messages/search") {
+            json!({"messages":[[
+                {"id":"1","author":{"id":"5"},"hit":false},
+                {"id":"2","author":{"id":"6"},"hit":true},
+                {"id":"3","channel_id":"90","author":{"id":"5"},"hit":true},
+                {"id":"4","channel_id":"10","author":{"id":"5"},"hit":true}
+            ]]})
+            .to_string()
+        } else {
+            assert!(path.starts_with("/channels/30/messages"), "{path}");
+            r#"[{"id":"60"}]"#.to_owned()
+        };
+        Ok(rest::Response {
+            status: 200,
+            headers: Default::default(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    rig.builtin("JumpTo");
+    for (nav, item, mut menu) in [
+        (
+            "message",
+            "vc-jump-to-first-user",
+            json!({"channelId":"10","messageId":"20","guildId":"80"}),
+        ),
+        (
+            "user-context",
+            "vc-jump-to-last",
+            json!({"channelId":"30","userId":"5"}),
+        ),
+    ] {
+        menu["navId"] = json!(nav);
+        menu["navIds"] = json!([nav]);
+        menu["children"] = json!([]);
+        rig.before("equicord:context-menu-patch", &menu.to_string());
+        rig.click("context_menu", "JumpTo", item, json!({"target":nav,"channelId":"40"}));
+        rig.pump();
+    }
+    assert_eq!(
+        JUMPS.lock().unwrap().as_slice(),
+        [json!(["10", "80", "4"]), json!(["30", null, "60"])]
+    );
+    rest::clear_test_mock();
+    state::reset();
+}
+
+#[test]
 fn jump_to_top_skips_forum_posts_and_ignores_late_responses() {
     use crate::api::{rest, state};
     use crate::plugin_api::extensions;
