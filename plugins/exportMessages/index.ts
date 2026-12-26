@@ -1,4 +1,4 @@
-import { saveJson } from "@api/Files";
+import { saveBytes } from "@api/Files";
 import { addHeaderBarButton } from "@api/HeaderBar";
 import { showNotification } from "@api/Notifications";
 import { definePluginSettings } from "@api/Settings";
@@ -8,15 +8,6 @@ import { EquicordDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
-
-interface ContactEntry {
-    id: string;
-    type: number;
-    username: string;
-    discriminator: string;
-}
-
-const contacts = new Map<string, ContactEntry>();
 
 let removeContactsBtn: (() => void) | null = null;
 
@@ -60,7 +51,7 @@ async function exportSingleMessage(message: Record<string, any>): Promise<void> 
     const content = formatMessage(message);
 
     try {
-        const saved = await saveJson(filename, content);
+        const saved = await saveBytes(filename, new TextEncoder().encode(content), { openText: settings.store.openFileAfterExport });
         if (!saved) return;
         showNotification({
             title: "Export Messages",
@@ -74,54 +65,6 @@ async function exportSingleMessage(message: Record<string, any>): Promise<void> 
     }
 }
 
-function buildContactsPayload(): {
-    friendsAdded: string[];
-    blockedUsers: string[];
-    incomingFriendRequests: string[];
-    outgoingFriendRequests: string[];
-} {
-    const getUsernames = (type: number): string[] =>
-        [...contacts.values()]
-            .filter(entry => entry.type === type)
-            .map(entry => formatTag(entry.username, entry.discriminator));
-
-    return {
-        friendsAdded: getUsernames(1),
-        blockedUsers: getUsernames(2),
-        incomingFriendRequests: getUsernames(3),
-        outgoingFriendRequests: getUsernames(4),
-    };
-}
-
-function copyContactsToClipboard(): void {
-    if (contacts.size === 0) {
-        hydrateContactsFromStores();
-    }
-    if (contacts.size === 0) {
-        showToast?.("Contact list is empty. Wait for relationships to load before exporting.", "critical");
-        return;
-    }
-    const payload = buildContactsPayload();
-    copyToClipboard?.(JSON.stringify(payload));
-    showToast?.("Contacts copied to clipboard successfully.", "success");
-}
-
-function hydrateContactsFromStores(): void {
-    const recordRel = (rel: Record<string, any>, fallbackType: number) => {
-        const id = typeof rel?.id === "string" ? rel.id : typeof rel?.user?.id === "string" ? rel.user.id : "";
-        if (!id) return;
-        const user = rel.user ?? UserStore.getUser(id);
-        contacts.set(id, {
-            id,
-            type: Number(rel.type ?? fallbackType),
-            username: String(user?.username ?? id),
-            discriminator: String(user?.discriminator ?? "0"),
-        });
-    };
-    for (const f of RelationshipStore.getFriends()) recordRel(f, 1);
-    for (const b of RelationshipStore.getBlocked()) recordRel(b, 2);
-}
-
 function syncExportContactsButton(enabled: boolean): void {
     removeContactsBtn?.();
     removeContactsBtn = null;
@@ -133,7 +76,25 @@ function syncExportContactsButton(enabled: boolean): void {
         label: "Export Contacts",
         tooltip: "Export Contacts to Clipboard",
         onClick() {
-            copyContactsToClipboard();
+            const contacts = [
+                ...RelationshipStore.getFriends(),
+                ...RelationshipStore.getBlocked(),
+                ...RelationshipStore.getPendingRequests(),
+            ];
+            if (!contacts.length) {
+                showToast?.("No contacts loaded.", "critical");
+                return;
+            }
+            const groups = ["friendsAdded", "blockedUsers", "incomingFriendRequests", "outgoingFriendRequests"];
+            const payload: Record<string, string[]> = Object.fromEntries(groups.map(key => [key, []]));
+            for (const contact of contacts) {
+                const group = groups[contact.type - 1];
+                if (!group) continue;
+                const user = UserStore.getUser(contact.id) ?? contact.user;
+                payload[group].push(formatTag(user?.username ?? contact.id, user?.discriminator));
+            }
+            if (copyToClipboard?.(JSON.stringify(payload))) showToast?.("Contacts copied.", "success");
+            else showToast?.("Could not copy contacts.", "critical");
         },
     });
 }
@@ -141,12 +102,12 @@ function syncExportContactsButton(enabled: boolean): void {
 const settings = definePluginSettings({
     openFileAfterExport: {
         type: OptionType.BOOLEAN,
-        description: "Open the exported file in the default file handler after export",
+        description: "Open exported text files after saving",
         default: true,
     },
     exportContacts: {
         type: OptionType.BOOLEAN,
-        description: "Export a list of friends to your clipboard. Adds a new button to the menu bar for the friends tab.",
+        description: "Show Export Contacts in the channel toolbar",
         default: false,
         onChange: syncExportContactsButton,
     },
@@ -173,63 +134,11 @@ definePlugin({
     },
 
     start() {
-        hydrateContactsFromStores();
         syncExportContactsButton(Boolean(settings.store.exportContacts));
     },
 
     stop() {
         removeContactsBtn?.();
         removeContactsBtn = null;
-        contacts.clear();
-    },
-
-    gateway: {
-        READY(data: { relationships?: any[]; users?: any[]; }) {
-            contacts.clear();
-            const userMap = new Map<string, { username: string; discriminator: string; }>();
-            if (Array.isArray(data?.users)) {
-                for (const u of data.users) {
-                    if (typeof u?.id === "string" && typeof u?.username === "string") {
-                        userMap.set(u.id, { username: u.username, discriminator: String(u.discriminator ?? "0") });
-                    }
-                }
-            }
-            if (Array.isArray(data?.relationships)) {
-                for (const r of data.relationships) {
-                    if (typeof r?.id !== "string" || typeof r?.type !== "number") continue;
-                    const u = r.user ?? userMap.get(r.id);
-                    contacts.set(r.id, {
-                        id: r.id,
-                        type: r.type,
-                        username: String(u?.username ?? r.id),
-                        discriminator: String(u?.discriminator ?? "0"),
-                    });
-                }
-            }
-        },
-        RELATIONSHIP_ADD(r: Record<string, any>) {
-            if (typeof r?.id !== "string" || typeof r?.type !== "number") return;
-            const u = r.user ?? UserStore.getUser(r.id);
-            contacts.set(r.id, {
-                id: r.id,
-                type: r.type,
-                username: String(u?.username ?? r.id),
-                discriminator: String(u?.discriminator ?? "0"),
-            });
-        },
-        RELATIONSHIP_UPDATE(r: Record<string, any>) {
-            if (typeof r?.id !== "string" || typeof r?.type !== "number") return;
-            const existing = contacts.get(r.id);
-            const u = r.user ?? UserStore.getUser(r.id);
-            contacts.set(r.id, {
-                id: r.id,
-                type: r.type,
-                username: String(u?.username ?? existing?.username ?? r.id),
-                discriminator: String(u?.discriminator ?? existing?.discriminator ?? "0"),
-            });
-        },
-        RELATIONSHIP_REMOVE(r: Record<string, any>) {
-            if (typeof r?.id === "string") contacts.delete(r.id);
-        },
     },
 });

@@ -1,9 +1,10 @@
 // Cached Discord user settings populated from Gateway READY / USER_SETTINGS_UPDATE
 // / USER_SETTINGS_PROTO_UPDATE, mirroring original Equicord's @api/UserSettings.
 
-mod proto;
+pub(super) mod proto;
 
-use std::sync::RwLock;
+use std::collections::BTreeMap;
+use std::sync::{OnceLock, RwLock};
 
 use serde_json::{Map, Value, json};
 
@@ -14,6 +15,7 @@ use crate::bridge::b64_decode;
 struct UserSettingsState {
     settings: Map<String, Value>,
     proto: Option<String>,
+    folder_colors: OnceLock<BTreeMap<u64, u32>>,
 }
 
 static STATE: RwLock<Option<UserSettingsState>> = RwLock::new(None);
@@ -21,6 +23,7 @@ static STATE: RwLock<Option<UserSettingsState>> = RwLock::new(None);
 fn with_mut(f: impl FnOnce(&mut UserSettingsState)) {
     if let Ok(mut guard) = STATE.write() {
         let state = guard.get_or_insert_with(UserSettingsState::default);
+        state.folder_colors.take();
         f(state);
     }
 }
@@ -104,6 +107,39 @@ pub fn get_proto() -> Value {
 
 pub fn definitions() -> Value {
     Value::Array(proto::list())
+}
+
+pub(crate) fn folder_color(id: u64) -> Option<u32> {
+    let guard = STATE.read().ok()?;
+    let state = guard.as_ref()?;
+    let colors = state.folder_colors.get_or_init(|| {
+        let proto = state
+            .proto
+            .as_deref()
+            .and_then(|data| proto::get(&b64_decode(data), "guildFolders", "folders"));
+        let folders = proto
+            .as_ref()
+            .and_then(Value::as_array)
+            .filter(|folders| !folders.is_empty())
+            .or_else(|| state.settings.get("guild_folders")?.as_array());
+        folders
+            .into_iter()
+            .flatten()
+            .filter_map(|folder| {
+                let id = folder["id"].get("value").unwrap_or(&folder["id"]);
+                let id = id.as_u64().or_else(|| id.as_i64().map(|n| n as u64)).or_else(|| {
+                    let raw = id.as_str()?;
+                    raw.parse::<u64>()
+                        .ok()
+                        .or_else(|| raw.parse::<i64>().ok().map(|n| n as u64))
+                })?;
+                let color = folder["color"].get("value").unwrap_or(&folder["color"]);
+                let rgb = color.as_u64().or_else(|| color.as_str()?.parse().ok())?;
+                (id != 0 && rgb <= 0xffffff).then_some((id, rgb as u32))
+            })
+            .collect()
+    });
+    colors.get(&id).copied()
 }
 
 pub fn get_setting(group: &str, name: &str) -> Value {

@@ -583,7 +583,7 @@ pub fn clear_owner(owner: &str) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 pub fn active_count() -> usize {
     with_registry(|r| r.sockets.len())
 }

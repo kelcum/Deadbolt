@@ -118,7 +118,10 @@ struct AccessoryView {
 
 enum HostedContent {
     Accessory(AccessoryView),
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    ProfileTabs(crate::plugin_api::profile_sections::tabs::Panel),
     Decorations(HeaderDecorations),
+    TypingBar(Vec<crate::plugin_api::typing_tweaks::TypingSegment>),
     Icon(&'static str, f32, [f32; 4]),
     #[cfg(any(
         all(target_arch = "x86_64", any(windows, target_os = "linux")),
@@ -126,6 +129,8 @@ enum HostedContent {
     ))]
     Nickname(Vec<crate::plugin_api::nickname_icons::Icon>),
     Popover(Vec<ExtensionEntry>, RowIds),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    GifCollections(Option<usize>),
 }
 
 #[repr(C)]
@@ -215,6 +220,13 @@ unsafe extern "C-unwind" fn eq_accessory_render(
     let g = Gpui;
     let state = match state {
         HostedContent::Accessory(state) => state,
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+        HostedContent::ProfileTabs(panel) => {
+            if let Ok(node) = std::panic::catch_unwind(|| panel.render()) {
+                g.into_any(node, out.cast());
+            }
+            return out;
+        }
         #[cfg(any(
             all(target_arch = "x86_64", any(windows, target_os = "linux")),
             all(target_os = "macos", target_arch = "aarch64")
@@ -227,12 +239,25 @@ unsafe extern "C-unwind" fn eq_accessory_render(
             g.into_any(g.hover_icon(path, *size, *color, *color), out.cast());
             return out;
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        HostedContent::GifCollections(index) => {
+            let content = match index {
+                Some(i) => crate::components::gif_picker::native_folder(&g, *i),
+                None => crate::components::expression_picker::render_mana_gif_collections(&g),
+            };
+            g.into_any(content, out.cast());
+            return out;
+        }
         HostedContent::Popover(entries, row) => {
             g.into_any(popover_bar(&g, entries, *row), out.cast());
             return out;
         }
         HostedContent::Decorations(decorations) => {
             g.into_any(render_header_decorations(&g, decorations), out.cast());
+            return out;
+        }
+        HostedContent::TypingBar(segments) => {
+            g.into_any(crate::plugin_api::typing_tweaks::render(&g, segments), out.cast());
             return out;
         }
     };
@@ -337,15 +362,57 @@ pub(crate) fn append_icon(node: usize, path: &'static str, size: f32, color: [f3
     append_view(node, HostedContent::Icon(path, size, color))
 }
 
-fn append_view(node: usize, content: HostedContent) -> usize {
-    let Some(targets) = TARGETS.get() else { return node };
+fn prepare_view(content: HostedContent) -> Option<(PreparedView, &'static Targets)> {
+    let targets = TARGETS.get()?;
     let workspace = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
-        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()));
-    let Some(workspace) = workspace else { return node };
-    let Some(view) = PreparedView::new(content, workspace.get() as usize, targets) else {
+        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))?;
+    Some((PreparedView::new(content, workspace.get() as usize, targets)?, targets))
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub(crate) fn profile_tabs_box(panel: crate::plugin_api::profile_sections::tabs::Panel) -> Option<usize> {
+    let (view, targets) = prepare_view(HostedContent::ProfileTabs(panel))?;
+    Some(view.into_node(targets))
+}
+
+fn append_view(node: usize, content: HostedContent) -> usize {
+    let Some((view, targets)) = prepare_view(content) else {
         return node;
     };
     view.append_to(node, targets)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn gif_folder_node(index: usize) -> Option<usize> {
+    let targets = TARGETS.get()?;
+    let workspace = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
+        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))?;
+    let view = PreparedView::new(HostedContent::GifCollections(Some(index)), workspace.get() as usize, targets)?;
+    Some(view.into_node(targets))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn prepend_gif_collections(stock: usize) -> usize {
+    let Some(targets) = TARGETS.get() else { return stock };
+    let Some(workspace) = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
+        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))
+    else { return stock };
+    let Some(view) = PreparedView::new(HostedContent::GifCollections(None), workspace.get() as usize, targets)
+    else { return stock };
+    let mut node = view.into_node(targets);
+    // SAFETY: tag zero is the native owned Leyline box variant. The caller
+    // transfers stock once and the validated appender consumes that child.
+    let child = [0, stock, 0, 0];
+    unsafe {
+        match targets.box_builder {
+            BoxBuilder::Unique(unique, append) => {
+                let parent = unique(&mut node);
+                append(parent, &child);
+                node
+            }
+            BoxBuilder::Push(push) => push(node, &child),
+        }
+    }
 }
 
 pub(crate) fn hosts_views() -> bool {
@@ -357,17 +424,15 @@ pub(crate) fn append_popover_buttons(node: usize, entries: Vec<ExtensionEntry>, 
 }
 
 pub(crate) fn decorations_box(decorations: HeaderDecorations, fill: impl FnOnce(usize) -> usize) -> Option<usize> {
-    let targets = TARGETS.get()?;
-    let workspace = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
-        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))?;
-    let view = PreparedView::new(
-        HostedContent::Decorations(decorations),
-        workspace.get() as usize,
-        targets,
-    )?;
+    let (view, targets) = prepare_view(HostedContent::Decorations(decorations))?;
     // SAFETY: the native constructor creates an owned Leyline box.
     let node = fill(unsafe { (targets.empty_box)() });
     Some(view.append_to(node, targets))
+}
+
+pub(crate) fn typing_bar_box(segments: Vec<crate::plugin_api::typing_tweaks::TypingSegment>) -> Option<usize> {
+    let (view, targets) = prepare_view(HostedContent::TypingBar(segments))?;
+    Some(view.into_node(targets))
 }
 
 extern "C-unwind" fn collect(registry: *mut c_void, capture: *const u8) {

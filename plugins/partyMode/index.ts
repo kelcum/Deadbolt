@@ -33,8 +33,9 @@ definePlugin({
         const pieces: { x: number; y: number; dx: number; dy: number; size: number; color: string }[] = [];
         const colors = ["#ff699a", "#ffda65", "#54e0ba", "#849cff"];
         let combo = 0, last = 0;
+        let showing = false;
         addKeyListener("keydown", event => {
-            if (event.ctrlKey || event.altKey || event.metaKey || event.key.length !== 1) return;
+            if (event.textInputFocused === false || event.ctrlKey || event.altKey || event.metaKey || event.key.length !== 1) return;
             const view = viewport();
             if (!view) return;
             const now = Date.now();
@@ -42,7 +43,8 @@ definePlugin({
             last = now;
             const level = settings.store.superIntensePartyMode;
             if (combo < (level === Intensity.Normal ? 5 : 1)) return;
-            for (let i = 0; i < [5, 8, 15][level] && pieces.length < 512; i++) {
+            showing = true;
+            for (let i = 0; i < [5, 8, 15][level] && pieces.length < 511; i++) {
                 pieces.push({
                     x: view.width / 2, y: view.height,
                     dx: Math.random() * 28 - 14, dy: -8 - Math.random() * 14,
@@ -51,9 +53,14 @@ definePlugin({
             }
         }, { passive: true });
         setInterval(() => {
-            if (!pieces.length) return;
+            if (!showing) return;
             const view = viewport();
-            if (!view) return;
+            if (!view) {
+                pieces.length = combo = 0;
+                showing = false;
+                draw([]);
+                return;
+            }
             for (let i = pieces.length - 1; i >= 0; i--) {
                 const piece = pieces[i];
                 piece.x += piece.dx;
@@ -61,7 +68,17 @@ definePlugin({
                 piece.dy += 1;
                 if (piece.y > view.height) pieces.splice(i, 1);
             }
-            draw(pieces);
+            const remaining = 1500 - (Date.now() - last);
+            if (remaining > 0) {
+                draw([...pieces, {
+                    text: `${combo}x`, color: colors[combo % colors.length],
+                    x: view.width / 2 - 20, y: view.height - 96, size: 24,
+                    opacity: Math.min(1, remaining / 300),
+                }]);
+            } else {
+                showing = pieces.length > 0;
+                draw(pieces);
+            }
         }, 33);
     },
 });

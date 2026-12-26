@@ -471,6 +471,37 @@ fn hover(image: &Image) -> Result<Hover, String> {
     .named("image that plays on hover")
 }
 
+pub(super) fn picture_play(image: &Image, size: usize) -> Result<usize, String> {
+    let hover = hover(image)?;
+    let (start, end) = image
+        .function_bounds(hover.site)
+        .ok_or("hover renderer has no bounds")?;
+    let mut picture = None;
+    flow::walk(image, start, end, |insn, state| {
+        if insn.at < hover.site
+            && matches!(insn.op, Op::Call(_))
+            && let Value::Stack(base) = state.argument(0)
+            && let Value::Offset { from, offset } = state.argument(1)
+            && from == Holder::Argument(u8::from(!image.arm64))
+            && offset + size as i64 == hover.policy as i64
+        {
+            picture = Some(base);
+        }
+        if insn.at > hover.site
+            && let Some(base) = picture
+            && let Op::Store { src, mem, size: 1, .. } = insn.op
+            && state.operand(src) == Value::Returned(Some(hover.plays))
+            && let Value::Stack(at) = state.address(mem, 0)
+            && let Ok(play) = usize::try_from(at - base)
+            && play < size
+        {
+            return ControlFlow::Break(play);
+        }
+        ControlFlow::Continue(())
+    })
+    .ok_or_else(|| "hover renderer did not store playback in the picture".to_owned())
+}
+
 fn locate(image: &Image) -> Result<Found, String> {
     let (decoration, shop_asset) = decoration(image)?;
     let (name, gradient) = choose(

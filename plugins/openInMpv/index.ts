@@ -40,16 +40,18 @@ function isMediaUrl(value: unknown): boolean {
     return MEDIA_EXTENSION.test(new URL(href).pathname);
 }
 
-function extractMediaFromMessage(message: Record<string, any> | undefined): string | undefined {
+function extractMediaFromMessage(message: Record<string, any> | undefined, attachmentId?: string): string | undefined {
     if (!message) return;
     const attachments: Record<string, any>[] = Array.isArray(message.attachments) ? message.attachments : [];
     for (const attachment of attachments) {
+        if (attachmentId && attachment.id !== attachmentId) continue;
         const isTypedMedia = /^video\//.test(attachment.content_type ?? "");
         if (isTypedMedia || isMediaUrl(attachment.url) || isMediaUrl(attachment.proxy_url)) {
             const url = discordMediaUrl(attachment.url) ?? discordMediaUrl(attachment.proxy_url);
             if (url) return url;
         }
     }
+    if (attachmentId) return;
     for (const embed of message.embeds ?? []) {
         const url = discordMediaUrl(embed.video?.proxy_url) ?? discordMediaUrl(embed.video?.url);
         if (url) return url;
@@ -65,9 +67,9 @@ function launchInMpv(url: string): void {
 }
 
 function contextMenuPatch(groupId: string): NavContextMenuPatchCallback {
-    return (children, { channelId, messageId }) => {
+    return (children, { channelId, messageId, attachmentId }) => {
         if (!channelId || !messageId) return;
-        const url = extractMediaFromMessage(MessageStore.getMessage(channelId, messageId));
+        const url = extractMediaFromMessage(MessageStore.getMessage(channelId, messageId), attachmentId);
         if (!url) return;
         (findGroupChildrenByChildId(groupId, children) ?? children).push({
             id: "open-in-mpv",
@@ -87,5 +89,6 @@ definePlugin({
     contextMenus: {
         "message": contextMenuPatch("copy-link"),
         "image-context": contextMenuPatch("copy-native-link"),
+        "attachment-link-context": contextMenuPatch("copy-native-link"),
     },
 });

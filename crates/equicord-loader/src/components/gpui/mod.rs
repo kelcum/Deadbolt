@@ -165,12 +165,12 @@ pub use locate::{
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 #[cfg(any(windows, target_os = "macos"))]
 pub use modal::ViewRefusal;
-pub(crate) use modal::workspace_id;
 pub use modal::{
     Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, close_view_modal, forget_text_inputs,
     open_custom_view_modal, open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view, remember_workspace,
     render_app, set_view_modal_meta,
 };
+pub(crate) use modal::{close_view_modal_if, workspace_id};
 #[cfg(test)]
 pub use modal::{has_text_input, remember_text_input};
 pub(crate) use scroll_offset::ScrollOffset;
@@ -681,6 +681,59 @@ fn prepare_hover(image: &Image, text_block: usize, div_new: usize) -> Result<Hov
                 }
                 ControlFlow::Continue(())
             });
+            if !image.arm64
+                && let [
+                    (_, _, 1, 2),
+                    (_, group_hover, 1, 0xff),
+                    (_, scroll, 8, 0),
+                    (_, hover, 8, 0),
+                    ..,
+                ] = events[..]
+            {
+                let args = flow::argument_registers(abi);
+                let prefix: Vec<_> = Decoder::new(64, image.read(function, 64)?, DecoderOptions::NONE)
+                    .into_iter()
+                    .skip_while(|ins| ins.mnemonic() != Mnemonic::Movd)
+                    .take(6)
+                    .collect();
+                let [behaviour, style, group, extract, result, check] = prefix.as_slice() else {
+                    return None;
+                };
+                let packed = behaviour.op0_register();
+                if [behaviour, style, group].iter().all(|ins| {
+                    ins.op1_kind() == OpKind::Memory
+                        && ins.memory_index() == Register::None
+                        && ins.op0_register() == packed
+                }) && ops::x86_reg(behaviour.memory_base()) == Some(args[0])
+                    && style.mnemonic() == Mnemonic::Pinsrb
+                    && ops::x86_reg(style.memory_base()) == Some(args[1])
+                    && style.immediate8() == 2
+                    && group.mnemonic() == Mnemonic::Pinsrb
+                    && ops::x86_reg(group.memory_base()) == Some(args[0])
+                    && group.immediate8() == 3
+                    && extract.mnemonic() == Mnemonic::Movd
+                    && extract.op1_register() == packed
+                    && result.mnemonic() == Mnemonic::Mov
+                    && result.op0_register() == Register::AL
+                    && result.op1_kind() == OpKind::Immediate8
+                    && result.immediate8() == 1
+                    && extract.op0_register() != Register::EAX
+                    && check.mnemonic() == Mnemonic::Cmp
+                    && check.op0_register() == extract.op0_register()
+                    && check.op1_kind() == OpKind::Immediate32
+                    && check.immediate32() == u32::from_le_bytes([0, 0xff, 0xff, 0xff])
+                {
+                    let behaviour = behaviour.memory_displacement64() as usize;
+                    let group = group.memory_displacement64() as usize;
+                    if [behaviour, group, scroll, hover, group_hover]
+                        .iter()
+                        .all(|&offset| offset < size_of::<Svg>())
+                    {
+                        return Some((hover, behaviour, Some(scroll), Some((group, group_hover)), function));
+                    }
+                }
+                return None;
+            }
             // It first checks hitbox_behavior != Normal.
             let behaviour = match events.first() {
                 Some(&(at, behaviour, 1, 0)) if at <= 4 => behaviour,
@@ -1984,11 +2037,11 @@ impl Gpui {
     /// # Safety
     /// On the main thread, with the live App that an app task or a click handler gets, or 0.
     pub unsafe fn app_clipboard_text(app: usize) -> Option<String> {
-        let &(read, text, item_drops, text_drops) = CLIPBOARD.get()?;
+        let &(read, _, item_drops, _) = CLIPBOARD.get()?;
         if app == 0 {
             return None;
         }
-        let (mut item, mut string) = ([0usize; 3], [0usize; 3]);
+        let mut item = [0usize; 3];
         // SAFETY: the calls Phoenix's text input pastes with. Both write an Option whose
         // None is a first word of usize::MAX. Phoenix's own drops free the item and text,
         // since only Phoenix's allocator can.
@@ -2003,10 +2056,23 @@ impl Gpui {
             if item[0] == usize::MAX {
                 return None;
             }
+            let pasted = Self::clipboard_item_text(&item);
+            for drop in item_drops {
+                transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut item);
+            }
+            pasted
+        }
+    }
+
+    pub(crate) unsafe fn clipboard_item_text(item: &[usize; 3]) -> Option<String> {
+        let &(_, text, _, text_drops) = CLIPBOARD.get()?;
+        let mut string = [0usize; 3];
+        // SAFETY: the caller lends a live ClipboardItem. Phoenix owns and drops the returned text.
+        unsafe {
             #[cfg(not(target_arch = "aarch64"))]
             {
                 let text: extern "C" fn(*mut [usize; 3], *const [usize; 3]) = transmute(text);
-                text(&mut string, &item);
+                text(&mut string, item);
             }
             #[cfg(target_arch = "aarch64")]
             arm64::call_sret(
@@ -2014,18 +2080,14 @@ impl Gpui {
                 string.as_mut_ptr().cast(),
                 [item.as_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
             );
-            let pasted = (string[0] != usize::MAX).then(|| {
+            (string[0] != usize::MAX).then(|| {
                 let pasted =
                     String::from_utf8_lossy(std::slice::from_raw_parts(string[1] as *const u8, string[2])).into_owned();
                 for drop in text_drops {
                     transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut string);
                 }
                 pasted
-            });
-            for drop in item_drops {
-                transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut item);
-            }
-            pasted
+            })
         }
     }
 
@@ -2502,6 +2564,10 @@ impl Gpui {
 
     pub fn animated_cover_image(&self, asset: &str, size: f32, radius: f32, id: u64) -> Div {
         self.raster(asset, [size; 2], radius, true, Some(id))
+    }
+
+    pub(crate) fn animated_cover(&self, asset: &str, width: f32, height: f32, radius: f32, id: u64) -> Div {
+        self.raster(asset, [width, height], radius, true, Some(id))
     }
 
     pub fn cover_image(&self, asset: &str, width: f32, height: f32) -> Div {
@@ -3439,6 +3505,9 @@ mod tests {
             let (default, style, behaviour, scroll, size, group, _) =
                 prepare_hover(&image, basics.text_block, basics.div_new).unwrap();
             let (group, group_hover) = group.unwrap();
+            let mut fields = [style, behaviour, scroll.unwrap(), group, group_hover];
+            fields.sort_unstable();
+            assert!(fields.windows(2).all(|pair| pair[0] < pair[1]));
             let mut pins = Pins::open(&image, "gpui.hover");
             pins.address("default_style", default);
             pins.pin("style_offset", Offset(style));

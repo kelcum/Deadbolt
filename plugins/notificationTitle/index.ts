@@ -130,10 +130,24 @@ definePlugin({
     authors: [Devs.Kyuuhachi],
 
     gateway: {
-        "equicord:notification"({ channelId, messageId }: Equicord.MessageNotification) {
+        "equicord:notification"({ channelId, messageId, focused }: Equicord.MessageNotification) {
+            if (focused) return;
             const message = MessageStore.getMessage(channelId, messageId);
-            if (!message?.author) return;
+            if (!message?.author || (message.flags & 4096)) return;
             const channel = ChannelStore.getChannel(channelId);
+            const guildId = channel?.guild_id ?? message.guild_id;
+            if (guildId) {
+                const guild = GuildStore.getGuildSettings().find(entry => entry.guild_id === guildId);
+                const overrides = Array.isArray(guild?.channel_overrides) ? guild.channel_overrides : [];
+                const parent = channel?.parent_id && overrides.find((entry: any) => entry.channel_id === channel.parent_id);
+                const current = overrides.find((entry: any) => entry.channel_id === channelId);
+                let level = guild?.message_notifications;
+                for (const entry of [guild, parent, current]) {
+                    if (entry?.muted && !(Date.parse(entry.mute_config?.end_time) <= Date.now())) return;
+                    if (entry?.message_notifications != null && entry.message_notifications !== 3) level = entry.message_notifications;
+                }
+                if (level === 2) return;
+            }
 
             const title = makeTitle(channel, message);
             const body = formatBody(message);

@@ -1,13 +1,67 @@
 // Rust functions TS plugins can call through equicord.native.
 
 use std::collections::BTreeMap;
-use std::sync::RwLock;
+use std::sync::{LazyLock, OnceLock, RwLock};
 
 use serde_json::Value;
 
 type Native = fn(&Value) -> Result<Value, String>;
 
 static NATIVES: RwLock<BTreeMap<&'static str, Native>> = RwLock::new(BTreeMap::new());
+pub(crate) static PHOENIX_BUILD: OnceLock<String> = OnceLock::new();
+static PHOENIX_PACKAGE: LazyLock<Value> = LazyLock::new(|| {
+    let Ok(exe) = std::env::current_exe() else {
+        return Value::Null;
+    };
+    let channel = exe.ancestors().skip(1).take(4).find_map(|dir| {
+        let bytes = std::fs::read(dir.join("discord-packaging.json")).ok()?;
+        let info: Value = serde_json::from_slice(&bytes).ok()?;
+        info["channel"].as_str().map(str::to_owned)
+    });
+    #[cfg(windows)]
+    let version = product_version(&exe);
+    #[cfg(target_os = "macos")]
+    let version = bundle_version(&exe);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let version = None::<String>;
+    serde_json::json!({ "channel": channel, "version": version })
+});
+
+#[cfg(any(test, target_os = "macos"))]
+fn bundle_version(exe: &std::path::Path) -> Option<String> {
+    let plist = std::fs::read_to_string(exe.parent()?.parent()?.join("Info.plist")).ok()?;
+    let (_, value) = plist.split_once("<key>CFBundleShortVersionString</key>")?;
+    let (version, _) = value.trim_start().strip_prefix("<string>")?.split_once("</string>")?;
+    (version.split('.').count() >= 3 && version.split('.').all(|part| part.parse::<u32>().is_ok()))
+        .then(|| version.to_owned())
+}
+
+#[cfg(windows)]
+fn product_version(exe: &std::path::Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let size = crate::proxy::GetFileVersionInfoSizeW(path.as_ptr(), std::ptr::null_mut());
+    if size == 0 {
+        return None;
+    }
+    let mut data = vec![0u16; (size as usize).div_ceil(2)];
+    if crate::proxy::GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+        return None;
+    }
+    let key: Vec<u16> = r"\StringFileInfo\040904b0\ProductVersion"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut ptr = std::ptr::null_mut();
+    let mut length = 0;
+    if crate::proxy::VerQueryValueW(data.as_ptr().cast(), key.as_ptr(), &mut ptr, &mut length) == 0 {
+        return None;
+    }
+    let offset = ptr.addr().checked_sub(data.as_ptr().addr())? / 2;
+    let text = data.get(offset..offset + length as usize)?;
+    String::from_utf16(text.strip_suffix(&[0]).unwrap_or(text)).ok()
+}
 
 fn clean_cmd(program: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
@@ -106,6 +160,25 @@ fn speak(args: &Value) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+fn is_magnet_link(url: &str) -> bool {
+    let Some((scheme, query)) = url.split_once(":?") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("magnet") || url.contains(['"', '<', '>', '\\']) {
+        return false;
+    }
+    query.split('&').any(|param| {
+        let param = param.to_ascii_lowercase();
+        if let Some(hash) = param.strip_prefix("xt=urn:btih:") {
+            return (hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                || (hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b'2'..=b'7')));
+        }
+        param
+            .strip_prefix("xt=urn:btmh:1220")
+            .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
+}
+
 fn open_external(args: &Value) -> Result<Value, String> {
     let url = args[0]
         .as_str()
@@ -115,7 +188,9 @@ fn open_external(args: &Value) -> Result<Value, String> {
     if url.is_empty() || url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
         return Err("openExternal URL contains invalid characters".to_owned());
     }
-    let valid_scheme = if let Some((scheme, rest)) = url.split_once("://") {
+    let valid_scheme = if is_magnet_link(&url) {
+        true
+    } else if let Some((scheme, rest)) = url.split_once("://") {
         !scheme.is_empty()
             && scheme.as_bytes()[0].is_ascii_alphabetic()
             && !rest.is_empty()
@@ -145,6 +220,7 @@ fn open_external(args: &Value) -> Result<Value, String> {
     if !valid_scheme {
         return Err("openExternal requires a URL with an allowed scheme".to_owned());
     }
+    let url = crate::patches::open_in_app::rewrite(&url).unwrap_or(url);
     // Keep discord:// deep links inside the running Phoenix .app bundle instead of
     // letting LaunchServices route them to Discord Stable. GPUI's open_url cannot pick the app.
     #[cfg(target_os = "macos")]
@@ -262,6 +338,11 @@ pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
     );
     Ok(serde_json::json!({
         "equicordVersion": version,
+        "buildTimestamp": env!("EQUICORD_BUILD_TIMESTAMP").parse::<u64>().ok(),
+        "debugBuild": cfg!(debug_assertions),
+        "buildChannel": PHOENIX_PACKAGE["channel"],
+        "clientVersion": PHOENIX_PACKAGE["version"],
+        "buildId": PHOENIX_BUILD.get(),
         "gitHash": git_hash,
         "os": os,
         "arch": arch,
@@ -314,7 +395,7 @@ fn spawn_mpv(args: &Value) -> Result<Value, String> {
     Ok(Value::Bool(false))
 }
 
-fn sanitize_download_filename(raw: &str) -> String {
+pub(super) fn sanitize_download_filename(raw: &str) -> String {
     let base = raw.split(['/', '\\']).next_back().unwrap_or(raw);
     let clean: String = base
         .chars()
@@ -402,13 +483,17 @@ fn show_item_in_folder(args: &Value) -> Result<Value, String> {
     if !allowed {
         return Err("showItemInFolder only allows paths inside your home directory".to_owned());
     }
+    Ok(Value::Bool(reveal_saved_file(path)))
+}
+
+pub(crate) fn reveal_saved_file(path: std::path::PathBuf) -> bool {
     // SAFETY: app tasks run on the main thread with the live App.
     let queued = crate::components::gpui::platform::ready()
         && crate::plugin_api::notifications::run_on_app(move |app| unsafe {
             crate::components::gpui::platform::reveal_path(app, &path);
         });
     crate::plugin_api::notifications::wake();
-    Ok(Value::Bool(queued))
+    queued
 }
 
 #[cfg(target_os = "macos")]
@@ -546,6 +631,16 @@ fn get_spotify_state(_args: &Value) -> Result<Value, String> {
     Ok(crate::plugin_api::user_area::spotify_state_json())
 }
 
+fn set_dev_banner(args: &Value) -> Result<Value, String> {
+    crate::plugin_api::user_area::set_dev_banner(&args[0]);
+    Ok(Value::Bool(true))
+}
+
+fn set_typing_tweaks(args: &Value) -> Result<Value, String> {
+    crate::plugin_api::typing_tweaks::set_state(&args[0]);
+    Ok(Value::Bool(true))
+}
+
 fn set_music_lyrics(args: &Value) -> Result<Value, String> {
     crate::plugin_api::user_area::set_music_lyrics(&args[0]);
     Ok(Value::Bool(true))
@@ -563,21 +658,102 @@ fn random_bytes(args: &Value) -> Result<Value, String> {
     Ok(serde_json::json!(bytes))
 }
 
+pub(crate) fn random_hex(args: &Value) -> Result<Value, String> {
+    use std::fmt::Write;
+
+    let length = args[0]
+        .as_u64()
+        .filter(|n| (1..=256).contains(n))
+        .ok_or("Expected 1 to 256 bytes")?;
+    let mut bytes = vec![0; length as usize];
+    getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    Ok(Value::String(hex))
+}
+
+pub(crate) fn list_time_zones(_: &Value) -> Result<Value, String> {
+    let names = jiff::tz::db().available().map(|name| Value::String(name.to_string()));
+    Ok(Value::Array(names.collect()))
+}
+
 pub fn register_os() {
     register("randomBytes", random_bytes);
+    register("randomHex", random_hex);
     register("speak", speak);
+    #[cfg(windows)]
+    register("requestSpeechVoices", |_| {
+        use std::os::windows::process::CommandExt;
+        std::thread::spawn(|| {
+            let voices = clean_cmd("powershell.exe")
+                .creation_flags(0x08000000)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+try {
+    $voices = @(foreach ($voice in $s.GetInstalledVoices()) {
+        if ($voice.Enabled) {
+            @{ name = $voice.VoiceInfo.Name; language = $voice.VoiceInfo.Culture.Name }
+        }
+    })
+    ConvertTo-Json -InputObject $voices -Compress
+} finally {
+    $s.Dispose()
+}
+"#,
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok());
+            crate::bridge::dispatch_event("equicord:speech-voices", serde_json::json!({ "voices": voices }));
+        });
+        Ok(Value::Null)
+    });
     register("openExternal", open_external);
     register("spawnMpv", spawn_mpv);
     register("downloadToDownloads", download_to_downloads);
+    register("downloadAttachments", super::download_all_attachments::download);
     register("showItemInFolder", show_item_in_folder);
     register("copyToClipboard", copy_to_clipboard);
     register("readClipboard", read_clipboard);
     register("getDebugInfo", get_debug_info);
     register("relaunch", relaunch);
     register("listPluginSettings", list_plugin_settings);
+    register("openSettingsFolder", |_| {
+        crate::components::settings::tabs::equicord::open_settings_folder();
+        Ok(Value::Null)
+    });
+    register("checkForUpdates", |_| {
+        crate::components::settings::tabs::updater::check();
+        Ok(Value::Null)
+    });
+    register("openEquicordSettings", |args| {
+        let title = args[0].as_str().ok_or("Expected a settings page")?;
+        if title == "QuickCSS" {
+            crate::components::settings::tabs::themes::open_quick_css_editor("");
+            return Ok(Value::Bool(true));
+        }
+        Ok(Value::Bool(crate::components::settings::open_page(title)))
+    });
     register("resolveTimeZone", resolve_time_zone);
+    register("listTimeZones", list_time_zones);
     register("getSpotifyState", get_spotify_state);
+    register("setContentWarnings", crate::plugin_api::content_warning::set);
+    register("setUserAvatars", crate::plugin_api::user_avatars::set);
     register("setLocalActivity", crate::plugin_api::local_activity::set);
+    register("setDevBanner", set_dev_banner);
+    register("setTypingTweaks", set_typing_tweaks);
     register("setMusicLyrics", set_music_lyrics);
     register("setExternalMusicState", set_external_music_state);
     #[cfg(any(windows, target_os = "macos"))]
@@ -588,6 +764,57 @@ pub fn register_os() {
 mod tests {
     use super::resolve_time_zone;
     use serde_json::json;
+
+    #[test]
+    fn magnet_links_need_an_exact_topic_and_can_include_tracker_urls() {
+        assert!(super::is_magnet_link(
+            "magnet:?dn=Ubuntu+ISO&xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&tr=udp://example.org"
+        ));
+        for url in [
+            "magnet://example.org",
+            "magnet:?dn=x",
+            "magnet:?xt=urn:btih:",
+            "magnet:?xt=urn:x:1\"-a",
+            "magnet:?xt=urn:x:1\n",
+        ] {
+            assert!(!super::is_magnet_link(url));
+        }
+    }
+
+    #[test]
+    fn reads_phoenix_bundle_version() {
+        let Some(path) = std::env::var_os("EQUICORD_TEST_MACHO") else {
+            return;
+        };
+        let path = std::path::Path::new(&path);
+        if path
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .is_some_and(|dir| dir == "MacOS")
+        {
+            assert!(super::bundle_version(path).is_some());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_phoenix_product_version() {
+        let Some(path) = std::env::var_os("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let version = super::product_version(std::path::Path::new(&path)).unwrap();
+        assert!(version.split('.').count() >= 3 && version.split('.').all(|part| part.parse::<u32>().is_ok()));
+    }
+
+    #[test]
+    fn magnet_links_require_a_valid_info_hash() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        assert!(super::is_magnet_link(&format!("magnet:?xt=urn:btih:{hash}&tr=udp://example.org")));
+        assert!(super::is_magnet_link(&format!("magnet:?xt=urn:btmh:1220{}", "ab".repeat(32))));
+        assert!(!super::is_magnet_link("magnet:?xt=urn:btih:short"));
+        assert!(!super::is_magnet_link(&format!("file:?xt=urn:btih:{hash}")));
+        assert!(!super::is_magnet_link(&format!("magnet:?xt=urn:btih:{hash}&dn=<bad>")));
+    }
 
     #[test]
     fn timezone_offset_follows_the_requested_date() {

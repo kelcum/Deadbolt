@@ -4,6 +4,7 @@ import * as Storage from "@api/Storage";
 import { ChannelStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs } from "@utils/constants";
+import { openUserProfile } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface RememberedUser {
@@ -81,6 +82,9 @@ function userRow(key: string, u: RememberedUser, owner = false): Equicord.UiNode
             u.iconURL ? { type: "image", src: u.iconURL, size: 24, radius: 12 } : { type: "avatar", userId: u.id, name: u.username, size: 24 },
             { type: "user_mention", userId: u.id, name: u.tag },
             { type: "text", text: (owner ? "(owner) " : "") + formatSeen(u.extra?.updatedAt), color: "muted" },
+            ...(openUserProfile ? [{
+                type: "button" as const, id: `profile-${key}-${u.id}`, label: "View Profile", size: "small" as const, action: `profile:${u.id}`,
+            }] : []),
             {
                 type: "button", id: `copy-${key}-${u.id}`, label: u.id, tooltip: "Copy User ID",
                 variant: "secondary", size: "small", action: `copy:${u.id}`,
@@ -94,18 +98,18 @@ const settings = definePluginSettings({
         type: OptionType.COMPONENT,
         description: "Provides a list of users you have mentioned or replied to, or those who own the servers you belong to (owner*), or are members of your guild",
         render(): Equicord.UiNode {
+            const query = filterQuery.trim().toLowerCase();
             const list = Object.values(groups)
-                .map(group => ({ name: group.name, id: group.id, users: Object.values(group.users) }))
+                .map(group => ({
+                    name: group.name,
+                    id: group.id,
+                    users: Object.values(group.users).filter(user => !query || user.tag.toLowerCase().includes(query)
+                        || user.username.toLowerCase().includes(query) || user.id.includes(query)),
+                }))
+                .filter(group => group.users.length)
                 .sort((a, b) => b.users.length - a.users.length);
             const rows: Equicord.UiNode[] = [];
-            if (filterQuery) {
-                for (const { id, users } of list) {
-                    for (const user of users) {
-                        if (user.tag.includes(filterQuery) || user.username.includes(filterQuery)) rows.push(userRow("search-" + id, user));
-                    }
-                }
-            }
-            if (!list.length) rows.push({ type: "text", text: "It's empty right now", color: "muted" });
+            if (!list.length) rows.push({ type: "text", text: query ? "No matches" : "No remembered users", color: "muted" });
             for (const { id: key, name, users } of list) {
                 const heading: Equicord.UiNode[] = [{ type: "text", text: name, weight: 600 }];
                 if (key !== "dm") heading.push({
@@ -119,7 +123,7 @@ const settings = definePluginSettings({
                 type: "stack",
                 gap: 8,
                 children: [
-                    { type: "input", id: "filter-users", value: filterQuery, placeholder: "Filter by tag, username", action: "filter" },
+                    { type: "input", id: "filter-users", value: filterQuery, placeholder: "Filter by tag, username or ID", action: "filter" },
                     {
                         type: "card",
                         bordered: true,
@@ -132,6 +136,8 @@ const settings = definePluginSettings({
         onAction(action: string, value?: string) {
             if (action === "filter") {
                 filterQuery = value ?? "";
+            } else if (action.startsWith("profile:")) {
+                openUserProfile?.(action.slice(8));
             } else if (action.startsWith("copy:")) {
                 const id = action.slice(5);
                 copyToClipboard?.(id);
@@ -145,7 +151,7 @@ const settings = definePluginSettings({
 
 definePlugin({
     name: "IRememberYou",
-    description: "Locally saves everyone you've been communicating with (including servers), in case of lose",
+    description: "Keep a local list of people you mention or reply to, grouped by server.",
     authors: [EquicordDevs.zoodogood, EquicordDevs.keircn, EquicordDevs.tt],
     tags: ["Chat", "Servers"],
     settings,
@@ -191,15 +197,12 @@ definePlugin({
     },
 
     onBeforeRestRequest(req) {
-        if (req.method !== "POST" || !/^\/channels\/(\d+)\/messages(?:\?|$)/.test(req.url)) return;
+        if (req.method !== "POST") return;
+        const channelId = req.url.match(/^\/channels\/(\d+)\/messages(?:\?|$)/)?.[1];
         const ref = req.body?.message_reference;
-        if (ref?.channel_id && ref?.message_id) {
-            const replied = MessageStore.getMessage(String(ref.channel_id), String(ref.message_id));
-            if (replied?.author) {
-                const guildId = ChannelStore.getChannel(String(ref.channel_id))?.guild_id;
-                remember(replied.author, guildId);
-            }
-        }
+        if (!channelId || !ref?.message_id || ref.type === 1) return;
+        const replied = MessageStore.getMessage(String(ref.channel_id ?? channelId), String(ref.message_id));
+        if (replied?.author) remember(replied.author, ChannelStore.getChannel(channelId)?.guild_id);
     },
 
     gateway: {

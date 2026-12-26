@@ -1,5 +1,5 @@
-import { addMessageAccessoryButton } from "@api/MessageAccessories";
-import { addMessagePopoverButton } from "@api/MessagePopover";
+import { addMessageAccessory, refreshMessageAccessories, removeMessageAccessory } from "@api/MessageAccessories";
+import { MessageStore } from "@api/Stores";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { copyToClipboard } from "@utils/clipboard";
@@ -26,16 +26,7 @@ const MODEL_SIZES: Record<string, { quantized: string; full: string; gpu: string
     "onnx-community/whisper-large-v3-turbo": { quantized: "~1.1 GB", full: "~3.2 GB", gpu: "~1.6 GB" },
 };
 
-const MAX_TRACKED_ACCESSORIES = 200;
-
 let running = false;
-let unregPopover: (() => void) | null = null;
-const accessoryCleanups = new Map<string, () => void>();
-
-function clearAccessoryCleanups(): void {
-    for (const dispose of accessoryCleanups.values()) dispose();
-    accessoryCleanups.clear();
-}
 
 function getCache(): Record<string, string> {
     const raw = Storage.get<unknown>(CACHE_KEY, {});
@@ -56,38 +47,6 @@ function formatSize(bytes: number): string {
     return `${bytes} B`;
 }
 
-function attachEmbeddedAccessory(messageId: string, text: string): void {
-    if (!settings.store.embed || !messageId) return;
-    const prev = accessoryCleanups.get(messageId);
-    if (prev) {
-        prev();
-        accessoryCleanups.delete(messageId);
-    }
-    while (accessoryCleanups.size >= MAX_TRACKED_ACCESSORIES) {
-        const oldest = accessoryCleanups.keys().next().value;
-        if (!oldest) break;
-        accessoryCleanups.get(oldest)?.();
-        accessoryCleanups.delete(oldest);
-    }
-    const preview = text.length > 200 ? `${text.slice(0, 197)}...` : text;
-    const cleanup = addMessageAccessoryButton(
-        `vmt-transcript-${messageId}`,
-        {
-            icon: "icons/Transcript.svg",
-            text: `Transcript: ${preview}`,
-            tooltip: "Click to copy transcription",
-            color: "muted",
-            onClick() {
-                if (copyToClipboard?.(text)) {
-                    showToast?.("Copied transcription to clipboard.", "success");
-                }
-            },
-        },
-        messageId,
-    );
-    accessoryCleanups.set(messageId, cleanup);
-}
-
 function findVoiceAttachment(msg?: Record<string, any>): Record<string, any> | undefined {
     if (!msg || !Array.isArray(msg.attachments)) return undefined;
     const isVoice = (Number(msg.flags ?? 0) & IS_VOICE_MESSAGE) !== 0;
@@ -95,6 +54,12 @@ function findVoiceAttachment(msg?: Record<string, any>): Record<string, any> | u
         const ogg = /^audio\/ogg\b/i.test(att?.content_type ?? "") || /\.ogg$/i.test(att?.filename ?? "");
         return ogg || Boolean(att?.waveform) || (isVoice && String(att?.content_type ?? "").startsWith("audio/"));
     });
+}
+
+function transcript(message: Record<string, any>, attachment: Record<string, any>) {
+    const cache = getCache();
+    const text = cache[message.id] || cache[attachment.url];
+    return typeof text === "string" && text.trim() ? text : undefined;
 }
 
 function currentModelSummary(): string {
@@ -107,12 +72,14 @@ function currentModelSummary(): string {
 
 const settings = definePluginSettings({
     embed: {
+        onChange: () => refreshMessageAccessories(),
         type: OptionType.BOOLEAN,
         description: "Display transcription directly in the voice message attachment instead of a modal.",
         default: false,
         restartNeeded: false,
     },
     maintainHorizontal: {
+        onChange: () => refreshMessageAccessories(),
         type: OptionType.BOOLEAN,
         description: "Maintain horizontal size for the embedded transcription box and expand vertically.",
         default: false,
@@ -175,7 +142,7 @@ const settings = definePluginSettings({
         onAction(action: string) {
             if (action === "clear") {
                 Storage.set(CACHE_KEY, {});
-                clearAccessoryCleanups();
+                refreshMessageAccessories();
                 showToast?.("Cleared cached Whisper transcription files.", "success");
             }
         },
@@ -186,15 +153,14 @@ async function handleTranscribeClick(event: Equicord.UiClickEvent): Promise<void
     const msg = await getContextMessage(event);
     if (!running) return;
     const att = findVoiceAttachment(msg);
-    if (!att?.url) {
+    if (!msg || !att) {
         showToast?.("VoiceMessageTranscriber: no voice message attachment on this message.", "info");
         return;
     }
-    const cache = getCache();
-    const cached = cache[String(att.url)] || (msg?.id ? cache[String(msg.id)] : undefined);
+    const cached = transcript(msg, att);
     if (cached) {
         if (settings.store.embed && msg?.id) {
-            attachEmbeddedAccessory(String(msg.id), cached);
+            refreshMessageAccessories(String(msg.id));
             showToast?.("Displayed embedded voice transcription.", "info");
             return;
         }
@@ -223,7 +189,7 @@ async function handleTranscribeClick(event: Equicord.UiClickEvent): Promise<void
 
 definePlugin({
     name: "VoiceMessageTranscriber",
-    description: "On-device transcriptions for voice messages powered by Whisper",
+    description: "Displays locally cached voice message transcriptions.",
     tags: ["Chat", "Media", "Utility", "Voice"],
     authors: [Devs.TheSun, EquicordDevs.tt],
     settings,
@@ -235,50 +201,39 @@ definePlugin({
             settings.store.selectedModel = migrated as typeof settings.store.selectedModel;
         }
 
-        unregPopover = addMessagePopoverButton("voice-message-transcribe", {
-            icon: "icons/Transcript.svg",
-            tooltip: "Transcribe Voice Message",
-            color: "default",
-            onClick(event) {
-                void handleTranscribeClick(event);
-            },
+        addMessageAccessory("VoiceMessageTranscriber", ({ message }) => {
+            if (!settings.store.embed) return null;
+            const att = findVoiceAttachment(message);
+            if (!att) return null;
+            const text = transcript(message, att);
+            if (!text) return null;
+            return {
+                type: "stack", gap: 4, width: settings.store.maintainHorizontal ? 300 : undefined,
+                children: [
+                    { type: "text", text, size: 13 },
+                    { type: "button", id: "copy", label: "Copy Transcript", action: "copy", size: "small" },
+                ],
+            };
+        }, undefined, ({ channelId, messageId, action }) => {
+            if (action !== "copy" || !channelId || !messageId) return;
+            const message = MessageStore.getMessage(channelId, messageId);
+            const att = findVoiceAttachment(message);
+            if (!message || !att) return;
+            const text = transcript(message, att);
+            if (text && copyToClipboard?.(text)) showToast?.("Copied transcription to clipboard.", "success");
         });
+    },
+
+    messagePopoverButton: {
+        icon: "icons/Transcript.svg",
+        render(message) {
+            if (!findVoiceAttachment(message)) return null;
+            return { icon: "icons/Transcript.svg", label: "Voice Transcript", onClick: handleTranscribeClick };
+        },
     },
 
     stop() {
         running = false;
-        unregPopover?.();
-        unregPopover = null;
-        clearAccessoryCleanups();
-    },
-
-    gateway: {
-        MESSAGE_CREATE(msg: Record<string, any>) {
-            if (!settings.store.embed || !msg?.id) return;
-            const att = findVoiceAttachment(msg);
-            if (!att?.url) return;
-            const cache = getCache();
-            const cached = cache[String(att.url)] || cache[String(msg.id)];
-            if (cached) attachEmbeddedAccessory(String(msg.id), cached);
-        },
-        MESSAGE_DELETE(data: { id?: string }) {
-            if (typeof data?.id !== "string") return;
-            const dispose = accessoryCleanups.get(data.id);
-            if (dispose) {
-                dispose();
-                accessoryCleanups.delete(data.id);
-            }
-        },
-        MESSAGE_DELETE_BULK(data: { ids?: string[] }) {
-            if (!Array.isArray(data?.ids)) return;
-            for (const id of data.ids) {
-                if (typeof id !== "string") continue;
-                const dispose = accessoryCleanups.get(id);
-                if (dispose) {
-                    dispose();
-                    accessoryCleanups.delete(id);
-                }
-            }
-        },
+        removeMessageAccessory("VoiceMessageTranscriber");
     },
 });

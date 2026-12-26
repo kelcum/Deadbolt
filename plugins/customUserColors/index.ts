@@ -1,7 +1,10 @@
 import * as DataStore from "@api/DataStore";
+import { refreshMemberListDecorators } from "@api/MemberListDecorators";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import { EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
+import { setCustomUserColors } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DATASTORE_KEY = "equicord-customcolors";
@@ -9,8 +12,20 @@ const DATASTORE_KEY = "equicord-customcolors";
 let colors: Record<string, string> = {};
 let active = false;
 
+function refreshColors() {
+    if (!active) return;
+    setCustomUserColors?.(colors);
+    refreshMemberListDecorators();
+    refreshMessageDecorations();
+}
+
+function userColor(id: string | undefined) {
+    const color = id && colors[id];
+    return color && /^[0-9a-f]{6}$/i.test(color) ? "#" + color : undefined;
+}
+
 function openSetColorModal(id: string): void {
-    let color = colors[id] && /^[0-9a-f]{6}$/i.test(colors[id]) ? colors[id] : "05afff";
+    let color = userColor(id)?.slice(1) ?? "05afff";
     const render = (): Equicord.UiNode => ({
         type: "stack",
         gap: 8,
@@ -38,6 +53,7 @@ function openSetColorModal(id: string): void {
             else if (action === "delete") delete colors[id];
             else return;
             void DataStore.set(DATASTORE_KEY, colors);
+            refreshColors();
             modal.close();
         },
     });
@@ -46,19 +62,21 @@ function openSetColorModal(id: string): void {
 const settings = definePluginSettings({
     dmList: {
         type: OptionType.BOOLEAN,
-        description: "Users with custom colors defined will have their name in the dm list colored",
+        description: "Show custom colors in the DM list.",
         default: true,
+        onChange: refreshColors,
     },
     colorInServers: {
         type: OptionType.BOOLEAN,
-        description: "If name colors should be changed within servers",
+        description: "Show custom colors in servers.",
         default: true,
+        onChange: refreshColors,
     },
 });
 
 definePlugin({
     name: "CustomUserColors",
-    description: "Lets you add a custom color to any user, anywhere! Highly recommend to use with typingTweaks and roleColorEverywhere",
+    description: "Show custom user colors in chat and member lists.",
     tags: ["Appearance", "Customisation", "Chat"],
     authors: [EquicordDevs.mochienya],
     contextMenus: {
@@ -73,13 +91,30 @@ definePlugin({
     },
     settings,
 
+    renderMessageDecoration({ message, channel }) {
+        if (setCustomUserColors) return null;
+        if (!settings.store.colorInServers && (message.guild_id || channel?.guild_id)) return null;
+        const color = userColor(message.author?.id);
+        return color ? { type: "icon", icon: "icons/PaintPalette.svg", color, size: 14, tooltip: color } : null;
+    },
+
+    renderMemberListDecorator({ user, channel, type, guildId }) {
+        if (type === "dm" ? !settings.store.dmList : guildId && !settings.store.colorInServers) return null;
+        const id = user?.id ?? channel?.id;
+        const color = userColor(id);
+        return color ? { text: "●", color, tooltip: color, onClick: () => openSetColorModal(id) } : null;
+    },
+
     async start() {
         active = true;
         const saved = await DataStore.get<Record<string, string>>(DATASTORE_KEY);
-        if (active) colors = saved || {};
+        if (!active) return;
+        colors = saved ?? {};
+        refreshColors();
     },
 
     stop() {
         active = false;
+        setCustomUserColors?.({});
     },
 });

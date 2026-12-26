@@ -1,7 +1,7 @@
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
-import { PresenceStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
+import { getApplicationId } from "./activity";
 
 const settings = definePluginSettings({
     richPresenceTagging: {
@@ -14,39 +14,6 @@ const settings = definePluginSettings({
         ],
     },
 });
-
-function getApplicationId(activityName: string): string | null {
-    if (settings.store.richPresenceTagging === "never") return null;
-
-    const me = UserStore.getCurrentUser();
-    const presenceActivities = me?.id ? PresenceStore.getPresence(String(me.id))?.activities : undefined;
-    const rawActivities: any[] = Array.isArray(presenceActivities) && presenceActivities.length
-        ? presenceActivities
-        : (PresenceStore.getStatus()?.activities ?? []);
-
-    const validActivities = rawActivities.filter(
-        activity => activity && activity.type === 0 && activity.application_id != null,
-    );
-    if (!validActivities.length) return null;
-
-    const splitName = activityName.trim().split(/\s+/).filter(Boolean);
-    if (splitName.length > 0) {
-        const first = splitName[0];
-        const last = splitName[splitName.length - 1];
-        const matchedActivities = validActivities.filter(
-            activity => typeof activity.name === "string" && (activity.name.endsWith(last) || activity.name.startsWith(first)),
-        );
-        if (matchedActivities.length > 0) {
-            return String(matchedActivities[0].application_id);
-        }
-    }
-
-    if (settings.store.richPresenceTagging !== "whenMatched") {
-        return validActivities[0]?.application_id != null ? String(validActivities[0].application_id) : null;
-    }
-
-    return null;
-}
 
 migratePluginSettings("ClipsEnhancements", "TimelessClips");
 definePlugin({
@@ -64,9 +31,9 @@ definePlugin({
         for (const list of lists) {
             if (!Array.isArray(list)) continue;
             for (const item of list) {
-                if (!item || typeof item !== "object" || !item.is_clip) continue;
-                const activityName = String(item.title || item.filename || "");
-                const appId = getApplicationId(activityName);
+                if (!item || typeof item !== "object" || !item.is_clip || item.application_id) continue;
+                const activityName = String(item.title ?? "").trim() || String(item.filename ?? "").replace(/\.(mp4|m4v)$/i, "");
+                const appId = getApplicationId(activityName, settings.store.richPresenceTagging);
                 if (appId) {
                     item.application_id = appId;
                 }

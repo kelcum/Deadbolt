@@ -2,11 +2,12 @@ import * as DataStore from "@api/DataStore";
 import { sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, PlainSettings, SettingsStore } from "@api/Settings";
-import { PresenceStore } from "@api/Stores";
+import { PresenceStore, UserStore } from "@api/Stores";
 import { getUserSettingLazy } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { confirmAction } from "@utils/modal";
+import { openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const enum ActivityType {
@@ -173,7 +174,10 @@ async function resolveExternalAsset(appId: string, rawKey: string): Promise<void
         }
         if (!active || !id) return;
         resolvedAssetCache.set(cacheKey, id);
-        pushPresence();
+        const profile = getActiveProfile();
+        if (profile?.appID === appId && (profile.imageBig === rawKey || profile.imageSmall === rawKey)) {
+            pushPresence();
+        }
     } catch (e) {
         log.error("Failed to resolve asset", e);
     }
@@ -197,6 +201,7 @@ function stopTimestampLoop(): void {
 
 function startTimestampLoop(): void {
     stopTimestampLoop();
+    if (!settings.store.enablePresence) return;
     const prof = getActiveProfile();
     if (!prof || prof.timestampMode !== TimestampMode.CUSTOM || !prof.startTime || !prof.endTime) return;
     const duration = prof.endTime - prof.startTime;
@@ -209,6 +214,16 @@ function startTimestampLoop(): void {
             pushPresence();
         }
     }, 1000);
+}
+
+function profileButtons(profile: RpcProfile) {
+    const buttons: { id: string; label: string; url: string; }[] = [];
+    for (const id of ["buttonOne", "buttonTwo"] as const) {
+        const label = profile[`${id}Text`];
+        const url = profile[`${id}URL`];
+        if (label && url && !isUrlValid(url) && URL.canParse(url)) buttons.push({ id, label, url });
+    }
+    return buttons;
 }
 
 function buildActivity(profile: RpcProfile | undefined): Record<string, any> | null {
@@ -274,21 +289,10 @@ function buildActivity(profile: RpcProfile | undefined): Record<string, any> | n
         act.party = { size: [profile.partySize, profile.partyMaxSize] };
     }
 
-    const buttons: string[] = [];
-    const buttonUrls: string[] = [];
-    if (profile.buttonOneText) {
-        buttons.push(profile.buttonOneText);
-        if (profile.buttonOneURL) buttonUrls.push(profile.buttonOneURL);
-        if (profile.buttonTwoText) {
-            buttons.push(profile.buttonTwoText);
-            if (profile.buttonTwoURL) buttonUrls.push(profile.buttonTwoURL);
-        }
-    }
-    if (buttons.length > 0) {
-        act.buttons = buttons;
-        if (buttonUrls.length > 0) {
-            act.metadata = { button_urls: buttonUrls };
-        }
+    const buttons = profileButtons(profile);
+    if (buttons.length) {
+        act.buttons = buttons.map(button => button.label);
+        act.metadata = { button_urls: buttons.map(button => button.url) };
     }
     return act;
 }
@@ -305,9 +309,10 @@ function isPreviousCustomActivity(a: any): boolean {
 }
 
 function pushPresence(disable = !settings.store.enablePresence): void {
+    const act = disable ? null : buildActivity(getActiveProfile());
+    if (!act && !lastInjectedSignature) return;
     const st = PresenceStore.getStatus();
     const existing = Array.isArray(st?.activities) ? st.activities.filter(a => !isPreviousCustomActivity(a)) : [];
-    const act = disable ? null : buildActivity(getActiveProfile());
     lastInjectedSignature = act
         ? { name: act.name, appId: String(act.application_id ?? "0"), type: act.type }
         : null;
@@ -357,6 +362,7 @@ function isSameActivity(a: any, b: Record<string, any>): boolean {
         (a.url ?? undefined) === (b.url ?? undefined) &&
         JSON.stringify(a.assets ?? null) === JSON.stringify(b.assets ?? null) &&
         JSON.stringify(a.buttons ?? null) === JSON.stringify(b.buttons ?? null) &&
+        JSON.stringify(a.metadata?.button_urls ?? null) === JSON.stringify(b.metadata?.button_urls ?? null) &&
         JSON.stringify(a.party ?? null) === JSON.stringify(b.party ?? null) &&
         JSON.stringify(a.timestamps ?? null) === JSON.stringify(b.timestamps ?? null)
     );
@@ -625,7 +631,6 @@ definePlugin({
                 bordered: true,
                 children: [
                     { type: "heading", title: "Warning" },
-                    { type: "text", text: "You can't see your own buttons on your profile, but everyone else can see them fine." },
                     { type: "text", text: "Some weird unicode text (\"fonts\" \u{1D591}\u{1D58E}\u{1D590}\u{1D58A} \u{1D599}\u{1D58D}\u{1D58E}\u{1D598}) may cause the rich presence to not show up, try using normal letters instead." },
                 ],
             },
@@ -679,7 +684,23 @@ definePlugin({
         for (const key of Object.keys(fieldErrors)) delete fieldErrors[key];
     },
 
+    renderProfileSection: {
+        render({ userId }) {
+            if (!settings.store.enablePresence || userId !== UserStore.getCurrentUser()?.id) return null;
+            const profile = getActiveProfile();
+            if (!profile?.appName) return null;
+            const children = profileButtons(profile).map(({ id, label, url }): Equicord.UiNode =>
+                ({ type: "button", id, label, action: url, size: "small" }));
+            return children.length ? { type: "row", wrap: true, gap: 6, children } : null;
+        },
+    },
+
     gateway: {
+        "equicord:extension-click"({ owner, slot, action }: Equicord.UiClickEvent) {
+            if (owner !== "CustomRPC" || slot !== "profile_section" || !action || isUrlValid(action)) return;
+            const profile = getActiveProfile();
+            if (profile && profileButtons(profile).some(button => action === button.url)) openExternal?.(action);
+        },
         READY() {
             if (settings.store.enablePresence && getActiveProfile()?.appName) {
                 pushPresence();

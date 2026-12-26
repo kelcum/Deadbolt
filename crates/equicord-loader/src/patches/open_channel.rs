@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::ops::ControlFlow;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced_x86::Mnemonic;
 use serde_json::{Value, json};
 
 use super::locate::{functions_referencing, read_u32, x86_code, x86_entry};
+use crate::api::{settings_model, state};
 use crate::plugin_api::extensions;
 use crate::plugin_api::notifications;
 use crate::plugins::natives;
@@ -21,6 +23,8 @@ const WORKSPACE: &str = "discord_desktop_workspace::workspace::Workspace";
 const LINK: &[u8] = b"discord_desktop_workspace::nav::channel_links::<impl discord_desktop_workspace::workspace::Workspace>::open_channel_link::{{closure}}";
 
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static SELECT: AtomicUsize = AtomicUsize::new(0);
+static PREVIOUS: AtomicU64 = AtomicU64::new(0);
 static UPDATE: AtomicUsize = AtomicUsize::new(0);
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 static HANDLE: Mutex<[u64; 4]> = Mutex::new([0; 4]);
@@ -46,6 +50,7 @@ struct Target {
 #[derive(Debug)]
 struct Found {
     show: usize,
+    select: usize,
     open: usize,
     update: usize,
 }
@@ -120,7 +125,8 @@ fn locate(image: &Image) -> Result<Found, String> {
     };
     Ok(Found {
         show: x86_entry(image, show, 5)?,
-        open,
+        select,
+        open: x86_entry(image, open, 8)?,
         update: locate_update(image)?,
     })
 }
@@ -280,11 +286,93 @@ fn parse(args: &Value) -> Result<Target, String> {
     })
 }
 
+fn selection_target(image: &Image, select: usize) -> Result<usize, String> {
+    crate::utils::arguments::forwards(image, select, 6).map_err(|err| err.describe("select channel"))?;
+    let mut modes = [false; 3];
+    for caller in caller_functions(image, select) {
+        let Some((_, end)) = image.function_bounds(caller) else {
+            continue;
+        };
+        flow::walk::<()>(image, caller, end, |ins, state| {
+            if let Op::Call(CallTarget::Direct(target)) | Op::Jump(CallTarget::Direct(target)) = ins.op
+                && target == select
+                && state.argument(1) == flow::Value::Argument(1)
+                && let flow::Value::Constant(mode @ 0..=2) = state.argument(4)
+                && (mode == 0 || state.argument(5) == flow::Value::Argument(2))
+            {
+                modes[mode as usize] = true;
+            }
+            ControlFlow::Continue(())
+        });
+    }
+    if !modes.into_iter().all(|found| found) {
+        return Err(format!("unknown channel selection arguments {modes:?}"));
+    }
+    Ok(select)
+}
+
+fn opening_message(mode: &str, acked: u64, latest: u64, minutes: u64, now: u64) -> Option<u64> {
+    match mode {
+        "saved" | "unread" => {
+            let timestamp = 1_420_070_400_000 + (acked >> 22);
+            if acked > 0 && acked < latest && (minutes == 0 || now.saturating_sub(timestamp) <= minutes * 60_000) {
+                return Some(acked);
+            }
+        }
+        "bottom" | "savedLatest" => {}
+        _ => return None,
+    }
+    Some(latest)
+}
+
+extern "C-unwind" fn select_detour(context: usize, channel: u64, a: usize, b: usize, tag: u64, message: u64) -> usize {
+    type Select = extern "C-unwind" fn(usize, u64, usize, usize, u64, u64) -> usize;
+    // SAFETY: selection_target checks the selection wrappers and all six arguments.
+    let original: Select = unsafe { std::mem::transmute(SELECT.load(Ordering::Acquire)) };
+    if !extensions::is_snowflake(channel) || PREVIOUS.swap(channel, Ordering::Relaxed) == channel {
+        return original(context, channel, a, b, tag, message);
+    }
+    // SAFETY: select and the folder handlers take the same client as their first argument.
+    unsafe { super::better_folders::select_channel(context as *mut c_void, channel) };
+    if tag == 0
+        && settings_model::get_or("plugins.BetterBackreading.enabled", false)
+        && let Some((acked, latest)) = state::channel_message_bounds(channel)
+    {
+        let mode = settings_model::value("plugins.BetterBackreading.channelOpenScrollMode");
+        let minutes = settings_model::value("plugins.BetterBackreading.maximumLastReadAge")
+            .and_then(|v| v.as_str()?.parse::<u64>().ok())
+            .filter(|m| *m <= 5_256_000)
+            .unwrap_or(10080);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        if let Some(target) = opening_message(
+            mode.as_ref().and_then(Value::as_str).unwrap_or("saved"),
+            acked,
+            latest,
+            minutes,
+            now,
+        ) && extensions::is_snowflake(target)
+        {
+            return original(context, channel, a, b, 1, target);
+        }
+    }
+    original(context, channel, a, b, tag, message)
+}
+
 pub fn install(image: &Image) -> String {
     let found = match locate(image) {
         Ok(found) => found,
         Err(err) => return format!("open_channel: {err}"),
     };
+    super::better_folders::prepare_selection(image, found.show);
+    if let Err(err) = selection_target(image, found.select).and_then(|target| {
+        // SAFETY: select_detour forwards the checked navigation arguments.
+        unsafe { Hook::install(target, select_detour as *const () as usize, &SELECT) }.map(|_| ())
+    }) {
+        crate::log(&format!("open_channel: {err}"));
+    }
     UPDATE.store(found.update, Ordering::Relaxed);
     OPEN.store(found.open, Ordering::Relaxed);
     // SAFETY: the target starts Workspace::show_channel and the detour forwards every argument it takes.
@@ -304,7 +392,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::Target;
+    use super::{Target, opening_message, selection_target};
 
     #[test]
     fn locates_the_navigation() {
@@ -313,11 +401,38 @@ mod tests {
                 continue;
             };
             let found = super::locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let folders = crate::patches::better_folders::locate_better_folders(&image).expect(variable);
+            assert!(
+                crate::patches::better_folders::check_client(&image, found.show, folders.collapse_all_guild_folders),
+                "{variable}"
+            );
             let mut pins = crate::utils::pins::Pins::open(&image, "open_channel");
             pins.address("show_channel", found.show);
+            pins.address(
+                "select_channel",
+                selection_target(&image, found.select).expect(variable),
+            );
             pins.address("open_channel_link", found.open);
             pins.address("update_entity", found.update);
         }
+    }
+
+    #[test]
+    fn opening_modes_respect_unread_age_and_leave_default_navigation_alone() {
+        let ack = 1_000_000 << 22;
+        let latest = ack + 1;
+        let now = 1_420_071_400_000 + 60_000;
+        for mode in ["saved", "unread"] {
+            assert_eq!(opening_message(mode, ack, latest, 1, now), Some(ack));
+            assert_eq!(opening_message(mode, ack, latest, 1, now + 1), Some(latest));
+            assert_eq!(opening_message(mode, ack, latest, 0, now + 1), Some(ack));
+            assert_eq!(opening_message(mode, 0, latest, 0, now), Some(latest));
+            assert_eq!(opening_message(mode, latest, ack, 0, now), Some(ack));
+        }
+        for mode in ["savedLatest", "bottom"] {
+            assert_eq!(opening_message(mode, ack, latest, 0, now), Some(latest));
+        }
+        assert_eq!(opening_message("default", ack, latest, 0, now), None);
     }
 
     #[test]

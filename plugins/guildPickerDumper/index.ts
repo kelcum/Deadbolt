@@ -4,6 +4,7 @@ import { RestAPI } from "@api/RestAPI";
 import { GuildStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const STICKER_EXT: Record<number, string> = {
@@ -30,7 +31,7 @@ function sanitizeName(name: unknown, fallback: string): string {
 function formatEmojiAssets(emojis: any[]): DumpedAsset[] {
     const out: DumpedAsset[] = [];
     for (const e of emojis) {
-        if (!e?.id) continue;
+        if (!e?.id || !/^\d+$/.test(e.id)) continue;
         const id = String(e.id);
         const ext = e.animated ? "gif" : "png";
         const name = sanitizeName(e.name, "emoji");
@@ -49,7 +50,7 @@ function formatEmojiAssets(emojis: any[]): DumpedAsset[] {
 function formatStickerAssets(stickers: any[]): DumpedAsset[] {
     const out: DumpedAsset[] = [];
     for (const s of stickers) {
-        if (!s?.id) continue;
+        if (!s?.id || !/^\d+$/.test(s.id)) continue;
         const id = String(s.id);
         const formatType = Number(s.format_type);
         const ext = STICKER_EXT[formatType] ?? "png";
@@ -103,21 +104,30 @@ async function resolveGuildAssets(guildId: string, kind: "emojis" | "stickers" |
 async function dumpGuildAssets(guildId: string, kind: "emojis" | "stickers"): Promise<void> {
     const assets = await resolveGuildAssets(guildId, kind, true);
     try {
-        const results = await Promise.all(assets.map(async asset => {
-            let { filename } = asset;
-            let response = await fetch(asset.url);
-            if (asset.ext === "apng" && (!response.ok || response.headers.get("content-type")?.includes("text"))) {
-                const gifResponse = await fetch(`https://media.discordapp.net/stickers/${asset.id}.gif?size=4096&lossless=true`);
-                if (gifResponse.ok && !gifResponse.headers.get("content-type")?.includes("text")) {
-                    response = gifResponse;
+        const files: Record<string, Uint8Array> = {};
+        for (let i = 0; i < assets.length; i += 8) {
+            const results = await Promise.allSettled(assets.slice(i, i + 8).map(async asset => {
+                let { filename } = asset;
+                let response = await fetch(asset.url);
+                if (asset.ext === "apng" && (!response.ok || response.headers.get("content-type")?.startsWith("text/"))) {
+                    response = await fetch(`https://media.discordapp.net/stickers/${asset.id}.gif?size=4096&lossless=true`);
                     filename = `${asset.name}_${asset.id}.gif`;
                 }
+                if (!response.ok || response.headers.get("content-type")?.startsWith("text/")) return;
+                const bytes = await response.bytes();
+                if (bytes.length) return { filename, bytes };
+            }));
+            for (const result of results) {
+                if (result.status === "fulfilled" && result.value) files[result.value.filename] = result.value.bytes;
             }
-            return [filename, await response.bytes()] as const;
-        }));
-        await saveBytes(`${sanitizeName(GuildStore.getGuild(guildId)?.name, guildId)}-${kind}.zip`, zipSync(Object.fromEntries(results)));
+        }
+        const count = Object.keys(files).length;
+        if (!count) return showToast?.(`No ${kind} could be downloaded.`, "danger");
+        if (count < assets.length) showToast?.(`Downloaded ${count} of ${assets.length} ${kind}.`, "info");
+        await saveBytes(`${sanitizeName(GuildStore.getGuild(guildId)?.name, guildId)}-${kind}.zip`, zipSync(files));
     } catch (err) {
         log.error(err);
+        showToast?.("Could not save the ZIP file.", "danger");
     }
 }
 

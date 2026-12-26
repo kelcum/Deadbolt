@@ -71,7 +71,7 @@ fn x64_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
         let frame_offset = frame.memory_displacement64() as usize;
         let pointer = storage.checked_sub(frame_offset)?;
         let length = pointer.checked_add(size_of::<usize>())?;
-        let end = lookup.iter().take(45).next_back()?.next_ip() as usize;
+        let end = lookup.iter().take(55).next_back()?.next_ip() as usize;
         flow::walk(image, entry, end, |ins, state| {
             if let Op::Load { mem, size: 8, .. } = ins.op
                 && let Value::Loaded {
@@ -85,7 +85,29 @@ fn x64_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
             }
             ControlFlow::Continue(())
         })?;
-        x64_hitbox_fields(&lookup, pointer).then_some((entry, frame_offset))
+        // A saved Frame can be indexed by the full Hitbox stride before either rectangle is loaded.
+        let indexed = windows
+            && lookup.windows(3).any(|ops| {
+                let [index, scale, address] = ops else { return false };
+                let result = index.op0_register();
+                index.mnemonic() == Mnemonic::Lea
+                    && index.memory_base() == index.memory_index()
+                    && index.memory_index_scale() == 2
+                    && index.memory_displacement64() == 0
+                    && scale.mnemonic() == Mnemonic::Shl
+                    && scale.op0_register() == result
+                    && scale.immediate8() == 4
+                    && address.mnemonic() == Mnemonic::Add
+                    && address.op0_register() == result
+                    && x64_load(address, address.memory_base(), size_of::<usize>()) == Some(pointer)
+                    && lookup.iter().take(26).any(|ins| {
+                        ins.mnemonic() == Mnemonic::Mov
+                            && ins.op1_register() == frame_arg
+                            && ins.op0_register() == address.memory_base()
+                            && ins.op0_register().is_gpr64()
+                    })
+            });
+        (indexed || x64_hitbox_fields(&lookup, pointer)).then_some((entry, frame_offset))
     });
     entries.next().filter(|_| entries.next().is_none())
 }

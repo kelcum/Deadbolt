@@ -1,14 +1,14 @@
-import { addMessageDecoration } from "@api/MessageDecorations";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
-import { UserProfileStore, UserStore } from "@api/Stores";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const AUTO_MODERATION_ACTION = 24;
-const MAX_TRACKED = 500;
 
 const settings = definePluginSettings({
     pronounsFormat: {
+        onChange: () => refreshMessageDecorations(),
         type: OptionType.SELECT,
         description: "The format for pronouns to appear in chat",
         options: [
@@ -17,6 +17,7 @@ const settings = definePluginSettings({
         ],
     },
     showSelf: {
+        onChange: () => refreshMessageDecorations(),
         type: OptionType.BOOLEAN,
         description: "Enable or disable showing pronouns for yourself",
         default: true,
@@ -24,13 +25,15 @@ const settings = definePluginSettings({
 });
 
 let selfId: string | null = null;
-const cache = new Map<string, string>(); // userId -> global raw pronouns ("" = none)
-const guildPronouns = new Map<string, string>(); // `${guildId}:${userId}` -> guild profile pronouns
-const decorations = new Map<string, () => void>();
+let profiles: Record<string, string> = {};
+let expires = 0;
+const updates = new Map<string, string>();
 
-function formatPronouns(raw: string): string {
-    const cleaned = raw.trim().replace(/\n+/g, "");
-    return settings.store.pronounsFormat === "LOWERCASE" ? cleaned.toLowerCase() : cleaned;
+function reset() {
+    profiles = {};
+    expires = 0;
+    selfId = null;
+    updates.clear();
 }
 
 migratePluginSettings("UserMessagesPronouns", "PronounDB");
@@ -43,78 +46,41 @@ definePlugin({
     tags: ["Chat", "Appearance"],
     settings,
 
-    start() {
-        const me = UserStore.getCurrentUser();
-        if (typeof me?.id === "string") selfId = me.id;
-    },
-
-    stop() {
-        selfId = null;
-        for (const dispose of decorations.values()) dispose();
-        decorations.clear();
-        cache.clear();
-        guildPronouns.clear();
+    stop: reset,
+    renderMessageDecoration({ message, channel }) {
+        const author = message.author;
+        if (!author?.id || author.bot || author.system || message.type === AUTO_MODERATION_ACTION) return null;
+        if (!settings.store.showSelf && author.id === (selfId ?? UserStore.getCurrentUser()?.id)) return null;
+        if (Date.now() >= expires) {
+            profiles = equicord.stores.profilePronouns();
+            expires = Date.now() + 60000;
+        }
+        const guild = message.guild_id ?? channel?.guild_id;
+        const key = guild && `${guild}:${author.id}`;
+        const local = key && (updates.get(key) ?? message.member?.pronouns ?? profiles[key]);
+        const raw = local?.trim() || (updates.get(author.id) ?? author.pronouns ?? profiles[author.id]);
+        const cleaned = raw?.trim().replace(/\n+/g, "");
+        if (!cleaned) return null;
+        const text = settings.store.pronounsFormat === "LOWERCASE" ? cleaned.toLowerCase() : cleaned;
+        return { type: "text", text, tooltip: "Pronouns", color: "muted", size: 12 };
     },
 
     gateway: {
-        READY(data: { user?: { id?: string; pronouns?: string }; user_profile?: { pronouns?: string } }) {
-            if (typeof data?.user?.id === "string") {
-                selfId = data.user.id;
-                const ownPronouns = data.user_profile?.pronouns ?? data.user.pronouns;
-                if (typeof ownPronouns === "string" && ownPronouns.trim()) {
-                    cache.set(selfId, ownPronouns.trim());
-                }
-            }
+        READY({ user, user_profile }: Record<string, any>) {
+            reset();
+            selfId = user?.id ?? null;
+            const own = user_profile?.pronouns ?? user?.pronouns;
+            if (selfId && typeof own === "string") updates.set(selfId, own);
         },
-        USER_UPDATE(data: { id?: string; pronouns?: string }) {
-            if (typeof data?.id === "string" && typeof data?.pronouns === "string") {
-                cache.set(data.id, data.pronouns.trim());
-            }
+        USER_UPDATE({ id, pronouns }: Record<string, any>) {
+            if (!id || typeof pronouns !== "string") return;
+            updates.set(id, pronouns);
+            refreshMessageDecorations(id);
         },
-        GUILD_MEMBER_UPDATE(data: { guild_id?: string; user?: { id?: string }; pronouns?: string }) {
-            if (typeof data?.guild_id === "string" && typeof data?.user?.id === "string" && typeof data?.pronouns === "string") {
-                const key = `${data.guild_id}:${data.user.id}`;
-                const trimmed = data.pronouns.trim();
-                if (trimmed) guildPronouns.set(key, trimmed);
-                else guildPronouns.delete(key);
-            }
-        },
-        MESSAGE_CREATE(msg: Record<string, any>) {
-            const uid = msg?.author?.id;
-            if (typeof msg?.id !== "string" || typeof uid !== "string" || msg.author?.bot || msg.author?.system || msg.type === AUTO_MODERATION_ACTION) return;
-            const currentSelfId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
-            if (!settings.store.showSelf && uid === currentSelfId) return;
-
-            const guildId = typeof msg.guild_id === "string" ? msg.guild_id : undefined;
-            const memberPronouns = typeof msg.member?.pronouns === "string" ? msg.member.pronouns.trim() : "";
-            if (guildId && memberPronouns) {
-                guildPronouns.set(`${guildId}:${uid}`, memberPronouns);
-            }
-            const authorPronouns = typeof msg.author?.pronouns === "string" ? msg.author.pronouns.trim() : "";
-            if (authorPronouns) {
-                cache.set(uid, authorPronouns);
-            }
-
-            const guildScoped = UserProfileStore.getGuildMemberProfile(uid, guildId)?.pronouns || memberPronouns || (guildId ? guildPronouns.get(`${guildId}:${uid}`) : undefined);
-            const raw = guildScoped || UserProfileStore.getUserProfile(uid)?.pronouns || cache.get(uid);
-            if (!raw) return;
-            const formatted = formatPronouns(raw);
-            if (!formatted) return;
-
-            if (decorations.size >= MAX_TRACKED) {
-                const oldest = decorations.keys().next().value;
-                if (oldest !== undefined) {
-                    decorations.get(oldest)?.();
-                    decorations.delete(oldest);
-                }
-            }
-            decorations.get(msg.id)?.();
-            decorations.set(msg.id, addMessageDecoration(`user-messages-pronouns-${msg.id}`, {
-                label: formatted,
-                color: "muted",
-                messageId: msg.id,
-                channelId: typeof msg.channel_id === "string" ? msg.channel_id : undefined,
-            }, msg.id));
+        GUILD_MEMBER_UPDATE({ guild_id, user, pronouns }: Record<string, any>) {
+            if (!guild_id || !user?.id || typeof pronouns !== "string") return;
+            updates.set(`${guild_id}:${user.id}`, pronouns);
+            refreshMessageDecorations(user.id);
         },
     },
 });

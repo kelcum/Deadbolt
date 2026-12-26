@@ -67,18 +67,23 @@ function findSplitIndex(content: string, limit: number, mode: SplitMode): number
 }
 
 function splitMessage(content: string, limit: number, mode: SplitMode): string[] {
-    if (limit < 1) return [];
+    if (limit < 2) return [];
 
     const chunks: string[] = [];
     let remaining = content;
 
     while (remaining.length > limit) {
-        const splitIndex = findSplitIndex(remaining, limit, mode);
-        chunks.push(remaining.slice(0, splitIndex));
+        let splitIndex = findSplitIndex(remaining, limit, mode);
+        if (!remaining.slice(0, splitIndex).trim()) splitIndex = limit;
+        const last = remaining.charCodeAt(splitIndex - 1);
+        const next = remaining.charCodeAt(splitIndex);
+        if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) splitIndex--;
+        const chunk = remaining.slice(0, splitIndex);
+        if (chunk.trim()) chunks.push(chunk);
         remaining = remaining.slice(splitIndex);
     }
 
-    if (remaining) chunks.push(remaining);
+    if (remaining.trim()) chunks.push(remaining);
     return chunks;
 }
 
@@ -143,7 +148,7 @@ function scheduleRemainingChunks(channelId: string, first: string, chunks: strin
             })
             .catch(() => {
                 const unsent = chunks.slice(index).join("");
-                if (unsent && SelectedChannelStore.getChannelId() === channelId) {
+                if (unsent && SelectedChannelStore.getChannelId() === channelId && !equicord.composer.getDraft(channelId)) {
                     insertTextIntoChatInputBox(unsent);
                 } else if (unsent) {
                     copyToClipboard?.(unsent);
@@ -235,7 +240,9 @@ definePlugin({
         }
 
         const chunks = splitMessage(message.content, limit, getSplitMode());
-        if (chunks.length <= 1) return;
+        if (!chunks.length) return { cancel: true };
+        message.content = chunks[0];
+        if (chunks.length === 1) return;
 
         const configuredDelay = Math.max(0.5, Number(settings.store.sendDelay) || 1) * 1000;
         const delayMs = slowmode > 0 && !bypass
@@ -243,6 +250,5 @@ definePlugin({
             : configuredDelay;
 
         scheduleRemainingChunks(channelId, chunks[0], chunks.slice(1), delayMs);
-        message.content = chunks[0];
     },
 });

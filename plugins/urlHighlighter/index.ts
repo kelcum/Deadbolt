@@ -1,6 +1,8 @@
+import { refreshMessageAccessories } from "@api/MessageAccessories";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { Devs } from "@utils/constants";
+import { createMessageDisplay } from "@utils/messageDisplay";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface PatternEntry {
@@ -11,6 +13,7 @@ interface PatternEntry {
 const DEFAULT_COLOR = "#eb7396";
 const STORAGE_KEY = "patterns";
 const URL_RE = /https?:\/\/[^\s<>()*`]+/gi;
+const display = createMessageDisplay();
 
 let draftPattern = "";
 let draftColor = DEFAULT_COLOR;
@@ -32,6 +35,7 @@ function highlightSegment(text: string, rules: RegExp[]): string {
     return text.replace(URL_RE, (url, offset: number, full: string) => {
         const before = full.slice(Math.max(0, offset - 2), offset);
         const after = full.slice(offset + url.length);
+        if (before === "](" || before.endsWith("<") || (before === "__" && url.endsWith("__"))) return url;
         for (const re of rules) {
             if (re.test(url)) {
                 if ((before === "**" && after.startsWith("**")) || (before === "__" && after.startsWith("__"))) {
@@ -45,7 +49,7 @@ function highlightSegment(text: string, rules: RegExp[]): string {
 }
 
 function highlightText(text: string, rules: RegExp[]): string {
-    const parts = text.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+    const parts = text.split(/(```[\s\S]*?```|`[^`\n]+`|\|\|[\s\S]*?(?:\|\||$))/g);
     return parts.map((part, idx) => (idx % 2 === 1 ? part : highlightSegment(part, rules))).join("");
 }
 
@@ -91,6 +95,7 @@ function processMessage(msg: Record<string, any>): Record<string, any> | void {
 const settings = definePluginSettings({
     patterns: {
         type: OptionType.COMPONENT,
+        onChange: () => refreshMessageAccessories(),
         default: [] as PatternEntry[],
         description: "URL patterns to highlight using glob patterns.",
         render: (): Equicord.UiNode => {
@@ -142,11 +147,13 @@ const settings = definePluginSettings({
         },
     },
     boldUrls: {
+        onChange: () => refreshMessageAccessories(),
         type: OptionType.BOOLEAN,
         description: "Make highlighted URLs bold.",
         default: false,
     },
     highlightEmbeds: {
+        onChange: () => refreshMessageAccessories(),
         type: OptionType.BOOLEAN,
         description: "Also highlight URLs in embed content.",
         default: false,
@@ -169,6 +176,7 @@ definePlugin({
     },
 
     stop() {
+        display.restoreAll();
         draftPattern = "";
         draftColor = DEFAULT_COLOR;
     },
@@ -176,5 +184,42 @@ definePlugin({
     gatewayBefore: {
         MESSAGE_CREATE: processMessage,
         MESSAGE_UPDATE: processMessage,
+    },
+    gateway: display.gateway,
+    renderMessageAccessory({ message, channelId, messageId }) {
+        const original = typeof message.content === "string" ? message.content : "";
+        const entries = loadPatterns();
+        const rules = entries.map(entry => globToRegex(entry.pattern));
+        const text = rules.length && HTTP_RE.test(original) ? highlightText(original, rules) : original;
+        display.set(channelId, messageId, original, text);
+        if (!rules.length) return null;
+        const sources = [original];
+        if (settings.store.highlightEmbeds) {
+            for (const embed of message.embeds ?? []) {
+                sources.push(embed.url, embed.description);
+                for (const field of embed.fields ?? []) sources.push(field.value);
+            }
+        }
+        const hosts = new Set<string>();
+        const children: Equicord.UiNode[] = [];
+        for (const source of sources) {
+            if (typeof source !== "string") continue;
+            const visible = source.replace(/```[\s\S]*?```|`[^`\n]+`|\|\|[\s\S]*?(?:\|\||$)/g, " ");
+            for (const match of visible.matchAll(URL_RE)) {
+                const url = match[0].replace(/__$/, "");
+                const entry = entries[rules.findIndex(rule => rule.test(url))];
+                if (!entry) continue;
+                try {
+                    const host = new URL(url).hostname;
+                    if (!host || hosts.has(host)) continue;
+                    hosts.add(host);
+                    children.push({ type: "text", text: host, tooltip: url, color: entry.color || DEFAULT_COLOR, size: 12, weight: settings.store.boldUrls ? 700 : 400 });
+                } catch {
+                    continue;
+                }
+                if (children.length === 4) return { type: "row", gap: 6, children };
+            }
+        }
+        return children.length ? { type: "row", gap: 6, children } : null;
     },
 });

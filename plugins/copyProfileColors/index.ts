@@ -1,3 +1,4 @@
+import { bioTheme } from "@utils/profileTheme";
 import { addContextMenuItem } from "@api/ContextMenu";
 import { ChannelStore, SelectedChannelStore, UserProfileStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
@@ -13,8 +14,9 @@ function profileColors(userId: string, guildId?: string) {
     const profile = guildId
         ? UserProfileStore.getGuildMemberProfile(userId, guildId)
         : UserProfileStore.getUserProfile(userId);
-    if (!profile?.themeColors || profile.themeColors.length < 2) return undefined;
-    return `Primary-color #${toHex(profile.themeColors[0])}, Secondary-Color #${toHex(profile.themeColors[1])}`;
+    const colors = bioTheme(profile) ?? profile?.themeColors;
+    if (!colors || colors.length < 2) return undefined;
+    return `Primary-color #${toHex(colors[0])}, Secondary-Color #${toHex(colors[1])}`;
 }
 
 function copyColors(userId?: string, guildId?: string): { text: string; kind: "success" | "critical" | "warning"; } {

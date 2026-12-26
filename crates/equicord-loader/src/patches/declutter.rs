@@ -1,13 +1,122 @@
 use std::sync::{
     OnceLock,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use iced_x86::{Code, Mnemonic};
+use iced_x86::{Code, Instruction, Mnemonic, Register};
 
 use super::locate::{functions_referencing, x86_code};
 use crate::api::settings_model;
 use crate::utils::image::{Callees, Image};
+
+static PROFILE_TAG: OnceLock<usize> = OnceLock::new();
+
+// The profile builds an optional tag before its trigger. Follow the builder's
+// own absent-tag path so it also drops the unused element id.
+fn profile_tag(image: &Image) -> Option<usize> {
+    let mut sites = Vec::new();
+    for key in image
+        .find(b"profile-tagprofile-tag-select")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+    {
+        let Some(profile) = image.function_start(key) else {
+            continue;
+        };
+        for trigger in image
+            .find(b"profile-tag-trigger")
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+        {
+            if trigger <= key || image.function_start(trigger) != Some(profile) {
+                continue;
+            }
+            for pair in x86_code(image, key, trigger).windows(2) {
+                let [call, check] = pair else { continue };
+                if call.code() != Code::Call_rel32_64
+                    || check.code() != Code::Cmp_rm32_imm8
+                    || check.immediate8() as i8 != -3
+                {
+                    continue;
+                }
+                if let Some(site) = profile_tag_guard(image, call) {
+                    sites.push(site);
+                }
+            }
+        }
+    }
+    let [site] = sites[..] else { return None };
+    Some(site)
+}
+
+fn profile_tag_guard(image: &Image, call: &Instruction) -> Option<usize> {
+    let builder = call.near_branch_target() as usize;
+    let (start, end) = image.function_bounds(builder)?;
+    if start != builder || image.only_caller(builder) != Some(call.ip() as usize) {
+        return None;
+    }
+    absent_tag_branch(&x86_code(image, start, end))
+}
+
+fn absent_tag_branch(code: &[Instruction]) -> Option<usize> {
+    // The builder saves its output pointer before checking the optional tag.
+    // Only skip construction if the empty result goes to that same pointer.
+    let index = code
+        .iter()
+        .position(|i| i.flow_control() != iced_x86::FlowControl::Next)?;
+    let [save, test, skip, ..] = code.get(index.checked_sub(2)?..)? else {
+        return None;
+    };
+    if save.mnemonic() != Mnemonic::Mov
+        || save.op1_register() != Register::RCX
+        || save.op0_register() == Register::None
+        || test.code() != Code::Cmp_rm64_imm8
+        || test.immediate8() as i8 != -1
+        || test.memory_base() != Register::R8
+        || skip.code() != Code::Je_rel8_64
+    {
+        return None;
+    }
+    let target = code.iter().position(|i| i.ip() == skip.near_branch_target())?;
+    let [none, arg, drop, ret, ..] = &code[target..] else {
+        return None;
+    };
+    (target > index
+        && none.code() == Code::Mov_rm64_imm32
+        && none.immediate32() as i32 == -3
+        && none.memory_base() == save.op0_register()
+        && none.memory_index() == Register::None
+        && none.memory_displacement64() == 0
+        && arg.mnemonic() == Mnemonic::Mov
+        && arg.op0_register() == Register::RCX
+        && arg.op1_register() == Register::RDX
+        && drop.code() == Code::Call_rel32_64
+        && ret.mnemonic() == Mnemonic::Mov
+        && ret.op0_register() == Register::RAX
+        && ret.op1_register() == save.op0_register())
+    .then_some(skip.ip() as usize)
+}
+
+static HOVER_PREPAINT: OnceLock<usize> = OnceLock::new();
+
+fn hover_prepaint(image: &Image) -> Option<usize> {
+    let markers = functions_referencing(image, b"mana-tracked-hover");
+    if markers.len() != 1 {
+        return None;
+    }
+    image.function_start(image.only_caller(*markers.first()?)?)
+}
+
+fn apply_profile_tag() {
+    let hide = settings_model::get_or("plugins.Declutter.enabled", false)
+        && settings_model::get_or("plugins.Declutter.removeClanTag", true);
+    crate::components::gpui::surface_layers::set_hidden_profile_hover(HOVER_PREPAINT.get().copied().filter(|_| hide));
+    let Some(&site) = PROFILE_TAG.get() else { return };
+    // SAFETY: the located short JE and JMP have the same displacement.
+    if !unsafe { crate::utils::sys::write_code(site, &[if hide { 0xeb } else { 0x74 }]) } {
+        crate::log("Declutter: could not update profile tag visibility");
+    }
+}
 
 static BOOST_GOAL: OnceLock<usize> = OnceLock::new();
 
@@ -15,14 +124,19 @@ static BOOST_GOAL: OnceLock<usize> = OnceLock::new();
 // Require the skip branch to span that key but not the following actions divider.
 fn boost_goal(image: &Image) -> Option<usize> {
     let mut sites = Vec::new();
-    for label in image.find(b"boost-goaldivider-actions") {
+    let dividers: Vec<_> = image
+        .find(b"divider-actions")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
+    for label in image.find(b"boost-goal") {
         for key in image.lea_refs(label) {
             let Some(start) = image.function_start(key) else {
                 continue;
             };
-            let Some(divider) = image
-                .lea_refs(label + b"boost-goal".len())
-                .into_iter()
+            let Some(divider) = dividers
+                .iter()
+                .copied()
                 .filter(|&at| at > key && image.function_start(at) == Some(start))
                 .min()
             else {
@@ -55,10 +169,12 @@ fn decorations(image: &Image) -> Option<[usize; 2]> {
         let Some(start) = image.function_start(key) else {
             continue;
         };
-        if !image
-            .callees(start, Callees::CALLS)
-            .iter()
-            .any(|at| sprites.contains(at))
+        // Some builds inline the sprite constructor into the avatar renderer.
+        if !sprites.contains(&start)
+            && !image
+                .callees(start, Callees::CALLS)
+                .iter()
+                .any(|at| sprites.contains(at))
         {
             continue;
         }
@@ -245,6 +361,127 @@ fn apply_decorations() {
     }
 }
 
+static REBUILD_ENTRIES: AtomicBool = AtomicBool::new(false);
+type CheckEntries = unsafe extern "C-unwind" fn(usize, usize) -> u8;
+static CHECK_ENTRIES: OnceLock<CheckEntries> = OnceLock::new();
+
+// Walk from the boost entry builder to the retained list that decides whether
+// to reuse its entries. The model and the retained rows belong to this caller.
+fn channel_entries_builder(image: &Image, mask: usize) -> Option<usize> {
+    let models = functions_referencing(image, b"discord_desktop_workspace::channel_list::ChannelListModel");
+    let lists = functions_referencing(image, b"discord_desktop_channel_list::mana_list::ChannelListRetained");
+    let mut entry = image.function_start(mask)?;
+    let mut seen = std::collections::BTreeSet::new();
+    while seen.insert(entry) {
+        let build = image.only_caller(entry)?;
+        let owner = image.function_start(build)?;
+        // Stable keeps the model reference in the immediate caller of the retained list.
+        if lists.contains(&owner)
+            && (models.contains(&owner)
+                || image
+                    .only_caller(owner)
+                    .and_then(|site| image.function_start(site))
+                    .is_some_and(|caller| models.contains(&caller)))
+        {
+            return Some(build);
+        }
+        entry = owner;
+    }
+    None
+}
+
+fn channel_entries_check(image: &Image, mask: usize) -> Option<(usize, usize)> {
+    let build = channel_entries_builder(image, mask)?;
+    let (start, end) = image.function_bounds(build)?;
+    reuse_check(&x86_code(image, start, end), build)
+}
+
+fn reuse_check(code: &[Instruction], build: usize) -> Option<(usize, usize)> {
+    // The first successful check jumps over the rebuild. The rebuild path
+    // tests the same model and key again before reading the previous entries.
+    let mut sites = Vec::new();
+    let ops: Vec<_> = code.iter().filter(|ins| ins.mnemonic() != Mnemonic::Nop).collect();
+    for at in 0..ops.len() {
+        let [key, flag, model, check, test, tail @ ..] = &ops[at..] else {
+            break;
+        };
+        // With the model in a saved register, the compiler can restore it
+        // between the AL test and its branch. MOV leaves the flags intact.
+        let tail = match tail {
+            [reload, rest @ ..]
+                if model.code() == Code::Mov_rm64_r64
+                    && reload.code() == Code::Mov_r64_rm64
+                    && reload.op0_register() == model.op1_register()
+                    && reload.memory_base() == Register::RBP =>
+            {
+                rest
+            }
+            _ => tail,
+        };
+        let [skip, key2, flag2, model2, again, test2, missing, ..] = tail else {
+            continue;
+        };
+        if check.ip() as usize >= build {
+            break;
+        }
+        if check.code() != Code::Call_rel32_64
+            || again.code() != check.code()
+            || again.near_branch_target() != check.near_branch_target()
+            || key.code() != Code::Mov_r64_rm64
+            || key.op0_register() != Register::RDX
+            || key.memory_base() != Register::RBP
+            || model.op0_register() != Register::RCX
+            || !match model.code() {
+                Code::Mov_r64_rm64 => model.memory_base() == Register::RBP,
+                Code::Mov_rm64_r64 => model.op1_register().is_gpr64(),
+                _ => false,
+            }
+            || flag.code() != Code::Mov_rm8_imm8
+            || flag.memory_base() != Register::RBP
+            || key2 != key
+            || model2 != model
+            || flag2 != flag
+        {
+            continue;
+        }
+        if test.code() == Code::Test_rm8_r8
+            && test.op0_register() == Register::AL
+            && test.op1_register() == Register::AL
+            && test2 == test
+            && skip.mnemonic() == Mnemonic::Jne
+            && skip.near_branch_target() > build as u64
+            && key2.ip() == skip.next_ip()
+            && missing.mnemonic() == Mnemonic::Je
+            && (missing.next_ip()..build as u64).contains(&missing.near_branch_target())
+            && code.iter().any(|op| op.ip() == skip.near_branch_target())
+        {
+            sites.push((check.ip() as usize, check.near_branch_target() as usize));
+        }
+    }
+    let [site] = sites[..] else { return None };
+    Some(site)
+}
+
+unsafe extern "C-unwind" fn check_entries(model: usize, key: usize) -> u8 {
+    // SAFETY: the checked direct call passes the model and key and tests AL.
+    let original = CHECK_ENTRIES.get().expect("channel entry check installed");
+    let reusable = unsafe { original(model, key) };
+    // Only force a cache miss on the next check after a setting change.
+    if REBUILD_ENTRIES.load(Ordering::Acquire) && REBUILD_ENTRIES.swap(false, Ordering::AcqRel) {
+        return 0;
+    }
+    reusable
+}
+
+fn install_channel_refresh(image: &Image, mask: usize) -> Result<(), String> {
+    let (site, original) = channel_entries_check(image, mask).ok_or("channel entry cache unavailable")?;
+    crate::utils::hook::replace_direct_call(image, site, original, check_entries as *const () as usize, || {
+        // SAFETY: the two matching calls load RCX and RDX and consume a byte in AL.
+        let check = unsafe { std::mem::transmute::<usize, CheckEntries>(original) };
+        CHECK_ENTRIES.set(check).map_err(|_| "channel check already registered")
+    })
+}
+
 fn apply_boost() {
     let Some(&site) = BOOST_GOAL.get() else { return };
     let hide = settings_model::get_or("plugins.Declutter.enabled", false)
@@ -252,28 +489,111 @@ fn apply_boost() {
     // SAFETY: only the verified test's single-byte mask changes. Zero takes the normal absent-row branch.
     if !unsafe { crate::utils::sys::write_code(site, &[u8::from(!hide)]) } {
         crate::log("Declutter: could not update boost goal visibility");
+    } else if CHECK_ENTRIES.get().is_some() {
+        REBUILD_ENTRIES.store(true, Ordering::Release);
     }
 }
 
-fn changed(path: &str) {
-    let all = path == "plugins.Declutter.enabled";
-    if all || path == "plugins.Declutter.removeProfileEffect" {
-        apply_effect();
+static INVISIBLE_WARNING: OnceLock<[usize; 2]> = OnceLock::new();
+
+// The popout checks the same status range twice, first for its accessible
+// label and then for the caution icon. Both use unsigned comparisons.
+fn invisible_warning(image: &Image) -> Option<[usize; 2]> {
+    let renderers = functions_referencing(image, b"acct-status-caution");
+    if renderers.len() != 1 {
+        return None;
     }
-    if all || path == "plugins.Declutter.removeProfileFrame" {
-        apply_frames();
-    }
-    if all
-        || matches!(
-            path,
-            "plugins.Declutter.removeAvatarDecoration" | "plugins.Decor.enabled"
-        )
+    let call = image.only_caller(*renderers.first()?)?;
+    let start = image.function_start(call)?;
+    if !functions_referencing(image, b"CUSTOM_STATUS_INVISIBLE_STATUS_CAUTION").contains(&start)
+        || !functions_referencing(image, b"account-status-list-item").contains(&start)
     {
-        apply_decorations();
+        return None;
     }
-    if all || path == "plugins.Declutter.removeServerBoostInfo" {
-        apply_boost();
+    warning_checks(&x86_code(image, start, call))
+}
+
+fn warning_checks(code: &[Instruction]) -> Option<[usize; 2]> {
+    let mut sites = Vec::new();
+    for (i, block) in code.windows(4).enumerate() {
+        let [zero, save, label, omit] = block else { continue };
+        if zero.mnemonic() != Mnemonic::Xor
+            || zero.op0_register() != Register::EAX
+            || zero.op1_register() != Register::EAX
+            || save.code() != Code::Mov_rm32_r32
+            || save.op1_register() != Register::ECX
+            || save.memory_base() != Register::RBP
+            || label.code() != Code::Cmp_rm8_imm8
+            || label.op0_register() != Register::CL
+            || label.immediate8() != 2
+            || omit.mnemonic() != Mnemonic::Cmovae
+            || omit.op1_register() != Register::RAX
+        {
+            continue;
+        }
+        for row in code[i + 4..].windows(3) {
+            let [icon, output, show] = row else { continue };
+            if icon.code() == Code::Cmp_rm8_imm8
+                && icon.memory_base() == save.memory_base()
+                && icon.memory_displacement64() == save.memory_displacement64()
+                && icon.immediate8() == label.immediate8()
+                && output.mnemonic() == Mnemonic::Lea
+                && output.memory_base() == Register::RBP
+                && show.mnemonic() == Mnemonic::Setb
+                && show.memory_base() == output.op0_register()
+                && show.memory_displacement64() == 0
+            {
+                sites.push([label.next_ip() as usize - 1, icon.next_ip() as usize - 1]);
+            }
+        }
     }
+    let [pair] = sites[..] else { return None };
+    Some(pair)
+}
+
+fn apply_warning() {
+    let Some(sites) = INVISIBLE_WARNING.get() else { return };
+    let hide = settings_model::get_or("plugins.Declutter.enabled", false)
+        && settings_model::get_or("plugins.Declutter.removeInvisibleWarning", false);
+    for &site in sites {
+        // SAFETY: changing only the verified upper bounds to zero makes the
+        // display range empty without modifying the user's presence.
+        if !unsafe { crate::utils::sys::write_code(site, &[if hide { 0 } else { 2 }]) } {
+            crate::log("Declutter: could not update invisible warning");
+        }
+    }
+}
+
+fn apply_gift() {
+    let hide = settings_model::get_or("plugins.Declutter.enabled", false)
+        && settings_model::get_or("plugins.Declutter.removeGiftButton", true);
+    crate::components::gpui::surface_layers::set_hidden_gift(hide);
+}
+
+fn changed(path: &str) {
+    match path {
+        "plugins.Declutter.enabled" => {
+            apply_effect();
+            apply_frames();
+            apply_decorations();
+            apply_boost();
+            apply_profile_tag();
+            apply_warning();
+            apply_gift();
+        }
+        "plugins.Declutter.removeGiftButton" => apply_gift(),
+        "plugins.Declutter.removeInvisibleWarning" => apply_warning(),
+        "plugins.Declutter.removeClanTag" => apply_profile_tag(),
+        "plugins.Declutter.removeProfileEffect" => apply_effect(),
+        "plugins.Declutter.removeProfileFrame" => apply_frames(),
+        "plugins.Declutter.removeAvatarDecoration" | "plugins.Decor.enabled" => apply_decorations(),
+        "plugins.Declutter.removeServerBoostInfo" => apply_boost(),
+        // The renderer reads this preference when it builds each name.
+        "plugins.Declutter.removeDisplayNameStyles" => {}
+        _ => return,
+    }
+    // Native changes do not invalidate cached rows through the stylesheet registry.
+    crate::plugin_api::surface_classes::redraw();
 }
 
 pub fn install(image: &Image) -> String {
@@ -306,12 +626,21 @@ pub fn install(image: &Image) -> String {
         }
     }
     register(&EFFECT, profile_effect(image), "profile effect");
+    register(&HOVER_PREPAINT, hover_prepaint(image), "tracked hover");
+    register(&PROFILE_TAG, profile_tag(image), "profile tag");
     register(&FRAME, frame_check(image), "profile frame");
     register(&CHAT_DECORATION, chat_decoration(image), "chat decoration");
     register(&DECORATIONS, decorations(image), "avatar decoration");
-    register(&BOOST_GOAL, boost_goal(image), "boost goal");
+    register(&INVISIBLE_WARNING, invisible_warning(image), "invisible warning");
+    let boost = boost_goal(image);
+    register(&BOOST_GOAL, boost, "boost goal");
     if settings_model::get_or("plugins.Declutter.enabled", false) {
         changed("plugins.Declutter.enabled");
+    }
+    if let Some(mask) = boost
+        && let Err(error) = install_channel_refresh(image, mask)
+    {
+        crate::log(&format!("Declutter: {error}"));
     }
     settings_model::on_change(changed);
     "Declutter: registered visibility settings".into()
@@ -476,4 +805,103 @@ unsafe extern "C-unwind" fn name_preferences(out: *mut u8, app: usize) -> *mut u
         unsafe { out.add(field).write(0) };
     }
     result
+}
+
+#[cfg(test)]
+#[test]
+fn declutter_visibility_sites() {
+    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+        return;
+    };
+    let image = &image;
+    let sites = [
+        ("invisible warning", invisible_warning(image).is_some()),
+        ("boost goal", boost_goal(image).is_some()),
+        (
+            "channel list cache",
+            boost_goal(image)
+                .and_then(|site| channel_entries_check(image, site))
+                .is_some(),
+        ),
+        ("avatar decoration", decorations(image).is_some()),
+        ("chat decoration", chat_decoration(image).is_some()),
+        (
+            "library row",
+            !functions_referencing(image, b"dm-library-link").is_empty(),
+        ),
+        (
+            "family center row",
+            !functions_referencing(image, b"dm-family-center-link").is_empty(),
+        ),
+        ("tracked hover", hover_prepaint(image).is_some()),
+        ("profile tag", profile_tag(image).is_some()),
+        ("profile frame", frame_check(image).is_some()),
+        ("profile effect", profile_effect(image).is_some()),
+        ("emoji rows", emoji_rows(image).is_some()),
+        ("name preference", name_preference(image).is_some()),
+    ];
+    let missing: Vec<_> = sites
+        .iter()
+        .filter_map(|(name, found)| (!found).then_some(name))
+        .collect();
+    assert!(missing.is_empty(), "missing Declutter sites: {missing:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn declutter_rejects_incompatible_tag_cleanup() {
+    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+        return;
+    };
+    let site = profile_tag(&image).expect("profile tag branch");
+    let (start, end) = image.function_bounds(site).unwrap();
+    let mut code = x86_code(&image, start, end);
+    let skip = code.iter().find(|i| i.ip() == site as u64).unwrap();
+    let target = code.iter().position(|i| i.ip() == skip.near_branch_target()).unwrap();
+    let store = code[target];
+    code[target].set_memory_base(Register::RSP);
+    assert_eq!(absent_tag_branch(&code), None);
+    code[target] = store;
+    code[target + 2].set_code(Code::Nopd);
+    assert_eq!(absent_tag_branch(&code), None);
+}
+
+#[cfg(test)]
+#[test]
+fn declutter_requires_matching_warning_checks() {
+    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+        return;
+    };
+    let [label, icon] = invisible_warning(&image).expect("account warning");
+    let (start, end) = image.function_bounds(label).unwrap();
+    let mut code = x86_code(&image, start, end);
+    assert_eq!(warning_checks(&code), Some([label, icon]));
+    let i = code.iter().position(|ins| ins.next_ip() as usize == icon + 1).unwrap();
+    code[i].set_immediate8(1);
+    assert!(warning_checks(&code).is_none());
+    code[i].set_immediate8(2);
+    code[i].set_memory_base(Register::RSP);
+    assert!(warning_checks(&code).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn declutter_requires_the_same_cache_check_on_both_paths() {
+    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+        return;
+    };
+    let mask = boost_goal(&image).unwrap();
+    let (check, target) = channel_entries_check(&image, mask).unwrap();
+    let (start, end) = image.function_bounds(check).unwrap();
+    let mut code = x86_code(&image, start, end);
+    let second = code
+        .iter()
+        .position(|ins| {
+            ins.ip() > check as u64 && ins.code() == Code::Call_rel32_64 && ins.near_branch_target() == target as u64
+        })
+        .unwrap();
+    let build = channel_entries_builder(&image, mask).unwrap();
+    assert_eq!(reuse_check(&code, build), Some((check, target)));
+    code[second].set_near_branch64(0);
+    assert!(reuse_check(&code, build).is_none());
 }

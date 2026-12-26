@@ -4,16 +4,18 @@ import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal, showAlert } from "@utils/modal";
+import { openUserProfile } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { timestampFromSnowflake } from "../shared/snowflake";
 
 const VERIFICATION_LEVELS = ["None", "Low", "Medium", "High", "Highest"] as const;
 
-const patchGuildContextMenu: NavContextMenuPatchCallback = (children, { guildId }) => {
+const patchGuildContextMenu: NavContextMenuPatchCallback = (children, { guildId, navId }) => {
     if (!guildId) return;
     findGroupChildrenByChildId("privacy", children)?.push({
         id: "vc-server-info",
         label: "Server Info",
+        icon: navId === "guild-header-popout" ? "icons/CircleInformation.svg" : undefined,
         onClick: () => openGuildInfoModal(guildId),
     });
 };
@@ -131,20 +133,21 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
     const ignoredList = matchRelationships(getIgnoredRelationships());
 
     const meId = UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : "";
-    const allGuilds = GuildStore.getGuilds();
-    const mutualMembers: Array<{ user: Record<string, any>; count: number; }> = [];
-    for (const uid of memberIds) {
-        if (!uid || uid === meId) continue;
-        let mutualCount = 0;
-        for (const g of allGuilds) {
-            const gMembers: any[] = Array.isArray(g?.members) ? g.members : [];
-            if (gMembers.some(m => identifyMember(m) === uid)) mutualCount++;
-        }
-        if (mutualCount > 1) {
-            mutualMembers.push({ user: UserStore.getUser(uid) ?? { id: uid }, count: mutualCount });
+    const shared = new Map<string, Record<string, any>[]>();
+    for (const g of GuildStore.getGuilds()) {
+        if (!Array.isArray(g?.members)) continue;
+        for (const member of g.members) {
+            const uid = identifyMember(member);
+            if (!uid || uid === meId || !memberIds.has(uid)) continue;
+            const guilds = shared.get(uid) ?? [];
+            if (guilds.at(-1)?.id !== g.id) guilds.push(g);
+            shared.set(uid, guilds);
         }
     }
-    mutualMembers.sort((a, b) => b.count - a.count);
+    const mutualMembers = [...shared]
+        .filter(([, guilds]) => guilds.length > 1)
+        .sort(([, a], [, b]) => b.length - a.length)
+        .map(([id]) => UserStore.getUser(id) ?? { id });
 
     type TabId = "info" | "friends" | "mutual" | "blocked" | "ignored";
     let currentTab: TabId = "info";
@@ -159,7 +162,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
         ],
     });
 
-    const renderUserList = (users: Record<string, any>[], emptyText: string, extra?: (u: Record<string, any>) => string): Equicord.UiNode => {
+    const renderUserList = (users: Record<string, any>[], emptyText: string): Equicord.UiNode => {
         if (!users.length) {
             return {
                 type: "stack",
@@ -177,7 +180,14 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
             children: users.map(u => {
                 const uid = String(u.id ?? "");
                 const uname = formatUserName(u);
-                const sub = extra ? extra(u) : (u.username && u.username !== uname ? `@${u.username}` : uid);
+                const mutual = currentTab === "mutual" ? shared.get(uid) : undefined;
+                const sub = u.username && u.username !== uname ? `@${u.username}` : uid;
+                const icons: Equicord.UiNode[] = [];
+                for (const g of mutual?.slice(0, 3) ?? []) {
+                    const src = g.icon ? `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.${g.icon.startsWith("a_") ? "gif" : "webp"}?size=32` : undefined;
+                    icons.push({ type: "avatar", name: g.name || g.id, src, size: 20 });
+                }
+                if (mutual && mutual.length > 3) icons.push({ type: "text", text: "+" + (mutual.length - 3), size: 12 });
                 return {
                     type: "row",
                     align: "center",
@@ -186,6 +196,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                     paddingY: 6,
                     radius: 6,
                     hover: true,
+                    action: `user:${uid}`,
                     children: [
                         { type: "avatar", userId: uid, name: uname, size: 32 },
                         {
@@ -197,6 +208,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                                 { type: "text", text: sub, size: 12, color: "muted" },
                             ],
                         },
+                        ...icons,
                     ],
                 };
             }),
@@ -212,7 +224,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                 gap: 12,
                 paddingY: 6,
                 children: [
-                    ...(bannerUrl ? [{ type: "image", src: bannerUrl, height: 334, radius: 0 } as Equicord.UiNode] : []),
+                    ...(bannerUrl ? [{ type: "row", action: "banner", children: [{ type: "image", src: bannerUrl, height: 334, radius: 0 }] } as Equicord.UiNode] : []),
                     {
                         type: "row",
                         align: "center",
@@ -220,6 +232,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                         padding: 10,
                         radius: 8,
                         background: "surface",
+                        action: ownerId ? `user:${ownerId}` : undefined,
                         border: true,
                         children: [
                             { type: "avatar", userId: ownerId, name: ownerName, size: 36 },
@@ -273,11 +286,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
             : currentTab === "friends"
                 ? renderUserList(friendsList, "No friends in this server.")
                 : currentTab === "mutual"
-                    ? renderUserList(
-                        mutualMembers.map(m => ({ ...m.user, _mutualCount: m.count })),
-                        "No cached mutual members in this server.",
-                        u => `${u._mutualCount} mutual servers`,
-                    )
+                    ? renderUserList(mutualMembers, "No cached mutual members in this server.")
                     : currentTab === "blocked"
                         ? renderUserList(blockedList, "No blocked users in this server.")
                         : renderUserList(ignoredList, "No ignored users in this server.");
@@ -291,7 +300,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                     gap: 8,
                     children: [
                         iconUrl
-                            ? { type: "image", src: iconUrl, size: 48, radius: 0 }
+                            ? { type: "row", action: "icon", children: [{ type: "image", src: iconUrl, size: 48, radius: 0 }] }
                             : {
                                 type: "stack",
                                 width: 48,
@@ -334,6 +343,19 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
         size: "lg",
         body: buildBody(),
         onAction(action) {
+            if (action.startsWith("user:")) {
+                openUserProfile?.(action.slice(5));
+                return;
+            }
+            const src = action === "icon" ? iconUrl : action === "banner" ? bannerUrl : undefined;
+            if (src) {
+                openModal({
+                    title: name,
+                    size: "lg",
+                    body: { type: "image", src: src.replace(/size=\d+$/, "size=2048"), height: action === "icon" ? 512 : 384 },
+                });
+                return;
+            }
             if (action.startsWith("tab:")) {
                 const next = action.slice(4) as TabId;
                 if (next !== currentTab) {

@@ -71,6 +71,9 @@ static MUSIC_TICKER_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static MUSIC_ICONS_REGISTERED: OnceLock<()> = OnceLock::new();
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+static DEV_BANNER_ICONS_REGISTERED: OnceLock<()> = OnceLock::new();
+static DEV_BANNER: Mutex<Option<String>> = Mutex::new(None);
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static MUSIC_HOVER_ANIM: Mutex<Option<HoverAnimState>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
 static SPOTIFY_POLLER_STARTED: AtomicBool = AtomicBool::new(false);
@@ -99,6 +102,44 @@ const ICON_PREV: &str = "equicord/music/prev.svg";
 const ICON_NEXT: &str = "equicord/music/next.svg";
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const ICON_REPEAT: &str = "equicord/music/repeat.svg";
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const ICON_DEV_EQUICORD: &str = "equicord/devbanner/equicord.svg";
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const ICON_DEV_DISCORD: &str = "equicord/devbanner/discord.svg";
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const ICON_DEV_BANNER: &str = "equicord/devbanner/devbanner.svg";
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const ICON_DEV_CLIENT: &str = "equicord/devbanner/client.svg";
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const ICON_DEV_ELECTRON: &str = "equicord/devbanner/electron.svg";
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const ICON_DEV_CHROMIUM: &str = "equicord/devbanner/chromium.svg";
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const SVG_DEV_EQUICORD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 930 930"><path d="M836 465.5C836 670.121 670.121 836 465.5 836C260.879 836 95 670.121 95 465.5C95 260.879 260.879 95 465.5 95C670.121 95 836 260.879 836 465.5ZM242.322 465.5C242.322 588.758 342.242 688.678 465.5 688.678C588.758 688.678 688.678 588.758 688.678 465.5C688.678 342.242 588.758 242.322 465.5 242.322C342.242 242.322 242.322 342.242 242.322 465.5Z"/><path d="M584.219 465.898C584.219 531.245 531.245 584.219 465.898 584.219C440.35 584.219 416.693 576.122 397.353 562.354L260.937 644.321C451.4 528.542 329.698 492.311 204.538 566.663L348.433 480.202C347.868 475.513 347.577 470.74 347.577 465.898C347.577 400.552 400.552 347.577 465.898 347.577C491.108 347.577 514.477 355.462 533.673 368.899L627.819 312.331C610.898 294.399 591.056 279.324 569.045 267.796C534.72 249.819 496.306 241.088 457.582 242.462C418.858 243.837 381.16 255.27 348.196 275.637C315.232 296.003 288.138 324.6 269.581 358.616C262.856 370.943 257.336 383.828 253.065 397.091C240.595 435.815 209.386 470.244 168.712 470.997C128.037 471.751 93.7099 439.084 101.005 399.061C108.06 360.359 121.262 322.87 140.254 288.06C171.06 231.591 216.039 184.116 270.763 150.306C325.486 116.495 388.07 97.5155 452.356 95.2335C516.641 92.9515 580.413 107.446 637.397 137.29C694.38 167.134 742.612 211.301 777.345 265.444C812.079 319.586 832.118 381.839 835.491 446.076C838.863 510.313 825.452 574.322 796.579 631.804C778.78 667.239 755.483 699.439 727.687 727.279C698.944 756.068 652.543 746.455 629.998 712.591C607.453 678.727 617.982 633.466 642.711 601.164C651.181 590.1 658.628 578.224 664.932 565.676C682.324 531.051 690.402 492.494 688.371 453.799C687.303 433.462 683.462 413.454 677.02 394.312L583.246 450.657C583.889 455.647 584.219 460.734 584.219 465.898ZM260.937 644.321C258.599 645.742 256.214 647.175 253.783 648.619L260.937 644.321Z"/><path d="M470.711 406.73C493.342 393.132 522.712 400.455 536.311 423.086C549.909 445.718 542.587 475.088 519.955 488.687L253.783 648.619L204.538 566.663L470.711 406.73Z"/></svg>"#;
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const SVG_DEV_DISCORD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M13.545 2.907a13.227 13.227 0 0 0-3.257-1.011.05.05 0 0 0-.052.025c-.141.25-.297.577-.406.833a12.19 12.19 0 0 0-3.658 0 8.258 8.258 0 0 0-.412-.833.051.051 0 0 0-.052-.025c-1.125.194-2.22.534-3.257 1.011a.041.041 0 0 0-.021.018C.356 6.024-.213 9.047.066 12.032c.001.014.01.028.021.037a13.276 13.276 0 0 0 3.995 2.02.05.05 0 0 0 .056-.019c.308-.42.582-.863.818-1.329a.05.05 0 0 0-.01-.059.051.051 0 0 0-.018-.011 8.875 8.875 0 0 1-1.248-.595.05.05 0 0 1-.02-.066.051.051 0 0 1 .015-.019c.084-.063.168-.129.248-.195a.05.05 0 0 1 .051-.007c2.619 1.196 5.454 1.196 8.041 0a.052.052 0 0 1 .053.007c.08.066.164.132.248.195a.051.051 0 0 1-.004.085 8.254 8.254 0 0 1-1.249.594.05.05 0 0 0-.03.03.052.052 0 0 0 .003.041c.24.465.515.909.817 1.329a.05.05 0 0 0 .056.019 13.235 13.235 0 0 0 4.001-2.02.049.049 0 0 0 .021-.037c.334-3.451-.559-6.449-2.366-9.106a.034.034 0 0 0-.02-.019Zm-8.198 7.307c-.789 0-1.438-.724-1.438-1.612 0-.889.637-1.613 1.438-1.613.807 0 1.45.73 1.438 1.613 0 .888-.637 1.612-1.438 1.612Zm5.316 0c-.788 0-1.438-.724-1.438-1.612 0-.889.637-1.613 1.438-1.613.807 0 1.451.73 1.438 1.613 0 .888-.631 1.612-1.438 1.612Z"/></svg>"#;
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const SVG_DEV_BANNER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path d="M6.99471698,9.67522659 C8.47108874,9.67522659 9.66792453,8.47748685 9.66792453,7 C9.66792453,5.52251315 8.47108874,4.32477341 6.99471698,4.32477341 C5.51834522,4.32477341 4.32150943,5.52251315 4.32150943,7 C4.32150943,8.47748685 5.51834522,9.67522659 6.99471698,9.67522659 Z M6.99471698,2.67522659 C8.18867925,2.67522659 9.26641509,3.16163142 10.0483019,3.94410876 L11.9396226,2.05135952 C10.6822642,0.782477341 8.92830189,0 6.99471698,0 C3.12754717,0 0,3.14048338 0,7 L2.67320755,7 C2.67320755,4.6102719 4.60679245,2.67522659 6.99471698,2.67522659 Z M11.3267925,7 C11.3267925,9.3897281 9.39320755,11.3247734 7.00528302,11.3247734 C5.81132075,11.3247734 4.73358491,10.8383686 3.94113208,10.0558912 L2.04981132,11.9486405 C3.31773585,13.2175227 5.06113208,14 6.99471698,14 C10.8618868,14 14,10.8595166 14,7 L11.3267925,7 Z"/></svg>"#;
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const SVG_DEV_CLIENT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 2.5c-1.103 0-2 .897-2 2v11c0 1.104.897 2 2 2h7v2H7v2h10v-2h-4v-2h7c1.103 0 2-.896 2-2v-11c0-1.103-.897-2-2-2H4Zm16 2v9H4v-9h16Z"/></svg>"#;
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const SVG_DEV_ELECTRON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2.648 11.678c-1.038-1.81-1.249-3.504-.511-4.781.988-1.712 3.468-2.31 6.604-1.739a.322.322 0 1 1-.115.633c-2.9-.528-5.111.005-5.932 1.428-.605 1.047-.423 2.509.512 4.14a.322.322 0 1 1-.558.32zm14.92-6.069c1.835.024 3.156.596 3.751 1.626.82 1.419.18 3.595-1.718 5.837a.322.322 0 1 0 .49.416c2.054-2.426 2.771-4.866 1.785-6.575-.726-1.257-2.26-1.92-4.299-1.947a.322.322 0 1 0-.008.643zm-1.854 15.239a.322.322 0 0 0-.442.11c-.934 1.553-2.08 2.399-3.26 2.399-1.642 0-3.208-1.647-4.2-4.418a.322.322 0 1 0-.606.217C8.279 22.154 10.036 24 12.01 24c1.44 0 2.773-.982 3.813-2.71a.322.322 0 0 0-.11-.442zm7.356-2.594a1.54 1.54 0 0 1-2.436 1.25c-2.455 1.445-7.146.71-11.56-1.84-1.88-1.085-3.527-2.392-4.795-3.785a.322.322 0 1 1 .476-.433c1.222 1.343 2.817 2.609 4.64 3.661 4.167 2.406 8.553 3.12 10.797 1.906a1.54 1.54 0 1 1 2.878-.759zm-19.062 0a1.54 1.54 0 1 1-2.285-1.345c-.233-2.877 2.79-6.734 7.36-9.372 1.898-1.096 3.874-1.874 5.731-2.271a.322.322 0 0 1 .135.628c-1.79.384-3.703 1.137-5.545 2.2-4.304 2.485-7.148 6.067-7.048 8.627.038-.003.075-.006.113-.006.85 0 1.54.69 1.54 1.54zM10.472 1.54a1.54 1.54 0 0 1 3.078 0c0 .023-.002.045-.003.067 2.549 1.317 4.32 5.81 4.32 11.003 0 2.135-.298 4.184-.854 5.96a.322.322 0 1 1-.614-.192c.536-1.712.825-3.697.825-5.768 0-4.89-1.626-9.095-3.847-10.363a1.538 1.538 0 0 1-2.905-.707zm1.304 9.981a1.114 1.114 0 1 0 .47 2.178 1.114 1.114 0 0 0-.47-2.178z"/></svg>"#;
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const SVG_DEV_CHROMIUM: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path d="M188.8,255.93A67.2,67.2,0,1,0,256,188.75,67.38,67.38,0,0,0,188.8,255.93Z"/><path d="M476.75,217.79s0,0,0,.05a206.63,206.63,0,0,0-7-28.84h-.11a202.16,202.16,0,0,1,7.07,29h0a203.5,203.5,0,0,0-7.07-29H314.24c19.05,17,31.36,40.17,31.36,67.05a86.55,86.55,0,0,1-12.31,44.73L231,478.45a2.44,2.44,0,0,1,0,.27V479h0v-.26A224,224,0,0,0,256,480c6.84,0,13.61-.39,20.3-1a222.91,222.91,0,0,0,29.78-4.74C405.68,451.52,480,362.4,480,255.94A225.25,225.25,0,0,0,476.75,217.79Z"/><path d="M256,345.5c-33.6,0-61.6-17.91-77.29-44.79L76,123.05l-.14-.24A224,224,0,0,0,207.4,474.55l0-.05,77.69-134.6A84.13,84.13,0,0,1,256,345.5Z"/><path d="M91.29,104.57l77.35,133.25A89.19,89.19,0,0,1,256,166H461.17a246.51,246.51,0,0,0-25.78-43.94l.12.08A245.26,245.26,0,0,1,461.17,166h.17a245.91,245.91,0,0,0-25.66-44,2.63,2.63,0,0,1-.35-.26A223.93,223.93,0,0,0,91.14,104.34l.14.24Z"/></svg>"#;
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn ensure_dev_banner_icons() {
+    DEV_BANNER_ICONS_REGISTERED.get_or_init(|| {
+        crate::components::artwork::add(ICON_DEV_EQUICORD, SVG_DEV_EQUICORD);
+        crate::components::artwork::add(ICON_DEV_DISCORD, SVG_DEV_DISCORD);
+        crate::components::artwork::add(ICON_DEV_BANNER, SVG_DEV_BANNER);
+        crate::components::artwork::add(ICON_DEV_CLIENT, SVG_DEV_CLIENT);
+        crate::components::artwork::add(ICON_DEV_ELECTRON, SVG_DEV_ELECTRON);
+        crate::components::artwork::add(ICON_DEV_CHROMIUM, SVG_DEV_CHROMIUM);
+    });
+}
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const SVG_SHUFFLE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>"#;
@@ -622,6 +663,105 @@ fn refresh_music_playing_flag() {
     }
 }
 
+pub fn set_dev_banner(val: &Value) {
+    let mut guard = DEV_BANNER.lock().unwrap_or_else(|e| e.into_inner());
+    let next = val
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    if *guard == next {
+        return;
+    }
+    *guard = next;
+    drop(guard);
+    request_main_thread_redraw();
+}
+
+#[cfg(test)]
+pub(crate) fn dev_banner_text() -> Option<String> {
+    DEV_BANNER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn active_dev_banner() -> Option<String> {
+    if !settings_model::get_or("plugins.DiscordDevBanner.enabled", false) {
+        return None;
+    }
+    DEV_BANNER.lock().ok().and_then(|g| g.clone())
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn dev_banner_icon(token: &str) -> Option<&'static str> {
+    match token {
+        "{equicordIcon}" => Some(ICON_DEV_EQUICORD),
+        "{discordIcon}" => Some(ICON_DEV_DISCORD),
+        "{devbannerIcon}" => Some(ICON_DEV_BANNER),
+        "{clientIcon}" => Some(ICON_DEV_CLIENT),
+        "{electronIcon}" => Some(ICON_DEV_ELECTRON),
+        "{chromiumIcon}" => Some(ICON_DEV_CHROMIUM),
+        _ => None,
+    }
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn build_dev_banner_div(g: &Gpui, text: &str) -> Div {
+    ensure_dev_banner_icons();
+    let zoom = crate::components::gpui::zoom();
+    let top_radius = u64::from((8.0 * zoom).to_bits()) << 32;
+    let mut banner = g.style(g.flex_col(g.flex(g.div())), |style| {
+        style.width(1.0);
+        style.px::<1>(style.layout.padding, 6.0);
+        style.px::<1>(style.layout.padding + 8, 10.0);
+        style.px::<1>(style.layout.padding + 16, 6.0);
+        style.px::<1>(style.layout.padding + 24, 10.0);
+        style.px::<2>(style.layout.gap, 2.0);
+        style.put(style.layout.align_items, 4u8);
+        style.put(style.layout.justify_content, 4u8);
+        style.put(style.layout.corner_radii, [top_radius, top_radius, 0, 0]);
+        style.background([0.96, 0.16, 0.22, 0.92]);
+    });
+    for line in text.lines() {
+        let mut row = g.style(g.flex(g.div()), |style| {
+            style.px::<2>(style.layout.gap, 5.0);
+            style.put(style.layout.align_items, 4u8);
+            style.put(style.layout.justify_content, 4u8);
+        });
+        let mut rest = line;
+        while !rest.is_empty() {
+            let next_token = [
+                "{equicordIcon}",
+                "{discordIcon}",
+                "{devbannerIcon}",
+                "{clientIcon}",
+                "{electronIcon}",
+                "{chromiumIcon}",
+            ]
+            .into_iter()
+            .filter_map(|token| rest.find(token).map(|at| (at, token)))
+            .min_by_key(|&(at, _)| at);
+            let (before, token) = match next_token {
+                Some((at, token)) => (&rest[..at], Some(token)),
+                None => (rest, None),
+            };
+            let trimmed = before.trim();
+            if !trimmed.is_empty() {
+                row = g.child(row, g.text(trimmed, 12.0, 600.0, [0.0, 0.0, 0.95, 1.0]));
+            }
+            let Some(token) = token else { break };
+            if let Some(asset) = dev_banner_icon(token) {
+                row = g.child(
+                    row,
+                    g.hover_icon(asset, 14.0, [0.0, 0.0, 0.95, 1.0], [0.0, 0.0, 1.0, 1.0]),
+                );
+            }
+            rest = &rest[before.len() + token.len()..];
+        }
+        banner = g.child(banner, row);
+    }
+    banner
+}
+
 pub fn set_music_lyrics(val: &Value) {
     let mut guard = LYRICS_STATE.lock().unwrap_or_else(|e| e.into_inner());
     if val.is_null() {
@@ -937,6 +1077,18 @@ fn on_music_seek(pct: f32, app: *mut c_void) {
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn on_music_action_with_app(action: &'static str, app: *mut c_void) {
+    if action == "music:info" {
+        if let Some((track, true, _)) = active_music_track() {
+            crate::bridge::dispatch_event(
+                "equicord:music-info",
+                json!({
+                    "service": track.service, "title": track.title, "artist": track.artist,
+                    "album": track.album, "link": track.link, "cover": track.artwork_asset
+                }),
+            );
+        }
+        return;
+    }
     let is_spotify = SPOTIFY_STATE
         .lock()
         .ok()
@@ -1308,6 +1460,7 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             style.px::<2>(style.layout.gap, 10.0);
             style.put(style.layout.align_items, 4u8); // Center
         });
+        let top_row = g.attach_right_click(top_row, "music:info", on_music_action_with_app);
         card = g.child(card, g.child(g.child(top_row, art_slot), info));
 
         // Row 2: Scrubber Progress Bar + Timestamps (`00:10` .. `02:16`)
@@ -1471,11 +1624,19 @@ fn on_user_area_right_click(arg: &'static str, _app: *mut c_void) {
 #[cfg(target_arch = "aarch64")]
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub fn attach_user_panels_overlays(orig_any: [u64; 4], app: *mut c_void) {
-    let Some((track, show_player, show_lyrics)) = pending_overlays(app) else {
+    if !app.is_null() {
+        LAST_USER_PANELS_APP.store(app as usize, Ordering::Release);
+    }
+    if !gpui::is_ready() {
         return;
-    };
+    }
     let g = Gpui;
-    let _ = g.append_to_any_div(orig_any, || build_music_player_div(&g, track, show_player, show_lyrics));
+    if let Some((track, show_player, show_lyrics)) = active_music_track() {
+        let _ = g.append_to_any_div(orig_any, || build_music_player_div(&g, track, show_player, show_lyrics));
+    }
+    if let Some(banner) = active_dev_banner() {
+        let _ = g.append_to_any_div(orig_any, || build_dev_banner_div(&g, &banner));
+    }
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
@@ -1974,15 +2135,22 @@ extern "C-unwind" fn panels_child_detour(out: *mut Div, host: *mut Div, child: u
 
 #[cfg(target_arch = "x86_64")]
 fn attach_overlays(out: *mut Div) {
-    let Some((track, show_player, show_lyrics)) = pending_overlays(core::ptr::null_mut()) else {
+    let music = pending_overlays(core::ptr::null_mut());
+    let banner = active_dev_banner();
+    if music.is_none() && banner.is_none() {
         return;
-    };
+    }
     let g = Gpui;
     Gpui::enter_render_guard();
     // SAFETY: the original wrote the Div to `out`, and it moves out of `out` and back into it.
     let mut host = unsafe { out.read_unaligned() };
     host = g.style(host, |style| style.put(style.layout.overflow, [0u8; 2]));
-    host = g.child(host, build_music_player_div(&g, track, show_player, show_lyrics));
+    if let Some((track, show_player, show_lyrics)) = music {
+        host = g.child(host, build_music_player_div(&g, track, show_player, show_lyrics));
+    }
+    if let Some(banner) = banner {
+        host = g.child(host, build_dev_banner_div(&g, &banner));
+    }
     // SAFETY: as above.
     unsafe { out.write_unaligned(host) };
     Gpui::leave_render_guard();
@@ -2226,7 +2394,13 @@ mod tests {
                     }
                     (target, 8)
                 }
-                Site::LastChild(target, render, _) => {
+                Site::LastChild(target, render, call) => {
+                    assert!(
+                        image
+                            .branches_of(render, Callees::DIRECT_AND_SLOT_CALLS)
+                            .contains(&(call, target)),
+                        "{variable}"
+                    );
                     assert!(render_window(&image, render).is_ok(), "{variable}");
                     let inline = locate_inline(&image).unwrap();
                     assert_eq!(

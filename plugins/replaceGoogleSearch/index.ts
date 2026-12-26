@@ -70,18 +70,16 @@ definePlugin({
             const customEngineURL = settings.store.customEngineURL.trim();
             const { replacementEngine } = settings.store;
 
-            const hasCustomEngine = Boolean(customEngineName && customEngineURL);
-            const hasValidReplacementEngine = replacementEngine !== "off" && !(replacementEngine === "custom" && !hasCustomEngine);
-
-            const Engines = { ...DefaultEngines };
-            if (hasCustomEngine) Engines[customEngineName] = customEngineURL;
-
-            if (hasValidReplacementEngine) {
-                const name = replacementEngine === "custom" ? customEngineName : replacementEngine;
+            const hasCustomEngine = customEngineName && /^https?:\/\//i.test(customEngineURL) && URL.canParse(customEngineURL);
+            const engines = new Map(Object.entries(DefaultEngines));
+            if (hasCustomEngine) engines.set(customEngineName, customEngineURL);
+            const name = replacementEngine === "custom" ? customEngineName : replacementEngine;
+            const replacement = engines.get(name);
+            if (replacement && replacementEngine !== "off" && (replacementEngine !== "custom" || hasCustomEngine)) {
                 group[index] = {
                     id: "vc-search-custom-engine",
                     label: `Search with ${name}`,
-                    onClick: () => search(selectedText, Engines[name]),
+                    onClick: () => search(selectedText, replacement),
                 };
                 return;
             }
@@ -90,10 +88,11 @@ definePlugin({
                 id: "vc-search-text",
                 label: "Search Text",
                 icon: "icons/MagnifyingGlass.svg",
-                children: Object.keys(Engines).map(engine => ({
+                children: Array.from(engines, ([engine, url]) => ({
                     id: `vc-search-content-${engine}`,
                     label: engine,
-                    onClick: () => search(selectedText, Engines[engine]),
+                    icon: url === DefaultEngines.Google ? "icons/GoogleNeutral.svg" : url === DefaultEngines.Reddit ? "icons/RedditNeutral.svg" : undefined,
+                    onClick: () => search(selectedText, url),
                 })),
             };
         },
