@@ -144,9 +144,7 @@ extern "C-unwind" fn split_asset_detour(
     quality: usize,
     webp: usize,
 ) -> Words<3> {
-    // SAFETY: set before the entry is patched.
     let original: SplitAsset = unsafe { std::mem::transmute(ASSET.load(Ordering::Acquire)) };
-    // SAFETY: Phoenix lends both for the call.
     let (name, mut options) = unsafe {
         (
             std::str::from_utf8_unchecked(std::slice::from_raw_parts(path, path_len)),
