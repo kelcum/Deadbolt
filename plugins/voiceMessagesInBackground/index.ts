@@ -28,7 +28,6 @@ interface ActiveBackgroundVoice {
 let pluginRunning = false;
 let voicePlaybackSpeed = 1;
 let active: ActiveBackgroundVoice | null = null;
-let endTimer: number | null = null;
 
 function formatSecs(seconds: number): string {
     const clamped = Math.max(0, Math.floor(seconds));
@@ -42,31 +41,6 @@ function currentPosition(state: ActiveBackgroundVoice): number {
     const elapsed = ((Date.now() - state.updatedAt) / 1000) * state.speed;
     const pos = state.positionSecs + elapsed;
     return state.durationSecs > 0 ? Math.min(pos, state.durationSecs) : pos;
-}
-
-function clearEndTimer(): void {
-    if (endTimer !== null) {
-        clearTimeout(endTimer);
-        endTimer = null;
-    }
-}
-
-function scheduleEndTimer(): void {
-    clearEndTimer();
-    if (!active || active.paused || active.durationSecs <= 0) return;
-    const remainingSecs = active.durationSecs - currentPosition(active);
-    if (remainingSecs <= 0.05) {
-        stopPlayback();
-        return;
-    }
-    const ms = Math.max(50, Math.ceil((remainingSecs / active.speed) * 1000));
-    const target = active;
-    endTimer = setTimeout(() => {
-        endTimer = null;
-        if (active === target && !target.paused) {
-            stopPlayback();
-        }
-    }, ms);
 }
 
 function findVoiceMeta(msg: Record<string, any> | undefined, fallbackChannelId?: string): VoiceAttachmentMeta | null {
@@ -87,21 +61,25 @@ function findVoiceMeta(msg: Record<string, any> | undefined, fallbackChannelId?:
 
 function stopPlayback(): void {
     closeControls();
-    clearEndTimer();
-    if (!active) return;
-    try {
-        active.player.stop();
-        active.player.delete();
-    } catch {
-        // ignore cleanup errors
-    }
+    active?.player.delete();
     active = null;
 }
 
 function startPlayback(meta: VoiceAttachmentMeta, speed = voicePlaybackSpeed): void {
     stopPlayback();
     voicePlaybackSpeed = speed;
-    const player = createAudioPlayer(meta.url, { speed, persistent: true });
+    const player = createAudioPlayer(meta.url, {
+        speed,
+        persistent: true,
+        onEnded() {
+            if (active?.player === player) stopPlayback();
+        },
+        onError() {
+            if (active?.player !== player) return;
+            stopPlayback();
+            showToast?.("Could not play the voice message.", "danger");
+        },
+    });
     player.play();
     active = {
         url: meta.url,
@@ -113,7 +91,11 @@ function startPlayback(meta: VoiceAttachmentMeta, speed = voicePlaybackSpeed): v
         paused: false,
         player,
     };
-    scheduleEndTimer();
+    void player.duration?.then(duration => {
+        if (active?.player !== player || !(duration > 0)) return;
+        active.durationSecs = duration;
+        controls?.update({ body: playerBody(active) });
+    }).catch(() => {});
 }
 
 function togglePlayback(): void {
@@ -122,13 +104,11 @@ function togglePlayback(): void {
         active.updatedAt = Date.now();
         active.player.play();
         active.paused = false;
-        scheduleEndTimer();
     } else {
         active.positionSecs = currentPosition(active);
         active.updatedAt = Date.now();
         active.player.pause();
         active.paused = true;
-        clearEndTimer();
     }
     if (active) controls?.update({ body: playerBody(active) });
 }
@@ -189,7 +169,6 @@ function openControls() {
                 state.player.seek(state.positionSecs);
             } else return;
             state.updatedAt = Date.now();
-            scheduleEndTimer();
             controls?.update({ body: playerBody(state) });
         },
         onClose() {
@@ -260,6 +239,8 @@ definePlugin({
     start() {
         pluginRunning = true;
     },
+
+    gateway: { READY: stopPlayback },
 
     stop() {
         pluginRunning = false;

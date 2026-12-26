@@ -88,6 +88,21 @@ function updateOccupant(userId: string, newChannel: string | null): void {
     }
 }
 
+function recordGuilds(guilds?: { voice_states?: { user_id?: string; channel_id?: string | null }[] }[]): void {
+    if (!Array.isArray(guilds)) return;
+    for (const g of guilds) {
+        if (Array.isArray(g?.voice_states)) {
+            for (const vs of g.voice_states) {
+                if (typeof vs?.user_id === "string") {
+                    updateOccupant(vs.user_id, typeof vs.channel_id === "string" ? vs.channel_id : null);
+                }
+            }
+        }
+    }
+    const channelId = selfId ? userChannel.get(selfId) : undefined;
+    if (channelId && !trackedChannelId) startTracking(channelId);
+}
+
 definePlugin({
     name: "VoiceStats",
     description: "Shows how long you've spent in voice with each user in their profile",
@@ -150,17 +165,13 @@ definePlugin({
     gateway: {
         READY(data: { user?: { id?: string }; guilds?: { voice_states?: { user_id?: string; channel_id?: string | null }[] }[] }) {
             if (typeof data?.user?.id === "string") selfId = data.user.id;
-            if (Array.isArray(data?.guilds)) {
-                for (const g of data.guilds) {
-                    if (Array.isArray(g?.voice_states)) {
-                        for (const vs of g.voice_states) {
-                            if (typeof vs?.user_id === "string") {
-                                updateOccupant(vs.user_id, typeof vs.channel_id === "string" ? vs.channel_id : null);
-                            }
-                        }
-                    }
-                }
-            }
+            stopTracking();
+            channelOccupants.clear();
+            userChannel.clear();
+            recordGuilds(data?.guilds);
+        },
+        READY_SUPPLEMENTAL(data: { guilds?: { voice_states?: { user_id?: string; channel_id?: string | null }[] }[] }) {
+            recordGuilds(data?.guilds);
         },
         GUILD_CREATE(g: { voice_states?: { user_id?: string; channel_id?: string | null }[] }) {
             if (Array.isArray(g?.voice_states)) {

@@ -279,7 +279,7 @@ function setAutoTranslate(active: boolean) {
             ],
         });
         const modal = openModal({
-            title: "Equicord Auto-Translate Enabled",
+            title: "Deadbolt Auto-Translate Enabled",
             size: "md",
             body: body(),
             footer: [

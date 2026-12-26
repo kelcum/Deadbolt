@@ -311,6 +311,9 @@ definePlugin({
                 selfId = uid;
                 recordUser(uid, data.user.username || "You", data.user.global_name);
             }
+            userChannels.clear();
+            userMute.clear();
+            userDeaf.clear();
             if (Array.isArray(data?.guilds)) {
                 for (const g of data.guilds) recordGuild(g);
             }

@@ -274,6 +274,7 @@ async function backfillRecentActivity() {
 
         try {
             const { body: messages } = await RestAPI.get<any[]>({ url: `/channels/${channel.id}/messages`, query: { limit: 100 } });
+            if (UserStore.getCurrentUser()?.id !== me) return;
             const todayActivity = new Set<string>();
             for (const message of messages ?? []) {
                 const authorId = message.author?.id;

@@ -99,7 +99,7 @@ const settings = definePluginSettings({
             };
         },
         onAction(action: string) {
-            if (action === "test") forward("Hello from Equicord!", "This is a test notification!");
+            if (action === "test") forward("Hello from Deadbolt!", "This is a test notification!");
         },
     },
 });

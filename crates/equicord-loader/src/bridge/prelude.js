@@ -1594,7 +1594,7 @@
         notifications: Object.freeze({
             show(data) {
                 const payload = typeof data === "string"
-                    ? { title: "Equicord", body: data }
+                    ? { title: "Deadbolt", body: data }
                     : {
                         title: String(data?.title ?? ""),
                         body: String(data?.body ?? ""),
@@ -2483,7 +2483,7 @@
                     alert(title, body = "") {
                         const opts = typeof title === "object" && title !== null ? title : { title: String(title ?? ""), body: String(body ?? "") };
                         const res = JSON.parse(host.modalOp("alert", JSON.stringify({
-                            title: String(opts.title ?? "Equicord"),
+                            title: String(opts.title ?? "Deadbolt"),
                             body: String(opts.body ?? opts.message ?? ""),
                         })));
                         return Boolean(res.ok);

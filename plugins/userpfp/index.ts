@@ -130,6 +130,7 @@ definePlugin({
         },
     },
     renderProfileSection: {
+        includeModal: true,
         async render({ userId }) {
             const token = generation;
             await ready;

@@ -111,7 +111,12 @@ definePlugin({
 
     gateway: {
         READY(data: { user?: { id?: string; }; sessions?: { status?: string; activities?: unknown; }[]; }) {
-            if (typeof data?.user?.id === "string") selfId = data.user.id;
+            if (typeof data?.user?.id === "string" && data.user.id !== selfId) {
+                selfId = data.user.id;
+                lastStatus = null;
+                savedStatus = null;
+                playingGame = false;
+            }
             if (!lastStatus && Array.isArray(data?.sessions) && typeof data.sessions[0]?.status === "string") {
                 lastStatus = data.sessions[0].status;
             }

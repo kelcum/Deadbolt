@@ -15,6 +15,7 @@ let selfDeaf = false;
 let lastFiredChannel: string | null = null;
 let lastFiredAt = 0;
 let disconnectInFlight = false;
+let resending = false;
 let disconnectTimer: number | null = null;
 
 function playConfiguredExitSound(channelId: string): Promise<void> {
@@ -318,6 +319,7 @@ definePlugin({
         lastFiredChannel = null;
         lastFiredAt = 0;
         disconnectInFlight = false;
+        resending = false;
     },
 
     gatewaySendBefore: {
@@ -328,6 +330,7 @@ definePlugin({
                 return;
             }
             if (disconnectInFlight) return false;
+            if (resending) return;
             const soundId = settings.store.soundId.trim();
             if (!soundId || !settings.store.soundGuildId.trim() || !currentVoiceChannel || selfDeaf || data.self_deaf) {
                 return;
@@ -350,8 +353,11 @@ definePlugin({
                     disconnectInFlight = false;
                     if (!running || currentVoiceChannel !== leavingChannel || selfId !== leavingUser) return;
                     try {
+                        resending = true;
                         sendGatewayPayload(4, deferredPayload);
-                    } catch {}
+                    } catch {
+                        resending = false;
+                    }
                 }, 150);
             });
             return false;
@@ -376,10 +382,11 @@ definePlugin({
             const prevChannel = currentVoiceChannel;
             const nextChannel = typeof vs.channel_id === "string" ? vs.channel_id : null;
             currentVoiceChannel = nextChannel;
-            if (prevChannel && !nextChannel && !disconnectInFlight && !vs.self_deaf && !vs.deaf) {
+            if (prevChannel && !nextChannel && !disconnectInFlight && !resending && !vs.self_deaf && !vs.deaf) {
                 void playConfiguredExitSound(prevChannel);
             }
             selfDeaf = Boolean(vs.self_deaf || vs.deaf);
+            resending = false;
         },
     },
 });

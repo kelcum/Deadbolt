@@ -55,6 +55,7 @@ let activeChannelId = "";
 let previousChannelId = "";
 let sidebarMessages: Record<string, any>[] = [];
 let request = 0;
+let account: string | undefined;
 
 function canOpenChannel(channelId: string): boolean {
     const ch = ChannelStore.getChannel(channelId);
@@ -300,6 +301,7 @@ definePlugin({
 
     start() {
         running = true;
+        account = UserStore.getCurrentUser()?.id;
         if (settings.store.persistPopoutWindows && Array.isArray(settings.store.persistedPopoutWindowIds)) {
             for (const id of settings.store.persistedPopoutWindowIds) {
                 if (typeof id === "string" && id) openPopoutChannelIds.add(id);
@@ -342,6 +344,13 @@ definePlugin({
     },
 
     gateway: {
+        READY(data) {
+            if (account && data?.user?.id && data.user.id !== account) {
+                closeSidebar();
+                previousChannelId = "";
+            }
+            account = data?.user?.id ?? account;
+        },
         CHANNEL_DELETE(channel) {
             const id = String(channel?.id ?? "");
             if (!id) return;

@@ -84,6 +84,7 @@ async function patchGuilds(guildIds: string[], patch: Record<string, any>, label
         } catch {
             // Continue updating remaining guilds in the folder.
         }
+        await new Promise(resolve => setTimeout(resolve, 250));
     }
     showToast?.(`${label} (${changed} ${changed === 1 ? "server" : "servers"}).`, changed > 0 ? "success" : "info");
 }
@@ -129,7 +130,7 @@ const notificationSettingsContext: NavContextMenuPatchCallback = (children, { gu
     }
 
     const changeNotif = (target: UserNotificationSetting) => {
-        const targets = states.filter(s => s.state.message_notifications !== target).map(s => s.id);
+        const targets = states.filter(s => guildSettings.get(s.id)?.message_notifications !== target).map(s => s.id);
         void patchGuilds(targets, { message_notifications: target }, `Updated notifications for ${folder.name}`);
     };
 
