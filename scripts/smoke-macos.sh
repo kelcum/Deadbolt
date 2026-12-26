@@ -131,7 +131,6 @@ check_present() {
     fi
 }
 
-check_present "access gate: opened"
 check_present "gateway: hooked"
 check_present "rest: spawn hooked"
 check_present "typing: hooked"

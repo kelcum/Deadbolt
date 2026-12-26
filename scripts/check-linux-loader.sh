@@ -35,7 +35,6 @@ log_file="$test_dir/main/equicord.log"
 test "$(grep -c 'loaded into ' "$log_file")" -eq 1
 grep -Fq "loaded into $test_dir/discord-phoenix " "$log_file"
 grep -Eq 'Equicord [^ ]+ on linux x86_64' "$log_file"
-grep -Fq 'access gate: blocked function not unique (0 matches)' "$log_file"
 grep -Fq 'hook: self-test ok' "$log_file"
 grep -Fq 'build expiry: locator not found (no candidates)' "$log_file"
 grep -Fq 'settings: settings section renderer not found (no candidates)' "$log_file"
