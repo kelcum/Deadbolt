@@ -10,10 +10,11 @@ use crate::utils::arguments;
 use crate::utils::flow::{self, Value};
 use crate::utils::hook::replace_direct_call;
 use crate::utils::image::{Callees, Image};
-use crate::utils::ops::Op;
+use crate::utils::ops::{Op, Target};
 
 const ENABLED: u64 = 1 << 40;
 const FIELD: u64 = 255 * ENABLED;
+const IS_ON: &[u8] = &[0x48, 0xc1, 0xea, 40, 0x84, 0xd2, 0x0f, 0x95, 0xc0, 0x20, 0xc8, 0xc3];
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 fn locate(image: &Image) -> Option<(usize, [usize; 2])> {
@@ -47,6 +48,7 @@ fn locate(image: &Image) -> Option<(usize, [usize; 2])> {
                     let mut forwarded = false;
                     let mut mask = false;
                     let mut bit = false;
+                    let mut asked = false;
                     flow::walk::<()>(image, start, end, |insn, state| {
                         if let Op::Branch(skip) = insn.op
                             && insn.at < site
@@ -60,6 +62,9 @@ fn locate(image: &Image) -> Option<(usize, [usize; 2])> {
                         if insn.at == site {
                             forwarded = state.argument(0) == Value::Argument(0);
                         } else if insn.at > site {
+                            asked |= matches!(insn.op, Op::Call(Target::Direct(check)) if image.read(check, IS_ON.len()) == Some(IS_ON))
+                                && state.argument(0) == Value::Constant(1)
+                                && state.argument(1) == Value::Returned(Some(target));
                             mask |= matches!(insn.op, Op::Immediate { value: FIELD, .. } | Op::And { imm: FIELD, .. });
                             bit |= state.test(insn).is_some_and(|test| {
                                 test.and
@@ -78,7 +83,7 @@ fn locate(image: &Image) -> Option<(usize, [usize; 2])> {
                     }
                     if let Some(check) = gate
                         && forwarded
-                        && (idx == 1 || mask && bit)
+                        && (idx == 1 || mask && bit || asked)
                     {
                         found.insert((site, target, check));
                     }
