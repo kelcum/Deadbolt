@@ -243,13 +243,13 @@ fn locate_adapter(image: &Image, message: &[u8]) -> Result<usize, String> {
             .copied()
             .filter(|&caller| {
                 let mut reached = vec![caller];
-                for _ in 0..3 {
+                (0..4).any(|_| {
                     reached = reached
-                        .into_iter()
-                        .flat_map(|at| image.callees(at, OUTSIDE_DIRECT_AND_SLOT_CALLS))
+                        .iter()
+                        .flat_map(|&at| image.callees(at, OUTSIDE_DIRECT_AND_SLOT_CALLS))
                         .collect();
-                }
-                callers.iter().any(|other| *other != caller && reached.contains(other))
+                    callers.iter().any(|other| *other != caller && reached.contains(other))
+                })
             })
             .collect(),
         "PermsMsg adapter",
@@ -277,9 +277,11 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         .iter()
         .position(|&at| at == simple_view_layout)
         .ok_or("AdvancedPermissions: simple view layout call missing")?;
-    let state_mut = sv_calls
-        .get(layout_idx.wrapping_sub(1))
+    let state_mut = sv_calls[..layout_idx]
+        .iter()
+        .rev()
         .copied()
+        .find(|&at| image.function_bounds(at).is_some())
         .filter(|at| adv_calls.contains(at))
         .ok_or("AdvancedPermissions: state getter not before simple view layout")?;
     let (state_start, state_end) = image
