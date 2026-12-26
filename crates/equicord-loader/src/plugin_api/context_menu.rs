@@ -2598,12 +2598,24 @@ fn grow_one_x86(image: &Image, calls: impl Iterator<Item = (usize, usize)>) -> O
         })
         .find_map(|(at, grow)| {
             let size = grow_size(image, grow)? as usize;
-            Decoder::with_ip(64, image.read(at, 0x20)?, at as u64, DecoderOptions::NONE)
+            let next: Vec<_> = Decoder::with_ip(64, image.read(at, 0x20)?, at as u64, DecoderOptions::NONE)
                 .into_iter()
                 .skip(1)
                 .take(4)
-                .any(|ins| ins.mnemonic() == Mnemonic::Imul && ins.op_count() == 3 && ins.immediate(2) as usize == size)
-                .then_some((grow, size))
+                .collect();
+            let scaled = |pair: &[Instruction]| {
+                pair[0].mnemonic() == Mnemonic::Lea
+                    && pair[0].memory_base() == pair[0].memory_index()
+                    && pair[0].memory_displacement64() == 0
+                    && pair[1].mnemonic() == Mnemonic::Shl
+                    && pair[1].op0_register() == pair[0].op0_register()
+                    && pair[1].op1_kind() == OpKind::Immediate8
+                    && (pair[0].memory_index_scale() as usize + 1) << (pair[1].immediate8() & 63) == size
+            };
+            let multiplied = |ins: &Instruction| {
+                ins.mnemonic() == Mnemonic::Imul && ins.op_count() == 3 && ins.immediate(2) as usize == size
+            };
+            (next.iter().any(multiplied) || next.windows(2).any(scaled)).then_some((grow, size))
         })
 }
 
@@ -2955,7 +2967,7 @@ fn locate_leyline_x86(image: &Image, guild: usize, entry_size: usize) -> Result<
     let after: Vec<(usize, usize)> = calls.iter().copied().filter(|(at, _)| *at > site).collect();
     let &(call, row_new) = after.first().ok_or("no row after the staff report label")?;
     let danger = image
-        .read(call, 0x40)
+        .read(call, 0x60)
         .and_then(|code| {
             Decoder::with_ip(64, code, call as u64, DecoderOptions::NONE)
                 .into_iter()
