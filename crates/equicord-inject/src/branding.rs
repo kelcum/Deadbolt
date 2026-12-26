@@ -287,7 +287,7 @@ impl<'a> Record<'a> {
 
     fn save(&self, app: &Path) -> io::Result<()> {
         let temp = app.join("equicord-branding.bak.new");
-        let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temp)?;
+        let mut file = File::create(&temp)?;
         let result = (|| {
             file.write_all(TAG)?;
             file.write_all(&self.stamp.to_le_bytes())?;
@@ -397,4 +397,27 @@ pub(super) fn uninstall(app: &Path, file: &mut File) -> io::Result<()> {
         replace_section(file, offset, record.original)?;
     }
     fs::remove_file(app.join(RECORD))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_backup_left_half_written_does_not_block_the_next_install() {
+        let app = std::env::temp_dir().join(format!("equicord-branding-half-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&app);
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("equicord-branding.bak.new"), b"EQB1 cut short, longer than the real one").unwrap();
+        let record = Record {
+            stamp: 1,
+            offset: 2,
+            original: b"old",
+            branded: b"new",
+        };
+        record.save(&app).unwrap();
+        assert_eq!(saved(&app).unwrap().unwrap().len(), 26);
+        assert!(!app.join("equicord-branding.bak.new").exists());
+        fs::remove_dir_all(&app).unwrap();
+    }
 }
