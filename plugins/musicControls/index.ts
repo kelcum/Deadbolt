@@ -2,7 +2,7 @@ import * as DataStore from "@api/DataStore";
 import { connectWs } from "@api/LocalSocket";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { PresenceStore } from "@api/Stores";
+import { PresenceStore, UserStore } from "@api/Stores";
 import { registerStyle, setStyleEnabled } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
@@ -705,6 +705,9 @@ function tickLyricsSync(): void {
                 if (tidalDestroyed || gen !== lyricsLoadGen || loadedLyricsTrackId !== track.id) return;
                 loadedLyricsLines = lines;
             })
+            .catch(() => {
+                if (!settings.store.showFailedToasts) showToast?.(`No lyrics found for ${track.name}`, "warning");
+            })
             .finally(() => {
                 if (gen === lyricsLoadGen && fetchingLyricsTrackId === track.id) fetchingLyricsTrackId = null;
             });
@@ -780,7 +783,9 @@ definePlugin({
     gateway: {
         READY() { syncExternalPlayerState(); },
         SESSIONS_REPLACE() { syncExternalPlayerState(); },
-        PRESENCE_UPDATE() { syncExternalPlayerState(); },
+        PRESENCE_UPDATE(data: { user?: { id?: string; }; }) {
+            if (data.user?.id === UserStore.getCurrentUser()?.id) syncExternalPlayerState();
+        },
         "equicord:music-info"(data: { service: string; title: string; artist?: string; album?: string; link?: string; cover?: string; }) {
             if (tidalDestroyed || !data.title) return;
             const children: Equicord.UiNode[] = [];

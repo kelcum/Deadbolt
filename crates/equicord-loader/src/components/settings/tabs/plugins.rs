@@ -753,7 +753,7 @@ pub(crate) fn new_plugin_card(g: &Gpui, name: &str, is_new: bool) -> Div {
     let toggle = if plugin.required {
         g.child(
             toggle,
-            g.cover_button_owned(plugin.name, "", "Required by Equicord", 0, |_| {}),
+            g.cover_button_owned(plugin.name, "", "Required by Deadbolt", 0, |_| {}),
         )
     } else {
         toggle

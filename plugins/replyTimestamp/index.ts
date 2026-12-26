@@ -1,3 +1,4 @@
+import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -15,8 +16,12 @@ definePlugin({
     isVencord: true,
 
     renderMessageDecoration({ message }) {
-        if (!message.referenced_message || message.message_reference?.type === 1) return null;
-        const target = localDate(message.referenced_message.timestamp);
+        const ref = message.message_reference;
+        if (message.referenced_message === null || ref?.type === 1) return null;
+        const original = message.referenced_message
+            ?? (ref?.message_id && MessageStore.getMessage(ref.channel_id ?? message.channel_id, ref.message_id));
+        if (!original || original.deleted) return null;
+        const target = localDate(original.timestamp);
         if (!target) return null;
         const base = localDate(message.timestamp);
         const sameDay = base && base.toDateString() === target.toDateString();

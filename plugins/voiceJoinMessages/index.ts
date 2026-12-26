@@ -167,6 +167,8 @@ definePlugin({
             if (typeof data?.user?.id === "string") selfId = data.user.id;
             friends.clear();
             blocked.clear();
+            selfVoiceChannel = null;
+            userVoiceChannel.clear();
             if (Array.isArray(data?.relationships)) {
                 for (const rel of data.relationships) {
                     const id = rel?.id ?? rel?.user?.id;
@@ -178,6 +180,11 @@ definePlugin({
                     }
                 }
             }
+            if (Array.isArray(data?.guilds)) {
+                for (const g of data.guilds) recordGuild(g);
+            }
+        },
+        READY_SUPPLEMENTAL(data: Record<string, any>) {
             if (Array.isArray(data?.guilds)) {
                 for (const g of data.guilds) recordGuild(g);
             }

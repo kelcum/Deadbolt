@@ -556,7 +556,10 @@ function pushPresence(activity: Record<string, any> | null, force = false): void
 
 async function updatePresence(): Promise<void> {
     if (!running) return;
-    if (!settings.store.username.trim() || hasInvalidCustomInstance()) return;
+    if (!settings.store.username.trim() || hasInvalidCustomInstance()) {
+        if (lastSentSignature) pushPresence(null);
+        return;
+    }
 
     const existing = Array.isArray(PresenceStore.getStatus()?.activities) ? PresenceStore.getStatus()!.activities : [];
     if (settings.store.hideWithActivity && existing.some(a => a?.application_id !== DISCORD_APP_ID && a?.type !== 4)) {
@@ -598,7 +601,7 @@ definePlugin({
                         children: [
                             { type: "heading", title: "About Last.fm API keys" },
                             { type: "text", text: "To get an API key, you need a Last.fm Pro subscription ($5/month). If you have Pro, make an API key and enter it into the settings." },
-                            { type: "text", text: "For people without Pro, Equicord tries to scrape the data from Last.fm. This may be less reliable than using your own API key." },
+                            { type: "text", text: "For people without Pro, Deadbolt tries to scrape the data from Last.fm. This may be less reliable than using your own API key." },
                         ],
                     },
                     {
@@ -636,6 +639,12 @@ definePlugin({
 
     onAboutAction(action: string) {
         if (action === "create-key") openExternal?.("https://www.last.fm/api/account/create");
+    },
+
+    gateway: {
+        READY() {
+            lastSentSignature = "";
+        },
     },
 
     start() {

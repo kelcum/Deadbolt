@@ -125,7 +125,8 @@ function handleDeleteContext(event: Equicord.UiClickEvent): void {
         body: `Permanently delete channel ${label}? This cannot be undone.`,
         confirmText: "Delete Channel",
         onConfirm() {
-            void RestAPI.del(`/channels/${channelId}`);
+            void RestAPI.del(`/channels/${channelId}`)
+                .catch(() => showToast?.(`Failed to delete ${label}.`, "critical"));
         },
     });
 }

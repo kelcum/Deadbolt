@@ -25,7 +25,7 @@ fn format_version_line(git_hash: Option<&str>, debug: bool) -> String {
         .filter(|hash| !hash.is_empty())
         .map_or("unknown", |hash| &hash[..hash.len().min(9)]);
     let kind = if debug { "Dev Build" } else { "Standalone" };
-    format!("Equicord {hash} ({kind})")
+    format!("Deadbolt {hash} ({kind})")
 }
 
 fn called(image: &Image, target: Target) -> Option<usize> {
@@ -171,14 +171,14 @@ mod tests {
     fn formats_the_footer_version_line_from_hash_and_build_kind() {
         assert_eq!(
             format_version_line(Some("3da8577e4abcdef0123456"), false),
-            "Equicord 3da8577e4 (Standalone)"
+            "Deadbolt 3da8577e4 (Standalone)"
         );
         assert_eq!(
             format_version_line(Some("3da8577e4abcdef0123456"), true),
-            "Equicord 3da8577e4 (Dev Build)"
+            "Deadbolt 3da8577e4 (Dev Build)"
         );
-        assert_eq!(format_version_line(Some(""), false), "Equicord unknown (Standalone)");
-        assert_eq!(format_version_line(None, true), "Equicord unknown (Dev Build)");
+        assert_eq!(format_version_line(Some(""), false), "Deadbolt unknown (Standalone)");
+        assert_eq!(format_version_line(None, true), "Deadbolt unknown (Dev Build)");
     }
 
     #[test]

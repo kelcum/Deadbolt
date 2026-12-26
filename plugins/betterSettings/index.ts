@@ -66,7 +66,7 @@ definePlugin({
                 return plugin?.started && !plugin.required;
             });
             if (enabled.length) shortcuts.push({
-                id: "better-settings-plugins", label: "Equicord Plugins",
+                id: "better-settings-plugins", label: "Deadbolt Plugins",
                 children: enabled.sort((a, b) => a.localeCompare(b)).map(name => ({
                     id: "plugin:" + name, label: name,
                     onClick() {
@@ -89,7 +89,7 @@ definePlugin({
                     },
                 });
             }
-            shortcuts.push({ id: "better-settings-themes", label: "Equicord Themes", children: themes });
+            shortcuts.push({ id: "better-settings-themes", label: "Deadbolt Themes", children: themes });
             children.splice(0, children.length, ...[...groups, ...other, shortcuts, logout].filter(group => group.length));
         },
     },

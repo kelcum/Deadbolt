@@ -259,7 +259,7 @@ const coreCommands: Equicord.SlashCommand[] = [
             }
             const info = [
                 `> **Platform**: ${dbg.os} (${dbg.arch})`,
-                `> **Client**: Equicord ${dbg.equicordVersion} (${dbg.gitHash})`,
+                `> **Client**: Deadbolt ${dbg.equicordVersion} (${dbg.gitHash})`,
                 `> **Plugins**: ${dbg.enabledCount}/${dbg.totalPlugins} enabled`,
                 `> **Commands**: ${dbg.commandCount}`,
             ].join("\n");

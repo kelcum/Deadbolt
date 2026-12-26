@@ -912,14 +912,14 @@ const settings = definePluginSettings({
         type: OptionType.COMPONENT,
         description: "Select saved images directory",
         render(): Equicord.UiNode {
-            return { type: "text", text: "Image cache stored in Equicord data directory.", size: 12, color: "muted" };
+            return { type: "text", text: "Image cache stored in Deadbolt data directory.", size: 12, color: "muted" };
         },
     },
     logsDir: {
         type: OptionType.COMPONENT,
         description: "Select logs directory",
         render(): Equicord.UiNode {
-            return { type: "text", text: "Message logs stored in Equicord plugin storage.", size: 12, color: "muted" };
+            return { type: "text", text: "Message logs stored in Deadbolt plugin storage.", size: 12, color: "muted" };
         },
     },
     importLogs: {
@@ -965,7 +965,7 @@ const settings = definePluginSettings({
             return { type: "button", id: "mle-img-dir", label: "Open Image Cache Folder", icon: "icons/Folder.svg", variant: "secondary", action: "open-img-dir" };
         },
         onAction(action: string) {
-            if (action === "open-img-dir") showToast?.("Image cache is managed in the Equicord data directory.", "info");
+            if (action === "open-img-dir") showToast?.("Image cache is managed in the Deadbolt data directory.", "info");
         },
     },
     clearLogs: {
