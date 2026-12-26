@@ -18,11 +18,15 @@ use crate::log;
 use crate::utils::arm64;
 use crate::utils::flow::{self, Holder};
 use crate::utils::hook::Hook;
+#[cfg(not(target_arch = "aarch64"))]
+use crate::utils::hook::replace_direct_call;
 use crate::utils::image::{Callees, Image, Slots, Survivors, choose};
 use crate::utils::intern::Interner;
 use crate::utils::ops::{Addressing, Mem, Op, Operand, Target};
 
 static POLL: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(target_arch = "aarch64"))]
+static MESSAGE: AtomicUsize = AtomicUsize::new(0);
 static CREATE: AtomicUsize = AtomicUsize::new(0);
 static CHANNEL: AtomicUsize = AtomicUsize::new(0);
 static REPLY: AtomicUsize = AtomicUsize::new(0);
@@ -216,6 +220,13 @@ extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonc
         }
         _ => call(text, len),
     }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+extern "C-unwind" fn inlined_create(out: usize, text: *const u8, len: usize, nonce: u64) -> usize {
+    let future = out - MESSAGE.load(Ordering::Relaxed);
+    let _restore = Restore(&FUTURE, FUTURE.replace(future));
+    create(out, text, len, nonce)
 }
 
 fn defer_send(channel: u64, nonce: u64, content: &str) -> bool {
@@ -865,9 +876,63 @@ fn field_offsets(image: &Image, (start, end): (usize, usize), channel: usize) ->
 fn locate(image: &Image) -> Result<(usize, usize, usize), String> {
     image
         .choose_in_file(&[b"messages.rs"], 79, Survivors::One, |bounds| {
-            Ok((bounds.0, create_fn(image, bounds)?, channel_offset(image, bounds)?))
+            let channel = channel_offset(image, bounds)?;
+            field_offsets(image, bounds, channel)?;
+            Ok((bounds.0, create_fn(image, bounds)?, channel))
         })
         .named("messages: send poll")
+}
+
+type Copies = (usize, Vec<usize>, Vec<usize>);
+
+fn inlined_sends(image: &Image, poll: usize, create: usize, channel: usize) -> Result<Copies, String> {
+    let creates = |(start, end)| {
+        let mut found = Vec::new();
+        flow::walk_with_output::<()>(image, start, end, |insn, state| {
+            if insn.op == Op::Call(Target::Direct(create))
+                && let flow::Value::Offset {
+                    from: Holder::Argument(0),
+                    offset: out @ 0..,
+                } = state.argument(0)
+                && let flow::Value::Loaded {
+                    from: Holder::Argument(0),
+                    offset: nonce @ 0..,
+                    size: 8,
+                } = state.argument(3)
+            {
+                found.push((insn.at, out as usize, nonce as usize));
+            }
+            ControlFlow::Continue(())
+        });
+        found
+    };
+    let own = image.function_bounds(poll).ok_or("messages: send poll has no bounds")?;
+    let fields = field_offsets(image, own, channel)?;
+    let [(_, own_out, own_nonce)] = creates(own)[..] else {
+        return Err("messages: send poll does not build one message inside its future".into());
+    };
+    let (mut sites, mut unknown) = (Vec::new(), Vec::new());
+    for bounds in image.functions_at_column(b"messages.rs", 79) {
+        if bounds.0 == poll || create_fn(image, bounds) != Ok(create) {
+            continue;
+        }
+        let proven: Vec<usize> = creates(bounds)
+            .into_iter()
+            .filter(|&(_, out, nonce)| {
+                out.checked_sub(own_out).is_some_and(|base| {
+                    nonce == base + own_nonce
+                        && field_offsets(image, bounds, base + channel)
+                            == Ok((base + fields.0, base + fields.1, base + fields.2))
+                })
+            })
+            .map(|(site, ..)| site)
+            .collect();
+        match proven[..] {
+            [site] => sites.push(site),
+            _ => unknown.push(bounds.0),
+        }
+    }
+    Ok((own_out, sites, unknown))
 }
 
 #[derive(Debug, PartialEq)]
@@ -1224,6 +1289,27 @@ pub fn install(image: &Image) -> String {
     if let Err((_, err)) = unsafe { Hook::install_all(&hooks) } {
         return format!("messages: {err}");
     }
+    #[cfg(not(target_arch = "aarch64"))]
+    match inlined_sends(image, poll_at, create_at, channel) {
+        Ok((message, sites, unknown)) => {
+            MESSAGE.store(message, Ordering::Relaxed);
+            for site in sites {
+                if let Err(err) = replace_direct_call(
+                    image,
+                    site,
+                    create_at,
+                    inlined_create as *const () as usize,
+                    || Ok(()),
+                ) {
+                    log(&format!("messages: inlined send at {:#x}: {err}", site - image.base));
+                }
+            }
+            for at in unknown {
+                log(&format!("messages: inlined send at {:#x} is not watched", at - image.base));
+            }
+        }
+        Err(err) => log(&err),
+    }
     let del_suffix = local_delete
         .map(|a| format!(" (local_delete={:#x})", a - image.base))
         .unwrap_or_default();
@@ -1300,6 +1386,19 @@ mod tests {
             let (poll, create, channel) = super::locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let (reply, tts, stickers) =
                 super::field_offsets(&image, image.function_bounds(poll).unwrap(), channel).unwrap();
+            if !image.arm64 {
+                let (_, sites, unknown) = super::inlined_sends(&image, poll, create, channel).unwrap();
+                assert!(unknown.is_empty(), "{variable}: {unknown:x?}");
+                assert_eq!(
+                    sites.len() + 1,
+                    image
+                        .functions_at_column(b"messages.rs", 79)
+                        .into_iter()
+                        .filter(|&bounds| super::create_fn(&image, bounds) == Ok(create))
+                        .count(),
+                    "{variable}"
+                );
+            }
             let mut pins = Pins::open(&image, "messages.send");
             pins.address("poll", poll);
             pins.address("create_message", create);
