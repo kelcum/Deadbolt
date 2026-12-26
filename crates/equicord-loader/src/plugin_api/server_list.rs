@@ -116,7 +116,7 @@ fn entry(image: &Image, anchor: &[u8], count: usize) -> Result<usize, String> {
 }
 
 fn guild_tile(image: &Image) -> Result<(usize, usize), String> {
-    let start = only_loader(image, b"rail-guild")?;
+    let start = only_loader(image, b"rail-guild").or_else(|_| only_loader(image, b"\x0frail-guild-tab-"))?;
     let count = match arguments::abi(image).map_err(|e| e.describe("guild tile"))? {
         arguments::Abi::Win64 => 11,
         arguments::Abi::SysV => 10,
