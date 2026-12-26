@@ -7,6 +7,7 @@ import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     openOnClick: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Open videos in mpv when clicked. Hold Alt, Shift, Ctrl or Meta to play them inline.",
         default: false,

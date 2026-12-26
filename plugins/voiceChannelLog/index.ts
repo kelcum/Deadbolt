@@ -421,18 +421,19 @@ definePlugin({
         if (typeof me?.id === "string") {
             selfId = me.id;
             const myVs = VoiceStateStore.getVoiceStateForUser(me.id);
-            if (myVs?.channel_id) {
-                callStartTime = Date.now();
-                for (const vs of VoiceStateStore.getVoiceStatesForChannel(myVs.channel_id)) {
-                    if (typeof vs?.user_id === "string") {
-                        prevStates.set(vs.user_id, {
-                            channelId: myVs.channel_id,
-                            mute: Boolean(vs.mute),
-                            deaf: Boolean(vs.deaf),
-                            video: Boolean(vs.self_video),
-                            stream: Boolean(vs.self_stream),
-                        });
-                    }
+            if (myVs?.channel_id) callStartTime = Date.now();
+        }
+        for (const ch of ChannelStore.getChannels()) {
+            if (![1, 2, 3, 13].includes(Number(ch.type))) continue;
+            for (const vs of VoiceStateStore.getVoiceStatesForChannel(ch.id)) {
+                if (typeof vs?.user_id === "string") {
+                    prevStates.set(vs.user_id, {
+                        channelId: ch.id,
+                        mute: Boolean(vs.mute),
+                        deaf: Boolean(vs.deaf),
+                        video: Boolean(vs.self_video),
+                        stream: Boolean(vs.self_stream),
+                    });
                 }
             }
         }
@@ -462,6 +463,7 @@ definePlugin({
         READY(data: Record<string, any>) {
             if (typeof data?.user?.id === "string") selfId = data.user.id;
             blockedUsers.clear();
+            prevStates.clear();
             if (Array.isArray(data?.relationships)) {
                 for (const r of data.relationships) {
                     if (r?.type === 2 && typeof r.id === "string") blockedUsers.add(r.id);
@@ -606,7 +608,7 @@ definePlugin({
                 if (typeof p?.user_id !== "string") continue;
                 currentUserIds.add(p.user_id);
                 if (isBlocked(p.user_id)) continue;
-                const key = `${p.user_id}-${appId}`;
+                const key = `${p.user_id}-${channelId}-${appId}`;
                 if (loggedActivities.has(key)) continue;
                 loggedActivities.add(key);
                 joined.push(p.user_id);
@@ -614,8 +616,8 @@ definePlugin({
 
             const left: string[] = [];
             for (const key of Array.from(loggedActivities)) {
-                if (!key.endsWith(`-${appId}`)) continue;
-                const uid = key.slice(0, -(appId.length + 1));
+                if (!key.endsWith(`-${channelId}-${appId}`)) continue;
+                const uid = key.slice(0, key.indexOf("-"));
                 if (!currentUserIds.has(uid)) {
                     loggedActivities.delete(key);
                     left.push(uid);

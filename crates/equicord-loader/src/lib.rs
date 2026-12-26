@@ -126,10 +126,7 @@ fn on_attach() {
     }
     let answers = host.as_ref().map(restore_answers);
     plugins::register_native();
-    let mut status = vec![
-        host.as_ref()
-            .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open),
-    ];
+    let mut status = Vec::new();
     status.extend(answers.iter().map(|answers| match answers {
         Ok((_, restored)) => restored.clone(),
         Err(off) => off.clone(),

@@ -144,19 +144,18 @@ async function performAction(action: string, value?: string): Promise<void> {
             const contents = await pickJson();
             if (contents === null) return;
             try {
-                resetOverrides();
                 const imported = JSON.parse(contents);
-                if (Array.isArray(imported.overrides)) {
-                    for (const setting of imported.overrides) {
-                        if (!setting.id) continue;
-                        setOverride(setting.id, {
-                            enabled: setting.enabled ?? false,
-                            selectedSound: setting.selectedSound ?? "default",
-                            selectedFileId: setting.selectedFileId ?? undefined,
-                            volume: setting.volume ?? 100,
-                            useFile: false,
-                        });
-                    }
+                if (!Array.isArray(imported?.overrides)) throw new Error("No sound settings in this file.");
+                resetOverrides();
+                for (const setting of imported.overrides) {
+                    if (!setting.id) continue;
+                    setOverride(setting.id, {
+                        enabled: setting.enabled ?? false,
+                        selectedSound: setting.selectedSound ?? "default",
+                        selectedFileId: setting.selectedFileId ?? undefined,
+                        volume: setting.volume ?? 100,
+                        useFile: false,
+                    });
                 }
                 showToast?.("Settings imported successfully!");
             } catch (error) {

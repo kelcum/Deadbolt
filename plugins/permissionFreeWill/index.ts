@@ -4,12 +4,14 @@ import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     lockout: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         default: true,
         description: 'Bypass the permission lockout prevention ("Pretty sure you don\'t want to do this")',
         restartNeeded: true,
     },
     onboarding: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         default: true,
         description: 'Bypass the onboarding requirements ("Making this change will make your server incompatible [...]")',
