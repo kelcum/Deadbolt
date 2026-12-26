@@ -4,7 +4,7 @@
 pub(super) mod proto;
 
 use std::collections::BTreeMap;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use serde_json::{Map, Value, json};
 
@@ -20,29 +20,68 @@ struct UserSettingsState {
 
 static STATE: RwLock<Option<UserSettingsState>> = RwLock::new(None);
 
+static PARKED: Mutex<BTreeMap<usize, UserSettingsState>> = Mutex::new(BTreeMap::new());
+
 fn with_mut(f: impl FnOnce(&mut UserSettingsState)) {
-    if let Ok(mut guard) = STATE.write() {
+    with_account(None, f);
+}
+
+fn with_account(account: Option<usize>, f: impl FnOnce(&mut UserSettingsState)) {
+    if let Some(account) = account {
+        if let Ok(mut parked) = PARKED.lock() {
+            f(parked.entry(account).or_default());
+        }
+    } else if let Ok(mut guard) = STATE.write() {
         let state = guard.get_or_insert_with(UserSettingsState::default);
         state.folder_colors.take();
         f(state);
     }
 }
 
+pub fn switch_account(from: usize, to: usize) {
+    if let (Ok(mut state), Ok(mut parked)) = (STATE.write(), PARKED.lock()) {
+        let next = parked.remove(&to);
+        if let Some(previous) = std::mem::replace(&mut *state, next) {
+            parked.insert(from, previous);
+        }
+    }
+}
+
+fn cached_proto(user: &Value) -> Option<String> {
+    let cache = crate::sqlite::Db::cache(user.as_str()?.parse().ok()?)?;
+    let hex = cache
+        .texts(c"SELECT hex(v) FROM user_settings_proto WHERE k='settings.preloaded'", &[])?
+        .pop()?;
+    let bytes: Option<Vec<u8>> = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect();
+    Some(base64_encode(&bytes?))
+}
+
 pub fn ingest(event: &str, data: &Value) {
+    ingest_account(None, event, data);
+}
+
+pub fn ingest_account(account: Option<usize>, event: &str, data: &Value) {
     match event {
         "READY" => {
-            with_mut(|s| {
+            let proto = data["user_settings_proto"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| cached_proto(&data["user"]["id"]));
+            with_account(account, |s| {
                 if let Some(obj) = data.get("user_settings").and_then(Value::as_object) {
                     s.settings = obj.clone();
                 }
-                if let Some(proto) = data.get("user_settings_proto").and_then(Value::as_str) {
-                    s.proto = Some(proto.to_owned());
+                if proto.is_some() {
+                    s.proto = proto;
                 }
             });
         }
         "USER_SETTINGS_UPDATE" => {
             if let Some(obj) = data.as_object() {
-                with_mut(|s| {
+                with_account(account, |s| {
                     for (k, v) in obj {
                         s.settings.insert(k.clone(), v.clone());
                     }
@@ -55,7 +94,7 @@ pub fn ingest(event: &str, data: &Value) {
                 return;
             }
             if let Some(proto) = settings.get("proto").and_then(Value::as_str) {
-                with_mut(|s| {
+                with_account(account, |s| {
                     let merged = data["partial"]
                         .as_bool()
                         .unwrap_or_default()

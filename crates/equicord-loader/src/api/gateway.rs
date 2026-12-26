@@ -497,6 +497,20 @@ fn peek_top_level_event(frame: &[u8]) -> Option<Option<&str>> {
 
 // Runs the before handlers on a JSON frame. None means nobody listens, so the
 // original frame goes through untouched.
+pub(crate) fn is_ready(frame: &[u8]) -> bool {
+    peek_top_level_event(frame) == Some(Some("READY"))
+}
+
+pub(crate) fn background(account: usize, frame: &[u8]) -> Option<()> {
+    if !crate::api::state::interested(peek_top_level_event(frame)??) {
+        return None;
+    }
+    let envelope: BTreeMap<&str, &RawValue> = serde_json::from_slice(frame).ok()?;
+    let event: String = serde_json::from_str(envelope.get("t")?.get()).ok()?;
+    crate::api::state::ingest_background(account, &event, envelope.get("d")?.get());
+    Some(())
+}
+
 pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
     let entries_empty = ENTRIES_COUNT.load(Ordering::Acquire) == 0;
     if let Some(peeked) = peek_top_level_event(frame) {

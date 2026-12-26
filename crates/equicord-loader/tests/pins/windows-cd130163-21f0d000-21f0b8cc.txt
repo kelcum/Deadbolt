@@ -3,6 +3,7 @@
 # First written at unix time 1798138412.
 account_panel_server_profile.handler = 0x12b5becb
 account_panel_server_profile.toggle_tag = 24
+accounts.visibility = 0x8d47de7
 advanced_permissions.advanced_header = 0x6d66f21
 advanced_permissions.advanced_page = 0x25a0150
 advanced_permissions.append_child = 0x6c83d3c

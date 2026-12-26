@@ -296,6 +296,7 @@ impl ClientState {
 }
 
 static STATE: RwLock<Option<ClientState>> = RwLock::new(None);
+static PARKED: Mutex<Option<HashMap<usize, ClientState>>> = Mutex::new(None);
 
 fn with_state_mut(f: impl FnOnce(&mut ClientState)) {
     if let Ok(mut guard) = STATE.write() {
@@ -387,6 +388,7 @@ pub fn reset() {
     if let Ok(mut guard) = MESSAGE_OVERRIDES.write() {
         *guard = None;
     }
+    *PARKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     PENDING_HYDRATE.store(0, Ordering::Relaxed);
     crate::plugin_api::user_settings::reset();
@@ -489,6 +491,63 @@ fn record_channel(state: &mut ClientState, ch: &Value, guild_id: Option<&str>) {
         .insert(id.to_owned(), (resolved_guild.map(str::to_owned), compact(&entry)));
 }
 
+fn restore_guild(state: &mut ClientState, cache: &crate::sqlite::Db, gid: &str) {
+    let Ok(id) = gid.parse::<u64>() else { return };
+    let key = format!("{id:020}");
+    let read = |sql, args: &[&[u8]]| -> Vec<Value> {
+        cache
+            .texts(sql, args)
+            .into_iter()
+            .flatten()
+            .filter_map(|text| serde_json::from_str(&text).ok())
+            .collect()
+    };
+    let Some(Value::Object(mut guild)) = read(c"SELECT v FROM guilds WHERE k=?1", &[key.as_bytes()]).pop() else {
+        return;
+    };
+    guild.insert("id".to_owned(), json!(gid));
+    for (name, sql) in [
+        ("emojis", c"SELECT v FROM guild_emojis WHERE k=?1"),
+        ("stickers", c"SELECT v FROM guild_stickers WHERE k=?1"),
+    ] {
+        if let Some(list) = read(sql, &[key.as_bytes()]).pop() {
+            guild.insert(name.to_owned(), list);
+        }
+    }
+    let channels = read(
+        c"SELECT json_set(CAST(c.v AS TEXT),'$.topic',json_extract(CAST(t.v AS TEXT),'$'))
+        FROM channels c LEFT JOIN channel_topics t ON t.k=c.k WHERE c.k>?1 AND c.k<?2",
+        &[format!("{key}:").as_bytes(), format!("{key};").as_bytes()],
+    );
+    guild.insert("channels".to_owned(), Value::Array(channels));
+    let me = state.me_id.as_deref().and_then(|me| {
+        let user: u64 = me.parse().ok()?;
+        let mut member = read(
+            c"SELECT v FROM members WHERE k=?1",
+            &[format!("{key}:{user:020}").as_bytes()],
+        )
+        .pop()?;
+        member
+            .as_object_mut()?
+            .insert("user".to_owned(), json!({ "id": me }));
+        Some(member)
+    });
+    record_guild(state, &Value::Object(guild), me);
+}
+
+fn merge_partial(existing: Option<&Value>, changed: &[Value], deleted: &Value) -> Value {
+    let gone = |entry: &Value| {
+        changed.iter().any(|new| new["id"] == entry["id"])
+            || deleted.as_array().is_some_and(|ids| ids.contains(&entry["id"]))
+    };
+    let kept = existing
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| !gone(entry));
+    Value::Array(kept.chain(changed).cloned().collect())
+}
+
 fn record_guild(state: &mut ClientState, guild: &Value, self_member: Option<Value>) {
     let Some(gid) = guild.get("id").and_then(Value::as_str) else {
         return;
@@ -550,6 +609,8 @@ fn record_guild(state: &mut ClientState, guild: &Value, self_member: Option<Valu
         .filter_map(Value::as_str)
     {
         state.read_states.remove(id);
+        state.channels.remove(id);
+        channel_ids.retain(|channel| channel.as_str() != Some(id));
     }
     if let Some(members) = guild.get("members").and_then(Value::as_array) {
         for m in members.iter().take(MAX_GUILD_MEMBERS) {
@@ -581,10 +642,10 @@ fn record_guild(state: &mut ClientState, guild: &Value, self_member: Option<Valu
         {
             return Value::Array(arr.clone());
         }
-        if let Some(arr) = partial.and_then(|p| p.get(key)).and_then(Value::as_array)
-            && !arr.is_empty()
-        {
-            return Value::Array(arr.clone());
+        if let Some(updates) = partial {
+            let changed = updates[key].as_array().map_or(&[][..], Vec::as_slice);
+            let deleted = &updates[format!("deleted_{}_ids", key.trim_end_matches('s'))];
+            return merge_partial(existing.as_ref().and_then(|e| e.get(key)), changed, deleted);
         }
         existing
             .as_ref()
@@ -901,12 +962,47 @@ pub fn ingest(event: &str, data_json: &str) {
     };
     crate::plugin_api::user_settings::ingest(event, &data);
     crate::plugin_api::frecency::ingest(event, &data);
+    if event == "READY" {
+        super::accounts::keep_ready(None, data_json);
+    }
     if event == "READY"
         && let Some(map) = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
     {
         map.clear();
     }
-    with_state_mut(|state| match event {
+    with_state_mut(|state| apply(state, event, &data, true));
+}
+
+pub(crate) fn ingest_background(account: usize, event: &str, data_json: &str) {
+    let Ok(data) = serde_json::from_str::<Value>(data_json) else {
+        return;
+    };
+    crate::plugin_api::user_settings::ingest_account(Some(account), event, &data);
+    if event == "READY" {
+        super::accounts::keep_ready(Some(account), data_json);
+    }
+    if let Ok(mut parked) = PARKED.lock() {
+        apply(parked.get_or_insert_default().entry(account).or_default(), event, &data, false);
+    }
+}
+
+pub(crate) fn switch_account(from: usize, to: usize) {
+    crate::plugin_api::user_settings::switch_account(from, to);
+    if let Ok(mut parked) = PARKED.lock() {
+        let parked = parked.get_or_insert_default();
+        with_state_mut(|state| {
+            let next = parked.remove(&to).unwrap_or_default();
+            parked.insert(from, std::mem::replace(state, next));
+        });
+    }
+    crate::plugin_api::composer::clear_account();
+    if let Some(map) = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.clear();
+    }
+}
+
+fn apply(state: &mut ClientState, event: &str, data: &Value, live: bool) {
+    match event {
         "READY" => {
             let trace = &data["_trace"];
             let entries = trace.as_array().map_or(std::slice::from_ref(trace), Vec::as_slice);
@@ -939,7 +1035,7 @@ pub fn ingest(event: &str, data_json: &str) {
             state.messages.clear();
             state.message_channel_order.clear();
             if let Some(user) = data.get("user") {
-                if state.me_id.as_deref() != user.get("id").and_then(Value::as_str) {
+                if live && state.me_id.as_deref() != user.get("id").and_then(Value::as_str) {
                     crate::plugin_api::composer::clear_account();
                 }
                 state.me_id = user.get("id").and_then(Value::as_str).map(str::to_owned);
@@ -983,7 +1079,16 @@ pub fn ingest(event: &str, data_json: &str) {
                 }
             }
             if let Some(guilds) = data.get("guilds").and_then(Value::as_array) {
+                let partial = |g: &Value| g["data_mode"] == "partial";
+                let cache = guilds
+                    .iter()
+                    .any(partial)
+                    .then(|| crate::sqlite::Db::cache(state.me_id.as_deref()?.parse().ok()?))
+                    .flatten();
                 for (index, g) in guilds.iter().enumerate() {
+                    if let (Some(cache), Some(id)) = (cache.as_ref().filter(|_| partial(g)), g["id"].as_str()) {
+                        restore_guild(state, cache, id);
+                    }
                     let me = state
                         .me_id
                         .as_deref()
@@ -1107,7 +1212,7 @@ pub fn ingest(event: &str, data_json: &str) {
         }
         "USER_UPDATE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
-                if state.me_id.as_deref() != Some(id) {
+                if live && state.me_id.as_deref() != Some(id) {
                     crate::plugin_api::composer::clear_account();
                 }
                 state.me_id = Some(id.to_owned());
@@ -1350,7 +1455,7 @@ pub fn ingest(event: &str, data_json: &str) {
             }
         }
         _ => {}
-    });
+    }
 }
 
 /// Fast zero-re-serialization JSON query interface called from QuickJS (`equicord.stores.*`).
@@ -1591,7 +1696,10 @@ fn profile_pronouns(mut profiles: Vec<Value>) -> Value {
 }
 
 fn profile_banners(read: impl Fn(u64) -> Option<Vec<Value>>) -> Value {
-    let accounts = with_state(|s| s.ready_accounts.clone()).unwrap_or_default();
+    let mut accounts = with_state(|s| s.ready_accounts.clone()).unwrap_or_default();
+    if let Ok(parked) = PARKED.lock() {
+        accounts.extend(parked.iter().flatten().flat_map(|(_, state)| &state.ready_accounts));
+    }
     let mut banners = Map::new();
     for entry in accounts.into_iter().filter_map(read).flatten() {
         let (Some(user), Some(banner), Some(time)) = (
@@ -3036,6 +3144,50 @@ mod tests {
             query("guild", "5000", "")["members"],
             json!([{ "user": { "id": "1", "username": "nobody" }, "roles": ["6001"] }])
         );
+        reset();
+    }
+
+    #[test]
+    fn a_partial_guild_keeps_what_the_cache_knew_and_takes_the_changes() {
+        let mut state = ClientState::default();
+        let cached = json!({
+            "id": "1", "properties": { "name": "Prism", "owner_id": "7" },
+            "roles": [{ "id": "1", "name": "everyone" }, { "id": "2", "name": "old" }, { "id": "3", "name": "gone" }],
+            "channels": [{ "id": "10", "type": 0, "name": "general" }, { "id": "11", "type": 0, "name": "deleted" }],
+        });
+        record_guild(&mut state, &cached, None);
+        let partial = json!({
+            "id": "1", "data_mode": "partial",
+            "partial_updates": {
+                "roles": [{ "id": "2", "name": "new" }], "deleted_role_ids": ["3"],
+                "channels": [{ "id": "12", "type": 0, "name": "added" }], "deleted_channel_ids": ["11"],
+            },
+        });
+        record_guild(&mut state, &partial, None);
+        let guild: Value = serde_json::from_str(&state.guilds["1"]).unwrap();
+        assert_eq!(guild["name"], "Prism");
+        assert_eq!(guild["owner_id"], "7");
+        assert_eq!(guild["channel_ids"], json!(["10", "12"]));
+        assert_eq!(
+            guild["roles"],
+            json!([{ "id": "1", "name": "everyone" }, { "id": "2", "name": "new" }])
+        );
+        assert!(!state.channels.contains_key("11"));
+    }
+
+    #[test]
+    fn a_background_account_stays_apart_until_it_is_on_screen() {
+        reset();
+        let me = || with_state(|s| s.me_id.clone()).flatten();
+        ingest("READY", r#"{"user":{"id":"100"}}"#);
+        ingest_background(2, "READY", r#"{"user":{"id":"200"},"private_channels":[{"id":"20","type":1}]}"#);
+        assert_eq!(me().as_deref(), Some("100"));
+        assert_eq!(query("channel", "20", ""), Value::Null);
+        switch_account(1, 2);
+        assert_eq!(me().as_deref(), Some("200"));
+        assert_ne!(query("channel", "20", ""), Value::Null);
+        switch_account(2, 1);
+        assert_eq!(me().as_deref(), Some("100"));
         reset();
     }
 
