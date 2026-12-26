@@ -28,11 +28,10 @@ impl Resources {
     fn open(path: &Path) -> io::Result<Self> {
         let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: the data/image resource flags map a PE for resource access without executing it.
-        let module = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0x22) };
-        if module.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self(module))
+        super::patiently(|| match unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0x22) } {
+            module if module.is_null() => Err(io::Error::last_os_error()),
+            module => Ok(Self(module)),
+        })
     }
 
     fn bytes(&self, kind: u16, name: u16) -> io::Result<&[u8]> {
@@ -80,7 +79,7 @@ fn le32(bytes: &[u8], offset: usize) -> Option<u32> {
 }
 
 // All edits are fixed-size writes in .rsrc. The PE layout and loader flags keep their offsets.
-fn resource_section(file: &mut File) -> io::Result<Option<(u32, u64, Vec<u8>)>> {
+pub(super) fn resource_section(file: &mut File) -> io::Result<Option<(u32, u64, Vec<u8>)>> {
     fn location(header: &[u8]) -> Option<(u32, u64, usize)> {
         let pe = le32(header, 0x3c)? as usize;
         if !header.starts_with(b"MZ") || header.get(pe..)?.get(..4)? != b"PE\0\0" {
@@ -335,11 +334,11 @@ fn replace_section(file: &mut File, offset: u64, bytes: &[u8]) -> io::Result<()>
 }
 
 pub(super) fn install(app: &Path, path: &Path, brand: &Brand) -> io::Result<bool> {
-    let Some((stamp, offset, current)) = resource_section(&mut File::open(path)?)? else {
+    let Some((stamp, offset, current)) = resource_section(&mut super::patiently(|| File::open(path))?)? else {
         return Ok(false);
     };
     let open = || {
-        let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+        let mut file = super::open_to_write(path)?;
         if !resource_section(&mut file)?.is_some_and(|(now_stamp, now_offset, now)| {
             (now_stamp, now_offset, now.as_slice()) == (stamp, offset, current.as_slice())
         }) {
