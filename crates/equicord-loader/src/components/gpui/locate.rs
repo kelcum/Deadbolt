@@ -120,6 +120,8 @@ pub struct Builders {
     pub switch_change: usize,
     pub switch_size: usize,
     pub switch_into_div: usize,
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub switch_in_parent: bool,
     pub button_new: usize,
     pub button_click: usize,
     pub button_size: usize,
@@ -2752,20 +2754,85 @@ fn callback_allocator(image: &Image, on_change: usize) -> Result<usize, String> 
     Ok(allocate)
 }
 
-pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, svg: usize) -> Result<Builders, String> {
-    let switches = direct_calls(image, anchor(image, b"a11y-image-descriptions")?, 0x300, false)?;
+pub struct SwitchCalls {
+    new: usize,
+    pub setters: Vec<usize>,
+    on_change: usize,
+    into_div: usize,
+    in_parent: bool,
+}
+
+pub fn switch_calls(image: &Image, basics: &Basics) -> Result<SwitchCalls, String> {
+    let missing = "Image descriptions switch builders missing";
+    let calls = |key: &[u8]| direct_calls(image, anchor(image, key)?, 0x300, false);
+    let switches = calls(b"a11y-image-descriptions")?;
     let into = switches.iter().position(|&call| {
         direct_calls(image, call, 0x60, true).is_ok_and(|calls| calls.first() == Some(&basics.div_new))
     });
-    let (Some(switch_new), Some(into)) = (switches.first(), into.filter(|&into| into > 1)) else {
-        return Err("Image descriptions switch builders missing".to_owned());
+    if let Some(into) = into.filter(|&into| into > 1) {
+        return Ok(SwitchCalls {
+            new: switches[0],
+            setters: switches[1..into].to_vec(),
+            on_change: switches[into - 1],
+            into_div: switches[into],
+            in_parent: false,
+        });
+    }
+    if image.arm64 {
+        return Err(missing.to_owned());
+    }
+    let (labelled, trial) = (calls(b"conjure-settings-live-reload")?, calls(b"tier-trial-enabled")?);
+    let change = labelled
+        .iter()
+        .position(|&call| callback_layout(image, call).is_ok())
+        .ok_or(missing)?;
+    let pushes = |at: usize| {
+        decode(image, at, 9).is_ok_and(|code| {
+            let code: Vec<_> = code.into_iter().collect();
+            matches!(code[..], [add, jump]
+                if add.mnemonic() == Mnemonic::Add
+                    && add.op0_register() == Register::RCX
+                    && add.op1_kind() == OpKind::Immediate8to64
+                    && add.immediate(1) == basics.children as u64
+                    && jump.mnemonic() == Mnemonic::Jmp
+                    && jump.near_branch_target() == basics.push as u64)
+        })
     };
-    let (on_change, switch_into_div) = (&switches[into - 1], &switches[into]);
-    let (switch_change, switch_size) = callback_layout(image, *on_change)?;
+    let into = trial
+        .iter()
+        .position(|&call| {
+            direct_calls(image, call, 0x70, true).is_ok_and(|inner| {
+                matches!(inner[..], [into_any, push, _] if pushes(push) && labelled[change..].contains(&into_any))
+            })
+        })
+        .filter(|&into| into > 1)
+        .ok_or(missing)?;
+    let on_change = trial[into - 1];
+    if trial[0] != labelled[0] || callback_layout(image, on_change)? != callback_layout(image, labelled[change])? {
+        return Err("Image descriptions switch layout changed".to_owned());
+    }
+    Ok(SwitchCalls {
+        new: trial[0],
+        setters: labelled[1..change].to_vec(),
+        on_change,
+        into_div: trial[into],
+        in_parent: true,
+    })
+}
+
+pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, svg: usize) -> Result<Builders, String> {
+    let SwitchCalls {
+        new: switch_new,
+        on_change,
+        into_div: switch_into_div,
+        in_parent: switch_in_parent,
+        ..
+    } = switch_calls(image, basics)?;
+    let (switch_change, switch_size) = callback_layout(image, on_change)?;
     if switch_size > switch {
         return Err("Image descriptions switch layout changed".to_owned());
     }
-    let allocate = callback_allocator(image, *on_change)?;
+    let allocate = callback_allocator(image, on_change)?;
 
     let buttons = direct_calls(image, basics.sign_in, 0x1b0, false)?;
     let [button_new, after @ ..] = buttons.as_slice() else {
@@ -2813,10 +2880,11 @@ pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, sv
     }
     Ok(Builders {
         allocate,
-        switch_new: *switch_new,
+        switch_new,
         switch_change,
         switch_size,
-        switch_into_div: *switch_into_div,
+        switch_into_div,
+        switch_in_parent,
         button_new: *button_new,
         button_click,
         button_size,
