@@ -325,11 +325,20 @@ fn rail(image: &Image) -> Result<Rail, String> {
             Op::LoadIndexed {
                 dst,
                 base: Some(table),
+                index,
                 shift,
                 size,
                 signed,
                 ..
-            } if shift == size.trailing_zeros() as u8 => {
+            } if shift == size.trailing_zeros() as u8
+                && !matches!(
+                    state.value(index),
+                    Value::Loaded {
+                        from: Holder::Returned(_),
+                        ..
+                    }
+                ) =>
+            {
                 if let Value::Address(table) = state.value(table) {
                     read = Some((dst, table, size, signed));
                 }
