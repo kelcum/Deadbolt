@@ -8,6 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::locate::{FEW_CALLERS_SITES_MAX, OUTSIDE_DIRECT_AND_SLOT_CALLS, functions_referencing};
+use crate::api::accounts;
 use crate::api::gateway::{self, GatewayOp, OutboundVerdict};
 use crate::log;
 use crate::utils::arguments::{self, Abi};
@@ -123,6 +124,12 @@ fn handle(
 ) -> *mut u8 {
     // SAFETY: installed while the process is still starting, before any session exists.
     let original: Handle = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
+    // SAFETY: the task that owns this session runs the handler.
+    if let Some(account) = unsafe { accounts::background_session(session, gateway::is_ready(bytes)) } {
+        let result = original(out, session, frame, wire, now, events);
+        let _ = catch_unwind(|| gateway::background(account, bytes));
+        return result;
+    }
     let Some(dispatch) = catch_unwind(|| gateway::inbound(bytes)).ok().flatten() else {
         let result = original(out, session, frame, wire, now, events);
         unsafe { drain_into_events(events) };
@@ -141,7 +148,7 @@ fn handle(
 }
 
 fn local(session: *mut u8, now: u64, events: *mut u8) {
-    if ETF_SEEN.load(Ordering::Relaxed) || !gateway::has_local_frames() {
+    if ETF_SEEN.load(Ordering::Relaxed) || !gateway::has_local_frames() || accounts::background_at(session) {
         return;
     }
     for _ in 0..gateway::LOCAL_QUEUE {
@@ -284,7 +291,7 @@ unsafe fn drain_into_events(events: *mut u8) {
 // Injects any queued `equicord.gateway.send()` frames directly into `SendQueue::push_foreground`.
 // SAFETY: `queue` must be a live `&mut SendQueue` on the gateway transport task.
 unsafe fn drain_into_push_fg(queue: *mut u8, original: PushFg) {
-    if queue.is_null() || !gateway::has_queued_sends() {
+    if queue.is_null() || !gateway::has_queued_sends() || accounts::background_at(queue) {
         return;
     }
     for wire in gateway::drain_queued_sends() {
@@ -342,6 +349,10 @@ unsafe fn raw_text<'a>(command: *const [usize; 12]) -> Option<&'a [u8]> {
         .then(|| phoenix_string_bytes(command[2..5].as_ptr().cast()))
 }
 
+pub(crate) fn forget_channel() {
+    CHANNEL.store(0, Ordering::Release);
+}
+
 pub fn send_queued() {
     let channel = CHANNEL.load(Ordering::Acquire);
     let send = OUT_SEND_TRAMP.load(Ordering::Acquire);
@@ -367,7 +378,10 @@ extern "C-unwind" fn send_detour(handle: *const [usize; 4], command: *mut [usize
     let original: SendCommand = unsafe { std::mem::transmute(OUT_SEND_TRAMP.load(Ordering::Acquire)) };
     // SAFETY: the handle starts with the channel's `Arc`, whose strong count comes first.
     let channel = unsafe { (*handle)[0] };
-    if CHANNEL.swap(channel, Ordering::AcqRel) != channel {
+    if CHANNEL.load(Ordering::Acquire) != channel
+        && !accounts::background_at(channel as *const u8)
+        && CHANNEL.swap(channel, Ordering::AcqRel) != channel
+    {
         // SAFETY: the extra reference is never released, so `send_queued` can't outlive the channel.
         unsafe { (*(channel as *const AtomicUsize)).fetch_add(1, Ordering::Relaxed) };
     }

@@ -148,6 +148,11 @@ fn on_attach() {
         host.as_ref()
             .map_or_else(|| "rest: host image not found".to_owned(), api::rest::install),
     );
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    status.push(
+        host.as_ref()
+            .map_or_else(|| "accounts: host image not found".to_owned(), api::accounts::install),
+    );
     #[cfg(any(windows, target_os = "macos"))]
     status.push(
         host.as_ref()

@@ -18,6 +18,7 @@ pub struct Response {
 type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
 
 #[cfg(any(windows, target_os = "macos"))]
+pub(super) use native::follow;
 pub use native::core;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use native::drop_future;
@@ -1749,6 +1750,12 @@ mod native {
         Ok((body, layout))
     }
 
+    pub fn follow(arc: usize) {
+        // SAFETY: the caller holds the client, and the strong count is the first word of its ArcInner.
+        unsafe { (*(arc as *const AtomicUsize)).fetch_add(1, Ordering::Relaxed) };
+        CORE.store(arc, Ordering::Release);
+    }
+
     extern "C-unwind" fn spawn_detour(
         core: *const usize,
         flag: usize,
@@ -1759,12 +1766,12 @@ mod native {
     ) -> usize {
         // SAFETY: spawn reads the Arc pointer from its first argument too.
         let arc = unsafe { *core };
-        if CORE.load(Ordering::Relaxed) != arc {
-            // SAFETY: the strong count is the first word of the ArcInner.
-            unsafe { (*(arc as *const AtomicUsize)).fetch_add(1, Ordering::Relaxed) };
-            CORE.store(arc, Ordering::Release);
+        if CORE.load(Ordering::Relaxed) != arc && !crate::api::accounts::in_background(arc) {
+            follow(arc);
             crate::api::state::retry_pending_hydrate();
         }
+        // SAFETY: a boxed future's vtable starts with its drop function, its size and its alignment.
+        crate::api::accounts::spawned(arc, data, unsafe { *(vtable as *const usize).add(1) });
         // SAFETY: the trampoline is set before the entry is patched. Newer spawns take a sixth
         // stack argument, and where spawn takes five the extra slot is the caller's and goes unread.
         let original: extern "C-unwind" fn(*const usize, usize, usize, usize, usize, usize) -> usize =
