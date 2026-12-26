@@ -47,6 +47,8 @@ struct AssetOptions {
 }
 
 type Asset = extern "C-unwind" fn(usize, *const [&str; 2], usize, usize, *const AssetOptions, usize, usize) -> Words<3>;
+type SplitAsset =
+    extern "C-unwind" fn(usize, *const u8, usize, usize, usize, *const AssetOptions, usize, usize) -> Words<3>;
 type Decoration = extern "C-unwind" fn(usize, usize, *const AssetOptions) -> Words<3>;
 type Nameplate = extern "C-unwind" fn(usize, usize) -> Words<9>;
 type ShopAsset = extern "C-unwind" fn(usize, usize, usize, usize, usize) -> Words<3>;
@@ -129,6 +131,32 @@ extern "C-unwind" fn asset_detour(
         options.animated = animated.into();
     }
     original(cdn, paths, hash, len, &options, quality, webp)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "C-unwind" fn split_asset_detour(
+    cdn: usize,
+    path: *const u8,
+    path_len: usize,
+    hash: usize,
+    len: usize,
+    options: *const AssetOptions,
+    quality: usize,
+    webp: usize,
+) -> Words<3> {
+    // SAFETY: set before the entry is patched.
+    let original: SplitAsset = unsafe { std::mem::transmute(ASSET.load(Ordering::Acquire)) };
+    // SAFETY: Phoenix lends both for the call.
+    let (name, mut options) = unsafe {
+        (
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(path, path_len)),
+            *options,
+        )
+    };
+    if let Some(animated) = forced(asset_setting(name)) {
+        options.animated = animated.into();
+    }
+    original(cdn, path, path_len, hash, len, &options, quality, webp)
 }
 
 extern "C-unwind" fn decoration_detour(cdn: usize, decoration: usize, options: *const AssetOptions) -> Words<3> {
@@ -237,6 +265,7 @@ unsafe extern "C-unwind" fn name_detour(
 #[derive(Debug, PartialEq)]
 struct Found {
     asset: usize,
+    split_asset: bool,
     decoration: usize,
     nameplate: usize,
     shop_asset: usize,
@@ -299,7 +328,7 @@ fn find_call<T>(
     .ok_or_else(|| format!("{start:#x} makes no such call"))
 }
 
-fn asset(image: &Image) -> Result<usize, String> {
+fn asset(image: &Image) -> Result<(usize, bool), String> {
     let templates = functions_referencing(image, b"\xc0\x01/\xc0\x01/\xc0\x01.\xc0\x06?size=\xc0\x00");
     let options = if image.arm64 { 4 } else { 5 };
     choose(
@@ -319,14 +348,12 @@ fn asset(image: &Image) -> Result<usize, String> {
                     } => mem,
                     _ => return ControlFlow::Continue(()),
                 };
-                if mem.offset == 8
-                    && mem
-                        .base
-                        .is_some_and(|base| state.value(base) == Value::Argument(options))
-                {
-                    ControlFlow::Break(target)
-                } else {
-                    ControlFlow::Continue(())
+                match mem.base.filter(|_| mem.offset == 8).map(|base| state.value(base)) {
+                    Some(Value::Argument(at)) if at == options => ControlFlow::Break((target, false)),
+                    Some(Value::Argument(at)) if !image.arm64 && at == options + 1 => {
+                        ControlFlow::Break((target, true))
+                    }
+                    _ => ControlFlow::Continue(()),
                 }
             })
             .ok_or_else(|| format!("{target:#x} does not read the animated option"))
@@ -536,8 +563,10 @@ fn locate(image: &Image) -> Result<Found, String> {
     )
     .named("display name")?;
     let media = media(image)?;
+    let (asset, split_asset) = asset(image)?;
     Ok(Found {
-        asset: x86_entry(image, asset(image)?, 8)?,
+        asset: x86_entry(image, asset, if split_asset { 9 } else { 8 })?,
+        split_asset,
         decoration: x86_entry(image, decoration, 4)?,
         nameplate: x86_entry(image, nameplate(image, shop_asset)?, 3)?,
         shop_asset: x86_entry(image, shop_asset, 6)?,
@@ -568,10 +597,15 @@ pub fn install(image: &Image) -> String {
     PLAY_OFFSET.store(found.media.play, Ordering::Relaxed);
     UNFOCUSED_OFFSET.store(found.media.unfocused, Ordering::Relaxed);
     HOVER_POLICY_OFFSET.store(found.hover.policy, Ordering::Relaxed);
+    let asset_entry = if found.split_asset {
+        split_asset_detour as *const () as usize
+    } else {
+        asset_detour as *const () as usize
+    };
     // SAFETY: each target starts its located function and each detour forwards every argument it takes.
     let hooked = unsafe {
         Hook::install_all(&[
-            (found.asset, asset_detour as *const () as usize, &ASSET),
+            (found.asset, asset_entry, &ASSET),
             (found.decoration, decoration_detour as *const () as usize, &DECORATION),
             (found.nameplate, nameplate_detour as *const () as usize, &NAMEPLATE),
             (found.shop_asset, shop_asset_detour as *const () as usize, &SHOP_ASSET),
