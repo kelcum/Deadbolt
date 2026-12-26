@@ -1,85 +1,100 @@
 import { addServerListElement } from "@api/ServerList";
-import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
-import { EquicordDevs } from "@utils/constants";
+import { ChannelStore, GuildStore, PermissionStore } from "@api/Stores";
+import { EquicordDevs, PermissionsBits } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { openChannel, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 let removeButton: (() => void) | undefined;
-let picker: { close(): void; } | undefined;
+let picker: Equicord.CustomModalHandle | undefined;
+
+interface Destination {
+    id: string;
+    guildId: string;
+    server: string;
+    channel: string;
+    position: number;
+}
+
+function openSearch() {
+    if (picker) return;
+    const names = new Map(GuildStore.getGuilds().map(guild => [guild.id, guild.name]));
+    const channels: Destination[] = [];
+    for (const channel of ChannelStore.getChannels()) {
+        const server = names.get(channel.guild_id);
+        if (!server || !channel.name || ![0, 5, 15, 16].includes(channel.type)) continue;
+        if (!PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel)) continue;
+        channels.push({
+            id: channel.id, guildId: channel.guild_id, channel: channel.name, server,
+            position: channel.position ?? 0,
+        });
+    }
+    channels.sort((a, b) => a.server.localeCompare(b.server) || a.position - b.position);
+    let visible: Destination[] = [];
+    let query = "";
+
+    function render(): Equicord.UiNode {
+        const search = query.trim().toLowerCase();
+        const seen = new Set<string>();
+        visible = [];
+        for (const item of channels) {
+            if (!search.startsWith("#") && item.server.toLowerCase().includes(search)) {
+                if (seen.has(item.guildId)) continue;
+                seen.add(item.guildId);
+            } else if (!item.channel.toLowerCase().includes(search.replace(/^#/, ""))) continue;
+            visible.push(item);
+            if (visible.length === 20) break;
+        }
+        const children: Equicord.UiNode[] = [
+            { type: "input", id: "search", action: "search", value: query, placeholder: "Search servers or #channels" },
+        ];
+        for (const item of visible) {
+            const action = "open:" + item.id;
+            children.push({ type: "button", id: action, action, label: item.server + " · #" + item.channel, variant: "secondary" });
+        }
+        if (!visible.length) children.push({ type: "text", text: "No matching servers or channels", color: "muted" });
+        return { type: "stack", gap: 6, children };
+    }
+
+    const modal = openModal({
+        title: "Server Search",
+        body: render(),
+        onAction(action, value) {
+            if (picker !== modal) return;
+            if (action === "search") {
+                query = value ?? "";
+                modal.update({ body: render() });
+                return;
+            }
+            const target = visible.find(item => action === "open:" + item.id);
+            if (!target) return;
+            const channel = ChannelStore.getChannel(target.id);
+            if (channel?.guild_id === target.guildId && PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel)
+                && openChannel?.(target.id, target.guildId)) modal.close();
+            else showToast?.("Channel unavailable", "warning");
+        },
+        onClose() {
+            if (picker === modal) picker = undefined;
+        },
+    });
+    if (modal.native) picker = modal;
+}
 
 definePlugin({
     name: "ServerSearch",
-    description: "Navigate your servers better with a quick search button",
+    description: "Search servers and channels from the server list.",
     tags: ["Shortcuts", "Servers"],
     authors: [EquicordDevs.camila314],
-
     start() {
         removeButton = addServerListElement("server-search", {
-            icon: "icons/Search.svg",
-            label: "Search",
-            tooltip: "Search",
-            onClick() {
-                picker?.close();
-                const guilds = new Map(GuildStore.getGuilds().map(g => [g.id, g.name]));
-                const channels = new Map<string, { name: string; guild: string; guildId: string | null; }>();
-                for (const ch of ChannelStore.getChannels()) {
-                    if (!ch?.id || ![0, 1, 3, 5, 10, 11, 12, 15, 16].includes(ch.type)) continue;
-                    const guild = guilds.get(ch.guild_id) || "";
-                    let name = ch.name;
-                    if (!name && !ch.guild_id) {
-                        const recipients = ch.recipients ?? ch.recipient_ids ?? [];
-                        name = recipients.map((user: any) => {
-                            const cached = UserStore.getUser(user.id ?? user);
-                            return cached?.global_name || cached?.username || user.global_name || user.username;
-                        }).filter(Boolean).join(", ");
-                    }
-                    if (name) channels.set(ch.id, { name, guild, guildId: ch.guild_id ?? null });
-                }
-                function body(query: string): Equicord.UiNode {
-                    const words = query.trim().toLowerCase().replace(/^[#@]/, "").split(/\s+/);
-                    const matches: Equicord.UiNode[] = [];
-                    for (const [id, ch] of channels) {
-                        const target = (ch.guild + " " + ch.name + " " + id).toLowerCase();
-                        if (!words.every(word => target.includes(word))) continue;
-                        matches.push({
-                            type: "button", id: "channel-" + id, action: "open:" + id, variant: "secondary",
-                            label: ch.guild ? ch.guild + " / #" + ch.name : ch.name,
-                        });
-                        if (matches.length === 50) break;
-                    }
-                    if (!matches.length) matches.push({ type: "text", text: "No matching channels", color: "muted" });
-                    return { type: "stack", gap: 8, children: [
-                        { type: "input", id: "query", value: query, action: "query", placeholder: "Server, channel or DM" },
-                        { type: "scroll", maxHeight: 360, gap: 4, children: matches },
-                    ] };
-                }
-                const modal = openModal({
-                    title: "Search",
-                    body: body(""),
-                    onAction(action, value) {
-                        if (action === "query") {
-                            modal.update({ body: body(value ?? "") });
-                            return;
-                        }
-                        if (!action.startsWith("open:")) return;
-                        const id = action.slice(5);
-                        const channel = channels.get(id);
-                        if (!channel) return;
-                        if (openChannel?.(id, channel.guildId)) modal.close();
-                        else showToast?.("Could not open this channel.", "danger");
-                    },
-                    onClose() {
-                        if (picker === modal) picker = undefined;
-                    },
-                });
-                picker = modal;
-            },
+            position: "above", icon: "icons/MagnifyingGlass.svg", label: "Search", tooltip: "Search",
+            onClick: openSearch,
         });
     },
-
     stop() {
-        picker?.close();
         removeButton?.();
+        removeButton = undefined;
+        picker?.close();
+        picker = undefined;
     },
 });

@@ -263,8 +263,7 @@ pub(super) fn css_zoom() -> f32 {
     if window == 0 {
         return super::locate::zoom();
     }
-    // SAFETY: the frame borrows the Window until draw returns.
-    unsafe { super::surface_scene::css_zoom(window) }.unwrap_or_else(super::locate::zoom)
+    super::surface_scene::css_zoom().unwrap_or_else(super::locate::zoom)
 }
 
 pub(super) fn drawing() -> bool {
@@ -467,6 +466,18 @@ pub(super) fn hovered_style_targets(window: usize, ids: impl Iterator<Item = usi
             Some(targets) => HoveredStyleTargets::Actors(targets.hovered_actors(ids)),
             None => HoveredStyleTargets::Hitboxes(ids.collect()),
         }
+    })
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn platform_window(native: usize) -> Option<usize> {
+    WINDOWS.with_borrow(|windows| {
+        windows.iter().find_map(|(&window, view)| {
+            view.targets
+                .as_ref()
+                .filter(|targets| targets.native_window == native)
+                .map(|_| window)
+        })
     })
 }
 

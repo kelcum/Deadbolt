@@ -7,23 +7,20 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: true,
         description: "Remove the untrusted domain popup when opening links",
-        restartNeeded: true,
     },
     file: {
         type: OptionType.BOOLEAN,
         default: true,
         description: "Remove the 'Potentially Dangerous Download' popup when opening links",
-        restartNeeded: true,
     },
     noDeleteSafety: {
         type: OptionType.BOOLEAN,
         default: true,
         description: "Removes the enter server name requirement when deleting a server",
-        restartNeeded: true,
     },
     confirmModal: {
         type: OptionType.BOOLEAN,
-        description: 'Should a "are you sure you want to delete" modal be shown?',
+        description: "Ask for confirmation before deleting a server when No Delete Safety is on.",
         default: true,
     },
 });

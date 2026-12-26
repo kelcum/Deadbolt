@@ -356,6 +356,33 @@ mod native {
             ops,
         };
         use std::ops::ControlFlow;
+        // Some Windows builds test the card's mode without loading it into AL.
+        if abi(image).ok()? == Abi::Win64 {
+            use crate::utils::{
+                flow::Holder,
+                ops::{Cond, Op},
+            };
+            let mut last = None;
+            flow::walk::<()>(image, profile, modal_site, |insn, state| {
+                if matches!(insn.op, Op::Branch(skip) if skip > modal_site)
+                    && let Some(test) = state.test(insn)
+                    && test.cond == Cond::NotEqual
+                    && !test.and
+                    && test.rhs == Value::Constant(1)
+                    && let Value::Loaded {
+                        from: Holder::Argument(arg @ (1 | 5)),
+                        size: 1,
+                        ..
+                    } = test.lhs
+                {
+                    last = Some(arg == 5);
+                }
+                ControlFlow::Continue(())
+            });
+            if last.is_some() {
+                return last;
+            }
+        }
         let bytes = image.read(profile, modal_site.checked_sub(profile)?)?;
         let code: Vec<_> = Decoder::with_ip(64, bytes, profile as u64, DecoderOptions::NONE)
             .into_iter()
@@ -739,6 +766,13 @@ mod native {
                 continue;
             };
             let sites = locate(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
+            #[cfg(windows)]
+            if abi(&image).ok() == Some(Abi::Win64) {
+                assert!(
+                    expanded_card(&image, sites.name_row).is_some(),
+                    "{variable}: expanded profile card renderers unavailable"
+                );
+            }
             assert_ne!(sites.profile, sites.name_row);
             if let Some((site, target)) = sites.header_call {
                 assert!(image.call_refs(target).contains(&site));

@@ -1,3 +1,4 @@
+import type { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { PresenceStore, UserStore } from "@api/Stores";
 import { addSurfacePropsProvider } from "@api/SurfaceClasses";
@@ -62,6 +63,55 @@ function addStatusUrls(children: Equicord.ContextMenuChildren, { userId, applica
     }]);
 }
 
+interface Activity {
+    name?: string;
+    buttons?: (string | { label?: string; url?: string; })[];
+    metadata?: { button_urls?: string[]; };
+}
+
+function activityLinks(userId: string) {
+    const activities: Activity[] = PresenceStore.getPresence(userId)?.activities ?? [];
+    const links: { id: string; label: string; url: string; }[] = [];
+    for (const [index, activity] of activities.entries()) {
+        if (!Array.isArray(activity.buttons)) continue;
+        for (const [position, button] of activity.buttons.entries()) {
+            const title = typeof button === "string" ? button : button?.label;
+            const url = activity.metadata?.button_urls?.[position] ?? (typeof button === "object" && button?.url);
+            if (!title || typeof url !== "string" || !/^https?:\/\//i.test(url)) continue;
+            try {
+                const parsed = new URL(url);
+                if (parsed.username || parsed.password) continue;
+            } catch {
+                continue;
+            }
+            const label = activity.name ? activity.name + " · " + title : title;
+            links.push({ id: "activity-link-" + index + "-" + position, label, url });
+        }
+    }
+    return links;
+}
+
+const patch: NavContextMenuPatchCallback = (children, { userId }) => {
+    if (!userId) return;
+    const links = activityLinks(userId);
+    if (!links.length) return;
+    children.push({
+        id: "copy-status-urls",
+        label: "Copy Activity Link",
+        children: links.map(({ id, label, url }) => ({
+            id, label,
+            onClick() {
+                if (!activityLinks(userId).some(link => link.id === id && link.url === url)) {
+                    showToast?.("Activity changed. Reopen the menu.", "warning");
+                    return;
+                }
+                const copied = copyToClipboard?.(url);
+                showToast?.(copied ? "Copied URL" : "Could not copy URL", copied ? "success" : "danger");
+            },
+        })),
+    });
+};
+
 definePlugin({
     name: "CopyStatusUrls",
     description: "Right-click an activity button or use the user menu to copy its URL",
@@ -69,6 +119,7 @@ definePlugin({
     authors: [Devs.sadan],
 
     contextMenus: {
+        "user-profile-actions": patch,
         "user-context": addStatusUrls,
         "activity-context": addStatusUrls,
     },

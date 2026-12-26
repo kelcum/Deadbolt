@@ -169,210 +169,96 @@ function finalizeUrl(rawUrl: string): string {
     return url;
 }
 
-type UploadSource = string | { name: string; bytes: Uint8Array };
+type UploadFile = { name: string; bytes: Uint8Array; };
+type UploadSource = string | UploadFile;
 
-const SUPPORTED_SERVICES = new Set([
-    "catbox", "litterbox", "0x0", "tmpfiles", "tempsh", "gofile",
-    "zipline", "nest", "ezhost", "encryptinghost", "pixelvault", "pixeldrain", "buzzheavier", "filebin", "sharex", "webdav",
+const supported = new Set([
+    "webdav", "encryptinghost", "filebin",
+    "catbox", "litterbox", "sharex", "zipline", "nest", "ezhost", "pixelvault",
+    "0x0", "gofile", "tmpfiles", "tempsh", "pixeldrain", "buzzheavier",
 ]);
 
-function buildMultipart(
-    fields: Record<string, string>,
-    fileField: string,
-    filename: string,
-    bytes: Uint8Array,
-): { body: Uint8Array; contentType: string; } {
-    const boundary = `----Equicord${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+function multipart(file: UploadFile, field: string, fields: Record<string, string>, headers: Record<string, string>) {
+    const boundary = "----Equicord" + Date.now().toString(36) + Math.random().toString(36).slice(2);
     const encoder = new TextEncoder();
-    const safeName = filename.replace(/["\r\n]/g, "_");
+    const quote = (value: string) => value.replace(/["\\\r\n]/g, "_");
     let header = "";
     for (const [key, value] of Object.entries(fields)) {
-        header += `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`;
+        header += '--' + boundary + '\r\nContent-Disposition: form-data; name="' + quote(key) + '"\r\n\r\n' + value + '\r\n';
     }
-    const prefix = encoder.encode(
-        header + `--${boundary}\r\nContent-Disposition: form-data; name="${fileField}"; filename="${safeName}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
-    );
-    const suffix = encoder.encode(`\r\n--${boundary}--\r\n`);
-    const body = new Uint8Array(prefix.length + bytes.length + suffix.length);
+    header += '--' + boundary + '\r\nContent-Disposition: form-data; name="' + quote(field) + '"; filename="' + quote(file.name) + '"\r\nContent-Type: application/octet-stream\r\n\r\n';
+    const prefix = encoder.encode(header);
+    const suffix = encoder.encode("\r\n--" + boundary + "--\r\n");
+    const body = new Uint8Array(prefix.length + file.bytes.length + suffix.length);
     body.set(prefix);
-    body.set(bytes, prefix.length);
-    body.set(suffix, prefix.length + bytes.length);
-    return { body, contentType: `multipart/form-data; boundary=${boundary}` };
+    body.set(file.bytes, prefix.length);
+    body.set(suffix, prefix.length + file.bytes.length);
+    headers["Content-Type"] = "multipart/form-data; boundary=" + boundary;
+    return body;
 }
 
-async function resolveFileBytes(source: UploadSource): Promise<{ name: string; bytes: Uint8Array; }> {
-    if (typeof source !== "string") {
-        const name = settings.store.preserveOriginalFilename
-            ? source.name
-            : `upload.${getUrlExtension(source.name) ?? "bin"}`;
-        return { name, bytes: source.bytes };
+function uploadName(name: string) {
+    return settings.store.preserveOriginalFilename ? name : "upload." + (getUrlExtension(name) ?? "bin");
+}
+
+let generation = 0;
+
+async function fileFromUrl(url: string): Promise<UploadFile> {
+    const session = generation;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Could not download the selected attachment");
+    const name = URL.parse(url)?.pathname.split("/").pop() || "upload";
+    const bytes = await response.bytes();
+    if (generation !== session) throw new Error("Upload canceled");
+    return { name: uploadName(name), bytes };
+}
+
+function required(value: string, label: string) {
+    if (!value.trim()) throw new Error(label + " is required");
+    return value.trim();
+}
+
+async function sendUpload(url: string, options: Equicord.FetchInit) {
+    if (!/^https:\/\/\S+$/i.test(url)) throw new Error("The upload endpoint must use HTTPS");
+    const response = await fetch(url, options);
+    if (!response.ok) throw new Error("Upload failed (HTTP " + response.status + ")");
+    return (await response.text()).trim();
+}
+
+async function shareX(source: UploadSource): Promise<string> {
+    const cfg = parseShareXConfig(settings.store.sharexConfig);
+    const mode = (cfg.Body || "MultipartFormData").toLowerCase();
+    const method = (cfg.RequestMethod || "POST").toUpperCase();
+    if (method !== "POST" && method !== "PUT" && method !== "PATCH") throw new Error("Unsupported ShareX request method");
+    const name = typeof source === "string" ? uploadName(URL.parse(source)?.pathname.split("/").pop() || "upload") : source.name;
+    const resolve = (value: string | number | boolean) => String(value)
+        .replace(/\$filename\$|\{filename\}/g, () => name)
+        .replace(/\$input\$|\{input\}/g, () => typeof source === "string" ? source : name);
+    const headers: Record<string, string> = {};
+    for (const [key, value] of Object.entries(cfg.Headers ?? {})) headers[key.toLowerCase()] = resolve(value);
+    const fields: Record<string, string> = {};
+    for (const [key, value] of Object.entries(cfg.Arguments ?? {})) fields[key] = resolve(value);
+
+    let body: string | Uint8Array;
+    if (mode === "json") {
+        headers["content-type"] ??= "application/json";
+        body = JSON.stringify(fields);
+    } else {
+        const file = typeof source === "string" ? await fileFromUrl(source) : source;
+        if (mode === "binary") body = file.bytes;
+        else if (mode === "multipartformdata" || mode === "formdata") {
+            delete headers["content-type"];
+            body = multipart(file, cfg.FileFormName || "file", fields, headers);
+        } else throw new Error("Unsupported ShareX body type");
     }
-    const res = await fetch(source);
-    if (!res.ok) throw new Error(`Failed to fetch source file (HTTP ${res.status})`);
-    const bytes = await res.bytes();
-    const rawName = URL.parse(source)?.pathname.split("/").pop() || "upload.bin";
-    const name = settings.store.preserveOriginalFilename
-        ? rawName
-        : `upload.${getUrlExtension(rawName) ?? "bin"}`;
-    return { name, bytes };
+    const text = await sendUpload(cfg.RequestURL!.trim(), { method, headers, body });
+    let json: unknown;
+    try { json = JSON.parse(text); } catch { /* Plain text response. */ }
+    return resolveShareXTemplate(cfg.URL, text, json)?.trim() || String(getNestedValue(json, "url") ?? text);
 }
 
 async function tryUploadViaService(service: string, source: UploadSource): Promise<string> {
-    if (service === "sharex") {
-        const cfg = parseShareXConfig(settings.store.sharexConfig || "");
-        const bodyType = (cfg.Body || "MultipartFormData").toLowerCase();
-        const method = (cfg.RequestMethod || "POST").toUpperCase() as Equicord.FetchInit["method"];
-        if (bodyType === "json" && typeof source === "string") {
-            const filename = URL.parse(source)?.pathname.split("/").pop() || "upload";
-            const resolveVal = (v: string | number | boolean) =>
-                String(v).replace(/\$filename\$|\{filename\}/g, filename).replace(/\$input\$|\{input\}/g, source);
-            const headers: Record<string, string> = { "Content-Type": "application/json" };
-            for (const [k, v] of Object.entries(cfg.Headers || {})) headers[k] = resolveVal(v);
-            const payload: Record<string, string> = {};
-            for (const [k, v] of Object.entries(cfg.Arguments || {})) payload[k] = resolveVal(v);
-            const res = await fetch(toProxiedUrl(cfg.RequestURL!.trim()), { method, headers, body: JSON.stringify(payload) });
-            const text = await res.text();
-            let json: unknown = null;
-            try { json = text ? JSON.parse(text) : null; } catch {}
-            if (!res.ok) throw new Error(resolveShareXTemplate(cfg.ErrorMessage, text, json) || `HTTP ${res.status}`);
-            const resolved = resolveShareXTemplate(cfg.URL, text, json)?.trim()
-                || (json && typeof json === "object" && "url" in json ? String((json as any).url || "") : text.trim());
-            if (!resolved) throw new Error("No URL returned from ShareX uploader");
-            return resolved;
-        }
-        const file = await resolveFileBytes(source);
-        const fields: Record<string, string> = {};
-        for (const [k, v] of Object.entries(cfg.Arguments || {})) fields[k] = String(v);
-        const { body, contentType } = buildMultipart(fields, cfg.FileFormName || "file", file.name, file.bytes);
-        const headers: Record<string, string> = { "Content-Type": contentType };
-        for (const [k, v] of Object.entries(cfg.Headers || {})) headers[k] = String(v);
-        const res = await fetch(toProxiedUrl(cfg.RequestURL!.trim()), { method, headers, body });
-        const text = await res.text();
-        let json: unknown = null;
-        try { json = text ? JSON.parse(text) : null; } catch {}
-        if (!res.ok) throw new Error(resolveShareXTemplate(cfg.ErrorMessage, text, json) || `HTTP ${res.status}`);
-        const resolved = resolveShareXTemplate(cfg.URL, text, json)?.trim()
-            || (json && typeof json === "object" && "url" in json ? String((json as any).url || "") : text.trim());
-        if (!resolved) throw new Error("No URL returned from ShareX uploader");
-        return resolved;
-    }
-
-    if (service === "catbox" || service === "litterbox") {
-        const useLitterbox = service === "litterbox";
-        const endpoint = useLitterbox
-            ? "https://litterbox.catbox.moe/resources/internals/api.php"
-            : "https://catbox.moe/user/api.php";
-        const fields: Record<string, string> = {};
-        if (useLitterbox) fields.time = String(settings.store.litterboxExpiry || "24h");
-        else if (settings.store.catboxUserhash) fields.userhash = settings.store.catboxUserhash;
-
-        let body: string | Uint8Array;
-        let contentType: string;
-        if (typeof source === "string") {
-            const params = new URLSearchParams({ ...fields, reqtype: "urlupload", url: source });
-            contentType = "application/x-www-form-urlencoded";
-            body = params.toString();
-        } else {
-            const file = await resolveFileBytes(source);
-            ({ body, contentType } = buildMultipart({ ...fields, reqtype: "fileupload" }, "fileToUpload", file.name, file.bytes));
-        }
-        const res = await fetch(toProxiedUrl(endpoint), { method: "POST", headers: { "Content-Type": contentType }, body });
-        const cleaned = (await res.text()).trim();
-        if (!res.ok || !cleaned.startsWith("https://")) {
-            throw new Error(cleaned.slice(0, 80) || `HTTP ${res.status}`);
-        }
-        return cleaned;
-    }
-
-    if (service === "0x0" || service === "tempsh") {
-        const file = await resolveFileBytes(source);
-        const endpoint = service === "0x0" ? "https://0x0.st" : "https://temp.sh/upload";
-        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
-        const res = await fetch(toProxiedUrl(endpoint), { method: "POST", headers: { "Content-Type": contentType }, body });
-        const cleaned = (await res.text()).trim();
-        if (!res.ok || !/^https?:\/\//i.test(cleaned)) throw new Error(cleaned.slice(0, 80) || `HTTP ${res.status}`);
-        return cleaned;
-    }
-
-    if (service === "tmpfiles") {
-        const file = await resolveFileBytes(source);
-        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
-        const res = await fetch(toProxiedUrl("https://tmpfiles.org/api/v1/upload"), {
-            method: "POST",
-            headers: { "Content-Type": contentType },
-            body,
-        });
-        const data = await res.json<any>().catch(() => null);
-        const url = data?.data?.url;
-        if (!res.ok || typeof url !== "string") throw new Error(data?.message || `HTTP ${res.status}`);
-        return url.replace(/^http:\/\//i, "https://");
-    }
-
-    if (service === "gofile") {
-        const file = await resolveFileBytes(source);
-        const srvRes = await fetch("https://api.gofile.io/servers");
-        const srvJson = await srvRes.json<any>().catch(() => null);
-        const server = srvJson?.data?.servers?.[0]?.name || "store1";
-        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
-        const headers: Record<string, string> = { "Content-Type": contentType };
-        if (settings.store.gofileToken) headers.Authorization = `Bearer ${settings.store.gofileToken}`;
-        const res = await fetch(toProxiedUrl(`https://${server}.gofile.io/contents/uploadfile`), { method: "POST", headers, body });
-        const data = await res.json<any>().catch(() => null);
-        const url = data?.data?.downloadPage;
-        if (!res.ok || typeof url !== "string") throw new Error(data?.status || `HTTP ${res.status}`);
-        return url;
-    }
-
-    if (service === "zipline") {
-        const base = (settings.store.serviceUrl || "").trim().replace(/\/+$/, "");
-        const token = (settings.store.ziplineToken || "").trim();
-        if (!base || !token) throw new Error("Zipline URL and auth token are required");
-        const file = await resolveFileBytes(source);
-        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
-        const headers: Record<string, string> = { "Content-Type": contentType, Authorization: token };
-        if (settings.store.folderId) headers["x-zipline-folder"] = settings.store.folderId;
-        if (settings.store.ziplineOriginalName) headers["x-zipline-original-name"] = "true";
-        const res = await fetch(toProxiedUrl(`${base}/api/upload`), { method: "POST", headers, body });
-        const data = await res.json<any>().catch(() => null);
-        const first = Array.isArray(data?.files) ? data.files[0] : undefined;
-        let url = typeof first === "string" ? first : first?.url;
-        if (!res.ok || typeof url !== "string") throw new Error(data?.error || `HTTP ${res.status}`);
-        if (settings.store.ziplineStripExtension) url = url.replace(/\.[a-z0-9]{1,8}$/i, "");
-        return url;
-    }
-
-    if (service === "nest") {
-        const token = (settings.store.nestToken || "").trim();
-        if (!token) throw new Error("Nest API token is required");
-        const file = await resolveFileBytes(source);
-        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
-        const res = await fetch(toProxiedUrl("https://nest.rip/api/files/upload"), {
-            method: "POST",
-            headers: { "Content-Type": contentType, Authorization: token },
-            body,
-        });
-        const data = await res.json<any>().catch(() => null);
-        const url = data?.fileURL || data?.url;
-        if (!res.ok || typeof url !== "string") throw new Error(data?.message || `HTTP ${res.status}`);
-        return url;
-    }
-
-    if (service === "ezhost") {
-        const key = (settings.store.ezHostKey || "").trim();
-        if (!key) throw new Error("E-Z Host API key is required");
-        const file = await resolveFileBytes(source);
-        const { body, contentType } = buildMultipart({}, "file", file.name, file.bytes);
-        const res = await fetch(toProxiedUrl("https://api.e-z.host/files"), {
-            method: "POST",
-            headers: { "Content-Type": contentType, key },
-            body,
-        });
-        const data = await res.json<any>().catch(() => null);
-        const url = data?.imageUrl || data?.url;
-        if (!res.ok || typeof url !== "string") throw new Error(data?.error || `HTTP ${res.status}`);
-        return url;
-    }
-
+    const s = settings.store;
     if (service === "pixelvault" || service === "encryptinghost") {
         const vault = service === "pixelvault";
         const key = (vault ? settings.store.pixelVaultKey : settings.store.encryptingHostKey).trim();
@@ -395,11 +281,11 @@ async function tryUploadViaService(service: string, source: UploadSource): Promi
             if (settings.store.encryptingHostColor) fields.color = settings.store.encryptingHostColor;
             if (settings.store.encryptingHostFakelink) fields.fakelink = settings.store.encryptingHostFakelink;
         }
-        const file = await resolveFileBytes(source);
-        const { body, contentType } = buildMultipart(fields, "file", file.name, file.bytes);
+        const file = typeof source === "string" ? await fileFromUrl(source) : source;
+        const body = multipart(file, "file", fields, headers);
         const res = await fetch(vault ? "https://pixelvault.co/" : "https://encrypting.host/upload", {
             method: "POST",
-            headers: { ...headers, "Content-Type": contentType },
+            headers,
             body,
         });
         if (!res.ok) throw new Error(`${getServiceLabel(service)} returned HTTP ${res.status}`);
@@ -422,8 +308,8 @@ async function tryUploadViaService(service: string, source: UploadSource): Promi
             const credentials = new TextEncoder().encode(`${webdavUsername}:${webdavPassword}`);
             headers.Authorization = `Basic ${btoa(String.fromCharCode(...credentials))}`;
         }
-        const file = await resolveFileBytes(source);
-        const name = typeof source === "string" ? decodeURIComponent(file.name) : file.name;
+        const file = typeof source === "string" ? await fileFromUrl(source) : source;
+        const name = file.name;
         const parts = [...webdavDirectory.split("/").filter(Boolean), name];
         if (parts.some(part => !part || part === "." || part === ".." || /[\\/\x00-\x1f]/.test(part))) {
             throw new Error("Invalid WebDAV path");
@@ -459,34 +345,8 @@ async function tryUploadViaService(service: string, source: UploadSource): Promi
         return page?.origin === base.origin && !page.username && !page.password ? page.href : `${root}/s/${token}`;
     }
 
-    if (service === "pixeldrain") {
-        const file = await resolveFileBytes(source);
-        const headers: Record<string, string> = {};
-        if (settings.store.pixelDrainKey) headers.Authorization = `Basic ${btoa(`:${settings.store.pixelDrainKey}`)}`;
-        const res = await fetch(toProxiedUrl(`https://pixeldrain.com/api/file/${encodeURIComponent(file.name)}`), {
-            method: "PUT",
-            headers,
-            body: file.bytes,
-        });
-        const data = await res.json<any>().catch(() => null);
-        if (!res.ok || !data?.id) throw new Error(data?.message || `HTTP ${res.status}`);
-        return `https://pixeldrain.com/u/${data.id}`;
-    }
-
-    if (service === "buzzheavier") {
-        const file = await resolveFileBytes(source);
-        const res = await fetch(toProxiedUrl(`https://w.buzzheavier.com/${encodeURIComponent(file.name)}`), {
-            method: "PUT",
-            body: file.bytes,
-        });
-        const data = await res.json<any>().catch(() => null);
-        const id = data?.data?.id || data?.id;
-        if (!res.ok || !id) throw new Error(data?.message || `HTTP ${res.status}`);
-        return `https://buzzheavier.com/${id}`;
-    }
-
     if (service === "filebin") {
-        const file = await resolveFileBytes(source);
+        const file = typeof source === "string" ? await fileFromUrl(source) : source;
         const bin = `eq${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
         const url = `https://filebin.net/${bin}/${encodeURIComponent(file.name)}`;
         const res = await fetch(toProxiedUrl(url), { method: "POST", body: file.bytes });
@@ -494,10 +354,96 @@ async function tryUploadViaService(service: string, source: UploadSource): Promi
         return url;
     }
 
-    throw new Error(`${getServiceLabel(service)} is not implemented`);
+    if (service === "sharex") return shareX(source);
+    const headers: Record<string, string> = {};
+    const fields: Record<string, string> = {};
+    let url: string;
+    let field = "file";
+    switch (service) {
+        case "catbox":
+        case "litterbox": {
+            const litter = service === "litterbox";
+            url = litter ? "https://litterbox.catbox.moe/resources/internals/api.php" : "https://catbox.moe/user/api.php";
+            if (litter) fields.time = s.litterboxExpiry || "24h";
+            else if (s.catboxUserhash) fields.userhash = s.catboxUserhash;
+            if (typeof source === "string") {
+                const body = new URLSearchParams({ ...fields, reqtype: "urlupload", url: source }).toString();
+                headers["Content-Type"] = "application/x-www-form-urlencoded";
+                return sendUpload(toProxiedUrl(url), { method: "POST", headers, body });
+            }
+            url = toProxiedUrl(url);
+            field = "fileToUpload";
+            fields.reqtype = "fileupload";
+            break;
+        }
+        case "zipline":
+            url = required(s.serviceUrl, "Zipline URL").replace(/\/+$/, "") + "/api/upload";
+            headers.Authorization = required(s.ziplineToken, "Zipline token");
+            if (s.folderId) headers["x-zipline-folder"] = s.folderId;
+            if (s.ziplineStripExtension) headers["x-zipline-extensionless"] = "true";
+            if (s.ziplineOriginalName) headers["x-zipline-original-name"] = "true";
+            break;
+        case "nest":
+            url = "https://nest.rip/api/files/upload";
+            headers.Authorization = required(s.nestToken, "Nest token");
+            break;
+        case "ezhost":
+            url = "https://api.e-z.host/files";
+            headers.key = required(s.ezHostKey, "E-Z Host key");
+            break;
+        case "gofile":
+            url = "https://upload.gofile.io/uploadfile";
+            if (s.gofileToken.trim()) fields.token = s.gofileToken.trim();
+            break;
+        case "tmpfiles": url = "https://tmpfiles.org/api/v1/upload"; break;
+        case "tempsh": url = "https://temp.sh/upload"; break;
+        case "0x0": url = "https://0x0.st"; break;
+        case "pixeldrain":
+        case "buzzheavier": {
+            const file = typeof source === "string" ? await fileFromUrl(source) : source;
+            const name = encodeURIComponent(file.name);
+            const drain = service === "pixeldrain";
+            url = (drain ? "https://pixeldrain.com/api/file/" : "https://w.buzzheavier.com/") + name;
+            if (drain && s.pixelDrainKey.trim()) headers.Authorization = "Basic " + btoa(":" + s.pixelDrainKey.trim());
+            const text = await sendUpload(url, { method: "PUT", headers, body: file.bytes });
+            if (!drain && text.startsWith("https://")) return text;
+            const result: { id?: string; code?: number; data?: { id?: string; }; } = JSON.parse(text);
+            if (drain && result.id) return "https://pixeldrain.com/u/" + result.id;
+            if (!drain && result.code === 201 && result.data?.id) return "https://buzzheavier.com/" + result.data.id;
+            throw new Error("No file ID in upload response");
+        }
+        default: throw new Error("Unsupported uploader");
+    }
+    const file = typeof source === "string" ? await fileFromUrl(source) : source;
+    const body = multipart(file, field, fields, headers);
+    const text = await sendUpload(url, { method: "POST", headers, body });
+    if (service === "catbox" || service === "litterbox" || service === "0x0" || service === "tempsh") return text;
+    const result: {
+        files?: { url: string; }[];
+        fileURL?: string;
+        success?: boolean;
+        imageUrl?: string;
+        rawUrl?: string;
+        resource?: string;
+        url?: string;
+        status?: string;
+        data?: { downloadPage?: string; code?: string; url?: string; };
+    } = JSON.parse(text);
+    switch (service) {
+        case "zipline": return result.files?.[0]?.url ?? "";
+        case "nest": return result.fileURL ?? "";
+        case "ezhost": return result.success ? result.imageUrl || result.rawUrl || "" : "";
+        case "gofile":
+            if (result.status === "ok") return result.data?.downloadPage || (result.data?.code && "https://gofile.io/d/" + result.data.code) || "";
+            break;
+        case "tmpfiles":
+            if (result.status === "success" && result.data?.url) return result.data.url.replace(/^https?:\/\/tmpfiles\.org\/(?!dl\/)/, "https://tmpfiles.org/dl/");
+    }
+    throw new Error("No file URL in upload response");
 }
 
 async function upload(source: UploadSource): Promise<string | null> {
+    const session = generation;
     const channelId = SelectedChannelStore.getChannelId();
     if (typeof source === "string" && !/^https:\/\/\S+$/i.test(source)) {
         showToast?.("FileUpload: provide a valid https:// URL to upload.", "warning");
@@ -509,42 +455,38 @@ async function upload(source: UploadSource): Promise<string | null> {
     }
 
     const selected = String(settings.store.serviceType || "catbox");
-    const isImplemented = SUPPORTED_SERVICES.has(selected);
-
-    const candidates: string[] = [];
-    if (isImplemented) {
-        candidates.push(selected);
-    }
-    if (!settings.store.disableFallbacks && selected !== "sharex" && selected !== "webdav") {
-        const order = (settings.store.fallbackOrder || DEFAULT_FALLBACK_ORDER)
-            .split(/[\n,]/)
-            .map(s => s.trim())
-            .filter(s => SUPPORTED_SERVICES.has(s) && s !== "sharex" && s !== "webdav");
-        for (const svc of order) {
-            if (!candidates.includes(svc)) candidates.push(svc);
-        }
-    }
-
-    if (candidates.length === 0) {
-        showToast?.(
-            `FileUpload: ${getServiceLabel(selected)} is not implemented yet. Choose another host in FileUpload settings.`,
-            "critical",
-        );
+    if (!supported.has(selected)) {
+        showToast?.(getServiceLabel(selected) + " is not available in Phoenix yet.", "critical");
         return null;
+    }
+    if (typeof source !== "string") source = { ...source, name: uploadName(source.name) };
+    const candidates = new Set([selected]);
+    if (!settings.store.disableFallbacks && (selected === "catbox" || selected === "litterbox")) {
+        for (const name of (settings.store.fallbackOrder || DEFAULT_FALLBACK_ORDER).split(/[\n,]/)) {
+            const fallback = name.trim();
+            if (fallback === "catbox" || fallback === "litterbox") candidates.add(fallback);
+        }
     }
 
     let lastError = "unknown error";
     for (const svc of candidates) {
         let out: string;
         try {
-            out = finalizeUrl(await tryUploadViaService(svc, source));
+            const result = await tryUploadViaService(svc, source);
+            if (generation !== session) return null;
+            const markdown = svc === "webdav" && settings.store.webdavShareType === "markdown" && result.startsWith("[");
+            if (!markdown && (typeof result !== "string" || !/^https:\/\/\S+$/i.test(result) || !URL.parse(result))) {
+                throw new Error("No valid HTTPS link returned");
+            }
+            out = markdown ? result : finalizeUrl(result);
         } catch (err) {
-            lastError = err instanceof Error ? err.message : String(err);
+            if (generation !== session) return null;
+            lastError = err instanceof Error ? err.message : "Request failed";
             continue;
         }
         if (settings.store.autoCopy) {
             try {
-                if (!copyToClipboard?.(out)) throw new Error("Clipboard unavailable");
+                copyToClipboard?.(out);
                 showToast?.("Upload successful, URL copied to clipboard", "success");
             } catch {
                 showToast?.("Upload successful, but failed to copy URL", "warning");
@@ -681,22 +623,22 @@ const settings = definePluginSettings({
             if (svc === "zipline") {
                 serviceNodes.push(
                     { type: "input", id: "fu-url", value: String(settings.store.serviceUrl || ""), placeholder: "https://your-zipline-instance.com", action: "set-url" },
-                    { type: "input", id: "fu-zipline-token", value: String(settings.store.ziplineToken || ""), placeholder: "Zipline API token", action: "set-zipline-token" },
+                    { type: "input", id: "fu-zipline-token", sensitive: true, value: String(settings.store.ziplineToken || ""), placeholder: "Zipline API token", action: "set-zipline-token" },
                     { type: "input", id: "fu-folder-id", value: String(settings.store.folderId || ""), placeholder: "Optional Zipline Folder ID", action: "set-folder-id" },
                     { type: "switch", id: "fu-zipline-strip", label: "Strip file extension", value: Boolean(settings.store.ziplineStripExtension), action: "toggle-zipline-strip" },
                     { type: "switch", id: "fu-zipline-orig", label: "Save original file name", value: Boolean(settings.store.ziplineOriginalName), action: "toggle-zipline-orig" },
                 );
             } else if (svc === "ezhost") {
                 serviceNodes.push(
-                    { type: "input", id: "fu-ezhost-key", value: String(settings.store.ezHostKey || ""), placeholder: "E-Z Host API key", action: "set-ezhost-key" },
+                    { type: "input", id: "fu-ezhost-key", sensitive: true, value: String(settings.store.ezHostKey || ""), placeholder: "E-Z Host API key", action: "set-ezhost-key" },
                 );
             } else if (svc === "nest") {
                 serviceNodes.push(
-                    { type: "input", id: "fu-nest-token", value: String(settings.store.nestToken || ""), placeholder: "Nest API token", action: "set-nest-token" },
+                    { type: "input", id: "fu-nest-token", sensitive: true, value: String(settings.store.nestToken || ""), placeholder: "Nest API token", action: "set-nest-token" },
                 );
             } else if (svc === "encryptinghost") {
                 serviceNodes.push(
-                    { type: "input", id: "fu-eh-key", value: String(settings.store.encryptingHostKey || ""), placeholder: "Encrypting.host API key", action: "set-eh-key" },
+                    { type: "input", id: "fu-eh-key", sensitive: true, value: String(settings.store.encryptingHostKey || ""), placeholder: "Encrypting.host API key", action: "set-eh-key" },
                     {
                         type: "select",
                         id: "fu-eh-style",
@@ -719,16 +661,16 @@ const settings = definePluginSettings({
                     { type: "input", id: "fu-s3-endpoint", value: String(settings.store.s3Endpoint || ""), placeholder: "S3 Endpoint URL", action: "set-s3-endpoint" },
                     { type: "input", id: "fu-s3-bucket", value: String(settings.store.s3Bucket || ""), placeholder: "S3 Bucket", action: "set-s3-bucket" },
                     { type: "input", id: "fu-s3-region", value: String(settings.store.s3Region || "auto"), placeholder: "Region (auto for R2)", action: "set-s3-region" },
-                    { type: "input", id: "fu-s3-ak", value: String(settings.store.s3AccessKeyId || ""), placeholder: "S3 Access Key ID", action: "set-s3-ak" },
-                    { type: "input", id: "fu-s3-sk", value: String(settings.store.s3SecretAccessKey || ""), placeholder: "S3 Secret Access Key", action: "set-s3-sk" },
-                    { type: "input", id: "fu-s3-st", value: String(settings.store.s3SessionToken || ""), placeholder: "Optional S3 Session Token", action: "set-s3-st" },
+                    { type: "input", id: "fu-s3-ak", sensitive: true, value: String(settings.store.s3AccessKeyId || ""), placeholder: "S3 Access Key ID", action: "set-s3-ak" },
+                    { type: "input", id: "fu-s3-sk", sensitive: true, value: String(settings.store.s3SecretAccessKey || ""), placeholder: "S3 Secret Access Key", action: "set-s3-sk" },
+                    { type: "input", id: "fu-s3-st", sensitive: true, value: String(settings.store.s3SessionToken || ""), placeholder: "Optional S3 Session Token", action: "set-s3-st" },
                     { type: "input", id: "fu-s3-pub", value: String(settings.store.s3PublicUrl || ""), placeholder: "Optional Public Base URL", action: "set-s3-pub" },
                     { type: "input", id: "fu-s3-prefix", value: String(settings.store.s3Prefix || ""), placeholder: "Optional Object Key Prefix", action: "set-s3-prefix" },
                     { type: "switch", id: "fu-s3-pathstyle", label: "Use Path-Style Endpoint", value: Boolean(settings.store.s3ForcePathStyle), action: "toggle-s3-pathstyle" },
                 );
             } else if (svc === "catbox") {
                 serviceNodes.push(
-                    { type: "input", id: "fu-catbox-hash", value: String(settings.store.catboxUserhash || ""), placeholder: "Optional Catbox userhash", action: "set-catbox-hash" },
+                    { type: "input", id: "fu-catbox-hash", sensitive: true, value: String(settings.store.catboxUserhash || ""), placeholder: "Optional Catbox userhash", action: "set-catbox-hash" },
                 );
             } else if (svc === "litterbox") {
                 serviceNodes.push({
@@ -745,19 +687,19 @@ const settings = definePluginSettings({
                 });
             } else if (svc === "gofile") {
                 serviceNodes.push(
-                    { type: "input", id: "fu-gofile-token", value: String(settings.store.gofileToken || ""), placeholder: "Optional GoFile API token", action: "set-gofile-token" },
+                    { type: "input", id: "fu-gofile-token", sensitive: true, value: String(settings.store.gofileToken || ""), placeholder: "Optional GoFile API token", action: "set-gofile-token" },
                 );
             } else if (svc === "pixelvault") {
                 serviceNodes.push(
-                    { type: "input", id: "fu-pv-key", value: String(settings.store.pixelVaultKey || ""), placeholder: "PixelVault upload key", action: "set-pv-key" },
+                    { type: "input", id: "fu-pv-key", sensitive: true, value: String(settings.store.pixelVaultKey || ""), placeholder: "PixelVault upload key", action: "set-pv-key" },
                 );
             } else if (svc === "pixeldrain") {
                 serviceNodes.push(
-                    { type: "input", id: "fu-pd-key", value: String(settings.store.pixelDrainKey || ""), placeholder: "Optional PixelDrain API key", action: "set-pd-key" },
+                    { type: "input", id: "fu-pd-key", sensitive: true, value: String(settings.store.pixelDrainKey || ""), placeholder: "Optional PixelDrain API key", action: "set-pd-key" },
                 );
             } else if (svc === "sharex") {
                 serviceNodes.push(
-                    { type: "input", id: "fu-sharex-cfg", value: String(settings.store.sharexConfig || ""), placeholder: '{"RequestMethod":"POST","RequestURL":"https://..."}', action: "set-sharex-cfg" },
+                    { type: "input", id: "fu-sharex-cfg", sensitive: true, value: String(settings.store.sharexConfig || ""), placeholder: '{"RequestMethod":"POST","RequestURL":"https://..."}', action: "set-sharex-cfg" },
                     {
                         type: "row",
                         gap: 8,
@@ -771,7 +713,7 @@ const settings = definePluginSettings({
                 serviceNodes.push(
                     { type: "input", id: "fu-webdav-url", value: String(settings.store.webdavUrl || ""), placeholder: "WebDAV Server URL", action: "set-webdav-url" },
                     { type: "input", id: "fu-webdav-user", value: String(settings.store.webdavUsername || ""), placeholder: "WebDAV username", action: "set-webdav-user" },
-                    { type: "input", id: "fu-webdav-pass", value: String(settings.store.webdavPassword || ""), placeholder: "WebDAV password or app token", action: "set-webdav-pass" },
+                    { type: "input", id: "fu-webdav-pass", sensitive: true, value: String(settings.store.webdavPassword || ""), placeholder: "WebDAV password or app token", action: "set-webdav-pass" },
                     { type: "input", id: "fu-webdav-dir", value: String(settings.store.webdavDirectory || ""), placeholder: "Optional upload directory", action: "set-webdav-dir" },
                     {
                         type: "select",
@@ -811,6 +753,7 @@ const settings = definePluginSettings({
                         options: SERVICE_OPTIONS.map(o => ({ label: o.label, value: o.value })),
                         action: "set-service",
                     },
+                    { type: "button", id: "fu-choose-file", label: "Choose File to Upload to " + getServiceLabel(svc), action: "choose-file", disabled: !supported.has(svc) },
                     ...serviceNodes,
                     { type: "divider" },
                     { type: "switch", id: "fu-strip-query", label: "Strip Query Parameters", value: Boolean(settings.store.stripQueryParams), action: "toggle-strip-query" },
@@ -865,7 +808,9 @@ const settings = definePluginSettings({
             };
         },
         onAction(action: string, value?: string) {
-            if (action === "set-service" && value) {
+            if (action === "choose-file") {
+                void chooseFile();
+            } else if (action === "set-service" && value) {
                 settings.store.serviceType = value as any;
             } else if (action === "set-url" && typeof value === "string") settings.store.serviceUrl = value.trim();
             else if (action === "set-zipline-token" && typeof value === "string") settings.store.ziplineToken = value.trim();
@@ -953,7 +898,9 @@ async function handleContextUpload(event: Equicord.UiClickEvent, attachmentId?: 
         await upload(event.value.trim());
         return;
     }
+    const session = generation;
     const msg = await getContextMessage(event);
+    if (generation !== session) return;
     const url = attachmentId
         ? msg?.attachments?.find((a: any) => String(a.id) === attachmentId)?.url
         : msg?.attachments?.[0]?.url
@@ -970,16 +917,38 @@ async function handleContextUpload(event: Equicord.UiClickEvent, attachmentId?: 
 async function handleChatButtonClick(event: Equicord.UiClickEvent): Promise<void> {
     const channel = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
     if (channel?.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) return;
-    const file = (await pickFiles({ accept: "*/*" }))?.[0];
-    if (file) await upload(file);
+    await chooseFile();
+}
+
+async function chooseFile() {
+    const session = generation;
+    const service = settings.store.serviceType;
+    const channel = SelectedChannelStore.getChannelId();
+    try {
+        const file = (await pickFiles({ accept: "*/*" }))?.[0];
+        if (!file || generation !== session) return;
+        if (service !== settings.store.serviceType || channel !== SelectedChannelStore.getChannelId()) {
+            showToast?.("Channel or upload service changed. Choose the file again.", "warning");
+            return;
+        }
+        await upload(file);
+    } catch {
+        if (generation === session) showToast?.("Could not open the selected file.", "critical");
+    }
 }
 
 definePlugin({
     name: "FileUpload",
-    description: "Upload files to hosting services like Zipline, Nest, S3, and WebDAV",
+    description: "Upload files to hosting services like Zipline, Nest, and Catbox",
     tags: ["Media"],
     authors: [Devs.creations, EquicordDevs.keircn, Devs.ScattrdBlade],
     settings,
+
+    toolboxActions: { "Upload to Host": chooseFile },
+
+    stop() {
+        generation++;
+    },
 
     contextMenus: {
         "message": (children, { channelId, messageId, attachmentId }) => {

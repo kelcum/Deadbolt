@@ -713,7 +713,11 @@ function onKeyDown(event: KeyboardEvent) {
             void onAction("cancel");
             return true;
         }
-        if (recipient) return false;
+        if (recipient) {
+            if (key !== "Escape") return false;
+            closePalette();
+            return true;
+        }
         const id = results[selected]?.id;
         if (id && recording) {
             if (key === "Backspace") delete hotkeys[id];
@@ -755,6 +759,8 @@ function onKeyDown(event: KeyboardEvent) {
             query = "";
             selected = 0;
             palette?.update({ title: "Equicord", body: render() });
+        } else if (key === "Escape") {
+            closePalette();
         } else {
             return false;
         }

@@ -125,6 +125,7 @@ pub(crate) fn prepare(op: &str, items: &[Value], width: u32, height: u32) -> Res
                     height,
                     rotate,
                     flip_x: item["flipX"].as_bool().unwrap_or(false),
+                    smooth: item["smooth"].as_bool().unwrap_or(false),
                     flip_y: item["flipY"].as_bool().unwrap_or(false),
                 });
             }

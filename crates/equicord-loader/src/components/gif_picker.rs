@@ -100,6 +100,7 @@ fn click(action: &str, app: *mut c_void) {
                 dispatch(&entry, action, None);
             }
         }
+        id if id.starts_with("folder:") => super::expression_picker::open_collection(id, app),
         "providers" => {
             PROVIDERS_OPEN.fetch_xor(true, Relaxed);
         }
@@ -203,7 +204,211 @@ fn tile(g: &Gpui, label: Div, src: Option<&str>, height: f32, action: &str, badg
             });
         }
     });
-    g.attach_left_click_owned(g.child(tile, label), action, click)
+    let tile = g.child(tile, label);
+    if action.starts_with("folder:") || action == "create" {
+        return tile;
+    }
+    g.attach_left_click_owned(tile, action, click)
+}
+
+#[derive(Default)]
+struct FolderGesture {
+    press: Option<(usize, std::time::Instant)>,
+    menu: Option<usize>,
+    target: Option<usize>,
+    actions: Vec<String>,
+}
+
+thread_local! {
+    static GESTURE: std::cell::RefCell<FolderGesture> = std::cell::RefCell::default();
+}
+
+pub(super) fn close_folder_menu() {
+    GESTURE.set(FolderGesture::default());
+}
+
+fn folder_pointer(kind: &str, x: f32, y: f32) {
+    let count = GESTURE.with_borrow(|state| state.actions.len());
+    let row = y * (count + 1).div_ceil(2) as f32;
+    folder_event(row.floor() as usize * 2 + usize::from(x >= 0.5), kind, x, row.fract());
+}
+
+fn folder_event(index: usize, kind: &str, _: f32, y: f32) {
+    let action = GESTURE.with_borrow_mut(|state| {
+        let count = state.actions.len();
+        if kind == "down" {
+            state.press = Some((index, std::time::Instant::now()));
+            state.target = None;
+            if state.menu != Some(index) {
+                state.menu = None;
+            }
+            return Some("hold".to_owned());
+        }
+        let (from, start) = state.press?;
+        if kind == "drag" {
+            if start.elapsed().as_millis() >= 350 && from < count && index < count && state.target != Some(index) {
+                state.target = Some(index);
+                return Some(String::new());
+            }
+            return None;
+        }
+        if kind != "up" {
+            return None;
+        }
+        state.press = None;
+        state.target = None;
+        if index == count && from == count {
+            return Some("create".to_owned());
+        }
+        let key = state.actions.get(from)?;
+        if state.menu.take() == Some(index) && from == index {
+            let verb = if y < 0.5 { "edit" } else { "delete" };
+            return Some(format!("{verb}-{key}"));
+        }
+        if start.elapsed().as_millis() >= 350 {
+            if index != from && index < count {
+                return Some(format!("move-{key}:{index}"));
+            }
+            state.menu = Some(from);
+            return Some(String::new());
+        }
+        (from == index).then(|| key.clone())
+    });
+    if let Some(id) = action {
+        if id.starts_with("folder:") {
+            super::expression_picker::open_collection(&id, gpui::click_app());
+        } else if !id.is_empty() {
+            super::expression_picker::collection_action(&id);
+        }
+        super::expression_picker::refresh_folders();
+    }
+}
+
+type FolderState = (Option<usize>, Option<(usize, usize)>);
+
+fn folder_state(folders: &[Value]) -> FolderState {
+    GESTURE.with_borrow_mut(|state| {
+        let actions: Vec<_> = folders
+            .iter()
+            .filter_map(|f| f["action"].as_str().map(str::to_owned))
+            .collect();
+        if state.actions != actions {
+            *state = FolderGesture {
+                actions,
+                ..Default::default()
+            };
+        }
+        if let Some((from, start)) = state.press
+            && start.elapsed().as_millis() >= 350
+        {
+            if let Some(to) = state.target
+                && to != from
+            {
+                return (None, Some((from, to)));
+            }
+            return (Some(from), None);
+        }
+        (state.menu, None)
+    })
+}
+
+fn folder_tile(g: &Gpui, folder: &Value, index: usize, menu: Option<usize>, drag: Option<(usize, usize)>) -> Div {
+    let (Some(name), Some(action)) = (folder["name"].as_str(), folder["action"].as_str()) else {
+        return g.div();
+    };
+    let label = g.text(name, 16.0, 600.0, TEXT);
+    let src =
+        source(&folder["src"]).or_else(|| source(&folder["video"]).and_then(super::expression_picker::video_preview));
+    let item = if menu == Some(index) {
+        let mut menu = g.style(g.stack(4.0), |s| {
+            s.width(COLUMN_FRACTION);
+            s.px::<1>(s.layout.size + 8, 110.0);
+            s.px::<4>(s.layout.padding, 8.0);
+            s.px::<4>(s.layout.corner_radii, 6.0);
+            s.background(FIELD);
+        });
+        for (label, ink) in [("Edit", TEXT), ("Delete", [0.99, 0.9, 0.72, 1.0])] {
+            let choice = g.style(g.flex(g.div()), |s| {
+                s.flex_grow(1.0);
+                s.put(s.layout.align_items, 4u8);
+                s.px::<1>(s.layout.padding + 24, 8.0);
+                s.px::<4>(s.layout.corner_radii, 4.0);
+            });
+            menu = g.child(
+                menu,
+                g.child(g.hover_background(choice, FIELD), g.text(label, 15.0, 500.0, ink)),
+            );
+        }
+        menu
+    } else {
+        tile(g, label, src, 110.0, action, drag.is_some_and(|(_, to)| to == index))
+    };
+    g.attach_right_click_owned(item, &index.to_string(), |key, _| {
+        GESTURE.with_borrow_mut(|state| state.menu = key.parse().ok());
+        super::expression_picker::refresh_folders();
+    })
+}
+
+pub(crate) fn native_folder(g: &Gpui, index: usize) -> Div {
+    let Some(entry) = super::expression_picker::gif_collections() else {
+        return g.div();
+    };
+    let Some(folders) = entry.meta["categories"].as_array() else {
+        return g.div();
+    };
+    let (menu, drag) = folder_state(folders);
+    let mut ordered: Vec<_> = folders.iter().collect();
+    if let Some((from, to)) = drag {
+        let item = ordered.remove(from);
+        ordered.insert(to, item);
+    }
+    let item = if let Some(folder) = ordered.get(index) {
+        folder_tile(g, folder, index, menu, drag)
+    } else if folders.is_empty() && index == 0 {
+        tile(
+            g,
+            g.text("+ New collection", 15.0, 600.0, TEXT),
+            None,
+            110.0,
+            "create",
+            false,
+        )
+    } else {
+        return g.div();
+    };
+    let item = g.style(item, |s| s.width(1.0));
+    // GPUI gives each fresh Div a single mouse-up listener slot. Keep the
+    // context menu on the tile and the drag/long-press listener on its parent.
+    let target = g.style(g.child(g.stack(0.0), item), |s| {
+        s.width(1.0);
+        s.px::<1>(s.layout.size + 8, 110.0);
+    });
+    g.attach_tile_pointer(target, index, folder_event)
+}
+
+pub(super) fn collection_grid(g: &Gpui, folders: &[Value]) -> Div {
+    let mut grid = g.style(g.flex(g.div()), |s| {
+        s.width(1.0);
+        s.flex_shrink(0.0);
+        s.px::<1>(s.layout.padding + 8, 12.0);
+        s.px::<1>(s.layout.padding + 24, 12.0);
+        s.put(s.layout.flex_wrap, 1u8);
+        s.put(s.layout.justify_content, 6u8);
+        s.px::<1>(s.layout.gap + 8, 11.0);
+    });
+    let (menu, drag) = folder_state(folders);
+    let mut ordered: Vec<_> = folders.iter().collect();
+    if let Some((from, to)) = drag {
+        let folder = ordered.remove(from);
+        ordered.insert(to, folder);
+    }
+    for (index, folder) in ordered.into_iter().enumerate() {
+        let item = folder_tile(g, folder, index, menu, drag);
+        grid = g.child(grid, item);
+    }
+    let label = g.text("+ New collection", 15.0, 600.0, TEXT);
+    let grid = g.child(grid, tile(g, label, None, 110.0, "create", false));
+    g.attach_image_pointer(grid, false, folder_pointer)
 }
 
 fn home(g: &Gpui, data: &Value) -> Div {
@@ -220,6 +425,21 @@ fn home(g: &Gpui, data: &Value) -> Div {
     ] {
         grid = g.child(grid, tile(g, g.text(name, 12.0, 600.0, TEXT), src, 88.0, action, false));
     }
+    let mut page = g.child(g.stack(GAP), grid);
+    if let Some(entry) = super::expression_picker::gif_collections()
+        && let Some(folders) = entry.meta["categories"].as_array()
+    {
+        page = g.child(page, collection_grid(g, folders));
+        if entry.meta["onlyShowCollections"] == true {
+            return page;
+        }
+    }
+    let mut grid = g.style(g.flex(g.div()), |s| {
+        s.width(1.0);
+        s.put(s.layout.flex_wrap, 1u8);
+        s.put(s.layout.justify_content, 6u8);
+        s.px::<1>(s.layout.gap + 8, GAP);
+    });
     if let Some(categories) = data["categories"].as_array() {
         for (index, category) in categories.iter().take(50).enumerate() {
             let Some(name) = category["name"].as_str() else {
@@ -230,23 +450,23 @@ fn home(g: &Gpui, data: &Value) -> Div {
             grid = g.child(grid, tile(g, label, source(&category["src"]), 86.0, action, false));
         }
     }
-    grid
+    g.child(page, grid)
 }
 
 #[derive(Clone, Copy)]
-struct TileSlot {
-    right_column: bool,
-    top: f32,
-    height: f32,
+pub(super) struct TileSlot {
+    pub(super) right_column: bool,
+    pub(super) top: f32,
+    pub(super) height: f32,
 }
 
 impl TileSlot {
-    fn near(self, scroll: f32, viewport_height: f32) -> bool {
+    pub(super) fn near(self, scroll: f32, viewport_height: f32) -> bool {
         self.top + self.height >= scroll - viewport_height && self.top <= scroll + viewport_height * 2.0
     }
 }
 
-fn masonry(heights: impl IntoIterator<Item = f32>) -> (Vec<TileSlot>, f32) {
+pub(super) fn masonry(heights: impl IntoIterator<Item = f32>) -> (Vec<TileSlot>, f32) {
     let mut bottoms = [0.0, 0.0];
     let slots = heights
         .into_iter()
@@ -586,12 +806,8 @@ unsafe extern "C-unwind" fn render(
 ) -> *mut [u64; 4] {
     let original = ORIGINAL.get().expect("GIF picker renderer installed before use");
     let entries = extensions::visible_for_slot(SLOT);
-    let collections = entries.iter().find(|entry| entry.owner == "GifCollections");
-    let only_collections = collections.is_some_and(|entry| entry.meta["onlyCollections"] == true);
-    let provider = entries
-        .iter()
-        .find(|entry| entry.owner != "GifCollections" && !only_collections);
-    if entries.is_empty() || !gpui::controls_ready() {
+    let provider = entries.iter().find(|entry| entry.owner != "GifCollections");
+    if provider.is_none() || !gpui::controls_ready() {
         VIEW.store(0, Relaxed);
         // SAFETY: forward all arguments to the native renderer.
         return unsafe { original(out, view, window, context) };
@@ -628,21 +844,13 @@ unsafe extern "C-unwind" fn render(
                         .map_or(HEIGHT, |[_, height]| (height - 120.0).clamp(64.0, HEIGHT));
                     content(&g, &entry.meta, height)
                 });
-                if collections.is_none()
-                    && let Some(picker) = picker
-                {
+                if let Some(picker) = picker {
                     return picker;
                 }
                 let mut panel = g.stack(GAP);
-                if collections.is_some() {
-                    let label = g.text("GIF Collections", 12.0, 500.0, TEXT);
-                    panel = g.child(panel, button(&g, label, "collections", FIELD));
-                }
                 if favorites {
                     let back = button(&g, g.text("← Browse GIFs", 12.0, 500.0, TEXT), "browse", FIELD);
                     panel = g.child(panel, back);
-                } else if let Some(picker) = picker {
-                    panel = g.child(panel, picker);
                 }
                 panel
             }))
@@ -654,7 +862,7 @@ unsafe extern "C-unwind" fn render(
         // SAFETY: fall back before writing to the native return slot.
         return unsafe { original(out, view, window, context) };
     };
-    if favorites || (provider.is_none() && !only_collections) {
+    if favorites {
         let mode_offset = MODE_OFFSET.load(Relaxed);
         if SELECT_FAVORITES.swap(false, Relaxed) && favorites && mode_offset != 0 {
             // SAFETY: view is the live GifPicker. The native favourites locator

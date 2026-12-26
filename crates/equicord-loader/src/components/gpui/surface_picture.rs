@@ -31,9 +31,16 @@ pub(super) unsafe fn add(div: *mut Div, div_field: usize, id: &str, app: usize) 
     if (background.is_none() && content.is_none() && text.is_none())
         || !super::is_ready()
         || !surface_layers::children_ready()
-        || !surface_refs::drawing()
     {
         return;
+    }
+    // Text only needs the live GPUI draw. Image layers also need a surface frame
+    // to record their identities and avoid styling themselves.
+    if !surface_refs::drawing() {
+        if text.is_none() || !super::surface_scene::drawing_native_window() {
+            return;
+        }
+        background = None;
     }
     let g = Gpui;
     render_with_app(app as *mut c_void, || {
@@ -47,7 +54,16 @@ pub(super) unsafe fn add(div: *mut Div, div_field: usize, id: &str, app: usize) 
             unsafe { push(div, hidden) };
         }
         if let Some(label) = text {
-            let line = g.text(&label, 12.0, 400.0, [0.0, 0.0, 0.8, 1.0]);
+            let app = app as *const c_void;
+            // SAFETY: the layout callback borrows the current GPUI App.
+            let ink =
+                unsafe { crate::components::theme_engine::active_token(app, "text-subtle") }.unwrap_or_else(|| {
+                    let light = crate::components::theme_engine::light_theme(app);
+                    [0.0, 0.0, if light { 0.36 } else { 0.68 }, 1.0]
+                });
+            let line = g.style(g.text(&label, 12.0, 500.0, ink), |style| {
+                style.px::<1>(style.layout.line_height, 12.0);
+            });
             // SAFETY: the parent is live and has not laid out its children yet.
             unsafe { push(div, line) };
         }

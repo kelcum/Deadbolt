@@ -1,6 +1,7 @@
 import { definePluginSettings } from "@api/Settings";
+import { UserProfileStore, UserStore } from "@api/Stores";
+import { setUsrbgBanners, usrbgBanner } from "@utils/native";
 import { Devs } from "@utils/constants";
-import { setUsrbgBanners } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -21,8 +22,18 @@ const settings = definePluginSettings({
 });
 
 let generation = 0;
-let base = "";
-let users: Record<string, string> = {};
+let pending: Promise<void> | undefined;
+
+async function load(token: number) {
+    try {
+        const response = await fetch("https://usrbg.is-hardly.online/users");
+        if (!response.ok) throw new Error("USRBG returned " + response.status);
+        const list = await response.text();
+        if (generation === token) setUsrbgBanners?.(list);
+    } catch (error) {
+        if (generation === token) console.error("Could not load USRBG", error);
+    }
+}
 
 definePlugin({
     name: "USRBG",
@@ -31,42 +42,23 @@ definePlugin({
     authors: [Devs.AutumnVN, Devs.katlyn, Devs.pylix, Devs.TheKodeToad],
     isVencord: true,
     settings,
-
-    async start() {
-        const run = ++generation;
-        try {
-            const response = await fetch("https://usrbg.is-hardly.online/users");
-            if (!response.ok) return;
-            const data = await response.json();
-            if (generation !== run || !data) return;
-            const { endpoint, bucket, prefix, users: entries } = data;
-            if (typeof endpoint !== "string" || !endpoint.startsWith("https://") || typeof bucket !== "string" || typeof prefix !== "string") return;
-            if (!entries || typeof entries !== "object" || Array.isArray(entries)) return;
-            base = `${endpoint}/${bucket}/${prefix}`;
-            users = entries;
-            setUsrbgBanners?.(JSON.stringify(data));
-        } catch {
-            console.error("Could not load USRBG banners");
-        }
+    start() {
+        pending = load(++generation);
     },
-
     stop() {
         generation++;
-        base = "";
-        users = {};
+        pending = undefined;
         setUsrbgBanners?.(null);
     },
-
     renderProfileSection: {
-        includeModal: true,
-        render({ userId }) {
-            const etag = users[userId];
-            if (!etag || typeof etag !== "string") return null;
-            if (settings.store.nitroFirst) {
-                const profile = equicord.stores.profile(userId);
-                if (profile?.user_profile?.banner || profile?.user?.banner || equicord.stores.user(userId)?.banner) return null;
-            }
-            return { type: "image", src: `${base}${userId}?${etag}`, height: 100, radius: 8 };
+        priority: 100,
+        async render({ userId }) {
+            const token = generation;
+            await pending;
+            if (generation !== token || !pending) return null;
+            if (settings.store.nitroFirst && (UserProfileStore.getUserProfile(userId)?.banner || UserStore.getUser(userId)?.banner)) return null;
+            const src = usrbgBanner?.(userId);
+            return src ? { type: "image", src, height: 100, radius: 8 } : null;
         },
     },
 });

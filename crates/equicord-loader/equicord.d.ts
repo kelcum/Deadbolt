@@ -21,6 +21,9 @@ declare namespace Equicord {
     type FrecencySettings = {
         guildAndChannelFrecency: { guildAndChannels: Record<string, { totalUses: number; }>; };
         favoriteEmojis: { emojis: string[]; };
+        emojiFrecency?: { emojis: Record<string, { totalUses: number; }>; };
+        emojiReactionFrecency?: { emojis: Record<string, { totalUses: number; }>; };
+        guildAndChannelFrecency?: { guildAndChannels: Record<string, { totalUses: number; }>; };
         favoriteGifs: {
             gifs: Record<string, { format: number; src: string; width: number; height: number; order: number; }>;
             hideTooltip: boolean;
@@ -58,6 +61,8 @@ declare namespace Equicord {
     interface SkipPatch {
         find: string;
         skip: "load";
+        /** Reject the skip if the same function also uses this string. */
+        keep?: string;
     }
 
     interface User {
@@ -160,8 +165,8 @@ declare namespace Equicord {
 
     type UiNode =
         | { type: "profile_collection"; label: string; action: string; count: number; previews: { src?: string; userId?: string; text?: string; background?: string; icon?: string; }[]; }
-        | (UiBoxStyle & { type: "stack"; gap?: number; align?: "start" | "center" | "end" | "stretch"; justify?: "start" | "between" | "center" | "end"; children: UiNode[]; })
-        | (UiBoxStyle & { type: "row"; gap?: number; wrap?: boolean; align?: "start" | "center" | "end" | "stretch"; justify?: "start" | "between" | "around" | "center" | "end"; children: UiNode[]; })
+        | (UiBoxStyle & { type: "stack"; headerAction?: { action: string; label: string; }; dragGrid?: boolean; gap?: number; align?: "start" | "center" | "end" | "stretch"; justify?: "start" | "between" | "center" | "end"; children: UiNode[]; })
+        | (UiBoxStyle & { type: "row"; avatarOverlap?: number; reactionKey?: string; burst?: boolean; /** Extension slots only. */ tooltip?: string; gap?: number; wrap?: boolean; align?: "start" | "center" | "end" | "stretch"; justify?: "start" | "between" | "around" | "center" | "end"; children: UiNode[]; })
         | { type: "scroll"; id?: string; gap?: number; height?: number; reservedHeight?: number; maxHeight?: number; width?: number; flexGrow?: number; padding?: number; paddingX?: number; paddingY?: number; children: UiNode[]; }
         | { type: "tabs"; items: readonly { id: string; label: string; }[]; active: string; action?: string; }
         | (UiBoxStyle & { type: "card"; gap?: number; padding?: number; bordered?: boolean; scrollWidth?: number; children: UiNode[]; })
@@ -178,7 +183,7 @@ declare namespace Equicord {
         | { type: "perm_icon"; state: "allowed" | "denied"; }
         | { type: "info_icon"; id?: string; tooltip?: string; }
         /** `width` and `height` fit the image inside that box, `height` alone fills the width and crops. */
-        | { type: "image"; src: string; size?: number; width?: number; height?: number; radius?: number; tooltip?: string; }
+        | { type: "image"; src: string; animated?: boolean; video?: boolean; pointer?: "drag" | "hover"; size?: number; width?: number; height?: number; radius?: number; tooltip?: string; }
         /** Monospace lines on a code background. */
         | { type: "code"; text: string; size?: number; language?: "json"; }
         /** Text with Discord's `<t:seconds:style>` timestamp tags shown as the client shows them. */
@@ -206,6 +211,8 @@ declare namespace Equicord {
     }
 
     interface CustomModalHandle {
+        /** Replaces this modal’s in-memory preview and returns an image source valid until replacement or close. */
+        previewPng(bytes: Uint8Array): string | null;
         readonly id: number;
         readonly native: boolean;
         update(next: { title?: string; size?: "sm" | "md" | "lg" | "xl"; body?: UiNode; footer?: CustomModalFooterButton[]; }): boolean;
@@ -818,6 +825,7 @@ declare namespace Equicord {
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */
     interface Natives {
         replaceLastInDraft?(replacement: string, channelId: string, draft: string, match: string): void;
+        setDraft?(text: string): void;
         setSilentTyping?(enabled: boolean, checkChannel?: boolean): void;
         /** Opens a channel in Phoenix's window, at a message when one is given. Leave guildId out for DMs. */
         openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
@@ -913,7 +921,11 @@ declare namespace Equicord {
         setCustomUserColors?(colors: Record<string, string>): boolean;
         setIrcColors?(settings: { seed: string; saturation: number; lightness: number; dmsOnly: boolean; keepRoles: boolean; members: boolean; me?: string } | null): boolean;
         setEditUserColors?(colors: Record<string, { color: string; overrideRoleColor?: boolean }> | null): boolean;
+        /** Takes the answer of USRBG's `/users` as text. Null clears the shared profile and member list cache. */
         setUsrbgBanners?(list: string | null): boolean;
+        setContentWarnings?(words: readonly string[] | null, click: boolean): boolean;
+        setUserAvatars?(urls: Record<string, string> | null): boolean;
+        usrbgBanner?(userId: string): string | undefined;
         /** The banner hashes of the profiles the current account has cached, keyed by user id. */
         profileBanners?(): Record<string, { banner: string; fetchedAt: number; }>;
         listPluginSettings?(): Record<string, string[]>;
@@ -1663,6 +1675,7 @@ declare const equicord: {
         frecency(): Equicord.FrecencySettings | undefined;
         /** Fetches the frecency settings proto unless it is already loaded. */
         loadFrecency(): Promise<Equicord.FrecencySettings>;
+        setFavoriteGif(item: { url: string; src: string; width: number; height: number; format: number; favorite: boolean; }): Promise<void>;
         reorderFavoriteEmojis(order: string[]): Promise<void>;
         /** The `/users/{id}/profile` response Phoenix last fetched and cached, for the guild when one is given. */
         profile(userId: string, guildId?: string): Record<string, any> | undefined;
@@ -1814,6 +1827,7 @@ declare const equicord: {
             rotate?: 0 | 90 | 180 | 270;
             flipX?: boolean;
             flipY?: boolean;
+            smooth?: boolean;
         }[]): Promise<Equicord.ImageFrame>;
         encodePng(image: Equicord.ImageFrame): Promise<Uint8Array>;
         encodeGif(frames: Equicord.ImageFrame[]): Promise<Uint8Array>;
@@ -1825,7 +1839,9 @@ declare const equicord: {
         pickFiles(options?: { accept?: string; multiple?: boolean }): Promise<{ name: string; bytes: Uint8Array }[] | null>;
         saveJson(defaultName: string, content: string): Promise<boolean>;
         /** False when cancelled. */
-        saveBytes(defaultName: string, bytes: Uint8Array, options?: { openText?: boolean; }): Promise<boolean>;
+        /** Stage an encoded image in this channel’s composer without sending it. */
+        attachImage?(channelId: string, bytes: Uint8Array): Promise<boolean>;
+        saveBytes(defaultName: string, bytes: Uint8Array, options?: boolean | { openText?: boolean; }): Promise<boolean>;
         /** level 0 stores, 1 to 9 deflate, defaults to 6. */
         zipSync(files: Record<string, Uint8Array>, options?: { level?: number }): Uint8Array;
     };

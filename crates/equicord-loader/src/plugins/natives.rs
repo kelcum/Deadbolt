@@ -160,17 +160,23 @@ fn speak(args: &Value) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-fn is_magnet_url(url: &str) -> bool {
-    let Some(query) = url.strip_prefix("magnet:?") else {
+fn is_magnet_link(url: &str) -> bool {
+    let Some((scheme, query)) = url.split_once(":?") else {
         return false;
     };
-    !query.contains(['"', '<', '>', '\\'])
-        && !query.chars().any(|c| c.is_control() || c.is_whitespace())
-        && query.split('&').any(|part| {
-            part.strip_prefix("xt=urn:")
-                .and_then(|topic| topic.split_once(':'))
-                .is_some_and(|(kind, id)| !kind.is_empty() && !id.is_empty())
-        })
+    if !scheme.eq_ignore_ascii_case("magnet") || url.contains(['"', '<', '>', '\\']) {
+        return false;
+    }
+    query.split('&').any(|param| {
+        let param = param.to_ascii_lowercase();
+        if let Some(hash) = param.strip_prefix("xt=urn:btih:") {
+            return (hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                || (hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b'2'..=b'7')));
+        }
+        param
+            .strip_prefix("xt=urn:btmh:1220")
+            .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
 }
 
 fn open_external(args: &Value) -> Result<Value, String> {
@@ -182,8 +188,8 @@ fn open_external(args: &Value) -> Result<Value, String> {
     if url.is_empty() || url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
         return Err("openExternal URL contains invalid characters".to_owned());
     }
-    let valid_scheme = if url.starts_with("magnet:") {
-        is_magnet_url(&url)
+    let valid_scheme = if is_magnet_link(&url) {
+        true
     } else if let Some((scheme, rest)) = url.split_once("://") {
         !scheme.is_empty()
             && scheme.as_bytes()[0].is_ascii_alphabetic()
@@ -214,6 +220,7 @@ fn open_external(args: &Value) -> Result<Value, String> {
     if !valid_scheme {
         return Err("openExternal requires a URL with an allowed scheme".to_owned());
     }
+    let url = crate::patches::open_in_app::rewrite(&url).unwrap_or(url);
     // Keep discord:// deep links inside the running Phoenix .app bundle instead of
     // letting LaunchServices route them to Discord Stable. GPUI's open_url cannot pick the app.
     #[cfg(target_os = "macos")]
@@ -476,13 +483,17 @@ fn show_item_in_folder(args: &Value) -> Result<Value, String> {
     if !allowed {
         return Err("showItemInFolder only allows paths inside your home directory".to_owned());
     }
+    Ok(Value::Bool(reveal_saved_file(path)))
+}
+
+pub(crate) fn reveal_saved_file(path: std::path::PathBuf) -> bool {
     // SAFETY: app tasks run on the main thread with the live App.
     let queued = crate::components::gpui::platform::ready()
         && crate::plugin_api::notifications::run_on_app(move |app| unsafe {
             crate::components::gpui::platform::reveal_path(app, &path);
         });
     crate::plugin_api::notifications::wake();
-    Ok(Value::Bool(queued))
+    queued
 }
 
 #[cfg(target_os = "macos")]
@@ -656,6 +667,11 @@ pub(crate) fn random_hex(args: &Value) -> Result<Value, String> {
     Ok(Value::String(hex))
 }
 
+pub(crate) fn list_time_zones(_: &Value) -> Result<Value, String> {
+    let names = jiff::tz::db().available().map(|name| Value::String(name.to_string()));
+    Ok(Value::Array(names.collect()))
+}
+
 pub fn register_os() {
     register("randomHex", random_hex);
     register("speak", speak);
@@ -723,7 +739,10 @@ try {
         Ok(Value::Bool(crate::components::settings::open_page(title)))
     });
     register("resolveTimeZone", resolve_time_zone);
+    register("listTimeZones", list_time_zones);
     register("getSpotifyState", get_spotify_state);
+    register("setContentWarnings", crate::plugin_api::content_warning::set);
+    register("setUserAvatars", crate::plugin_api::user_avatars::set);
     register("setLocalActivity", crate::plugin_api::local_activity::set);
     register("setDevBanner", set_dev_banner);
     register("setTypingTweaks", set_typing_tweaks);
@@ -740,8 +759,8 @@ mod tests {
 
     #[test]
     fn magnet_links_need_an_exact_topic_and_can_include_tracker_urls() {
-        assert!(super::is_magnet_url(
-            "magnet:?dn=Ubuntu+ISO&xt=urn:btih:123&tr=udp://example.org"
+        assert!(super::is_magnet_link(
+            "magnet:?dn=Ubuntu+ISO&xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&tr=udp://example.org"
         ));
         for url in [
             "magnet://example.org",
@@ -750,7 +769,7 @@ mod tests {
             "magnet:?xt=urn:x:1\"-a",
             "magnet:?xt=urn:x:1\n",
         ] {
-            assert!(!super::is_magnet_url(url));
+            assert!(!super::is_magnet_link(url));
         }
     }
 
@@ -777,6 +796,16 @@ mod tests {
         };
         let version = super::product_version(std::path::Path::new(&path)).unwrap();
         assert!(version.split('.').count() >= 3 && version.split('.').all(|part| part.parse::<u32>().is_ok()));
+    }
+
+    #[test]
+    fn magnet_links_require_a_valid_info_hash() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        assert!(super::is_magnet_link(&format!("magnet:?xt=urn:btih:{hash}&tr=udp://example.org")));
+        assert!(super::is_magnet_link(&format!("magnet:?xt=urn:btmh:1220{}", "ab".repeat(32))));
+        assert!(!super::is_magnet_link("magnet:?xt=urn:btih:short"));
+        assert!(!super::is_magnet_link(&format!("file:?xt=urn:btih:{hash}")));
+        assert!(!super::is_magnet_link(&format!("magnet:?xt=urn:btih:{hash}&dn=<bad>")));
     }
 
     #[test]

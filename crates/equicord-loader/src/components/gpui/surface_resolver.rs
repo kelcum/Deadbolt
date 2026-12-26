@@ -372,3 +372,19 @@ fn locates_badge_directory_layout() {
         ancestry(&image, basics.into_any, id, field).unwrap();
     }
 }
+
+pub(super) fn draw_roots(image: &Image) -> Result<usize, String> {
+    let entries = image
+        .find("window root".as_bytes())
+        .into_iter()
+        .flat_map(|label| image.lea_refs(label))
+        .filter_map(|reference| image.function_start(reference))
+        .collect::<std::collections::BTreeSet<_>>();
+    let [entry] = entries
+        .into_iter()
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| "GPUI window root draw is unavailable or ambiguous")?;
+    crate::utils::arguments::forwards(image, entry, 2).map_err(|error| error.describe("GPUI Window::draw"))?;
+    Ok(entry)
+}

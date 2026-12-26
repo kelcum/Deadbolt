@@ -1,23 +1,25 @@
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
+import { addExpressionPickerButton, updateExpressionPickerButton } from "@api/ExpressionPicker";
 import { pickJson, saveJson } from "@api/Files";
-import { addGifPickerButton } from "@api/GifPicker";
 import { isPluginEnabled } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { MessageStore, SelectedChannelStore } from "@api/Stores";
+import { ChannelStore, FrecencyStore, MessageStore, PermissionStore, SelectedChannelStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
-import { Devs } from "@utils/constants";
+import { Devs, PermissionsBits } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
+import { addGifPickerButton, updateGifPickerButton } from "@api/GifPicker";
 const DATA_COLLECTION_NAME = "gif-collections-collections";
 
 const SortingOptions = {
     NAME: 1,
     CREATION_DATE: 2,
     MODIFIED_DATE: 3,
+    MANUAL: 4,
 } as const;
 
 const VIDEO_EXTENSIONS = new Set(["mp4", "ogg", "webm", "avi", "wmv", "flv", "mov", "mkv", "m4v"]);
@@ -48,6 +50,7 @@ interface GifCollection {
 
 let collections: GifCollection[] = [];
 let started = false;
+let changingFavorite = false;
 
 function getUrlExtension(url: string): string {
     try {
@@ -137,6 +140,7 @@ function normalizeCollections(raw: unknown): GifCollection[] {
 
 function sortedCollections(): GifCollection[] {
     const sortType = Number(settings.store.collectionsSortType || SortingOptions.NAME);
+    if (sortType === SortingOptions.MANUAL) return collections.slice();
     const sortOrder = settings.store.collectionsSortOrder === "desc" ? -1 : 1;
     return [...collections].sort((a, b) => {
         switch (sortType) {
@@ -152,6 +156,7 @@ function sortedCollections(): GifCollection[] {
 }
 
 function saveCollections(): void {
+    publish();
     void DataStore.set(DATA_COLLECTION_NAME, collections);
 }
 
@@ -365,7 +370,7 @@ function openCollections() {
             for (const [i, gif] of items.entries()) {
                 children.push({
                     type: "row", align: "center", gap: 8, children: [
-                        { type: "image", src: gif.thumbnail || gif.src, width: 96, height: 72, radius: 4 },
+                        { type: "image", src: gif.src || gif.thumbnail || gif.url, animated: true, video: getFormat(gif.src) === 2, width: 96, height: 72, radius: 4 },
                         { type: "text", text: `${gif.width} x ${gif.height}`, color: "muted" },
                         { type: "button", id: `send-${i}`, label: paste ? "Insert" : "Send", action: `send:${i}`, disabled: !channel || channel === "0" },
                         { type: "button", id: `copy-${i}`, label: "Copy Link", action: `copy:${i}`, variant: "secondary" },
@@ -379,7 +384,7 @@ function openCollections() {
             for (const [i, col] of targets.entries()) {
                 children.push({
                     type: "row", align: "center", gap: 12, action: `open:${i}`, children: [
-                        { type: "image", src: col.gifs.at(-1)?.thumbnail || col.src, width: 80, height: 56, radius: 4 },
+                        { type: "image", src: col.src || col.gifs.at(-1)?.thumbnail || settings.store.defaultEmptyCollectionImage, animated: true, video: getFormat(col.src) === 2, width: 80, height: 56, radius: 4 },
                         { type: "text", text: stripPrefix(col.name), weight: 600 },
                         { type: "text", text: String(col.gifs.length), color: "muted" },
                     ],
@@ -498,10 +503,12 @@ function removeGif(source: GifCollection, gif: GifEntry) {
     saveCollections();
 }
 
-function openCreateCollectionModal(gif: GifEntry): void {
+function openCreateCollectionModal(gif?: GifEntry): void {
+    editor?.close();
     let name = "";
     const modal = openModal({
         title: "Create Collection",
+        onClose() { if (editor === modal) editor = undefined; },
         size: "sm",
         body: {
             type: "stack",
@@ -513,11 +520,13 @@ function openCreateCollectionModal(gif: GifEntry): void {
         },
         footer: [{ id: "gc-create", label: "Create", variant: "primary", action: "create" }],
         onAction(action, value) {
+            if (editor !== modal || !started) return;
             if (action === "name") {
                 name = value ?? "";
                 return;
             }
-            if (action !== "create" || !name.length) return;
+            name = name.trim();
+            if (action !== "create" || !stripPrefix(name).trim()) return;
             const fullName = withPrefix(name);
             if (collections.some(c => c.name === fullName)) {
                 showToast?.("That collection already exists", "danger");
@@ -526,9 +535,9 @@ function openCreateCollectionModal(gif: GifEntry): void {
             collections.push({
                 type: "Category",
                 name: fullName,
-                src: gif.src,
-                format: getFormat(gif.src),
-                gifs: [gif],
+                src: gif?.src ?? settings.store.defaultEmptyCollectionImage,
+                format: gif ? getFormat(gif.src) : 1,
+                gifs: gif ? [gif] : [],
                 createdAt: Date.now(),
                 lastUpdated: Date.now(),
             });
@@ -536,15 +545,17 @@ function openCreateCollectionModal(gif: GifEntry): void {
             modal.close();
         },
     });
+    editor = modal;
 }
 
 const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, messageId, attachmentId, navId, emojiId }) => {
     if (navId === "image-context" && (!channelId || !messageId || emojiId)) return;
+    const token = generation;
     const msg = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
-    if (msg && !msg.attachments?.length && !msg.embeds?.length) return;
-    if (attachmentId && msg) {
-        const attachment = msg.attachments?.find((file: { id: string }) => file.id === attachmentId);
-        if (!attachment || attachment.content_type && !/^(image|video)\//i.test(attachment.content_type)) return;
+    if (msg) {
+        const media = msg.attachments?.some((a: Record<string, any>) =>
+            (!attachmentId || a.id === attachmentId) && (/^(image|video)\//.test(a.content_type) || /\.(gif|webp|png|jpe?g|mp4|webm)$/i.test(a.filename || (a.url || a.proxy_url || "").split(/[?#]/, 1)[0])));
+        if (!media && (attachmentId || !msg.embeds?.some((e: Record<string, any>) => e.image || e.video || e.thumbnail))) return;
     }
     const rows: Equicord.ContextMenuChildItem[] = [];
     if (settings.store.showCopyImageLink) {
@@ -568,7 +579,8 @@ const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, 
                 label: stripPrefix(col.name),
                 async onClick(event: Equicord.UiClickEvent) {
                     const gif = await extractGifFromEvent(event, attachmentId);
-                    const target = collections.find(c => c.name === col.name);
+                    if (token !== generation || !started) return;
+                    const target = collections.find(c => c === col);
                     if (gif && target) addGifToTargetCollection(target, gif);
                 },
             })),
@@ -578,7 +590,7 @@ const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, 
                 label: "Create Collection",
                 async onClick(event: Equicord.UiClickEvent) {
                     const gif = await extractGifFromEvent(event, attachmentId);
-                    if (gif) openCreateCollectionModal(gif);
+                    if (gif && token === generation && started) openCreateCollectionModal(gif);
                 },
             },
         ],
@@ -587,6 +599,273 @@ const addCollectionPatch: NavContextMenuPatchCallback = (children, { channelId, 
     if (group) group.push(...rows);
     else children.push(rows);
 };
+
+const PICKER = "gif-collections";
+let removeGifPicker: (() => void) | undefined;
+let removePicker: (() => void) | undefined;
+let selected: GifCollection | undefined;
+let generation = 0;
+let revision = 0;
+let holdTimer: ReturnType<typeof setTimeout> | undefined;
+let manager: Equicord.CustomModalHandle | undefined;
+let editor: Equicord.CustomModalHandle | undefined;
+let visible: { collection: GifCollection; gif?: GifEntry }[] = [];
+const sending = new Set<GifEntry>();
+
+function validLink(link: string) {
+    return /^https:\/\/[^\s<>]+$/i.test(link) && URL.parse(link)?.protocol === "https:";
+}
+
+function updatePickerLayout() {
+    const onlyCollections = settings.store.onlyShowCollections;
+    updateGifPickerButton(PICKER, { onlyCollections });
+    publish();
+}
+
+function publish() {
+    if (!started || !removePicker) return;
+    if (selected && !collections.includes(selected)) selected = undefined;
+    const current = selected;
+    const folders = sortedCollections();
+    revision++;
+    visible = current
+        ? current.gifs.slice().reverse().map(gif => ({ collection: current, gif }))
+        : folders.map(collection => ({ collection }));
+    const favorites = FrecencyStore.getCurrentValue?.()?.favoriteGifs?.gifs;
+    const pickerActions = current
+        ? [{ action: "back", label: "Collections" }]
+        : [{ action: "create", label: "New collection" }];
+    updateExpressionPickerButton(PICKER, {
+        mediaKind: "gif", pickerActions,
+        onlyShowCollections: settings.store.onlyShowCollections,
+        categories: folders.map((c, i) => ({
+            name: stripPrefix(c.name), action: "folder:" + revision + ":" + i,
+            src: validLink(c.src) && c.format === 1 ? c.src : undefined,
+            video: validLink(c.src) && c.format === 2 ? c.src : undefined,
+        })),
+        heading: current ? stripPrefix(current.name) : "GIF Collections",
+        emptyLabel: current ? "Add a GIF from the message menu" : "Create a collection to get started",
+        items: visible.map(({ collection, gif }, index) => {
+            const link = gif?.src ?? collection.src;
+            const video = getFormat(link) === 2;
+            const src = validLink(link) ? link : undefined;
+            return {
+                kind: "gif", id: "gc-" + revision + "-" + index,
+                width: gif?.width, height: gif?.height, favorite: !!gif && !!favorites?.[gif.url],
+                folder: !gif, label: gif ? "GIF " + (index + 1) : stripPrefix(collection.name),
+                src: video ? undefined : src, video: video ? src : undefined,
+                manageable: true, removable: !!gif, removeLabel: "Remove from collection",
+            };
+        }),
+    });
+}
+
+function touch(collection: GifCollection) {
+    collection.lastUpdated = Date.now();
+    collection.src = collection.gifs.at(-1)?.src ?? settings.store.defaultEmptyCollectionImage;
+    collection.format = getFormat(collection.src);
+}
+
+function removeItem(collection: GifCollection, gif?: GifEntry) {
+    const token = generation;
+    const remove = () => {
+        if (!started || token !== generation || !collections.includes(collection)) return;
+        if (gif) {
+            const index = collection.gifs.indexOf(gif);
+            if (index < 0) return;
+            collection.gifs.splice(index, 1);
+            touch(collection);
+        } else {
+            collections.splice(collections.indexOf(collection), 1);
+        }
+        manager?.close();
+        saveCollections();
+    };
+    if (settings.store.stopWarnings) remove();
+    else confirmAction({
+        title: gif ? "Remove GIF?" : "Delete collection?",
+        body: gif ? "Remove this GIF from " + stripPrefix(collection.name) + "?" : "Delete " + stripPrefix(collection.name) + " and all its saved GIFs?",
+        confirmText: gif ? "Remove" : "Delete", onConfirm: remove,
+    });
+}
+
+function manage(collection: GifCollection, selectedGif?: GifEntry) {
+    manager?.close();
+    let name = stripPrefix(collection.name);
+    const destinations = sortedCollections().filter(c => c !== collection);
+    let destination = 0;
+    const body = (): Equicord.UiNode => {
+        if (!selectedGif) return { type: "stack", gap: 10, children: [
+            { type: "input", id: "gc-name", value: name, action: "name", placeholder: "Collection name" },
+            { type: "button", id: "rename", action: "rename", label: "Save", variant: "primary" },
+        ] };
+        const children: Equicord.UiNode[] = [];
+        if (destinations.length) {
+            children.push({
+                type: "select", id: "gc-destination", action: "destination", value: String(destination),
+                options: destinations.map((c, i) => ({ value: String(i), label: stripPrefix(c.name) })),
+            });
+            children.push({ type: "row", gap: 6, children: [
+                { type: "button", id: "move", action: "move", label: "Move", disabled: !destinations.length },
+                { type: "button", id: "duplicate", action: "duplicate", label: "Copy to collection", disabled: !destinations.length },
+            ] });
+        }
+        children.push({ type: "row", gap: 6, children: [
+            { type: "button", id: "copy", action: "copy", label: "Copy link" },
+            { type: "button", id: "remove", action: "remove", label: "Remove GIF", variant: "critical-secondary" },
+        ] });
+        return { type: "stack", gap: 8, children };
+    };
+    const modal: Equicord.CustomModalHandle = openModal({
+        size: "sm", title: selectedGif ? "GIF actions" : "Edit collection", body: body(),
+        onAction(action, value) {
+            if (manager !== modal || !collections.includes(collection)) return;
+            const gif = selectedGif;
+            if (action === "name") {
+                name = String(value ?? "");
+                return;
+            }
+            if (action === "rename") {
+                const updated = withPrefix(name.trim());
+                if (!stripPrefix(updated).trim() || collections.some(c => c !== collection && c.name === updated)) {
+                    showToast?.("Choose a unique collection name.", "warning");
+                    return;
+                }
+                collection.name = updated;
+                touch(collection);
+                saveCollections();
+                modal.close();
+                return;
+            }
+            if (action === "delete") return removeItem(collection);
+            if (!gif || !collection.gifs.includes(gif)) return;
+            if (action === "destination" && destinations[Number(value)]) destination = Number(value);
+            if (action === "remove") return removeItem(collection, gif);
+            if (action === "copy") {
+                const ok = copyToClipboard?.(gif.url);
+                showToast?.(ok ? "Link copied" : "Copy failed", ok ? "success" : "critical");
+            }
+            if (action === "move" || action === "duplicate") {
+                const target = destinations[destination];
+                if (!target || !collections.includes(target)) return;
+                if (settings.store.preventDuplicates && target.gifs.some(item => item.url === gif.url)) {
+                    showToast?.("That collection already contains this GIF.", "warning");
+                    return;
+                }
+                if (action === "duplicate") {
+                    target.gifs.push({ ...gif, id: makeId(settings.store.itemPrefix || "gc-item:"), addedAt: Date.now() });
+                } else {
+                    target.gifs.push(gif);
+                    collection.gifs.splice(collection.gifs.indexOf(gif), 1);
+                    touch(collection);
+                }
+                touch(target);
+                saveCollections();
+                modal.close();
+                return;
+            }
+            modal.update({ body: body() });
+        },
+        onClose() {
+            if (manager === modal) manager = undefined;
+        },
+    });
+    manager = modal;
+}
+
+async function onPickerAction({ action, channelId }: Equicord.UiClickEvent) {
+    if (!started) return;
+    if (action === "open") {
+        updatePickerLayout();
+        void refreshExpiredUrls();
+        return;
+    }
+    if (action === "hold") {
+        clearTimeout(holdTimer);
+        holdTimer = setTimeout(() => { if (started) updateExpressionPickerButton(PICKER, { hold: Date.now() }); }, 370);
+        return;
+    }
+    const change = /^(edit|delete|move)-folder:(\d+):(\d+)(?::(\d+))?$/.exec(action ?? "");
+    if (change && Number(change[2]) === revision) {
+        const order = sortedCollections();
+        const from = Number(change[3]);
+        const item = order[from];
+        if (!item) return;
+        if (change[1] === "edit") return manage(item);
+        if (change[1] === "delete") return removeItem(item);
+        const to = Number(change[4]);
+        if (!order[to] || to === from) return;
+        order.splice(to, 0, ...order.splice(from, 1));
+        settings.store.collectionsSortType = SortingOptions.MANUAL;
+        collections = order;
+        return saveCollections();
+    }
+    const folder = /^folder:(\d+):(\d+)$/.exec(action ?? "");
+    if (folder && Number(folder[1]) === revision) {
+        selected = sortedCollections()[Number(folder[2])];
+        const opened = selected;
+        if (!FrecencyStore.getCurrentValue?.()) void FrecencyStore.load?.().then(() => {
+            if (opened && selected === opened) publish();
+        }).catch(() => {});
+        return publish();
+    }
+    if (action === "create") return openCreateCollectionModal();
+    if (action === "manage" && selected) return manage(selected);
+    if (action === "back") {
+        selected = undefined;
+        return publish();
+    }
+    const match = /^(pick|remove|manage|star):gc-(\d+)-(\d+)$/.exec(action ?? "");
+    if (!match || Number(match[2]) !== revision) return;
+    const item = visible[Number(match[3])];
+    if (!item || !collections.includes(item.collection)) return;
+    const { gif, collection } = item;
+    if (match[1] === "manage") return manage(collection, gif);
+    if (!gif) {
+        selected = collection;
+        return publish();
+    }
+    if (match[1] === "remove") return removeItem(collection, gif);
+    if (match[1] === "star") {
+        if (changingFavorite || !validLink(gif.url) || !validLink(gif.src)) return;
+        const token = generation;
+        changingFavorite = true;
+        try {
+            const favorite = !(await FrecencyStore.load()).favoriteGifs.gifs[gif.url];
+            if (token !== generation) return;
+            await FrecencyStore.setFavoriteGif({ url: gif.url, src: gif.src, width: gif.width, height: gif.height, format: getFormat(gif.src), favorite });
+            if (token === generation) publish();
+        } catch {
+            if (token === generation) showToast?.("Could not update GIF favourites", "danger");
+        } finally {
+            changingFavorite = false;
+        }
+        return;
+    }
+    if (!channelId || channelId === "0" || SelectedChannelStore.getChannelId() !== channelId || sending.has(gif)) return;
+    const channel = ChannelStore.getChannel(channelId);
+    if (!channel || !validLink(gif.url) || ![1, 3].includes(channel.type) && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) {
+        showToast?.("Cannot send this GIF here.", "warning");
+        return;
+    }
+    const token = generation;
+    sending.add(gif);
+    try {
+        if (isCdnUrlExpired(gif.url)) await refreshExpiredUrls();
+        if (token !== generation || !collections.includes(collection) || !collection.gifs.includes(gif) || SelectedChannelStore.getChannelId() !== channelId) return;
+        if (!validLink(gif.url) || isCdnUrlExpired(gif.url)) throw new Error();
+        if (isPluginEnabled("GifPaste")) {
+            equicord.composer.insertText(gif.url);
+            return;
+        }
+        const response = await RestAPI.post({ url: "/channels/" + channelId + "/messages", body: { content: gif.url, allowed_mentions: { parse: [] } } });
+        if (!response.ok) throw new Error();
+    } catch {
+        if (token === generation) showToast?.("Could not send this GIF.", "critical");
+    } finally {
+        sending.delete(gif);
+    }
+}
 
 const settings = definePluginSettings({
     itemPrefix: {
@@ -602,10 +881,10 @@ const settings = definePluginSettings({
         restartNeeded: true,
     },
     onlyShowCollections: {
-        description: "Only show collections in the GIF picker.",
+        description: "Hide suggested categories below your collections. Favourites and Trending GIFs stay visible.",
         type: OptionType.BOOLEAN,
         default: false,
-        restartNeeded: true,
+        onChange: updatePickerLayout,
     },
     stopWarnings: {
         description: "Skip deletion confirmation dialogs.",
@@ -659,6 +938,7 @@ const settings = definePluginSettings({
                                 value: String(settings.store.collectionsSortType || SortingOptions.NAME),
                                 grow: true,
                                 options: [
+                                    { label: "Manual", value: String(SortingOptions.MANUAL) },
                                     { label: "Sort By: Name", value: String(SortingOptions.NAME) },
                                     { label: "Sort By: Creation Date", value: String(SortingOptions.CREATION_DATE) },
                                     { label: "Sort By: Modified Date", value: String(SortingOptions.MODIFIED_DATE) },
@@ -684,11 +964,13 @@ const settings = definePluginSettings({
         onAction(action: string, value?: string) {
             if (action === "sort-type" && value) {
                 const parsed = Number(value);
-                if (parsed === SortingOptions.NAME || parsed === SortingOptions.CREATION_DATE || parsed === SortingOptions.MODIFIED_DATE) {
+                if (parsed === SortingOptions.MANUAL || parsed === SortingOptions.NAME || parsed === SortingOptions.CREATION_DATE || parsed === SortingOptions.MODIFIED_DATE) {
                     settings.store.collectionsSortType = parsed;
+                    publish();
                 }
             } else if (action === "sort-order" && (value === "asc" || value === "desc")) {
                 settings.store.collectionsSortOrder = value;
+                publish();
             }
         },
     },
@@ -782,21 +1064,36 @@ definePlugin({
     },
 
     async start() {
+        const token = ++generation;
         started = true;
         const saved = await DataStore.get<unknown>(DATA_COLLECTION_NAME);
-        if (!started) return;
+        if (!started || token !== generation) return;
         collections = normalizeCollections(saved);
-        addGifPickerButton("gif-collections", {
+        removePicker = addExpressionPickerButton(PICKER, { label: "GIF Collections", onAction: onPickerAction });
+        removeGifPicker = addGifPickerButton(PICKER, {
             label: "GIF Collections",
             onlyCollections: settings.store.onlyShowCollections,
             onAction(event) {
                 if (event.action === "collections") openCollections();
             },
         });
+        updatePickerLayout();
         void refreshExpiredUrls();
     },
 
     stop() {
         started = false;
+        clearTimeout(holdTimer);
+        generation++;
+        removeGifPicker?.();
+        removeGifPicker = undefined;
+        removePicker?.();
+        removePicker = undefined;
+        manager?.close();
+        editor?.close();
+        manager = editor = undefined;
+        selected = undefined;
+        visible = [];
+        sending.clear();
     },
 });

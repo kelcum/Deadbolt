@@ -932,3 +932,23 @@ pub fn start() {
 mod simulator;
 #[cfg(all(test, feature = "quickjs"))]
 mod tests;
+
+#[cfg(test)]
+mod access_view_tests {
+    #[test]
+    fn the_native_access_view_is_not_skipped_by_a_builtin() {
+        for &(_, code) in super::BUILTIN {
+            let Ok(source) = super::parse_static(code) else {
+                continue;
+            };
+            for patch in source.patches {
+                assert!(
+                    patch["find"].as_str() != Some("This client is only available for select users")
+                        || patch["skip"].as_str() != Some("load"),
+                    "{} skips the native access view",
+                    source.name,
+                );
+            }
+        }
+    }
+}

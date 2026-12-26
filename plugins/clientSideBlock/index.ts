@@ -2,6 +2,7 @@ import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, RelationshipStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { historyFilter } from "@utils/historyFilter";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -228,6 +229,16 @@ function handleMessageEvent(msg: Record<string, any>) {
     }
 }
 
+const history = historyFilter("__equicordLocalHidden", message =>
+    shouldHideMessageFrom(message.author?.id, resolveGuildId(message)));
+
+function updateRelationship(r: { id?: string; type?: number }) {
+    if (typeof r?.id !== "string") return;
+    if (r.type === 2) discordBlocked.add(r.id);
+    else discordBlocked.delete(r.id);
+    history.refresh();
+}
+
 definePlugin({
     name: "ClientSideBlock",
     description: "Allows you to locally hide almost all content from any user",
@@ -237,29 +248,30 @@ definePlugin({
 
     start() {
         hydrateBlocked();
+        history.start();
     },
 
     stop() {
+        history.stop();
         discordBlocked.clear();
     },
 
     gateway: {
+        ...history.events,
         READY(data: { relationships?: { id?: string; type?: number; }[]; }) {
+            history.clear();
             discordBlocked.clear();
             if (Array.isArray(data?.relationships)) {
                 for (const r of data.relationships) {
                     if (r?.type === 2 && typeof r.id === "string") discordBlocked.add(r.id);
                 }
             }
+            history.scan();
         },
-        RELATIONSHIP_ADD(r: { id?: string; type?: number; }) {
-            if (typeof r?.id === "string") {
-                if (r.type === 2) discordBlocked.add(r.id);
-                else discordBlocked.delete(r.id);
-            }
-        },
-        RELATIONSHIP_REMOVE(r: { id?: string; }) {
-            if (typeof r?.id === "string") discordBlocked.delete(r.id);
+        RELATIONSHIP_ADD: updateRelationship,
+        RELATIONSHIP_UPDATE: updateRelationship,
+        RELATIONSHIP_REMOVE(r: { id?: string }) {
+            updateRelationship({ id: r?.id });
         },
     },
 

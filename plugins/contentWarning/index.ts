@@ -1,6 +1,7 @@
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { EquicordDevs } from "@utils/constants";
+import { setContentWarnings } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const WORDS_KEY = "ContentWarning_words";
@@ -8,8 +9,15 @@ const LEGACY_WORDS_KEY = "ContentWarning_flaggedWords";
 
 let flaggedWords: string[] = [];
 let started = false;
+let native = false;
+let generation = 0;
+
+function publish() {
+    if (started) native = setContentWarnings?.(flaggedWords, settings.store.onClick) === true;
+}
 
 function persistWords(): void {
+    publish();
     void DataStore.set(WORDS_KEY, flaggedWords);
 }
 
@@ -54,6 +62,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Only show trigger content on click instead of hover",
         default: false,
+        onChange: publish,
     },
 });
 
@@ -78,10 +87,11 @@ definePlugin({
     settings,
 
     async start() {
+        const token = ++generation;
         started = true;
         const saved = await DataStore.get<string[]>(WORDS_KEY);
         const legacy = !saved ? await DataStore.get<string[]>(LEGACY_WORDS_KEY) : undefined;
-        if (!started) return;
+        if (!started || generation !== token) return;
         const source = Array.isArray(saved) ? saved : Array.isArray(legacy) ? legacy : [];
         const loaded = source.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
         for (const word of loaded) {
@@ -90,10 +100,14 @@ definePlugin({
             }
         }
         if (!saved && legacy) persistWords();
+        else publish();
     },
 
     stop() {
         started = false;
+        generation++;
+        if (native) setContentWarnings?.(null, false);
+        native = false;
         flaggedWords = [];
     },
 

@@ -21,7 +21,7 @@ export const PresenceStore = Object.freeze({
     getStatus: stores.status,
 });
 export const MessageStore = Object.freeze({ getMessage: stores.message, getMessages: stores.messages });
-export const FrecencyStore = Object.freeze({ getCurrentValue: stores.frecency, load: stores.loadFrecency });
+export const FrecencyStore = Object.freeze({ getCurrentValue: stores.frecency, load: stores.loadFrecency, setFavoriteGif: stores.setFavoriteGif });
 
 function profileBase(userId: string, profile: Record<string, any>, badges: any[] | undefined) {
     return {
@@ -90,10 +90,12 @@ function toBits(value: unknown): bigint {
     }
 }
 
-function computePermissions(context: Record<string, any>, userId?: string, fallbackRoles?: readonly string[]): bigint | undefined {
+function computePermissions(context: Record<string, any>, userId?: string, rolesOrGuild?: Record<string, any> | readonly string[]): bigint | undefined {
+    const fallbackRoles = Array.isArray(rolesOrGuild) ? rolesOrGuild : undefined;
+    const snapshot = Array.isArray(rolesOrGuild) ? undefined : rolesOrGuild as Record<string, any> | undefined;
     const isChannel = typeof context.type === "number";
     const guildId = isChannel ? context.guild_id : context.id;
-    const guild = typeof guildId === "string" ? stores.guild(guildId) : undefined;
+    const guild = typeof guildId === "string" ? (snapshot?.id === guildId ? snapshot : stores.guild(guildId)) : undefined;
     const uid = userId ?? stores.me()?.id;
     if (!guild || !uid) return undefined;
     if (String(guild.owner_id ?? "") === uid) return ALL_PERMISSIONS;

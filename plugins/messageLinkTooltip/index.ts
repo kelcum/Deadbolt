@@ -1,7 +1,7 @@
 import { definePluginSettings } from "@api/Settings";
 import { addMessageAccessory, refreshMessageAccessories, removeMessageAccessory } from "@api/MessageAccessories";
 import { RestAPI } from "@api/RestAPI";
-import { MessageStore } from "@api/Stores";
+import { MessageStore, RelationshipStore } from "@api/Stores";
 import { linkedChannel, messageLinks } from "@utils/messageLinks";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -54,6 +54,16 @@ const settings = definePluginSettings({
     },
 });
 
+function previewText(msg: Record<string, any>, compact: boolean, fallback?: string) {
+    if (msg.deleted || (msg.author?.id && RelationshipStore.getRelationship(msg.author.id)?.type === 2)) return;
+    const author = msg.author?.global_name || msg.author?.username || fallback;
+    const text = String(msg.content || "").replace(/\|\|[\s\S]*?(?:\|\||$)/g, "[spoiler]").trim()
+        || (msg.attachments?.length ? "Attachment" : msg.embeds?.length ? "Embed" : "No text");
+    const body = compact ? text.replace(/\s+/g, " ") : text;
+    const tooltip = author ? author + (compact ? ": " : "\n") + body : body;
+    return tooltip.length > 500 ? tooltip.slice(0, 499) + "…" : tooltip;
+}
+
 definePlugin({
     name: "MessageLinkTooltip",
     description: "Adds a tooltip with a message preview when hovering over message links, replies, and forwarded messages.",
@@ -66,15 +76,21 @@ definePlugin({
             const { onLink, onReply, onForward, display } = settings.store;
             const links = messageLinks(onLink ? message.content ?? "" : "");
             const ref = message.message_reference;
-            const forward = ref?.type === 1;
+            const forward = ref?.type === 1 || !!message.message_snapshots?.length;
             if (ref?.message_id && (forward ? onForward : onReply))
                 links.set(ref.message_id, ref.channel_id ?? channelId);
             links.delete(messageId);
-            if (!links.size) return null;
+            const inline = !ref?.message_id && (forward ? onForward : onReply)
+                && (forward ? message.message_snapshots?.[0]?.message : message.referenced_message);
+            if (!inline && !links.size) return null;
             const compact = display === "compact" || (display === "auto" && equicord.userSettings.getSetting("textAndImages", "messageDisplayCompact"));
             const children: Equicord.UiNode[] = [];
+            if (inline && (forward || !ref?.channel_id || ref.channel_id === channelId || linkedChannel(ref.channel_id))) {
+                const tooltip = previewText(inline, compact);
+                if (tooltip) children.push({ type: "icon", size: 15, color: "muted", tooltip, icon: "icons/Chat.svg" });
+            }
             for (const [id, channel] of links) {
-                if (!linkedChannel(channel)) continue;
+                if (channel !== channelId && !linkedChannel(channel)) continue;
                 const reference = id === ref?.message_id && channel === (ref.channel_id ?? channelId);
                 const attached = reference && (forward ? message.message_snapshots?.[0]?.message : message.referenced_message);
                 let target = targets.get(id);
@@ -86,15 +102,8 @@ definePlugin({
                 if (target.sources.size >= 300) target.sources.delete(target.sources.values().next().value!);
                 target.sources.add(messageId);
                 const msg = MessageStore.getMessage(channel, id) ?? target.preview ?? attached;
-                if (msg?.deleted) continue;
-                let tooltip = target.pending ? "Loading..." : "Preview message";
-                if (msg) {
-                    const author = msg.author?.global_name || msg.author?.username || (forward && reference ? "Forwarded message" : "Unknown User");
-                    const text = String(msg.content || "").replace(/\|\|[\s\S]*?(?:\|\||$)/g, "[spoiler]").trim()
-                        || (msg.attachments?.length ? "Attachment" : msg.embeds?.length ? "Embed" : "No text");
-                    tooltip = compact ? author + ": " + text.replace(/\s+/g, " ") : author + "\n" + text;
-                    if (tooltip.length > 500) tooltip = tooltip.slice(0, 499) + "…";
-                }
+                const tooltip = msg ? previewText(msg, compact, forward && reference ? "Forwarded message" : "Unknown User") : target.pending ? "Loading..." : "Preview message";
+                if (!tooltip) continue;
                 children.push({
                     type: "icon", size: 15, color: "muted", tooltip,
                     icon: reference ? "icons/Chat.svg" : "icons/Link.svg",

@@ -293,6 +293,78 @@ pub(super) struct StyleSites {
     pub(super) refinement_background: usize,
 }
 
+// GPUI paint exits on Hidden before entering the tab group and applying
+// opacity. Require independent paint functions to agree on the Style byte.
+fn visibility(image: &Image, resolver: usize, opacity: usize) -> Option<usize> {
+    let mut sites = BTreeSet::new();
+    let mut fields = BTreeSet::new();
+    for call in image.callers(resolver) {
+        let Some(start) = image.function_start(call) else {
+            continue;
+        };
+        let Some(code) = body(image, start) else { continue };
+        let Some(index) = code.iter().position(|i| i.ip() as usize == call) else {
+            continue;
+        };
+        let Some(output) = code[..index]
+            .iter()
+            .rev()
+            .find(|i| i.mnemonic() != Mnemonic::Mov || i.op0_register() != Register::RDX)
+        else {
+            continue;
+        };
+        if output.mnemonic() != Mnemonic::Lea
+            || output.op0_register() != Register::RCX
+            || !matches!(output.memory_base(), Register::RBP | Register::RSP)
+            || output.memory_index() != Register::None
+        {
+            continue;
+        }
+        let offset = |i: &iced_x86::Instruction| {
+            (i.memory_base() == output.memory_base() && i.memory_index() == Register::None)
+                .then(|| i.memory_displacement64().wrapping_sub(output.memory_displacement64()) as usize)
+        };
+        for pair in code[index + 1..].windows(2) {
+            let [test, branch] = pair else { continue };
+            if test.code() != iced_x86::Code::Cmp_rm8_imm8
+                || test.immediate8() != 0
+                || branch.mnemonic() != Mnemonic::Je
+            {
+                continue;
+            }
+            let Some(field) = offset(test) else { continue };
+            let Some(visible) = code.iter().position(|i| i.ip() == branch.near_branch_target()) else {
+                continue;
+            };
+            let Some(hidden) = code.get(index + 1..visible) else {
+                continue;
+            };
+            let Some(exit) = hidden.last() else { continue };
+            if exit.mnemonic() != Mnemonic::Jmp
+                || exit.ip() <= branch.ip()
+                || !hidden.windows(2).any(|p| {
+                    p[0].ip() > branch.ip()
+                        && p[0].mnemonic() == Mnemonic::Lea
+                        && p[0].op0_register() == Register::RCX
+                        && offset(&p[0]) == Some(0)
+                        && target(&p[1]).is_some()
+                })
+            {
+                continue;
+            }
+            if code[visible..]
+                .iter()
+                .take_while(|i| i.ip() < exit.near_branch_target())
+                .any(|i| i.code() == iced_x86::Code::Cmp_rm32_imm8 && i.immediate8() == 1 && offset(i) == Some(opacity))
+            {
+                fields.insert(field);
+                sites.insert(start);
+            }
+        }
+    }
+    fields.pop_first().filter(|_| fields.is_empty() && sites.len() >= 2)
+}
+
 pub(super) fn surface_style(image: &Image, basics: &Basics) -> Result<StyleSites, String> {
     let id_field = id_field(image, basics.into_any).ok_or("GPUI ElementId layout unavailable")?;
     let shared = super::super::surface_resolver::locate(image, basics)?;
@@ -302,8 +374,10 @@ pub(super) fn surface_style(image: &Image, basics: &Basics) -> Result<StyleSites
     let style_refinement = super::super::surface_resolver::div_style_access(image, basics.style_mut)
         .filter(|&(div, _)| div == div_field)
         .map(|(_, refinement)| refinement);
-    let style =
+    let mut style =
         ComputedFields::locate(image, shared.refine, &layout).ok_or("GPUI computed Style fields unavailable")?;
+    style.visibility =
+        visibility(image, resolver, style.opacity).filter(|&at| style.display.is_some_and(|display| at < display));
     let request_layout = request_layout(image, basics.into_any, div_field, id_field);
     let paint = request_layout
         .and_then(|_| drawable(image, basics.into_any)?.paint)

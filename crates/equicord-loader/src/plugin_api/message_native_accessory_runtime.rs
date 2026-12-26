@@ -129,6 +129,8 @@ enum HostedContent {
     ))]
     Nickname(Vec<crate::plugin_api::nickname_icons::Icon>),
     Popover(Vec<ExtensionEntry>, RowIds),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    GifCollections(Option<usize>),
 }
 
 #[repr(C)]
@@ -235,6 +237,15 @@ unsafe extern "C-unwind" fn eq_accessory_render(
         }
         HostedContent::Icon(path, size, color) => {
             g.into_any(g.hover_icon(path, *size, *color, *color), out.cast());
+            return out;
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        HostedContent::GifCollections(index) => {
+            let content = match index {
+                Some(i) => crate::components::gif_picker::native_folder(&g, *i),
+                None => crate::components::expression_picker::render_mana_gif_collections(&g),
+            };
+            g.into_any(content, out.cast());
             return out;
         }
         HostedContent::Popover(entries, row) => {
@@ -369,6 +380,39 @@ fn append_view(node: usize, content: HostedContent) -> usize {
         return node;
     };
     view.append_to(node, targets)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn gif_folder_node(index: usize) -> Option<usize> {
+    let targets = TARGETS.get()?;
+    let workspace = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
+        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))?;
+    let view = PreparedView::new(HostedContent::GifCollections(Some(index)), workspace.get() as usize, targets)?;
+    Some(view.into_node(targets))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn prepend_gif_collections(stock: usize) -> usize {
+    let Some(targets) = TARGETS.get() else { return stock };
+    let Some(workspace) = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
+        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()))
+    else { return stock };
+    let Some(view) = PreparedView::new(HostedContent::GifCollections(None), workspace.get() as usize, targets)
+    else { return stock };
+    let mut node = view.into_node(targets);
+    // SAFETY: tag zero is the native owned Leyline box variant. The caller
+    // transfers stock once and the validated appender consumes that child.
+    let child = [0, stock, 0, 0];
+    unsafe {
+        match targets.box_builder {
+            BoxBuilder::Unique(unique, append) => {
+                let parent = unique(&mut node);
+                append(parent, &child);
+                node
+            }
+            BoxBuilder::Push(push) => push(node, &child),
+        }
+    }
 }
 
 pub(crate) fn hosts_views() -> bool {

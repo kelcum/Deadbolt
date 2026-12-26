@@ -20,6 +20,8 @@ use crate::utils::image::Image;
 type SetWidth = unsafe extern "C-unwind" fn(*mut u8, *mut u8, f32) -> *mut u8;
 static ORIGINAL: OnceLock<SetWidth> = OnceLock::new();
 static WORKSPACE_WIDTHS: AtomicBool = AtomicBool::new(false);
+static SPLIT_NAVIGATION: AtomicBool = AtomicBool::new(false);
+static NAVIGATION_WIDTH_CACHE: AtomicBool = AtomicBool::new(false);
 static MEMBER_WIDTH: AtomicUsize = AtomicUsize::new(0);
 const PEEK_WIDTH: f32 = 12.0;
 // Leave a usable target inside the platform's window resize edge.
@@ -54,7 +56,9 @@ enum Panel {
 #[derive(Default)]
 struct WindowWidths {
     panels: [Option<WidthMotion>; 3],
+    navigation_widths: [Option<[f32; 2]>; 2],
     indicator: Option<[f32; 2]>,
+    indicator_bounds: Option<[f32; 4]>,
     account_width: Option<f32>,
     account_reveal: ToggleMotion,
     title: TitleMotion,
@@ -149,12 +153,13 @@ pub(super) unsafe fn begin_frame(window: usize, app: usize) -> FrameScope {
     })))
 }
 
-const REVEAL_SURFACES: [(&str, &str); 5] = [
+const REVEAL_SURFACES: [(&str, &str); 6] = [
     ("guildBar", "data-vc-collapsible-ui-guild-bar"),
     ("sidebar", "data-vc-collapsible-ui-channel-list"),
     ("titleBar", "data-vc-collapsible-ui-title-bar"),
     ("headerBar", "data-vc-collapsible-ui-header-bar"),
     ("membersList", "data-vc-collapsible-ui-members-list"),
+    ("userArea", "data-vc-collapsible-ui-user-area"),
 ];
 
 pub(in crate::components::gpui) fn reveal_hovered(window: usize, surface: &str) -> bool {
@@ -162,6 +167,17 @@ pub(in crate::components::gpui) fn reveal_hovered(window: usize, surface: &str) 
         return false;
     };
     WINDOWS.with_borrow(|windows| windows.get(&window).is_some_and(|state| state.reveal_hover[index]))
+}
+
+pub(super) fn interaction_expanded(
+    window: usize,
+    surface: &str,
+    props: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    if !super::surface_input::can_read_window_pointer() {
+        return props.contains_key("data-vc-collapsible-ui-interaction-expanded");
+    }
+    props.contains_key("data-vc-collapsible-ui-panel-focus") || reveal_hovered(window, surface)
 }
 
 pub(super) fn draw_reveal_hovered(surface: &str) -> bool {
@@ -173,7 +189,22 @@ pub(super) fn update_reveal_hover(window: usize, point: Option<[f32; 2]>) -> boo
         return false;
     }
     let next = REVEAL_SURFACES.map(|(surface, attribute)| {
-        let width = if surface == "sidebar" && uses_native_width("sidebar-nav") {
+        if surface == "userArea" {
+            return point.is_some_and(|[x, y]| {
+                let in_indicator = WINDOWS.with_borrow(|windows| {
+                    windows
+                        .get(&window)
+                        .and_then(|state| state.indicator_bounds)
+                        .is_some_and(|[left, top, width, height]| {
+                            (left..=left + width).contains(&x) && (top..=top + height).contains(&y)
+                        })
+                });
+                in_indicator
+                    || (reveal_hovered(window, surface)
+                        && super::super::surface_refs::surface_at_pointer(window, surface, [x, y], None))
+            });
+        }
+        let width = if surface == "sidebar" && uses_native_width("sidebar-nav") && !reveal_hovered(window, surface) {
             if !crate::plugin_api::surface_classes::data(surface).contains_key(attribute) {
                 return false;
             }
@@ -204,8 +235,7 @@ pub(super) fn sample_title_reveal(window: usize, caption_height: Option<f32>) ->
     let frame = DRAW.get().filter(|frame| frame.window == window)?;
     let data = crate::plugin_api::surface_classes::data("titleBar");
     let enabled = data.contains_key("data-vc-collapsible-ui-title-bar");
-    let expanded =
-        data.contains_key("data-vc-collapsible-ui-interaction-expanded") || reveal_hovered(window, "titleBar");
+    let expanded = interaction_expanded(window, "titleBar", &data);
     let strip_height: f32 = if data.contains_key("data-vc-collapsible-ui-title-drag-strip") {
         18.0
     } else {
@@ -338,6 +368,7 @@ pub(in crate::components::gpui) fn sample_account_reveal(enabled: bool, expanded
         let state = windows.entry(frame.window).or_default();
         if !enabled {
             state.account_reveal = ToggleMotion::default();
+            state.indicator_bounds = None;
             return (0.0, false);
         }
         state.account_reveal.sample(frame, expanded)
@@ -352,6 +383,14 @@ pub(in crate::components::gpui) fn sample_account_reveal(enabled: bool, expanded
 pub(in crate::components::gpui) fn account_indicator() -> Option<[f32; 2]> {
     let frame = DRAW.get()?;
     WINDOWS.with_borrow(|windows| windows.get(&frame.window)?.indicator)
+}
+
+pub(in crate::components::gpui) fn observe_account_indicator(window: usize, bounds: [f32; 4]) {
+    if DRAW.get().is_some_and(|frame| frame.window == window) {
+        WINDOWS.with_borrow_mut(|windows| {
+            windows.entry(window).or_default().indicator_bounds = Some(bounds);
+        });
+    }
 }
 
 pub(in crate::components::gpui) fn account_width() -> Option<f32> {
@@ -381,8 +420,43 @@ pub(in crate::components::gpui) fn uses_native_width(id: &str) -> bool {
     }
 }
 
+pub(in crate::components::gpui) fn uses_split_navigation() -> bool {
+    SPLIT_NAVIGATION.load(Ordering::Acquire)
+}
+
+pub(super) fn uses_navigation_width_cache() -> bool {
+    NAVIGATION_WIDTH_CACHE.load(Ordering::Acquire)
+}
+
+pub(super) fn cached_navigation_width(index: usize, width: f32) -> f32 {
+    if index == 0 {
+        panel_width(
+            Panel::Rail,
+            "guildBar",
+            "data-vc-collapsible-ui-guild-bar",
+            width,
+            PEEK_WIDTH,
+        )
+    } else {
+        panel_width(
+            Panel::Channels,
+            "sidebar",
+            "data-vc-collapsible-ui-channel-list",
+            width,
+            PEEK_WIDTH,
+        )
+    }
+}
+
 pub(super) fn install(image: &Image) -> Result<(), String> {
     let size = locate::Layout::resolve(image)?.size;
+    if let Some((target, calls)) = navigation_width_calls(image, size) {
+        install_width_calls(image, target, calls)?;
+        SPLIT_NAVIGATION.store(true, Ordering::Release);
+        NAVIGATION_WIDTH_CACHE.store(super::header_cache::available(), Ordering::Release);
+        crate::log("CollapsibleUI: native navigation widths installed");
+        return Ok(());
+    }
     let [splitter] = super::string_refs(image, b"channel-sidebar-resize")[..] else {
         return Err("sidebar splitter marker unavailable".into());
     };
@@ -443,10 +517,93 @@ pub(super) fn install(image: &Image) -> Result<(), String> {
         channel_width as *const (),
         combined_width as *const (),
     ];
+    install_width_calls(
+        image,
+        target,
+        calls
+            .into_iter()
+            .zip(replacements)
+            .map(|((site, _), replacement)| (site, replacement)),
+    )?;
+    crate::log("CollapsibleUI: workspace sidebar layout installed");
+    Ok(())
+}
+
+fn navigation_width_calls(image: &Image, field: usize) -> Option<(usize, [(usize, *const ()); 2])> {
+    // The workspace now gives each navigation view its own pixel width. Find
+    // the shared builder from both view IDs and check the length refinement it writes.
+    let width_calls = |id| {
+        let owners = super::string_refs(image, id)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .collect::<std::collections::BTreeSet<_>>();
+        let [owner] = owners.into_iter().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let code = x64_function(image, owner)?;
+        let mut candidates = Vec::new();
+        for pair in code.windows(2) {
+            if pair[0].mnemonic() != Mnemonic::Movaps || pair[0].op0_register() != Register::XMM2 {
+                continue;
+            }
+            let Some(target) = locate::call_target(image, &pair[1]) else {
+                continue;
+            };
+            let Some(builder) = x64_function(image, target) else {
+                continue;
+            };
+            let Some(saved) = builder
+                .iter()
+                .take(14)
+                .find(|ins| ins.mnemonic() == Mnemonic::Movdqa && ins.op1_register() == Register::XMM2)
+            else {
+                continue;
+            };
+            if builder.windows(3).any(|ops| {
+                let [bits, shift, store] = ops else { return false };
+                bits.mnemonic() == Mnemonic::Movd
+                    && bits.op1_register() == saved.op0_register()
+                    && shift.mnemonic() == Mnemonic::Shl
+                    && shift.immediate8() == 32
+                    && shift.op0_register() == bits.op0_register().full_register()
+                    && store.mnemonic() == Mnemonic::Mov
+                    && store.op0_kind() == OpKind::Memory
+                    && store.memory_base() == Register::RAX
+                    && store.memory_index() == Register::None
+                    && store.memory_displacement64() as usize == field
+                    && store.op1_register() == shift.op0_register()
+            }) {
+                candidates.push((pair[1].ip() as usize, target));
+            }
+        }
+        Some(candidates)
+    };
+    let rail = width_calls(b"rail-nav")?;
+    let channels = width_calls(b"sidebar-nav")?;
+    let mut pairs = rail.iter().flat_map(|&(rail, target)| {
+        channels.iter().filter_map(move |&(channels, other)| {
+            (target == other).then_some((
+                target,
+                [(rail, rail_width as *const ()), (channels, channel_width as *const ())],
+            ))
+        })
+    });
+    let sites = pairs.next()?;
+    if pairs.next().is_some() {
+        return None;
+    }
+    crate::utils::arguments::forwards(image, sites.0, 3).ok()?;
+    Some(sites)
+}
+
+fn install_width_calls(
+    image: &Image,
+    target: usize,
+    calls: impl IntoIterator<Item = (usize, *const ())>,
+) -> Result<(), String> {
     let patches = calls
         .into_iter()
-        .zip(replacements)
-        .map(|((site, target), replacement)| super::panel_mount::Patch::plan(image, site, target, replacement as usize))
+        .map(|(site, replacement)| super::panel_mount::Patch::plan(image, site, target, replacement as usize))
         .collect::<Result<Vec<_>, _>>()?;
     // SAFETY: the verifier checked the width input and style write ABI.
     ORIGINAL
@@ -461,8 +618,20 @@ pub(super) fn install(image: &Image) -> Result<(), String> {
         }
     }
     WORKSPACE_WIDTHS.store(true, Ordering::Release);
-    crate::log("CollapsibleUI: workspace sidebar layout installed");
     Ok(())
+}
+
+#[test]
+fn locates_navigation_widths_in_split_workspace() {
+    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+        return;
+    };
+    let size = locate::Layout::resolve(&image).unwrap().size;
+    // Older fixtures keep all of the setters in the workspace renderer.
+    if super::string_refs(&image, b"app-body-row").is_empty() {
+        return;
+    }
+    assert!(navigation_width_calls(&image, size).is_some());
 }
 
 unsafe extern "C-unwind" fn rail_width(out: *mut u8, style: *mut u8, width: f32) -> *mut u8 {
@@ -484,15 +653,9 @@ fn panel_width(panel: Panel, surface: &str, attribute: &str, width: f32, peek: f
     let frame = DRAW.get();
     // A row's hitbox can disappear when its hover controls replace it.
     // The panel stays open while the pointer is still inside its laid-out strip.
-    let reveal_hovered = frame.is_some_and(|frame| reveal_hovered(frame.window, surface));
-    let interaction = if surface == "sidebar" {
-        "data-vc-collapsible-ui-sidebar-focus"
-    } else {
-        "data-vc-collapsible-ui-interaction-expanded"
-    };
+    let expanded = interaction_expanded(frame.map_or(0, |frame| frame.window), surface, &props);
     let collapsed = enabled
-        && !props.contains_key(interaction)
-        && !reveal_hovered
+        && !expanded
         && !super::super::surface_css::account_reopens_sidebar(&props)
         && !match surface {
             "guildBar" => super::super::surface_refs::guild_menu_pinned(),
@@ -541,6 +704,15 @@ fn panel_width(panel: Panel, surface: &str, attribute: &str, width: f32, peek: f
         motion.start_after_draw |= running && changed;
         (value, running)
     });
+    if SPLIT_NAVIGATION.load(Ordering::Acquire) && matches!(panel, Panel::Rail | Panel::Channels) {
+        WINDOWS.with_borrow_mut(|windows| {
+            let state = windows.entry(frame.window).or_default();
+            state.navigation_widths[panel as usize] = Some([width, value]);
+            if let [Some(rail), Some(channels)] = state.navigation_widths {
+                state.update_account_geometry(rail, channels, 0.0);
+            }
+        });
+    }
     schedule_motion_frame(running);
     value
 }
@@ -661,18 +833,57 @@ unsafe extern "C-unwind" fn combined_width(out: *mut u8, style: *mut u8, width: 
     let desired = if valid { rail + channels + divider } else { width };
     if let Some(frame) = DRAW.get() {
         WINDOWS.with_borrow_mut(|windows| {
-            let state = windows.entry(frame.window).or_default();
-            state.account_width = valid.then_some(width - 12.0);
-            state.indicator = valid.then(|| {
-                let expansion = ((rail - PEEK_WIDTH) / (native_rail - PEEK_WIDTH))
-                    .max((channels - PEEK_WIDTH) / (native_channels - PEEK_WIDTH))
-                    .clamp(0.0, 1.0);
-                let dot_padding = PEEK_WIDTH * 2.0 + divider - 8.0;
-                let padding = dot_padding + (12.0 - dot_padding) * expansion;
-                [padding / 2.0, desired - padding]
-            });
+            windows.entry(frame.window).or_default().update_account_geometry(
+                [native_rail, rail],
+                [native_channels, channels],
+                divider,
+            );
         });
     }
     // SAFETY: the original builder receives the same style and a pixel width.
     unsafe { ORIGINAL.get().unwrap()(out, style, desired) }
+}
+
+impl WindowWidths {
+    fn update_account_geometry(
+        &mut self,
+        [native_rail, rail]: [f32; 2],
+        [native_channels, channels]: [f32; 2],
+        divider: f32,
+    ) {
+        let valid = native_rail > PEEK_WIDTH
+            && native_channels > PEEK_WIDTH
+            && (0.0..=4.0).contains(&divider)
+            && rail.is_finite()
+            && channels.is_finite();
+        self.account_width = valid.then_some(native_rail + native_channels + divider - 12.0);
+        self.indicator = valid.then(|| {
+            let expansion = ((rail - PEEK_WIDTH) / (native_rail - PEEK_WIDTH))
+                .max((channels - PEEK_WIDTH) / (native_channels - PEEK_WIDTH))
+                .clamp(0.0, 1.0);
+            let dot_padding = PEEK_WIDTH * 2.0 + divider - 8.0;
+            let padding = dot_padding + (12.0 - dot_padding) * expansion;
+            [padding / 2.0, rail + channels + divider - padding]
+        });
+    }
+}
+
+#[test]
+fn account_indicator_follows_both_navigation_widths() {
+    let mut state = WindowWidths::default();
+    for (rail, channels, expected) in [
+        (12.0, 12.0, [8.0, 8.0]),
+        (48.0, 12.0, [6.0, 48.0]),
+        (12.0, 312.0, [6.0, 312.0]),
+        (48.0, 312.0, [6.0, 348.0]),
+        (30.0, 12.0, [7.0, 28.0]),
+    ] {
+        state.update_account_geometry([48.0, rail], [312.0, channels], 0.0);
+        assert_eq!(state.indicator, Some(expected));
+        assert_eq!(state.account_width, Some(348.0));
+    }
+    state.update_account_geometry([48.0, 12.0], [312.0, 12.0], 1.0);
+    assert_eq!(state.indicator, Some([8.5, 8.0]));
+    state.update_account_geometry([48.0, 12.0], [0.0, 0.0], 0.0);
+    assert_eq!(state.indicator, None);
 }

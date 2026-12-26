@@ -223,6 +223,45 @@ extern "C-unwind" fn stage_detour(paths: *const RawPath, count: usize) -> Staged
     original(paths.as_ptr(), paths.len())
 }
 
+/// Stage an editor export through the same path as a file picker selection.
+/// The caller holds the live ChatPaneView and its Context for this update.
+pub(crate) unsafe fn add_generated(pane: *mut c_void, cx: *mut c_void, path: &str) -> bool {
+    use crate::components::gpui::allocate;
+    let target = ADD.load(Ordering::Acquire);
+    if target == 0 || path.is_empty() || !cfg!(all(windows, target_arch = "x86_64")) {
+        return false;
+    }
+    let item = allocate(align_of::<RawPath>(), size_of::<RawPath>()).cast::<RawPath>();
+    if item.is_null() {
+        return false;
+    }
+    let bytes = allocate(1, path.len());
+    if bytes.is_null() {
+        return false;
+    }
+    // SAFETY: the located add-files routine consumes a Vec<PathBuf>. The
+    // staging hook reads its slice and the host drops both allocations.
+    unsafe {
+        std::ptr::copy_nonoverlapping(path.as_ptr(), bytes, path.len());
+        item.write(RawPath {
+            capacity: path.len(),
+            bytes,
+            len: path.len(),
+            #[cfg(windows)]
+            known_utf8: 1,
+        });
+        let mut paths = [1, item as usize, 1];
+        let add: Add = std::mem::transmute(target);
+        add(
+            pane,
+            paths.as_mut_ptr().cast(),
+            b"file_picker".as_ptr(),
+            b"file_picker".len(),
+            cx,
+        ) != 0
+    }
+}
+
 extern "C-unwind" fn add_detour(
     pane: *mut c_void,
     paths: *mut c_void,

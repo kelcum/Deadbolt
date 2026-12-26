@@ -1,3 +1,4 @@
+import { openModal } from "@utils/modal";
 import { sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
@@ -19,6 +20,7 @@ const settings = definePluginSettings({
 interface Affinity {
     user_id?: string;
     otherUserId?: string;
+    other_user_id?: string;
     communication_rank?: number;
     communicationRank?: number;
 }
@@ -41,6 +43,57 @@ function reset() {
     limit = 25;
 }
 
+let panel: Equicord.CustomModalHandle | undefined;
+
+function results(items: Affinity[]): Equicord.UiNode {
+    const seen = new Set<string>();
+    const rows = [];
+    for (const item of items) {
+        const id = item.user_id ?? item.other_user_id ?? item.otherUserId;
+        if (!id || seen.has(id) || RelationshipStore.getRelationship(id)?.type) continue;
+        const user = UserStore.getUser(id);
+        if (!user?.username) continue;
+        seen.add(id);
+        const rank = item.communication_rank ?? item.communicationRank ?? Number.MAX_SAFE_INTEGER;
+        rows.push({ id, name: user.global_name || user.username, username: user.username, rank });
+    }
+    rows.sort((a, b) => (settings.store.sortByAffinity ? a.rank - b.rank : 0) || a.name.localeCompare(b.name));
+    if (!rows.length) return { type: "text", text: "No implicit relationships found among cached users.", color: "muted" };
+    return {
+        type: "scroll", id: "implicit-users", maxHeight: 400, gap: 6,
+        children: rows.map(({ id, name, username }) => ({
+            type: "row", gap: 8, children: [
+                { type: "avatar", userId: id, name, size: 28 },
+                { type: "text", text: name, weight: 600 },
+                { type: "text", text: "@" + username, color: "muted" },
+            ],
+        })),
+    };
+}
+
+async function showImplicit() {
+    const account = UserStore.getCurrentUser()?.id;
+    if (panel || !account) return;
+    const modal = openModal({
+        title: "Implicit Relationships",
+        body: { type: "text", text: "Loading relationships…" },
+        onClose() {
+            if (panel === modal) panel = undefined;
+        },
+    });
+    if (!modal.native) return;
+    panel = modal;
+    try {
+        const response = await RestAPI.get<{ user_affinities?: Affinity[] }>({ url: "/users/@me/affinities/users" });
+        if (panel !== modal) return;
+        if (account !== UserStore.getCurrentUser()?.id) return modal.close();
+        if (!response.ok || !Array.isArray(response.body?.user_affinities)) throw new Error("Affinities unavailable");
+        modal.update({ body: results(response.body.user_affinities) });
+    } catch {
+        if (panel === modal) modal.update({ body: { type: "text", color: "danger", text: "Could not load relationships. Reopen to retry." } });
+    }
+}
+
 definePlugin({
     name: "ImplicitRelationships",
     description: "Shows people you interact with who are outside your friends list.",
@@ -48,7 +101,11 @@ definePlugin({
     authors: [Devs.Dolfies],
     isVencord: true,
     settings,
-    stop: reset,
+    stop() {
+        reset();
+        panel?.close();
+        panel = undefined;
+    },
     gateway: {
         READY: reset,
         RELATIONSHIP_ADD: () => equicord.refreshSettingsTab(),
@@ -63,7 +120,8 @@ definePlugin({
         },
     },
     toolboxActions: {
-        "Implicit Relationships": () => equicord.openSettingsTab(),
+        "Implicit Relationships": () => void showImplicit(),
+        "Open Relationships Settings": () => equicord.openSettingsTab(),
     },
     settingsTab: {
         render() {

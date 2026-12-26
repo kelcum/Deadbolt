@@ -36,6 +36,4 @@ read-fonts = "0.43.3"
 ureq = "3"
 base64 = { version = "0.23", optional = true }
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash64"] }
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
 jiff = "0.2"

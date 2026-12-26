@@ -1197,11 +1197,17 @@ pub fn set_view_modal_meta(name: impl Into<Cow<'static, str>>, size: Option<u8>)
 }
 
 pub fn close_view_modal() -> bool {
+    close_view_modal_if(|| true)
+}
+
+pub(crate) fn close_view_modal_if(current: impl FnOnce() -> bool + Send + 'static) -> bool {
     if VIEWS.get().is_none() || WORKSPACE.load(Ordering::Relaxed) == 0 {
         return false;
     }
     crate::plugin_api::notifications::run_on_app(move |app| {
-        update_workspace(app, std::ptr::null_mut(), &CLOSE_VIEW_CALLBACK);
+        if current() {
+            update_workspace(app, std::ptr::null_mut(), &CLOSE_VIEW_CALLBACK);
+        }
     })
 }
 
@@ -3861,6 +3867,16 @@ impl Gpui {
     // Phoenix's own avatar for a user it has cached, at a Mana size index (1 = 20px).
     // Only inside our modal's render, which provides the app.
     pub fn native_avatar(&self, user: u64, name: &str, size: u8) -> Option<Div> {
+        if let Some(url) = crate::plugin_api::user_avatars::source(user, None)
+            && let Some((asset, _)) = crate::plugin_api::notifications::loaded_image(&url)
+        {
+            let px = [16.0, 20.0, 24.0, 32.0, 40.0][usize::from(size.min(4))];
+            return Some(self.rounded_image_with_radius(asset, px, px * 0.5));
+        }
+        self.original_avatar(user, name, size)
+    }
+
+    pub(crate) fn original_avatar(&self, user: u64, name: &str, size: u8) -> Option<Div> {
         let built = self.build_native_avatar(user, name, size);
         let outcome = built.as_ref().map_or_else(|&outcome| outcome, |_| AvatarOutcome::Built);
         let bit = 1u8 << outcome as u8;

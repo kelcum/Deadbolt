@@ -201,6 +201,7 @@ fn list(image: &Image) -> Result<List, String> {
     let items = match loads[..] {
         [(items, true), ..] => items,
         [(items, false), (len, _)] if len == items + 8 => items,
+        [(len, false), (items, false)] if items.checked_add(8) == Some(len) => items,
         _ => return Err("list items not read".to_owned()),
     };
 
@@ -440,7 +441,19 @@ pub(crate) fn badge_text(image: &Image) -> Result<usize, String> {
         .named("badge count format")
 }
 
-fn fit(state: usize, index: usize, position: Position, tiles: usize) {
+fn added_height(entries: &[crate::plugin_api::extensions::ExtensionEntry]) -> u32 {
+    entries
+        .iter()
+        .map(|entry| {
+            let meta = &entry.meta;
+            let compact = meta["showLabel"] == true && !meta["node"].is_object() && !meta["imageUrl"].is_string();
+            // The small native text button is 24px high. Icon tiles are 40px. Both use the column's 8px gap.
+            if compact { 24 + 8 } else { 40 + 8 }
+        })
+        .sum()
+}
+
+fn fit(state: usize, index: usize, position: Position, extra: u32) {
     let Some(list) = LIST.get() else {
         return;
     };
@@ -471,8 +484,8 @@ fn fit(state: usize, index: usize, position: Position, tiles: usize) {
             if current != *written {
                 *base = current;
             }
-            // The tag is the item's height in quarter pixels, a tile and its gap are 48.
-            let want = base.saturating_add(tiles as u32 * 48 * 4);
+            // The tag is the item's height in quarter pixels, including the gaps between buttons.
+            let want = base.saturating_add(extra * 4);
             // The list can record the old height after this render, so check it on later ones. Tiles are
             // further apart than 16.
             if current != want {
@@ -610,7 +623,7 @@ fn fit_tiles(rail: usize) {
             Position::Below => first_of_kind(rail, ADD_SERVER_KIND),
         };
         if let Some(index) = index {
-            fit(rail, index, position, placed(position).len());
+            fit(rail, index, position, added_height(&placed(position)));
         }
     }
 }
@@ -703,7 +716,7 @@ fn on_server_list_hover(key: u64, hovered: bool, _app: *mut c_void) {
     dispatch(event, arg);
 }
 
-fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> usize {
+fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> u32 {
     if out.is_null() || !gpui::is_ready() {
         return 0;
     }
@@ -998,13 +1011,13 @@ fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> usize {
 
     // SAFETY: `orig` was moved into `col`; `into_any` replaces `*out` with the wrapped `AnyElement`.
     g.into_any(col, out.cast());
-    entries.len()
+    added_height(&entries)
 }
 
 fn place(out: *mut [u64; 4], state: usize, index: usize, position: Position, app: usize) {
-    let tiles = wrap(out, position, app);
+    let extra = wrap(out, position, app);
     if !FITS_BEFORE_LAYOUT.load(Ordering::Acquire) {
-        fit(state, index, position, tiles);
+        fit(state, index, position, extra);
     }
 }
 
@@ -1421,6 +1434,22 @@ mod tests {
             [HOME_TAG + ONE_TILE_IN_QUARTER_PIXELS, SEPARATOR_TAG, ADD_SERVER_TAG]
         );
         assert_eq!(REMEASURED.load(Ordering::Relaxed), 1);
+
+        for (compact, extra) in [(true, 128), (false, 192)] {
+            crate::plugin_api::extensions::register(
+                "ServerListFitPlugin",
+                "server_list",
+                "",
+                "quest",
+                json!({ "showLabel": compact }),
+            )
+            .expect("registers the replacement");
+            super::fit_tiles(state.as_ptr() as usize);
+            crate::plugin_api::extensions::clear_owner("ServerListFitPlugin");
+            assert_eq!(list_items[0][2], HOME_TAG + extra);
+        }
+        super::fit_tiles(state.as_ptr() as usize);
+        assert_eq!(list_items[0][2], HOME_TAG);
     }
 
     #[test]
@@ -1458,7 +1487,9 @@ mod tests {
             }
             pins.pin("item_renderer", item);
             pins.pin("renderer", found(b"rail-add-menu", super::ADD_ARGUMENTS));
-            let list = super::list(&image).ok();
+            let list = super::list(&image)
+                .inspect_err(|err| eprintln!("{variable}: rail list fit: {err}"))
+                .ok();
             pins.pin("list_offset", list.map(|list| Offset(list.field)));
             pins.pin("items_kind_offset", list.map(|list| Offset(list.kind)));
             pins.pin("items_offset", list.map(|list| Offset(list.items)));

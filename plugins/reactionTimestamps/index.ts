@@ -1,83 +1,112 @@
-import { UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
+import { reactorRow, type Reactor } from "@utils/reactionUsers";
 import definePlugin from "@utils/types";
 
 interface Reaction {
     channel_id: string;
     message_id: string;
     user_id: string;
-    emoji: { id?: string; name: string };
+    emoji: { id?: string; name?: string; };
+    member?: { user?: Reactor; };
     optimistic?: boolean;
     burst?: boolean;
+    type?: number;
 }
 
-const times = new Map<string, { user: string; emoji: string; time: number }>();
+const times = new Map<string, { user: Reactor; label: string; at: number; }>();
+let panel: Equicord.CustomModalHandle | undefined;
+let selected = "";
+
+function prefix(event: Reaction) {
+    return event.channel_id + ":" + event.message_id + ":";
+}
 
 function key(event: Reaction) {
-    return `${event.channel_id}:${event.message_id}:${event.emoji.id || event.emoji.name}:${event.user_id}:${Boolean(event.burst)}`;
+    return prefix(event) + (event.emoji.id || event.emoji.name) + ":" + (event.burst || event.type === 1 ? 1 : 0) + ":" + event.user_id;
 }
 
-function forget(prefix: string) {
-    for (const id of times.keys()) if (id.startsWith(prefix)) times.delete(id);
+function rows(target: string) {
+    return [...times].filter(([id]) => id.startsWith(target)).reverse();
+}
+
+function body(): Equicord.UiNode {
+    const entries = rows(selected);
+    if (!entries.length) return { type: "text", text: "No observed reactions remain." };
+    return {
+        type: "scroll", id: "reaction-times", height: 360, gap: 6,
+        children: entries.map(([, { user, label, at }]) => reactorRow(user, true, label + " · " + new Date(at).toLocaleString())),
+    };
+}
+
+function refresh() {
+    panel?.update({ body: body() });
+}
+
+function clear(target: string) {
+    for (const id of times.keys()) {
+        if (id.startsWith(target)) times.delete(id);
+    }
+    if (selected && target.startsWith(selected)) refresh();
+}
+
+function reset() {
+    times.clear();
+    panel?.close();
+    panel = undefined;
+    selected = "";
 }
 
 definePlugin({
     name: "ReactionTimestamps",
-    description: "Shows when people reacted from the message menu.",
+    description: "Show when reactions were observed using the message context menu.",
     authors: [EquicordDevs.Kurt],
     tags: ["Reactions", "Chat"],
-
-    gateway: {
-        READY() { times.clear(); },
-        MESSAGE_REACTION_ADD(event: Reaction) {
-            if (event.optimistic || !event.emoji?.name || !event.user_id || !event.message_id || !event.channel_id) return;
-            const id = key(event);
-            times.delete(id);
-            times.set(id, { user: event.user_id, emoji: event.emoji.id ? `:${event.emoji.name}:` : event.emoji.name, time: Date.now() });
-            if (times.size > 2000) times.delete(times.keys().next().value!);
-        },
-        MESSAGE_REACTION_REMOVE(event: Reaction) {
-            if (event.emoji) times.delete(key(event));
-        },
-        MESSAGE_REACTION_REMOVE_EMOJI(event: Reaction) {
-            if (event.emoji) forget(`${event.channel_id}:${event.message_id}:${event.emoji.id || event.emoji.name}:`);
-        },
-        MESSAGE_REACTION_REMOVE_ALL(event: Reaction) {
-            forget(`${event.channel_id}:${event.message_id}:`);
-        },
-        MESSAGE_DELETE({ channel_id, id }: { channel_id: string; id: string }) {
-            forget(`${channel_id}:${id}:`);
-        },
-    },
-
     contextMenus: {
         message(children, { channelId, messageId }) {
             if (!channelId || !messageId) return;
-            const prefix = `${channelId}:${messageId}:`;
-            if (![...times.keys()].some(id => id.startsWith(prefix))) return;
+            const target = channelId + ":" + messageId + ":";
+            if (!rows(target).length) return;
             children.push({
-                id: "reaction-times", label: "Reaction Times", icon: "icons/Clock.svg",
+                id: "reaction-timestamps", label: "Reaction Times",
                 onClick() {
-                    const rows: Equicord.UiNode[] = [];
-                    for (const [id, { user, emoji, time }] of times) {
-                        if (!id.startsWith(prefix)) continue;
-                        const member = UserStore.getUser(user);
-                        const name = member?.global_name || member?.username || user;
-                        rows.push({
-                            type: "row", gap: 8, align: "center",
-                            children: [
-                                { type: "avatar", userId: user, name, size: 28 },
-                                { type: "text", text: `${emoji}  ${name}` },
-                                { type: "text", text: new Date(time).toLocaleString(), color: "muted", size: 12 },
-                            ],
-                        });
-                    }
-                    if (rows.length) openModal({ title: "Reaction Times", body: { type: "scroll", height: 400, gap: 8, children: rows } });
+                    selected = target;
+                    if (panel) return refresh();
+                    panel = openModal({
+                        title: "Observed Reaction Times", body: body(),
+                        onClose() { panel = undefined; selected = ""; },
+                    });
+                    if (!panel.native) panel = undefined;
                 },
             });
         },
     },
-
-    stop() { times.clear(); },
+    gateway: {
+        READY: reset,
+        MESSAGE_REACTION_ADD(event: Reaction) {
+            if (event.optimistic || !event.user_id || !event.emoji?.name) return;
+            const id = key(event);
+            if (times.has(id)) return;
+            const user = event.member?.user;
+            times.set(id, {
+                user: { id: event.user_id, username: user?.username, global_name: user?.global_name, avatar: user?.avatar },
+                label: event.emoji.id ? ":" + event.emoji.name + ":" : event.emoji.name,
+                at: Date.now(),
+            });
+            const oldest = times.keys().next().value;
+            if (times.size > 2000 && oldest) times.delete(oldest);
+            if (selected && id.startsWith(selected)) refresh();
+        },
+        MESSAGE_REACTION_REMOVE(event: Reaction) {
+            if (event.emoji && times.delete(key(event)) && selected === prefix(event)) refresh();
+        },
+        MESSAGE_REACTION_REMOVE_ALL(event: Reaction) { clear(prefix(event)); },
+        MESSAGE_REACTION_REMOVE_EMOJI(event: Reaction) {
+            if (event.emoji) clear(prefix(event) + (event.emoji.id || event.emoji.name) + ":");
+        },
+        MESSAGE_DELETE({ channel_id, id }: { channel_id: string; id: string }) {
+            clear(channel_id + ":" + id + ":");
+        },
+    },
+    stop: reset,
 });

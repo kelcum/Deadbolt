@@ -5,6 +5,7 @@ import { Devs } from "@utils/constants";
 import { insertTextIntoChatInputBox } from "@utils/discord";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
+import { timestampFormats, timestampMarkup } from "@utils/timestamps";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -17,61 +18,126 @@ const settings = definePluginSettings({
 
 let removeBtn: (() => void) | null = null;
 
-const FORMATS = ["R", "t", "T", "d", "s", "S", "D", "f", "F"] as const;
+let picker: Equicord.CustomModalHandle | undefined;
 
-function formatTimestamp(value: Date, format: string): string {
-    return `<t:${Math.round(value.getTime() / 1000)}:${format}>`;
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function clock(date: Date) {
+    return [date.getHours(), date.getMinutes()].map(part => String(part).padStart(2, "0")).join(":");
 }
 
-function pickerBody(value: Date, format: string): Equicord.UiNode {
-    const year = value.getFullYear(), month = value.getMonth();
-    const days = new Date(year, month + 1, 0).getDate();
-    const fields: Equicord.UiNode[] = [];
-    for (const [id, current, start, count] of [
-        ["year", year, 1970, 131], ["month", month + 1, 1, 12], ["day", value.getDate(), 1, days],
-        ["hour", value.getHours(), 0, 24], ["minute", value.getMinutes(), 0, 60],
-    ] as const) {
-        fields.push({
-            type: "select", id, action: id, value: String(current),
-            options: Array.from({ length: count }, (_, i) => ({
-                label: id === "month" ? new Date(year, i, 1).toDateString().split(" ")[1] : String(start + i).padStart(2, "0"),
-                value: String(start + i),
-            })),
+function localTimestamp(day: Date, time: string): number | undefined {
+    const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(time.trim());
+    if (!match) return;
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    const date = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, minute);
+    // A skipped hour during a daylight saving change rolls forward in Date.
+    if (date.getHours() !== hour || date.getMinutes() !== minute || date.getDate() !== day.getDate()) return;
+    return date.getTime() / 1000;
+}
+
+function calendar(day: Date): Equicord.UiNode {
+    const year = day.getFullYear();
+    const month = day.getMonth();
+    const first = (new Date(year, month, 1).getDay() + 6) % 7;
+    const last = new Date(year, month + 1, 0).getDate();
+    const cells: Equicord.UiNode[] = WEEKDAYS.map(text => ({
+        type: "row", width: 44, justify: "center", children: [{ type: "text", text, color: "muted" }],
+    }));
+    for (let i = 1 - first; i <= last; i++) {
+        cells.push(i < 1 ? { type: "row", width: 44, children: [] } : {
+            type: "row", width: 44, paddingY: 4, justify: "center", radius: 6,
+            background: i === day.getDate() ? "brand" : "active",
+            action: "day:" + i,
+            children: [{ type: "text", text: String(i), weight: 500 }],
         });
     }
+    const weeks: Equicord.UiNode[] = [];
+    for (let i = 0; i < cells.length; i += 7) {
+        weeks.push({ type: "row", gap: 4, children: cells.slice(i, i + 7) });
+    }
     return {
-        type: "stack",
-        gap: 12,
-        children: [
-            { type: "row", gap: 6, children: fields.slice(0, 3) },
-            { type: "row", gap: 6, children: [fields[3], { type: "text", text: ":" }, fields[4]] },
-            { type: "heading", title: "Format" },
+        type: "stack", gap: 4, children: [
             {
-                type: "row",
-                gap: 8,
-                wrap: true,
-                children: FORMATS.map(f => ({
-                    type: "row" as const,
-                    width: 196,
-                    justify: "center" as const,
-                    paddingX: 12,
-                    paddingY: 8,
-                    radius: 8,
-                    background: f === format ? "brand" : "active",
-                    action: `format:${f}`,
-                    children: [{ type: "markdown" as const, text: formatTimestamp(value, f), size: 13, weight: 500 }],
-                })),
-            },
-            {
-                type: "row",
-                gap: 6,
-                children: [
-                    { type: "text", text: "Raw Markdown:", size: 15, weight: 700 },
-                    { type: "code", text: formatTimestamp(value, format) },
+                type: "row", gap: 6, wrap: true, children: [
+                    { type: "button", id: "previous-year", label: "−1 year", action: "month:-12", size: "small" },
+                    { type: "button", id: "previous-month", label: "Prev", action: "month:-1", size: "small" },
+                    { type: "heading", title: MONTHS[month] + " " + year },
+                    { type: "button", id: "next-month", label: "Next", action: "month:1", size: "small" },
+                    { type: "button", id: "next-year", label: "+1 year", action: "month:12", size: "small" },
                 ],
             },
+            ...weeks,
         ],
     };
+}
+
+function openPicker() {
+    picker?.close();
+    let day = new Date();
+    let time = clock(day);
+    let format = "f";
+    function body(): Equicord.UiNode {
+        const unix = localTimestamp(day, time);
+        return {
+            type: "scroll", id: "timestamp-picker", gap: 10, height: 560, reservedHeight: 196,
+            children: [
+                calendar(day),
+                { type: "row", gap: 8, children: [
+                    { type: "text", text: "Local time" },
+                    { type: "input", id: "timestamp-time", value: time, placeholder: "HH:MM", action: "time" },
+                    { type: "button", id: "now", label: "Now", action: "now" },
+                ] },
+                ...(unix === undefined
+                    ? [{ type: "text" as const, text: "Enter a valid local time in HH:MM format.", color: "danger" }]
+                    : timestampFormats(unix, format)),
+            ],
+        };
+    }
+
+    const modal = openModal({
+        title: "Timestamp Picker",
+        size: "lg",
+        body: body(),
+        footer: [
+            { id: "timestamp-copy", label: "Copy", variant: "secondary", action: "copy" },
+            { id: "timestamp-insert", label: "Insert", variant: "primary", action: "insert" },
+        ],
+        onAction(action, next) {
+            if (picker !== modal) return;
+            if (action === "copy" || action === "insert") {
+                const unix = localTimestamp(day, time);
+                if (unix === undefined) return;
+                const text = timestampMarkup(unix, format);
+                if (action === "copy") {
+                    if (copyToClipboard?.(text)) showToast?.("Copied to clipboard!", "success");
+                } else {
+                    insertTextIntoChatInputBox(text + " ");
+                    picker = undefined;
+                    modal.close();
+                }
+                return;
+            }
+            if (action === "time") time = next ?? "";
+            else if (action === "now") {
+                day = new Date();
+                time = clock(day);
+            } else if (action.startsWith("month:")) {
+                const month = day.getMonth() + Number(action.slice(6));
+                const last = new Date(day.getFullYear(), month + 1, 0).getDate();
+                day = new Date(day.getFullYear(), month, Math.min(day.getDate(), last), 12);
+            } else if (action.startsWith("day:")) day.setDate(Number(action.slice(4)));
+            else if (action.startsWith("format:")) format = action.slice(7);
+            else return;
+            modal.update({ body: body() });
+        },
+        onClose() {
+            if (picker === modal) picker = undefined;
+        },
+    });
+    if (modal.native) picker = modal;
 }
 
 function parseTime(time: string) {
@@ -99,48 +165,13 @@ definePlugin({
             chat: "any",
             icon: "icons/Calendar.svg",
             tooltip: "Insert Timestamp",
-            onClick() {
-                const value = new Date();
-                value.setSeconds(0, 0);
-                let format = "f";
-                const modal = openModal({
-                    title: "Timestamp Picker",
-                    body: pickerBody(value, format),
-                    footer: [
-                        { id: "timestamp-copy", label: "Copy", variant: "secondary", action: "copy" },
-                        { id: "timestamp-insert", label: "Insert", variant: "primary", action: "insert" },
-                    ],
-                    onAction(action, next) {
-                        if (action === "copy") {
-                            if (copyToClipboard?.(formatTimestamp(value, format))) showToast?.("Copied to clipboard!", "success");
-                            return;
-                        }
-                        if (action === "insert") {
-                            insertTextIntoChatInputBox(formatTimestamp(value, format) + " ");
-                            modal.close();
-                            return;
-                        }
-                        if (action.startsWith("format:")) format = action.slice(7);
-                        else {
-                            const n = Number(next);
-                            if (!Number.isInteger(n)) return;
-                            if (action === "year" || action === "month") {
-                                const year = action === "year" ? n : value.getFullYear();
-                                const month = action === "month" ? n - 1 : value.getMonth();
-                                const last = new Date(year, month + 1, 0).getDate();
-                                value.setFullYear(year, month, Math.min(value.getDate(), last));
-                            } else if (action === "day") value.setDate(n);
-                            else if (action === "hour") value.setHours(n);
-                            else if (action === "minute") value.setMinutes(n);
-                        }
-                        modal.update({ body: pickerBody(value, format) });
-                    },
-                });
-            },
+            onClick: openPicker,
         });
     },
 
     stop() {
+        picker?.close();
+        picker = undefined;
         removeBtn?.();
         removeBtn = null;
     },

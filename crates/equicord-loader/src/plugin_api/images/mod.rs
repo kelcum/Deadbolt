@@ -50,6 +50,7 @@ pub struct Layer {
     rotate: u32,
     flip_x: bool,
     flip_y: bool,
+    smooth: bool,
 }
 
 pub enum Job {
@@ -194,6 +195,7 @@ impl Job {
                         width: dw,
                         height: dh,
                         rotate,
+                        smooth: item.get::<_, Option<bool>>("smooth")?.unwrap_or_default(),
                         flip_x: item.get::<_, Option<bool>>("flipX")?.unwrap_or_default(),
                         flip_y: item.get::<_, Option<bool>>("flipY")?.unwrap_or_default(),
                     });
@@ -358,6 +360,7 @@ impl Job {
                     rotate,
                     flip_x,
                     flip_y,
+                    smooth,
                 } in layers
                 {
                     if flip_x {
@@ -374,6 +377,8 @@ impl Job {
                     };
                     let image = if image.dimensions() == (w, h) {
                         image
+                    } else if smooth {
+                        imageops::resize(&image, w, h, imageops::FilterType::Triangle)
                     } else {
                         RgbaImage::from_fn(w, h, |x, y| {
                             *image.get_pixel(

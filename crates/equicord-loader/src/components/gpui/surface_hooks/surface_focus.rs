@@ -10,6 +10,8 @@ use crate::utils::image::Image;
 
 static SET_FOCUS_HANDLE: AtomicUsize = AtomicUsize::new(0);
 static DRAW: AtomicUsize = AtomicUsize::new(0);
+static LIVE_FOCUS: OnceLock<usize> = OnceLock::new();
+static LIVE_REGISTRATION: AtomicUsize = AtomicUsize::new(0);
 static SITES: OnceLock<FocusSites> = OnceLock::new();
 
 #[derive(Debug)]
@@ -98,22 +100,103 @@ unsafe fn rendered_focus(window: usize) -> Option<[u32; 2]> {
 }
 
 pub(in crate::components::gpui) fn available() -> bool {
-    DRAW.load(Ordering::Acquire) != 0
+    DRAW.load(Ordering::Acquire) != 0 || LIVE_FOCUS.get().is_some()
 }
 
-pub(super) fn locate(image: &Image) -> Option<FocusSites> {
-    let functions = |text: &str| -> BTreeSet<_> {
-        image
-            .find(text.as_bytes())
-            .into_iter()
-            .flat_map(|at| image.lea_refs(at))
-            .filter_map(|reference| image.function_start(reference))
-            .collect()
+pub(super) fn install_live(image: &Image) -> Result<(), String> {
+    let (registration, offset) = live_sites(image).ok_or("GPUI live focus registration or key unavailable")?;
+    // SAFETY: the locator verified the two-argument registration and the key it reads.
+    let hook = unsafe {
+        Hook::install(
+            registration,
+            set_live_focus_handle as *const () as usize,
+            &LIVE_REGISTRATION,
+        )?
     };
+    LIVE_FOCUS.set(offset).map_err(|_| "live focus was already installed")?;
+    std::mem::forget(hook);
+    Ok(())
+}
+
+unsafe extern "C-unwind" fn set_live_focus_handle(window: usize, handle: *const [u32; 2]) {
+    if super::surface_refs::collecting_focus(window) {
+        // SAFETY: GPUI calls the registration with a borrowed handle holding the key.
+        super::surface_refs::register_focus(unsafe { handle.read_unaligned() });
+    }
+    // SAFETY: this registration uses the verified two-argument ABI.
+    let original: unsafe extern "C-unwind" fn(usize, *const [u32; 2]) =
+        unsafe { std::mem::transmute(LIVE_REGISTRATION.load(Ordering::Acquire)) };
+    unsafe { original(window, handle) };
+}
+
+pub(super) fn begin_live_draw(window: usize) -> bool {
+    LIVE_FOCUS.get().is_some() && super::surface_refs::begin_focus(window)
+}
+
+pub(super) unsafe fn finish_live_draw(window: usize) {
+    let Some(&offset) = LIVE_FOCUS.get() else { return };
+    let active = unsafe { super::window::GetActiveWindow() } == super::SURFACE_WINDOW.load(Ordering::Acquire);
+    // SAFETY: the native draw holds the Window and registration proved both words of its current focus.
+    let focus = unsafe { (window as *const u8).add(offset).cast::<[u32; 2]>().read_unaligned() };
+    super::surface_refs::finish_focus((active && focus[0] != 0).then_some(focus));
+}
+
+pub(super) fn live_sites(image: &Image) -> Option<(usize, usize)> {
+    let registration = locate_registration(image)?;
+    Some((registration, locate_live_focus(image, registration)?))
+}
+
+fn locate_live_focus(image: &Image, registration: usize) -> Option<usize> {
+    crate::utils::arguments::forwards(image, registration, 2).ok()?;
+    let code = body(image, registration)?;
+    let window = code.iter().take(10).find_map(|ins| {
+        (ins.mnemonic() == Mnemonic::Mov && ins.op1_register() == Register::RCX && ins.op0_register().is_gpr64())
+            .then_some(ins.op0_register())
+    })?;
+    let handle = code.windows(2).take(12).find_map(|pair| {
+        (load(&pair[0], 4, Register::RDX) == Some(0) && load(&pair[1], 4, Register::RDX) == Some(4))
+            .then_some((pair[0].op0_register(), pair[1].op0_register()))
+    })?;
+    let mut offsets = code.windows(6).filter_map(|steps| {
+        let [generation, present, empty, compare, mismatch, index] = steps else {
+            return None;
+        };
+        let field = load(generation, 4, window)?;
+        let value = generation.op0_register();
+        (present.mnemonic() == Mnemonic::Test
+            && present.op0_register() == value
+            && present.op1_register() == value
+            && empty.mnemonic() == Mnemonic::Je
+            && compare.mnemonic() == Mnemonic::Cmp
+            && compare.op0_register() == value
+            && compare.op1_register() == handle.0
+            && mismatch.mnemonic() == Mnemonic::Jne
+            && empty.near_branch_target() == mismatch.near_branch_target()
+            && index.mnemonic() == Mnemonic::Cmp
+            && index.op0_kind() == OpKind::Memory
+            && index.memory_base() == window
+            && index.memory_index() == Register::None
+            && index.memory_displacement64() as usize == field + size_of::<u32>()
+            && index.op1_register() == handle.1)
+            .then_some(field)
+    });
+    offsets.next().filter(|_| offsets.next().is_none())
+}
+
+fn functions(image: &Image, text: &str) -> BTreeSet<usize> {
+    image
+        .find(text.as_bytes())
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|reference| image.function_start(reference))
+        .collect()
+}
+
+fn locate_registration(image: &Image) -> Option<usize> {
     // This diagnostic is emitted from GPUI prepaint after it registers the
     // tracked handle. Several Div monomorphizations share the same call.
     let mut registrations = Vec::new();
-    for prepaint in functions("it has no element id") {
+    for prepaint in functions(image, "it has no element id") {
         let code = body(image, prepaint)?;
         registrations.extend(code.iter().take(55).enumerate().filter_map(|(i, ins)| {
             let callee = target(ins)?;
@@ -123,7 +206,7 @@ pub(super) fn locate(image: &Image) -> Option<FocusSites> {
                     && arg.op0_register() == Register::RDX
                     && matches!(
                         arg.memory_base(),
-                        Register::R14 | Register::R15 | Register::RSI | Register::RDI | Register::RBX
+                        Register::R13 | Register::R14 | Register::R15 | Register::RSI | Register::RDI | Register::RBX
                     )
             });
             let native = body(image, callee)?;
@@ -141,11 +224,23 @@ pub(super) fn locate(image: &Image) -> Option<FocusSites> {
         return None;
     }
 
+    Some(registration)
+}
+
+pub(super) fn locate(image: &Image) -> Option<FocusSites> {
+    let registration = locate_registration(image)?;
+    if locate_live_focus(image, registration).is_some() {
+        // Recent builds no longer supply the App to focus registration.
+        return None;
+    }
     // Window::draw resolves the same rendered Frame focus path on each side
     // of the frame swap. Both calls are guarded by the Option<FocusId> tag.
-    let mut frames = functions("ElementArenaScope::exit called with a different arena than was entered")
-        .into_iter()
-        .filter_map(|draw| Some((draw, rendered_frame(&body(image, draw)?)?)));
+    let mut frames = functions(
+        image,
+        "ElementArenaScope::exit called with a different arena than was entered",
+    )
+    .into_iter()
+    .filter_map(|draw| Some((draw, rendered_frame(&body(image, draw)?)?)));
     let (draw, (rendered_focus, rendered_active)) = frames.next()?;
     frames.next().is_none().then_some(FocusSites {
         registration,
@@ -242,4 +337,15 @@ fn rendered_frame(code: &[Instruction]) -> Option<(usize, usize)> {
     });
     let pair = pairs.next()?;
     pairs.next().is_none().then_some(pair)
+}
+
+#[test]
+fn locates_focus_key_for_root_draw_on_phoenix() {
+    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+        return;
+    };
+    if locate(&image).is_none() {
+        let registration = locate_registration(&image).expect("GPUI focus registration");
+        assert!(locate_live_focus(&image, registration).is_some(), "GPUI focus key");
+    }
 }

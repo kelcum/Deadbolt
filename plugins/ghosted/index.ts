@@ -24,9 +24,41 @@ interface GhostEntry {
 let ghostedDms: Record<string, GhostEntry> = {};
 const clearedChannels = new Map<string, string>();
 let removeIndicator: (() => void) | null = null;
-let expiryTimer = 0;
 const ghost = "equicord/ghost.svg";
 let started = false;
+let accountId: string | undefined;
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let activeModal: Equicord.CustomModalHandle | undefined;
+
+function saveEntries(): void {
+    if (accountId) void DataStore.set(`${STORE_KEY}:${accountId}`, ghostedDms);
+}
+
+function resetAccount(): void {
+    clearTimeout(expiryTimer);
+    expiryTimer = undefined;
+    activeModal?.close();
+    activeModal = undefined;
+    accountId = undefined;
+    ghostedDms = {};
+    clearedChannels.clear();
+}
+
+async function loadAccount(): Promise<void> {
+    const userId = UserStore.getCurrentUser()?.id;
+    if (userId !== accountId) {
+        resetAccount();
+        accountId = userId;
+        refreshGhostedBadge();
+        if (!userId) return;
+        const pending = ghostedDms;
+        const saved = await DataStore.get<Record<string, GhostEntry>>(`${STORE_KEY}:${userId}`);
+        if (!started || pending !== ghostedDms) return;
+        if (saved && typeof saved === "object") ghostedDms = { ...saved, ...pending };
+    }
+    scanCachedDms();
+    syncIndicator();
+}
 
 const settings = definePluginSettings({
     showIndicator: {
@@ -96,14 +128,11 @@ function isExempt(channelId: string): boolean {
     return raw.split(",").map(s => s.trim()).filter(Boolean).includes(channelId);
 }
 
-function getChannelDisplayName(channelId: string, authorId?: string): string {
-    const ch = ChannelStore.getChannel(channelId);
-    if (ch && Number(ch.type) === 3) {
-        return ch.name || "Unnamed Group";
-    }
-    const uid = authorId || (Array.isArray(ch?.recipients) ? (typeof ch.recipients[0] === "string" ? ch.recipients[0] : ch.recipients[0]?.id) : "");
-    const u = uid ? UserStore.getUser(String(uid)) : undefined;
-    return u?.username || u?.global_name || String(uid || channelId);
+function getChannelDisplayName(channelId: string, info: GhostEntry): string {
+    const channel = ChannelStore.getChannel(channelId);
+    if (info.group || Number(channel?.type) === 3) return channel?.name || "Unnamed Group";
+    const user = UserStore.getUser(info.authorId);
+    return user?.username || user?.global_name || "Unknown User";
 }
 
 function formatMessageDate(ts: number): string {
@@ -119,7 +148,7 @@ function isActive(id: string, info: GhostEntry): boolean {
     if (settings.store.ignoreBots && (info.isBot || UserStore.getUser(info.authorId)?.bot)) return false;
     if (settings.store.ignoreGroupDms && (info.group || Number(ChannelStore.getChannel(id)?.type) === 3)) return false;
     const maxAge = Number(settings.store.maxInactiveTimeMs);
-    return !maxAge || Date.now() - info.lastMessageAt < maxAge;
+    return !maxAge || Date.now() - info.lastMessageAt <= maxAge;
 }
 
 function getActiveGhostedEntries(): [string, GhostEntry][] {
@@ -133,7 +162,7 @@ function clearChannelFromGhost(channelId: string): boolean {
     if (!entry) return false;
     if (entry.lastMessageId) clearedChannels.set(channelId, entry.lastMessageId);
     delete ghostedDms[channelId];
-    void DataStore.set(STORE_KEY, ghostedDms);
+    saveEntries();
     refreshGhostedBadge();
     return true;
 }
@@ -169,25 +198,43 @@ const patchDmContextMenu: NavContextMenuPatchCallback = (children, { channelId, 
 function getTooltipText(entries: [string, GhostEntry][]): string {
     if (entries.length === 0) return "No Ghosted Users";
     if (entries.length <= 5) {
-        return entries.map(([cid, info]) => getChannelDisplayName(cid, info.authorId)).join(", ");
+        return entries.map(([cid, info]) => getChannelDisplayName(cid, info)).join(", ");
     }
     return `${entries.length} Ghosted Users`;
 }
 
+function channelAvatar(id: string, info: GhostEntry, name: string): Equicord.UiNode {
+    const channel = ChannelStore.getChannel(id);
+    if (!info.group && Number(channel?.type) !== 3) return { type: "avatar", userId: info.authorId, name, size: 40 };
+    if (channel?.icon) {
+        return { type: "image", src: `https://cdn.discordapp.com/channel-icons/${id}/${channel.icon}.png?size=128`, size: 40, radius: 20 };
+    }
+    const recipients: (string | { id: string })[] = channel?.recipients ?? channel?.recipient_ids ?? [];
+    const ids = recipients.map(user => typeof user === "string" ? user : user.id)
+        .filter(uid => uid && uid !== accountId).slice(0, 2);
+    if (ids.length < 2) return { type: "icon", icon: "icons/Group.svg", size: 40 };
+    return {
+        type: "row", width: 40, height: 40, gap: 0, flexShrink: 0,
+        children: ids.map((userId, index): Equicord.UiNode => ({
+            type: "stack", width: 20, height: 40, justify: index ? "end" : "start",
+            children: [{ type: "avatar", userId, name: UserStore.getUser(userId)?.username, size: 20 }],
+        })),
+    };
+}
+
 function openGhosts() {
+    if (activeModal) return;
     const snapshot = getActiveGhostedEntries();
     function contents() {
         const entries = snapshot.filter(([id, entry]) => ghostedDms[id] === entry);
         const children = entries.map(([id, info]): Equicord.UiNode => {
-            const name = getChannelDisplayName(id, info.authorId);
-            const group = info.group || Number(ChannelStore.getChannel(id)?.type) === 3;
+            const name = getChannelDisplayName(id, info);
             return {
                 type: "row", align: "center", gap: 10, children: [
                     {
                         type: "row", action: `open:${id}`, align: "center", gap: 12, flexGrow: 1, padding: 8,
                         children: [
-                            group ? { type: "icon", icon: "icons/Group.svg", size: 32 }
-                                : { type: "avatar", userId: info.authorId, name, size: 40 },
+                            channelAvatar(id, info, name),
                             { type: "stack", gap: 3, children: [
                                 { type: "text", text: name, size: 15, weight: 600 },
                                 { type: "text", text: formatMessageDate(info.lastMessageAt), size: 12, color: "muted" },
@@ -207,10 +254,16 @@ function openGhosts() {
     }
     const modal = openModal({
         ...contents(), size: "md",
+        onClose() {
+            if (activeModal === modal) activeModal = undefined;
+        },
         onAction(action) {
             const [kind, channel] = action.split(":");
             if (kind === "open") {
-                if (openChannel?.(channel)) modal.close();
+                if (openChannel?.(channel)) {
+                    activeModal = undefined;
+                    modal.close();
+                }
                 return;
             }
             if (kind !== "clear" && kind !== "all") return;
@@ -219,92 +272,110 @@ function openGhosts() {
                 if (entry.lastMessageId) clearedChannels.set(id, entry.lastMessageId);
                 delete ghostedDms[id];
             }
-            void DataStore.set(STORE_KEY, ghostedDms);
+            saveEntries();
             refreshGhostedBadge();
             modal.update(contents());
         },
     });
+    if (modal.native) activeModal = modal;
 }
 
 function ghostIcon(info: GhostEntry): Equicord.UiNode {
     return { type: "icon", icon: ghost, size: 18, color: info.hasQuestion ? "#ff8000" : "default" };
 }
 
-function trackLastMessage(channelId: string, group: boolean, me: string): boolean {
-    const last = MessageStore.getMessages(channelId, 1).at(-1);
-    if (!last?.id || !last.author?.id) return false;
-    const messageId = String(last.id);
-    const tracked = ghostedDms[channelId]?.lastMessageId;
-    if (tracked && BigInt(messageId) < BigInt(tracked)) return false;
-    if (String(last.author.id) === me) {
-        if (!ghostedDms[channelId]) return false;
-        delete ghostedDms[channelId];
-        return true;
+interface DmMessage {
+    id?: string;
+    channel_id?: string;
+    guild_id?: string;
+    timestamp?: string;
+    author?: { id?: string; bot?: boolean };
+    content?: string;
+}
+
+function recordLatest(id: string, entry: GhostEntry): boolean {
+    const messageId = entry.lastMessageId;
+    if (!messageId || !/^\d+$/.test(messageId)) return false;
+    const previous = ghostedDms[id];
+    const cleared = clearedChannels.get(id);
+    if (cleared && BigInt(messageId) <= BigInt(cleared)) return false;
+    if (previous?.lastMessageId && BigInt(messageId) < BigInt(previous.lastMessageId)) return false;
+    if (entry.authorId === accountId) {
+        clearedChannels.set(id, messageId);
+        delete ghostedDms[id];
+        return Boolean(previous);
     }
-    if (clearedChannels.get(channelId) === messageId || tracked === messageId) return false;
-    const ts = Date.parse(last.timestamp);
-    ghostedDms[channelId] = {
-        lastMessageAt: Number.isFinite(ts) ? ts : Date.now(),
-        authorId: String(last.author.id),
-        lastMessageId: messageId,
-        hasQuestion: typeof last.content === "string" && last.content.includes("?"),
-        isBot: Boolean(last.author.bot),
-        group,
-    };
+    if (previous?.lastMessageId === messageId && previous.hasQuestion === entry.hasQuestion
+        && previous.authorId === entry.authorId && previous.isBot === entry.isBot && previous.group === entry.group) return false;
+    ghostedDms[id] = entry;
     return true;
 }
 
-function onMessagesDeleted({ channel_id, guild_id, id, ids }: Record<string, any>) {
-    if (!channel_id || guild_id) return;
-    const channelId = String(channel_id);
-    const tracked = ghostedDms[channelId]?.lastMessageId;
-    const removed = ids ?? [id];
-    if (tracked && !removed.includes(tracked)) return;
-    const type = Number(ChannelStore.getChannel(channelId)?.type);
-    if (!tracked && type !== 1 && type !== 3) return;
-    if (removed.includes(clearedChannels.get(channelId))) clearedChannels.delete(channelId);
-    if (tracked) delete ghostedDms[channelId];
-    const me = UserStore.getCurrentUser()?.id;
-    const restored = me && trackLastMessage(channelId, type === 3, me);
-    if (!tracked && !restored) return;
-    void DataStore.set(STORE_KEY, ghostedDms);
-    refreshGhostedBadge();
+function recordMessage(id: string, message: DmMessage, group: boolean): boolean {
+    if (!message.author?.id || !message.id) return false;
+    const timestamp = message.timestamp ? Date.parse(message.timestamp) : NaN;
+    return recordLatest(id, {
+        authorId: message.author.id,
+        lastMessageId: message.id,
+        lastMessageAt: Number.isFinite(timestamp) ? timestamp : Date.now(),
+        hasQuestion: message.content?.includes("?") ?? false,
+        isBot: Boolean(message.author.bot),
+        group,
+    });
 }
 
 function scanCachedDms(): void {
-    const me = UserStore.getCurrentUser();
-    if (!me?.id) return;
+    if (!accountId) return;
     let changed = false;
     for (const { channel_id: id, id: messageId, ...entry } of equicord.stores.cachedDmSummaries()) {
-        if (BigInt(ghostedDms[id]?.lastMessageId ?? "0") > BigInt(messageId)) continue;
-        if (entry.authorId === me.id || clearedChannels.get(id) === messageId) {
-            delete ghostedDms[id];
-        } else {
-            ghostedDms[id] = {
-                ...entry,
-                lastMessageId: messageId,
-                lastMessageAt: Number(BigInt(messageId) >> 22n) + 1420070400000,
-            };
-        }
-        changed = true;
+        if (recordLatest(id, {
+            ...entry,
+            lastMessageId: messageId,
+            lastMessageAt: Number(BigInt(messageId) >> 22n) + 1420070400000,
+        })) changed = true;
     }
     for (const ch of ChannelStore.getChannels()) {
         const type = Number(ch?.type);
         if (type !== 1 && type !== 3) continue;
-        if (trackLastMessage(String(ch.id), type === 3, me.id)) changed = true;
+        const id = String(ch.id);
+        const last = MessageStore.getMessages(id, 1).at(-1);
+        if (last && recordMessage(id, last, type === 3)) changed = true;
     }
-    if (changed) void DataStore.set(STORE_KEY, ghostedDms);
+    if (changed) saveEntries();
+}
+
+function entriesChanged(): void {
+    saveEntries();
+    refreshGhostedBadge();
+}
+
+function removeMessages(id: string, deleted: string[]): void {
+    const current = ghostedDms[id];
+    const latest = current?.lastMessageId ?? clearedChannels.get(id);
+    if (!latest || !deleted.includes(latest)) return;
+    delete ghostedDms[id];
+    if (!current) clearedChannels.delete(id);
+    // Phoenix can still have the deleted message in its local cache during the event.
+    const removed = new Set(deleted);
+    const recent = MessageStore.getMessages(id, deleted.length + 1);
+    const last = recent.findLast(message => !removed.has(message.id));
+    if (last) recordMessage(id, last, current?.group ?? Number(ChannelStore.getChannel(id)?.type) === 3);
+    entriesChanged();
 }
 
 function refreshGhostedBadge(): void {
+    if (!started) return;
+    refreshMemberListDecorators();
     clearTimeout(expiryTimer);
+    expiryTimer = undefined;
     const entries = getActiveGhostedEntries();
     const oldest = entries.at(-1)?.[1];
     const maxAge = Number(settings.store.maxInactiveTimeMs);
-    if (started && oldest && maxAge > 0) {
-        expiryTimer = setTimeout(refreshGhostedBadge, Math.min(2147483647, Math.max(1, oldest.lastMessageAt + maxAge - Date.now())));
+    if (oldest && maxAge > 0) {
+        // A month can exceed the timer range. Recheck at the longest supported delay.
+        const delay = oldest.lastMessageAt + maxAge + 1 - Date.now();
+        expiryTimer = setTimeout(refreshGhostedBadge, Math.max(1, Math.min(delay, 2_147_483_647)));
     }
-    refreshMemberListDecorators();
     if (!removeIndicator) return;
     const count = entries.length;
     updateServerListElement("ghosted-counter", {
@@ -325,11 +396,11 @@ function syncIndicator(): void {
                 onClick: openGhosts,
             });
         }
-        refreshGhostedBadge();
     } else if (removeIndicator) {
         removeIndicator();
         removeIndicator = null;
     }
+    refreshGhostedBadge();
 }
 
 definePlugin({
@@ -340,8 +411,13 @@ definePlugin({
     settings,
     contextMenus: {
         "gdm-context": (children, { channelId }) => {
-            const group = findGroupChildrenByChildId("leave", children, true);
-            group?.unshift(makeContextItem(channelId));
+            if (!channelId) return;
+            const group = findGroupChildrenByChildId("leave", children, true)
+                ?? children.find((rows): rows is Equicord.ContextMenuRow[] =>
+                    Array.isArray(rows) && rows.some(row => row.label === "Leave Group"));
+            const item = makeContextItem(channelId);
+            if (group) group.unshift(item);
+            else children.push([item]);
         },
         "user-context": patchDmContextMenu,
         "channel-context": patchDmContextMenu,
@@ -354,103 +430,62 @@ definePlugin({
         if (!info || !isActive(id, info)) return null;
         return {
             icon: ghost, size: 18, color: info.hasQuestion ? "#ff8000" : "default",
-            tooltip: `Ghosted DM with ${getChannelDisplayName(id, info.authorId)}${info.hasQuestion ? " (asked a question)" : ""}`,
+            tooltip: `Ghosted DM with ${getChannelDisplayName(id, info)}${info.hasQuestion ? " (asked a question)" : ""}`,
             onClick: openGhosts,
         };
     },
 
     renderNicknameIcon({ userId }) {
         if (!settings.store.showDmIcons) return null;
-        const entry = getActiveGhostedEntries().find(([id, info]) =>
-            info.authorId === userId && !info.group && Number(ChannelStore.getChannel(id)?.type) !== 3);
+        const entry = getActiveGhostedEntries().find(([, info]) => info.authorId === userId);
         return entry && ghostIcon(entry[1]);
     },
 
     async start() {
         started = true;
-        const saved = await DataStore.get<Record<string, GhostEntry>>(STORE_KEY);
-        if (!started) return;
-        if (saved && typeof saved === "object") ghostedDms = { ...saved };
-        scanCachedDms();
-
-        syncIndicator();
-        refreshMemberListDecorators();
+        await loadAccount();
     },
 
     stop() {
         started = false;
-        clearTimeout(expiryTimer);
         removeIndicator?.();
         removeIndicator = null;
-        ghostedDms = {};
-        clearedChannels.clear();
+        resetAccount();
     },
 
-    onBeforeMessageSend(channelId: string, message: Equicord.OutgoingMessage) {
-        if (!channelId) return;
-        clearedChannels.delete(channelId);
-        if (ghostedDms[channelId]) {
-            delete ghostedDms[channelId];
-            void DataStore.set(STORE_KEY, ghostedDms);
-            refreshGhostedBadge();
-        }
+    onBeforeMessageSend(channelId: string) {
+        if (channelId) clearChannelFromGhost(channelId);
     },
 
     gateway: {
         READY() {
-            scanCachedDms();
-            refreshGhostedBadge();
+            if (started) void loadAccount();
         },
-        MESSAGE_DELETE: onMessagesDeleted,
-        MESSAGE_DELETE_BULK: onMessagesDeleted,
-        MESSAGE_UPDATE({ channel_id, id, content }: Record<string, any>) {
-            const entry = ghostedDms[channel_id];
-            if (!entry || entry.lastMessageId !== id || typeof content !== "string") return;
-            const question = content.includes("?");
-            if (entry.hasQuestion === question) return;
-            entry.hasQuestion = question;
-            void DataStore.set(STORE_KEY, ghostedDms);
-            refreshMemberListDecorators();
+        MESSAGE_CREATE(data: DmMessage) {
+            const id = data.channel_id;
+            if (!started || !id || data.guild_id || !accountId || UserStore.getCurrentUser()?.id !== accountId) return;
+            if (recordMessage(id, data, Number(ChannelStore.getChannel(id)?.type) === 3)) entriesChanged();
         },
-        MESSAGE_CREATE(data: Record<string, any>) {
-            if (!data?.channel_id || data.guild_id) return;
-            const channelId = String(data.channel_id);
-            const me = UserStore.getCurrentUser();
-            const authorId = String(data?.author?.id ?? "");
-            if (!authorId) return;
-
-            if (me?.id && authorId === me.id) {
-                clearedChannels.delete(channelId);
-                if (ghostedDms[channelId]) {
-                    delete ghostedDms[channelId];
-                    void DataStore.set(STORE_KEY, ghostedDms);
-                    refreshGhostedBadge();
-                }
-                return;
-            }
-
-            const messageId = data.id ? String(data.id) : undefined;
-            const clearedAt = clearedChannels.get(channelId);
-            if (clearedAt !== undefined && messageId && clearedAt !== messageId) {
-                clearedChannels.delete(channelId);
-            } else if (clearedAt !== undefined && (!messageId || clearedAt === messageId)) {
-                return;
-            }
-
-            const ch = ChannelStore.getChannel(channelId);
-            if (ch?.guild_id) return;
-
-            const ts = data.timestamp ? Date.parse(String(data.timestamp)) : NaN;
-            ghostedDms[channelId] = {
-                lastMessageAt: Number.isFinite(ts) ? ts : Date.now(),
-                authorId,
-                lastMessageId: messageId,
-                hasQuestion: typeof data.content === "string" && data.content.includes("?"),
-                isBot: Boolean(data?.author?.bot),
-                group: Number(ch?.type) === 3,
-            };
-            void DataStore.set(STORE_KEY, ghostedDms);
-            refreshGhostedBadge();
+        MESSAGE_UPDATE(data: DmMessage) {
+            if (!data.channel_id || !data.id || typeof data.content !== "string") return;
+            const entry = ghostedDms[data.channel_id];
+            if (entry?.lastMessageId !== data.id) return;
+            const hasQuestion = data.content.includes("?");
+            if (entry.hasQuestion === hasQuestion) return;
+            entry.hasQuestion = hasQuestion;
+            entriesChanged();
+        },
+        MESSAGE_DELETE(data: { channel_id: string; id: string }) {
+            removeMessages(data.channel_id, [data.id]);
+        },
+        MESSAGE_DELETE_BULK(data: { channel_id: string; ids: string[] }) {
+            removeMessages(data.channel_id, data.ids);
+        },
+        CHANNEL_DELETE(data: { id: string }) {
+            clearedChannels.delete(data.id);
+            if (!ghostedDms[data.id]) return;
+            delete ghostedDms[data.id];
+            entriesChanged();
         },
     },
 });

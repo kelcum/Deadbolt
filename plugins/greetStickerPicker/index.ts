@@ -7,23 +7,15 @@ import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const stickers = [
-    { label: "Wumpus", value: "749054660769218631" },
-    { label: "Nelly", value: "751606379340365864" },
-    { label: "Clyde", value: "754108890559283200" },
-    { label: "Choco", value: "781291131828699156" },
-    { label: "Doggo", value: "816087792291282944" },
-    { label: "Peach", value: "819128604311027752" },
-];
-const modes = [
-    { label: "Greet", value: "Greet", default: true },
-    { label: "Normal Message", value: "Message" },
-];
+const DEFAULT_WELCOME_STICKER_ID = "749054660769218631";
 
 const settings = definePluginSettings({
     greetMode: {
         type: OptionType.SELECT,
-        options: modes,
+        options: [
+            { label: "Greet (you can only greet 3 times)", value: "Greet", default: true },
+            { label: "Normal Message (you can greet spam)", value: "Message" },
+        ],
         description: "Choose the greet mode",
     },
 }).withPrivateSettings<{
@@ -32,48 +24,116 @@ const settings = definePluginSettings({
 }>();
 
 const cleanups: (() => void)[] = [];
-let active = false;
 
-async function sendStickers(channelId: string, stickerIds: string[], replyId?: string) {
-    const ids = [...new Set(stickerIds.map(id => id.trim()).filter(Boolean))];
-    const normalMessage = settings.store.greetMode === "Message" || ids.length > 1;
-    const limit = settings.store.unholyMultiGreetEnabled ? 3 : 1;
-    if (!ids.length || ids.length > limit || ids.some(id => !/^\d{17,20}$/.test(id))) return;
-    const isReplyGreet = !normalMessage && Boolean(replyId);
+function readConfiguredChoices(): string[] {
+    const raw = settings.store.multiGreetChoices as unknown;
+    const list = Array.isArray(raw)
+        ? raw.map(v => String(v).trim()).filter(Boolean)
+        : typeof raw === "string"
+            ? raw.split(/[\s,]+/).map(v => v.trim()).filter(Boolean)
+            : [];
+    const deduped = [...new Set(list)];
+    return raw == null ? [DEFAULT_WELCOME_STICKER_ID] : deduped;
+}
+
+function sendStickers(channelId: string, stickerIds: string[], replyId: string) {
+    const base = `/channels/${channelId}/messages`;
+    if (settings.store.greetMode !== "Message" && stickerIds.length === 1) {
+        return RestAPI.post({ url: `${base}/${replyId}/greet`, body: { sticker_ids: stickerIds } });
+    }
     const guildId = ChannelStore.getChannel(channelId)?.guild_id;
-    const messageReference = replyId && normalMessage
-        ? {
-            type: 0,
-            channel_id: channelId,
-            message_id: replyId,
-            ...(guildId ? { guild_id: guildId } : {}),
+    return RestAPI.post({
+        url: base,
+        body: {
+            content: "", tts: false, sticker_ids: stickerIds,
+            message_reference: { type: 0, channel_id: channelId, message_id: replyId, ...(guildId ? { guild_id: guildId } : {}) },
+            allowed_mentions: { parse: [], replied_user: true },
+        },
+    });
+}
+
+// Stable 2.0.102170 welcome sticker descriptions in client order.
+const welcome = [
+    { value: DEFAULT_WELCOME_STICKER_ID, label: "Wumpus waves hello" },
+    { value: "751606379340365864", label: "Nelly peeks around a wall and waves hello" },
+    { value: "754108890559283200", label: "Clyde cheerfully waving" },
+    { value: "781291131828699156", label: "Choco waves in greeting" },
+    { value: "816087792291282944", label: "Doggo spins and greets you" },
+    { value: "819128604311027752", label: "Peach raising her arms in distress" },
+];
+
+let panel: Equicord.CustomModalHandle | undefined;
+
+function pickGreeting(channelId: string, messageId: string) {
+    panel?.close();
+    let multi = !!settings.store.unholyMultiGreetEnabled;
+    let choices = readConfiguredChoices().filter(id => welcome.some(s => s.value === id)).slice(0, 3);
+    let single = choices[0] ?? DEFAULT_WELCOME_STICKER_ID;
+    let sending = false;
+    const body = (): Equicord.UiNode => {
+        const children: Equicord.UiNode[] = [
+            { type: "tabs", active: settings.store.greetMode, action: "mode", items: [
+                { id: "Greet", label: "Greet" }, { id: "Message", label: "Normal message" },
+            ] },
+            { type: "switch", id: "multi", label: "Unholy Multi-Greet", value: multi, action: "multi" },
+        ];
+        if (multi) {
+            for (const { value, label } of welcome) {
+                const checked = choices.includes(value);
+                children.push({ type: "switch", id: value, label, value: checked, disabled: !checked && choices.length >= 3, action: value });
+            }
+        } else {
+            children.push({ type: "select", id: "single", value: single, action: "single", options: welcome });
         }
-        : undefined;
-    const url = normalMessage
-        ? `/channels/${channelId}/messages`
-        : isReplyGreet
-            ? `/channels/${channelId}/messages/${replyId}/greet`
-            : `/channels/${channelId}/greet`;
-    const body = isReplyGreet
-        ? { sticker_ids: ids }
-        : {
-            ...(normalMessage ? { content: "", tts: false } : {}),
-            sticker_ids: ids,
-            ...(messageReference ? { message_reference: messageReference, allowed_mentions: { parse: [], replied_user: true } } : {}),
-        };
-    return (await RestAPI.post({ url, body })).ok;
+        const normal = settings.store.greetMode === "Message" || (multi && choices.length > 1);
+        children.push(
+            { type: "text", text: normal ? "Sends a normal reply and mentions the author." : "Sends a greeting reply." },
+            { type: "button", id: "send", action: "send", variant: "primary", label: sending ? "Sending…" : "Send sticker reply", disabled: sending || (multi && !choices.length) },
+        );
+        return { type: "stack", gap: 8, children };
+    };
+    const modal: Equicord.CustomModalHandle = openModal({
+        title: "Reply with greet sticker", body: body(),
+        async onAction(action, value) {
+            if (panel !== modal || sending) return;
+            if (action === "mode" && (value === "Greet" || value === "Message")) settings.store.greetMode = value;
+            else if (action === "multi" && typeof value === "boolean") settings.store.unholyMultiGreetEnabled = multi = value;
+            else if (action === "single" && typeof value === "string" && welcome.some(s => s.value === value)) single = value;
+            else if (multi && welcome.some(s => s.value === action) && typeof value === "boolean") {
+                if (value && choices.length < 3 && !choices.includes(action)) choices.push(action);
+                if (!value) choices = choices.filter(id => id !== action);
+                settings.store.multiGreetChoices = choices.slice();
+            } else if (action === "send" && (!multi || choices.length)) {
+                sending = true;
+                modal.update({ body: body() });
+                try {
+                    await sendStickers(channelId, multi ? choices : [single], messageId);
+                    if (panel === modal) modal.close();
+                    return;
+                } catch {
+                    if (panel !== modal) return;
+                    sending = false;
+                    showToast?.("Could not send greeting.", "critical");
+                }
+            }
+            modal.update({ body: body() });
+        },
+        onClose() {
+            if (panel === modal) panel = undefined;
+        },
+    });
+    panel = modal;
 }
 
 definePlugin({
     name: "GreetStickerPicker",
-    description: "Choose welcome stickers when replying to a message.",
+    description: "Choose welcome stickers from the message menu to greet or reply.",
     tags: ["Emotes", "Customisation"],
     authors: [Devs.Ven],
     isVencord: true,
     settings,
 
     start() {
-        active = true;
         cleanups.push(
             addContextMenuItem("message", {
                 id: "greet-with-sticker",
@@ -85,72 +145,15 @@ definePlugin({
                 onClick(event) {
                     const { channelId, messageId } = event;
                     if (!channelId || !messageId || MessageStore.getMessage(channelId, messageId)?.deleted) return;
-                    let multi = Boolean(settings.store.unholyMultiGreetEnabled);
-                    const saved = settings.store.multiGreetChoices;
-                    const choices = new Set(Array.isArray(saved) ? saved.filter(id => stickers.some(s => s.value === id)).slice(0, 3) : []);
-                    const single = new Set([stickers[0].value]);
-                    let selected = multi ? choices : single;
-                    let sending = false;
-                    function footer(): Equicord.CustomModalFooterButton[] {
-                        return [{ label: "Send", action: "send", variant: "primary", disabled: !selected.size }];
-                    }
-                    function contents(): Equicord.UiNode {
-                        return {
-                            type: "stack", gap: 8, children: [
-                                { type: "select", id: "greet-mode", action: "mode", value: settings.store.greetMode, options: modes },
-                                { type: "checkbox", label: "Unholy Multi-Greet", value: multi, action: "multi" },
-                                ...stickers.map(({ label, value }): Equicord.UiNode => ({
-                                    type: "row", align: "center", gap: 12, children: [
-                                        { type: "image", src: `https://media.discordapp.net/stickers/${value}.png?size=64`, size: 44 },
-                                        { type: "button", id: value, label, action: value, active: selected.has(value),
-                                            variant: selected.has(value) ? "primary" : "secondary",
-                                            disabled: multi && selected.size >= 3 && !selected.has(value) },
-                                    ],
-                                })),
-                            ],
-                        };
-                    }
-                    const modal = openModal({
-                        title: "Reply with Greet Sticker",
-                        body: contents(),
-                        footer: footer(),
-                        async onAction(action, value) {
-                            if (!active || sending) return;
-                            if (action === "send") {
-                                if (!selected.size) return showToast?.("Choose a sticker.", "danger");
-                                if (MessageStore.getMessage(channelId, messageId)?.deleted) return modal.close();
-                                sending = true;
-                                try {
-                                    if (await sendStickers(channelId, [...selected], messageId)) modal.close();
-                                    else showToast?.("Could not send the greeting.", "danger");
-                                } catch {
-                                    showToast?.("Could not send the greeting.", "danger");
-                                } finally {
-                                    sending = false;
-                                }
-                                return;
-                            }
-                            if (action === "mode" && (value === "Greet" || value === "Message")) settings.store.greetMode = value;
-                            else if (action === "multi") {
-                                multi = !multi;
-                                settings.store.unholyMultiGreetEnabled = multi;
-                                selected = multi ? choices : single;
-                            } else if (stickers.some(s => s.value === action)) {
-                                if (!multi) selected.clear();
-                                if (selected.has(action)) selected.delete(action);
-                                else if (selected.size < 3) selected.add(action);
-                                if (multi) settings.store.multiGreetChoices = [...selected];
-                            }
-                            modal.update({ body: contents(), footer: footer() });
-                        },
-                    });
+                    pickGreeting(channelId, messageId);
                 },
             }),
         );
     },
 
     stop() {
-        active = false;
+        panel?.close();
+        panel = undefined;
         while (cleanups.length) cleanups.pop()?.();
     },
 });

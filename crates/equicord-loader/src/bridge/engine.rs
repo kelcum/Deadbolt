@@ -227,13 +227,31 @@ fn host_object<'js>(ctx: &Ctx<'js>, shared: &Arc<Shared>, name: &str) -> rquickj
     )?;
     let owner = name.to_owned();
     host.set(
+        "attachImage",
+        Function::new(ctx.clone(),move |id:u32,channel:String,bytes:rquickjs::TypedArray<'js,u8>|{
+            let plugin=owner.clone();
+            // SAFETY: copy the typed array before returning to JS.
+            let bytes=unsafe{bytes.as_bytes()}.filter(|b|b.len()<=25<<20).map(<[u8]>::to_vec);
+            std::thread::spawn(move ||{
+                let result=bytes.ok_or_else(||"Image exceeds 25 MiB".to_string())
+                    .and_then(|bytes|crate::plugin_api::composer::attach_image(channel.parse().unwrap_or_default(),&bytes));
+                let payload=match result {
+                    Ok(())=>json!({"file":true,"saved":true}),
+                    Err(error)=>json!({"file":true,"error":error}),
+                };
+                super::send(Task::Settled{plugin,id,json:payload.to_string()});
+            });
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
         "saveBytes",
         Function::new(
             ctx.clone(),
-            move |id: u32, default_name: String, bytes: rquickjs::TypedArray<'js, u8>, open_text: bool| {
+            move |id: u32, default_name: String, bytes: rquickjs::TypedArray<'js, u8>, open_text: bool, reveal: bool| {
                 // SAFETY: the bytes are copied out before any JS runs again.
                 let bytes = unsafe { bytes.as_bytes() }.unwrap_or_default().to_vec();
-                host::save_bytes(&owner, id, default_name, bytes, open_text);
+                host::save_bytes(&owner, id, default_name, bytes, open_text, reveal);
             },
         )?,
     )?;
@@ -439,6 +457,18 @@ fn host_object<'js>(ctx: &Ctx<'js>, shared: &Arc<Shared>, name: &str) -> rquickj
             host::local_socket_op(&owner, &op, &payload)
         })?,
     )?;
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        let owner = name.to_owned();
+        host.set(
+            "modalPreview",
+            Function::new(ctx.clone(), move |id: u64, png: TypedArray<'js, u8>| {
+                // SAFETY: set_preview copies the buffer without re-entering QuickJS.
+                let bytes = unsafe { png.as_bytes() }?;
+                crate::components::plugin_modal::set_preview(id, &owner, bytes)
+            })?,
+        )?;
+    }
     let owner = name.to_owned();
     host.set(
         "modalOp",

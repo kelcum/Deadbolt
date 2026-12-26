@@ -5,6 +5,115 @@ import { confirmAction, openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
+interface Invite {
+    code: string;
+    expires_at?: string | null;
+    uses: number;
+    max_uses: number;
+}
+
+const url = "/users/@me/invites";
+let panel: Equicord.CustomModalHandle | undefined;
+
+function details(invite: Invite) {
+    const expires = invite.expires_at ? Date.parse(invite.expires_at) : NaN;
+    const expiry = Number.isFinite(expires) ? "Expires " + new Date(expires).toLocaleString() : "No expiry";
+    return expiry + " · " + invite.uses + "/" + (invite.max_uses || "∞") + " uses";
+}
+
+function openCodes() {
+    if (panel) return;
+    let invites: Invite[] = [];
+    let busy = false;
+    let confirm = false;
+    let error = "";
+
+    function render(): Equicord.UiNode {
+        if (confirm) return {
+            type: "stack", gap: 10, children: [
+                { type: "text", text: "Revoke all friend codes? Anyone with an existing link will lose access to it." },
+                { type: "button", id: "cancel", action: "cancel", label: "Cancel" },
+                { type: "button", id: "confirm", action: "confirm", label: "Revoke All Friend Codes", variant: "danger" },
+            ],
+        };
+        const children: Equicord.UiNode[] = [
+            { type: "heading", title: "Friend Codes (" + invites.length + ")" },
+            { type: "row", gap: 8, wrap: true, children: [
+                { type: "button", id: "create", action: "create", label: "Create Friend Code", disabled: busy },
+                { type: "button", id: "refresh", action: "refresh", label: "Refresh", disabled: busy },
+                { type: "button", id: "revoke", action: "revoke", label: "Revoke All", variant: "danger_secondary", disabled: busy || !invites.length },
+            ] },
+        ];
+        if (busy) children.push({ type: "text", text: "Updating friend codes…", color: "muted" });
+        else if (error) children.push({ type: "text", text: error, color: "danger" });
+        else if (!invites.length) children.push({ type: "text", text: "You have no friend codes yet." });
+        invites.forEach((invite, i) => children.push({
+            type: "row", gap: 8, wrap: true, children: [
+                { type: "text", text: invite.code, weight: 600 },
+                { type: "text", text: details(invite), color: "muted" },
+                { type: "button", id: "copy-" + i, action: "copy:" + i, label: "Copy", disabled: busy },
+            ],
+        }));
+        return { type: "stack", gap: 10, children };
+    }
+
+    async function request(action: "create" | "refresh" | "confirm") {
+        busy = true;
+        confirm = false;
+        error = "";
+        modal.update({ body: render() });
+        try {
+            if (action === "create") {
+                const { body } = await RestAPI.post<Invite>({ url, body: {} });
+                if (!body?.code) throw new Error();
+                invites.push(body);
+            } else if (action === "confirm") {
+                await RestAPI.del({ url });
+                invites = [];
+            } else {
+                const { body } = await RestAPI.get<Invite[]>({ url });
+                if (!Array.isArray(body)) throw new Error();
+                invites = body.filter(invite => invite?.code);
+            }
+        } catch {
+            error = "Could not update friend codes. Refresh to check their current status.";
+        } finally {
+            busy = false;
+            if (panel === modal) modal.update({ body: render() });
+        }
+    }
+
+    const modal = openModal({
+        title: "Your Friend Codes",
+        body: render(),
+        onAction(action) {
+            if (busy || panel !== modal) return;
+            if (confirm) {
+                if (action === "confirm") return void request(action);
+                if (action !== "cancel") return;
+                confirm = false;
+            } else if (action === "create" || action === "refresh") {
+                return void request(action);
+            } else if (action === "revoke" && invites.length) {
+                confirm = true;
+            } else if (action.startsWith("copy:")) {
+                const invite = invites[Number(action.slice(5))];
+                if (!invite) return;
+                const copied = copyToClipboard?.("https://discord.gg/" + invite.code);
+                showToast?.(copied ? "Friend link copied" : "Could not copy link", copied ? "success" : "danger");
+                return;
+            }
+            modal.update({ body: render() });
+        },
+        onClose() {
+            if (panel === modal) panel = undefined;
+        },
+    });
+    if (!modal.native) return;
+    panel = modal;
+    void request("refresh");
+}
+
 interface FriendInvite {
     code: string;
     expires_at?: string;
@@ -206,24 +315,10 @@ function openFriendCodesModal(): void {
 
 definePlugin({
     name: "FriendCodes",
-    description: "Generate FriendCodes to easily add friends",
+    description: "Create, copy and revoke friend codes from the toolbox.",
     tags: ["Friends", "Utility"],
     authors: [Devs.HypedDomi],
-
-    toolboxActions: {
-        "Manage Friend Codes": () => openFriendCodesModal(),
-    },
-
-    headerBarButton: {
-        icon: "icons/UserPlus.svg",
-        render: () => ({
-            icon: "icons/UserPlus.svg",
-            label: "Friend Codes",
-            tooltip: "Manage Friend Codes",
-            onClick: openFriendCodesModal,
-        }),
-    },
-
+    toolboxActions: { "Your Friend Codes": openCodes },
     settingsAboutComponent() {
         if (!loadedOnce && !loading) {
             void loadInvites();
@@ -239,8 +334,9 @@ definePlugin({
         copyTimer = undefined;
         copied = "";
         invites = [];
-        loading = false;
-        loadedOnce = false;
+        loading = loadedOnce = false;
         errorText = "";
+        panel?.close();
+        panel = undefined;
     },
 });

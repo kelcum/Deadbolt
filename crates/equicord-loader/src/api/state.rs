@@ -48,6 +48,12 @@ pub struct EditHistoryLine {
 #[derive(Clone, Debug, Default)]
 pub struct MessageRowOverride {
     pub hidden: bool,
+    manually_hidden: bool,
+    keyword_hidden: bool,
+    pub keyword_collapsed: bool,
+    pub keyword_expanded: bool,
+    blocked_hidden: bool,
+    local_hidden: bool,
     pub hide_media: bool,
     pub media_removed: bool,
     pub content: Option<String>,
@@ -69,6 +75,7 @@ pub struct MessageRowOverride {
 impl MessageRowOverride {
     fn is_empty(&self) -> bool {
         !self.hidden
+            && !self.keyword_collapsed
             && !self.hide_media
             && !self.media_removed
             && self.content.is_none()
@@ -302,6 +309,7 @@ fn with_state<R>(f: impl FnOnce(&ClientState) -> R) -> Option<R> {
     guard.as_ref().map(f)
 }
 
+
 fn compact(value: &Value) -> Box<str> {
     serde_json::to_string(value)
         .unwrap_or_else(|_| "null".to_owned())
@@ -360,6 +368,10 @@ pub fn interested(event: &str) -> bool {
             | "PRESENCE_UPDATE"
             | "GUILD_MEMBER_LIST_UPDATE"
             | "MESSAGE_CREATE"
+            | "MESSAGE_REACTION_ADD"
+            | "MESSAGE_REACTION_REMOVE"
+            | "MESSAGE_REACTION_REMOVE_ALL"
+            | "MESSAGE_REACTION_REMOVE_EMOJI"
             | "MESSAGE_ACK"
             | "MESSAGE_UPDATE"
             | "MESSAGE_DELETE"
@@ -429,7 +441,9 @@ fn record_channel(state: &mut ClientState, ch: &Value, guild_id: Option<&str>) {
         .channels
         .get(id)
         .and_then(|(_, raw)| serde_json::from_str::<Value>(raw).ok());
-    if let Some(icon) = ch.get("icon").or_else(|| existing_ch.as_ref()?.get("icon")) {
+    if let Some(icon) = ch.get("icon").or_else(|| existing_ch.as_ref()?.get("icon"))
+        && icon.is_string()
+    {
         entry["icon"] = icon.clone();
     }
     if let Some(recipients) = ch.get("recipients").and_then(Value::as_array) {
@@ -645,7 +659,19 @@ fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str
     }
     let channel_id = vs.get("channel_id").and_then(Value::as_str);
     if let Some(cid) = channel_id {
+        // A READY snapshot only establishes when we first observed the connection.
+        let observed = state.voice_states.get(uid)
+            .filter(|(channel, _)| channel == cid)
+            .and_then(|(_, raw)| serde_json::from_str::<Value>(raw).ok())
+            .and_then(|old| old["observed_since"].as_u64())
+            .unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            });
         let mut entry = json!({
+            "observed_since": observed,
             "user_id": uid,
             "channel_id": cid,
             "self_mute": vs.get("self_mute").and_then(Value::as_bool).unwrap_or(false),
@@ -757,6 +783,70 @@ fn record_message(state: &mut ClientState, msg: &Value) {
     if crate::plugin_api::message_accessories::invalidate(ch, id) {
         crate::plugin_api::message_decorations::request_redraw();
     }
+}
+
+fn apply_reaction(event: &str, data: &Value, message: &mut Value, own: bool) -> bool {
+    if data["optimistic"] == true {
+        return false;
+    }
+    if event == "MESSAGE_REACTION_REMOVE_ALL" {
+        if !message["reactions"].as_array().is_some_and(|rows| !rows.is_empty()) {
+            return false;
+        }
+        message["reactions"] = json!([]);
+        return true;
+    }
+    let emoji = &data["emoji"];
+    if !emoji["id"].is_string() && !emoji["name"].is_string() {
+        return false;
+    }
+    let add = event == "MESSAGE_REACTION_ADD";
+    if add && message["reactions"].is_null() {
+        message["reactions"] = json!([]);
+    }
+    let Some(rows) = message["reactions"].as_array_mut() else { return false };
+    let index = rows.iter().position(|row| {
+        let other = &row["emoji"];
+        other["id"] == emoji["id"] && (!emoji["id"].is_null() || other["name"] == emoji["name"])
+    });
+    if event == "MESSAGE_REACTION_REMOVE_EMOJI" {
+        let Some(index) = index else { return false };
+        rows.remove(index);
+        return true;
+    }
+    let index = if let Some(index) = index {
+        index
+    } else if add {
+        rows.push(json!({ "emoji": emoji, "count": 0 }));
+        rows.len() - 1
+    } else {
+        return false;
+    };
+    let row = &mut rows[index];
+    let burst = data["burst"] == true || data["type"] == 1;
+    let flag = if burst { "me_burst" } else { "me" };
+    if own && row[flag].as_bool() == Some(add) {
+        return false;
+    }
+    let count = row["count"].as_u64().unwrap_or_default();
+    let mut special = row["count_details"]["burst"].as_u64().unwrap_or_default();
+    let mut normal = row["count_details"]["normal"].as_u64().unwrap_or_else(|| count.saturating_sub(special));
+    let selected = if burst { &mut special } else { &mut normal };
+    if !add && *selected == 0 {
+        return false;
+    }
+    *selected = if add { selected.saturating_add(1) } else { *selected - 1 };
+    let total = normal.saturating_add(special);
+    if total == 0 {
+        rows.remove(index);
+        return true;
+    }
+    row["count"] = json!(total);
+    row["count_details"] = json!({ "normal": normal, "burst": special });
+    if own {
+        row[flag] = json!(add);
+    }
+    true
 }
 
 /// Applies an inbound post-hook Gateway event payload to the shared Rust client state.
@@ -1094,15 +1184,7 @@ pub fn ingest(event: &str, data_json: &str) {
                 }
             }
         }
-        "THREAD_LIST_SYNC" => {
-            let guild = data["guild_id"].as_str();
-            for thread in data["threads"].as_array().into_iter().flatten() {
-                state.read_states.channel(thread, guild);
-            }
-            for member in data["members"].as_array().into_iter().flatten() {
-                state.read_states.joined_thread(&member["id"], true);
-            }
-        }
+        "THREAD_LIST_SYNC" => state.read_states.sync_threads(&data),
         "THREAD_MEMBER_UPDATE" => state.read_states.joined_thread(&data["id"], true),
         "CHANNEL_UNREAD_UPDATE" | "PASSIVE_UPDATE_V1" | "PASSIVE_UPDATE_V2" => {
             if let Some(guild) = data["guild_id"].as_str() {
@@ -1136,6 +1218,21 @@ pub fn ingest(event: &str, data_json: &str) {
                 .read_states
                 .message(&data, own && data["type"].as_u64() != Some(46));
             record_message(state, &data);
+        }
+        "MESSAGE_REACTION_ADD" | "MESSAGE_REACTION_REMOVE" | "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => {
+            let (Some(ch), Some(id)) = (data["channel_id"].as_str(), data["message_id"].as_str()) else {
+                return;
+            };
+            let own = state.me_id.as_deref().is_some_and(|me| data["user_id"] == me);
+            if let Some(cached) = state.message_mut(ch, id)
+                && let Ok(mut message) = serde_json::from_str::<Value>(&cached.json)
+                && apply_reaction(event, &data, &mut message, own)
+            {
+                cached.set(&message);
+                if crate::plugin_api::message_accessories::invalidate(ch, id) {
+                    crate::plugin_api::message_decorations::request_redraw();
+                }
+            }
         }
         "MESSAGE_ACK" => state.read_states.ack(&data),
         "MESSAGE_UPDATE" => {
@@ -2086,6 +2183,15 @@ pub fn toggle_deleted_collapsed(message_id: u64) {
     }
 }
 
+pub fn reveal_keyword_message(message_id: u64) {
+    if let Ok(mut guard) = MESSAGE_OVERRIDES.write()
+        && let Some(entry) = guard.as_mut().and_then(|cache| cache.map.get_mut(&message_id))
+        && entry.keyword_collapsed
+    {
+        entry.keyword_expanded = true;
+    }
+}
+
 fn parse_edit_lines(val: &Value) -> Vec<EditHistoryLine> {
     let Some(arr) = val.as_array() else {
         return Vec::new();
@@ -2248,8 +2354,23 @@ fn apply_rendered_message_patch(mid: u64, patch: &Value, native: bool, historica
             touched = true;
         }
     }
-    if let Some(hidden) = patch.get("__equicordHidden").and_then(Value::as_bool) {
-        entry.hidden = hidden;
+    for (key, flag) in [
+        ("__equicordHidden", &mut entry.manually_hidden),
+        ("__equicordKeywordHidden", &mut entry.keyword_hidden),
+        ("__equicordBlockedHidden", &mut entry.blocked_hidden),
+        ("__equicordLocalHidden", &mut entry.local_hidden),
+    ] {
+        if let Some(hidden) = patch.get(key).and_then(Value::as_bool) {
+            *flag = hidden;
+            touched = true;
+        }
+    }
+    entry.hidden = entry.manually_hidden || entry.keyword_hidden || entry.blocked_hidden || entry.local_hidden;
+    if let Some(collapsed) = patch.get("__equicordKeywordCollapsed").and_then(Value::as_bool) {
+        if !collapsed || !entry.keyword_collapsed {
+            entry.keyword_expanded = false;
+        }
+        entry.keyword_collapsed = collapsed;
         touched = true;
     }
     if patch.get("__equicordClearMessageLogger").and_then(Value::as_bool) == Some(true) {
@@ -2738,6 +2859,16 @@ mod tests {
             });
             assert_eq!(banners, json!({ "1": { "banner": "new", "fetchedAt": 20 } }));
         }
+    }
+
+    #[test]
+    fn server_trace_only_contains_strings_from_the_latest_ready() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        reset();
+        ingest("READY", r#"{"_trace":["first",null,42," ","second"]}"#);
+        assert_eq!(server_trace(), ["first", "second"]);
+        ingest("READY", "{}");
+        assert!(server_trace().is_empty());
     }
 
     #[test]

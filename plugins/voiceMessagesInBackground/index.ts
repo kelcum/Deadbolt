@@ -1,8 +1,8 @@
 import { createAudioPlayer } from "@api/AudioPlayer";
-import { addChannelToolbarButton, updateHeaderBarButton } from "@api/HeaderBar";
 import { ChannelStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
-import { openChannel, showToast } from "@utils/native";
+import { openModal } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -28,12 +28,7 @@ interface ActiveBackgroundVoice {
 let pluginRunning = false;
 let voicePlaybackSpeed = 1;
 let active: ActiveBackgroundVoice | null = null;
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
-const BUTTON = "VoiceMessagesInBackground";
-let expanded = false;
-let removeButton: (() => void) | undefined;
-let timer: number | undefined;
-let request = 0;
+let endTimer: number | null = null;
 
 function formatSecs(seconds: number): string {
     const clamped = Math.max(0, Math.floor(seconds));
@@ -47,6 +42,31 @@ function currentPosition(state: ActiveBackgroundVoice): number {
     const elapsed = ((Date.now() - state.updatedAt) / 1000) * state.speed;
     const pos = state.positionSecs + elapsed;
     return state.durationSecs > 0 ? Math.min(pos, state.durationSecs) : pos;
+}
+
+function clearEndTimer(): void {
+    if (endTimer !== null) {
+        clearTimeout(endTimer);
+        endTimer = null;
+    }
+}
+
+function scheduleEndTimer(): void {
+    clearEndTimer();
+    if (!active || active.paused || active.durationSecs <= 0) return;
+    const remainingSecs = active.durationSecs - currentPosition(active);
+    if (remainingSecs <= 0.05) {
+        stopPlayback();
+        return;
+    }
+    const ms = Math.max(50, Math.ceil((remainingSecs / active.speed) * 1000));
+    const target = active;
+    endTimer = setTimeout(() => {
+        endTimer = null;
+        if (active === target && !target.paused) {
+            stopPlayback();
+        }
+    }, ms);
 }
 
 function findVoiceMeta(msg: Record<string, any> | undefined, fallbackChannelId?: string): VoiceAttachmentMeta | null {
@@ -66,113 +86,154 @@ function findVoiceMeta(msg: Record<string, any> | undefined, fallbackChannelId?:
 }
 
 function stopPlayback(): void {
-    clearInterval(timer);
-    timer = undefined;
-    removeButton?.();
-    removeButton = undefined;
-    expanded = false;
-    const previous = active;
+    closeControls();
+    clearEndTimer();
+    if (!active) return;
+    try {
+        active.player.stop();
+        active.player.delete();
+    } catch {
+        // ignore cleanup errors
+    }
     active = null;
-    previous?.player.delete();
 }
 
-function renderPlayer() {
+function startPlayback(meta: VoiceAttachmentMeta, speed = voicePlaybackSpeed): void {
+    stopPlayback();
+    voicePlaybackSpeed = speed;
+    const player = createAudioPlayer(meta.url, { speed, persistent: true });
+    player.play();
+    active = {
+        url: meta.url,
+        channelId: meta.channelId,
+        durationSecs: meta.durationSecs,
+        positionSecs: 0,
+        updatedAt: Date.now(),
+        speed,
+        paused: false,
+        player,
+    };
+    scheduleEndTimer();
+}
+
+function togglePlayback(): void {
     if (!active) return;
-    const { paused, channelId, durationSecs, speed } = active;
-    const channel = channelId && ChannelStore.getChannel(channelId);
-    const title = channel && channel.name ? "#" + channel.name : "Direct message";
-    const position = currentPosition(active);
-    const time = formatSecs(position) + (durationSecs > 0 ? " / " + formatSecs(durationSecs) : "");
+    if (active.paused) {
+        active.updatedAt = Date.now();
+        active.player.play();
+        active.paused = false;
+        scheduleEndTimer();
+    } else {
+        active.positionSecs = currentPosition(active);
+        active.updatedAt = Date.now();
+        active.player.pause();
+        active.paused = true;
+        clearEndTimer();
+    }
+    if (active) controls?.update({ body: playerBody(active) });
+}
+
+const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
+let controls: Equicord.CustomModalHandle | undefined;
+let refreshTimer: number | undefined;
+
+function closeControls() {
+    clearInterval(refreshTimer);
+    refreshTimer = undefined;
+    const modal = controls;
+    controls = undefined;
+    modal?.close();
+}
+
+function playerBody(state: ActiveBackgroundVoice): Equicord.UiNode {
+    const position = currentPosition(state);
     const children: Equicord.UiNode[] = [
-        { type: "button", id: "source", label: title, action: "source", disabled: !channelId, size: "small" },
-        { type: "text", text: time, color: "muted" },
+        { type: "text", text: formatSecs(position) + (state.durationSecs ? " / " + formatSecs(state.durationSecs) : "") },
     ];
-    if (durationSecs > 0) children.push({
-        type: "slider", id: "position", action: "seek", value: Math.round(position * 10) / 10,
-        markers: [0, durationSecs], stickToMarkers: false,
-    });
+    if (state.durationSecs) {
+        children.push({
+            type: "slider", id: "position", action: "seek", value: position,
+            markers: [0, state.durationSecs], stickToMarkers: false,
+        });
+    }
     children.push({
-        type: "row", gap: 4, children: [
-            { type: "button", id: "toggle", action: "toggle", label: paused ? "Resume" : "Pause", size: "small" },
-            { type: "button", id: "speed", action: "speed", label: speed + "x", size: "small" },
-            { type: "button", id: "stop", action: "stop", label: "Stop", size: "small" },
+        type: "row", gap: 8, children: [
+            { type: "button", id: "toggle", action: "toggle", label: state.paused ? "Resume" : "Pause" },
+            { type: "button", id: "speed", action: "speed", label: state.speed + "×", variant: "secondary" },
+            { type: "button", id: "stop", action: "stop", label: "Stop", variant: "danger" },
         ],
     });
-    updateHeaderBarButton(BUTTON, {
-        icon: paused ? "icons/Play.svg" : "icons/Waveform.svg", active: expanded,
-        tooltip: title + " · " + time + " · " + speed + "x",
-        popout: expanded ? { type: "stack", gap: 6, children } : null,
-    });
+    return { type: "stack", gap: 8, children };
 }
 
-function control({ action, value }: Equicord.UiClickEvent) {
-    if (!active) return;
-    if (action === "stop") return stopPlayback();
-    if (action === "source") {
-        if (active.channelId) openChannel?.(active.channelId, ChannelStore.getChannel(active.channelId)?.guild_id);
+function openControls() {
+    if (!active) {
+        showToast?.("No background voice message is playing", "info");
         return;
     }
-    active.positionSecs = currentPosition(active);
-    active.updatedAt = Date.now();
-    if (action === "toggle") {
-        if (active.paused) active.player.play();
-        else active.player.pause();
-        active.paused = !active.paused;
-    } else if (action === "speed") {
-        voicePlaybackSpeed = SPEEDS[(SPEEDS.indexOf(active.speed) + 1) % SPEEDS.length];
-        active.player.speed = active.speed = voicePlaybackSpeed;
-    } else if (action === "seek" && Number.isFinite(Number(value)) && active.durationSecs > 0) {
-        active.positionSecs = Math.max(0, Math.min(active.durationSecs, Number(value)));
-        active.player.seek(active.positionSecs);
-    } else if (!action) {
-        expanded = !expanded;
-    }
-    renderPlayer();
-}
-
-function startPlayback(meta: VoiceAttachmentMeta): void {
-    stopPlayback();
-    const player = createAudioPlayer(meta.url, {
-        speed: voicePlaybackSpeed,
-        persistent: true,
-        onEnded() {
-            if (active?.player === player) stopPlayback();
+    if (controls) return;
+    const state = active;
+    const modal = openModal({
+        title: "Background Voice Message",
+        body: playerBody(state),
+        onAction(action, value) {
+            if (modal !== controls || active !== state) return;
+            if (action === "stop") return stopPlayback();
+            if (action === "toggle") return togglePlayback();
+            if (action === "speed") {
+                state.positionSecs = currentPosition(state);
+                voicePlaybackSpeed = speeds[(speeds.indexOf(state.speed) + 1) % speeds.length];
+                state.player.speed = state.speed = voicePlaybackSpeed;
+            } else if (action === "seek" && state.durationSecs && Number.isFinite(Number(value))) {
+                state.positionSecs = Math.max(0, Math.min(state.durationSecs, Number(value)));
+                state.player.seek(state.positionSecs);
+            } else return;
+            state.updatedAt = Date.now();
+            scheduleEndTimer();
+            controls?.update({ body: playerBody(state) });
         },
-        onError() {
-            if (active?.player !== player) return;
-            stopPlayback();
-            showToast?.("Could not play the voice message.", "danger");
+        onClose() {
+            if (controls !== modal) return;
+            controls = undefined;
+            clearInterval(refreshTimer);
+            refreshTimer = undefined;
         },
     });
-    const state = active = {
-        ...meta, positionSecs: 0, updatedAt: Date.now(), paused: false, speed: voicePlaybackSpeed, player,
-    };
-    player.play();
-    removeButton = addChannelToolbarButton(BUTTON, { icon: "icons/Waveform.svg", onClick: control }, 30);
-    expanded = true;
-    renderPlayer();
-    void player.duration?.then(duration => {
-        if (active !== state || !Number.isFinite(duration) || duration <= 0) return;
-        state.durationSecs = duration;
-        renderPlayer();
-    }).catch(() => {});
-    timer = setInterval(() => {
-        if (active !== state || state.paused || !expanded) return;
-        const before = state.updatedAt;
-        void player.time?.then(time => {
-            if (active !== state || state.updatedAt !== before || !Number.isFinite(time)) return;
-            state.positionSecs = time;
-            state.updatedAt = Date.now();
-            renderPlayer();
-        }).catch(() => {});
+    if (!modal.native) return;
+    controls = modal;
+    refreshTimer = setInterval(() => {
+        if (controls === modal && active === state && !state.paused) modal.update({ body: playerBody(state) });
     }, 1000);
 }
 
 definePlugin({
     name: "VoiceMessagesInBackground",
-    description: "Plays voice messages across chats with a mini player in the toolbar.",
+    description: "Keeps voice messages playing across chats with a synchronized mini player.",
     tags: ["Voice", "Media", "Chat"],
     authors: [EquicordDevs.ELJoOker],
+
+    toolboxActions: { "Background Voice Message": openControls },
+
+    headerBarButton: {
+        icon: "icons/Microphone.svg",
+        location: "channeltoolbar",
+        priority: 30,
+        render() {
+            if (!active) return null;
+            const ch = active.channelId ? ChannelStore.getChannel(active.channelId) : undefined;
+            const chLabel = ch?.name ? `#${ch.name}` : "Direct message";
+            const pos = formatSecs(currentPosition(active));
+            const timeStr = active.durationSecs > 0 ? `${pos}/${formatSecs(active.durationSecs)}` : pos;
+            return {
+                icon: active.paused ? "icons/Play.svg" : "icons/Pause.svg",
+                tooltip: `${active.paused ? "Resume" : "Pause"} voice message (${chLabel} · ${timeStr} · ${active.speed}x) · Right-click for controls`,
+                active: !active.paused,
+                color: active.paused ? "default" : "brand",
+                onClick: togglePlayback,
+                onContextMenu: openControls,
+            };
+        },
+    },
 
     messagePopoverButton: {
         icon: "icons/Waveform.svg",
@@ -182,15 +243,14 @@ definePlugin({
                 label: "Play Voice Message in Background",
                 icon: "icons/Waveform.svg",
                 async onClick(event) {
-                    const id = ++request;
                     const msg = await getContextMessage(event);
-                    if (!pluginRunning || request !== id) return;
+                    if (!pluginRunning) return;
                     const meta = findVoiceMeta(msg, event.channelId);
                     if (!meta) {
                         showToast?.("VoiceMessagesInBackground: no voice attachment on this message.", "info");
                         return;
                     }
-                    startPlayback(meta);
+                    startPlayback(meta, voicePlaybackSpeed);
                     showToast?.("Playing voice message in background", "success");
                 },
             };
@@ -201,15 +261,7 @@ definePlugin({
         pluginRunning = true;
     },
 
-    gateway: {
-        READY() {
-            request++;
-            stopPlayback();
-        },
-    },
-
     stop() {
-        request++;
         pluginRunning = false;
         stopPlayback();
         voicePlaybackSpeed = 1;

@@ -61,7 +61,7 @@ export function addMentionAccessory(owner: "MentionAvatars" | "RoleColorEverywhe
     const avatars = owner === "MentionAvatars";
     addMessageAccessory(owner, ({ message, channel, channelId }) => {
         const text = message.content;
-        if (typeof text !== "string" || !text.includes("<@") || text.includes("||")) return null;
+        if (typeof text !== "string" || !text.includes("<@")) return null;
         if (!avatars && isPluginEnabled("MentionAvatars")) return null;
         const colors = (!avatars || isPluginEnabled("RoleColorEverywhere")) && Settings.plugins.RoleColorEverywhere?.chatMentions !== false;
         if (!avatars && !colors) return null;
@@ -71,7 +71,7 @@ export function addMentionAccessory(owner: "MentionAvatars" | "RoleColorEverywhe
         const users = Array.isArray(message.mentions) ? message.mentions : [];
         const seen = new Set<string>();
         const children: Equicord.UiNode[] = [];
-        for (const match of text.replace(/`{3}[\s\S]*?(?:`{3}|$)|`[^`\n]*`/g, "").matchAll(/<@([!&]?)(\d{1,20})>/g)) {
+        for (const match of text.replace(/\|\|[\s\S]*?(?:\|\||$)|`{3}[\s\S]*?(?:`{3}|$)|`[^`\n]*`/g, "").matchAll(/<@([!&]?)(\d{1,20})>/g)) {
             const [, kind, id] = match;
             if (match.input[match.index - 1] === "\\" || seen.has(id)) continue;
             seen.add(id);

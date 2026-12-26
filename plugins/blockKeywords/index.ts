@@ -1,7 +1,7 @@
 import { definePluginSettings } from "@api/Settings";
-import { UserStore } from "@api/Stores";
-import { containsBlockedKeywords, splitPatterns } from "@utils/blockedKeywords";
+import { MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { historyFilter } from "@utils/historyFilter";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -10,12 +10,14 @@ const settings = definePluginSettings({
         description: "Comma-separated list of words to block",
         default: "",
         restartNeeded: true,
+        onChange: () => history.refresh(),
     },
     useRegex: {
         type: OptionType.BOOLEAN,
         description: "Use each value as a regular expression when checking message content (advanced)",
         default: false,
         restartNeeded: true,
+        onChange: () => history.refresh(),
     },
     regexHelper: {
         type: OptionType.COMPONENT,
@@ -31,17 +33,85 @@ const settings = definePluginSettings({
         description: "Whether to use a case sensitive search or not",
         default: false,
         restartNeeded: true,
+        onChange: () => history.refresh(),
     },
     ignoreBlockedMessages: {
         type: OptionType.BOOLEAN,
-        description: "Exclude matching messages from unread activity instead of showing a click-to-reveal row.",
+        description: "Completely ignores (recent) new messages bar",
         default: true,
         restartNeeded: true,
     },
 });
 
+let blockedKeywords: RegExp[] = [];
+let compiledSignature = "";
 let selfId: string | null = null;
 let testInput = "";
+
+function splitPatterns(input: string): string[] {
+    return input
+        .replace(/\[([^\]]*)\]/g, m => m.replace(/,/g, "\x00"))
+        .replace(/\{(\d+,?\d*|,\d+)\}/g, m => m.replace(",", "\x00"))
+        .split(",")
+        .map(s => s.replace(/\x00/g, ",").trim())
+        .filter(Boolean);
+}
+
+function escapeRegex(word: string): string {
+    return word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function compilePatterns(): void {
+    const raw = String(settings.store.blockedWords ?? "");
+    const useRegex = Boolean(settings.store.useRegex);
+    const caseSensitive = Boolean(settings.store.caseSensitive);
+    compiledSignature = `${useRegex ? 1 : 0}:${caseSensitive ? 1 : 0}:${raw}`;
+
+    const patterns = splitPatterns(raw);
+    const flags = caseSensitive ? "" : "i";
+    const compiled: RegExp[] = [];
+    for (const pattern of patterns) {
+        try {
+            compiled.push(
+                useRegex
+                    ? new RegExp(pattern, flags)
+                    : new RegExp(`\\b${escapeRegex(pattern)}\\b`, flags),
+            );
+        } catch { }
+    }
+    blockedKeywords = compiled;
+}
+
+function ensureCompiled(): void {
+    const sig = `${settings.store.useRegex ? 1 : 0}:${settings.store.caseSensitive ? 1 : 0}:${String(settings.store.blockedWords ?? "")}`;
+    if (sig !== compiledSignature) compilePatterns();
+}
+
+function containsBlockedKeywords(msg: Record<string, any>): boolean {
+    ensureCompiled();
+    if (blockedKeywords.length === 0) return false;
+    const testField = (text: unknown) => typeof text === "string" && blockedKeywords.some(re => re.test(text));
+    if (testField(msg.content)) return true;
+    if (Array.isArray(msg.embeds)) {
+        for (const embed of msg.embeds) {
+            if (
+                embed &&
+                (testField(embed.description) ||
+                    testField(embed.title) ||
+                    testField(embed.rawDescription) ||
+                    testField(embed.rawTitle))
+            ) {
+                return true;
+            }
+        }
+    }
+    if (Array.isArray(msg.message_snapshots)) {
+        for (const snap of msg.message_snapshots) {
+            if (snap?.message && containsBlockedKeywords(snap.message)) return true;
+        }
+    }
+    return false;
+}
 
 function renderRegexHelper(): Equicord.UiNode | null {
     if (!settings.store.useRegex) return null;
@@ -104,10 +174,18 @@ function renderRegexHelper(): Equicord.UiNode | null {
 
 function handleMessageEvent(data: Record<string, any>) {
     if (!data) return;
+    ensureCompiled();
+    if (blockedKeywords.length === 0) return;
     const myId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
     if (myId && data.author?.id === myId) return;
-    if (containsBlockedKeywords(data, settings.store)) return false;
+    if (containsBlockedKeywords(data)) return false;
 }
+
+const history = historyFilter(
+    "__equicordKeywordHidden",
+    message => handleMessageEvent(message) === false,
+    () => !settings.store.ignoreBlockedMessages,
+);
 
 definePlugin({
     name: "BlockKeywords",
@@ -119,16 +197,33 @@ definePlugin({
     start() {
         const me = UserStore.getCurrentUser();
         selfId = typeof me?.id === "string" ? me.id : null;
+        compilePatterns();
+        history.start();
     },
 
     stop() {
+        history.stop();
+        blockedKeywords = [];
+        compiledSignature = "";
         selfId = null;
         testInput = "";
     },
 
     gateway: {
+        ...history.events,
+        MESSAGE_CREATE(message: Record<string, any>) {
+            if (!settings.store.ignoreBlockedMessages && message.channel_id) history.apply(message.channel_id, message);
+        },
+        MESSAGE_UPDATE(message: Record<string, any>) {
+            if (!message.id || !message.channel_id || message.__equicordKeywordCollapsed !== undefined) return;
+            if (typeof message.content !== "string" && !message.embeds && !message.message_snapshots) return;
+            const cached = MessageStore.getMessage(message.channel_id, message.id);
+            history.apply(message.channel_id, { ...cached, ...message });
+        },
         READY(data: { user?: { id?: string; }; }) {
-            if (typeof data?.user?.id === "string") selfId = data.user.id;
+            history.clear();
+            selfId = data?.user?.id ?? null;
+            history.scan();
         },
     },
 

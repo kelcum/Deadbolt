@@ -553,7 +553,7 @@ pub(super) fn save_file(owner: &str, id: u32, default_name: String, content: Str
     });
 }
 
-pub(super) fn save_bytes(owner: &str, id: u32, default_name: String, bytes: Vec<u8>, open_text: bool) {
+pub(super) fn save_bytes(owner: &str, id: u32, default_name: String, bytes: Vec<u8>, open_text: bool, reveal: bool) {
     let plugin = owner.to_owned();
     std::thread::spawn(move || {
         let payload = match crate::components::settings::tabs::backup_restore::save_path(&default_name) {
@@ -565,6 +565,8 @@ pub(super) fn save_bytes(owner: &str, id: u32, default_name: String, bytes: Vec<
                         && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
                     {
                         crate::components::settings::tabs::equicord::open(path.as_os_str());
+                    } else if reveal {
+                        crate::plugins::natives::reveal_saved_file(path);
                     }
                     json!({ "file": true, "saved": true })
                 }
@@ -602,6 +604,12 @@ pub(super) fn store_query(op: &str, arg1: &str, arg2: &str) -> String {
 pub(super) fn frecency_op(op: &str, proto: &str) -> String {
     match op {
         "set" => crate::plugin_api::frecency::set(proto),
+        "encodeFavoriteGif" => {
+            return serde_json::from_str(proto)
+                .ok()
+                .and_then(|input| crate::plugin_api::frecency::gif_patch(&input))
+                .unwrap_or_else(|| "invalid".to_owned());
+        }
         "encodeEmojiOrder" => {
             return serde_json::from_str::<Vec<String>>(proto)
                 .map(|ids| crate::plugin_api::frecency::emoji_order(&ids))
@@ -1446,7 +1454,7 @@ pub(super) fn call_json(shared: &Shared, owner: &str, method: &str, args: &[Valu
         }
         "host.saveBytes" => {
             let bytes = b64_decode(str_arg(2));
-            save_bytes(owner, u32_arg(0), str_arg(1).to_owned(), bytes, bool_arg(3));
+            save_bytes(owner, u32_arg(0), str_arg(1).to_owned(), bytes, bool_arg(3), bool_arg(4));
             Value::Null
         }
         "host.image" => {

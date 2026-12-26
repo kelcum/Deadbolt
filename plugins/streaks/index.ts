@@ -442,6 +442,7 @@ definePlugin({
             type: "row",
             gap: 2,
             align: "center",
+            tooltip: `${streak.count} day streak`,
             children: [
                 { type: "icon", icon: "icons/Fire.svg", size: 16, color: streak.color, tooltip: `${streak.count} day streak` },
                 { type: "text", text: String(streak.count), size: 12, weight: 600, color: streak.color },

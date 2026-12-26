@@ -67,7 +67,10 @@ function getFrequentChannels(synced: Equicord.FrecencySettings | undefined) {
     return out;
 }
 
+let picker: Equicord.CustomModalHandle | undefined;
+
 function openFrequentSwitcher(): void {
+    if (picker) return;
     let query = "";
     let closed = false;
     const synced = FrecencyStore.getCurrentValue();
@@ -117,6 +120,7 @@ function openFrequentSwitcher(): void {
         body: buildBody(),
         onClose() {
             closed = true;
+            if (picker === modal) picker = undefined;
         },
         onAction(action, value) {
             if (action === "query") {
@@ -135,6 +139,8 @@ function openFrequentSwitcher(): void {
             }
         },
     });
+    if (!modal.native) return;
+    picker = modal;
     if (isPluginEnabled("FriendTags")) {
         void loadTags().then(value => {
             if (closed || !active) return;
@@ -194,6 +200,8 @@ definePlugin({
 
     stop() {
         active = false;
+        picker?.close();
+        picker = undefined;
         removeKeyListener("keydown", handleKeydown);
         if (saveTimer !== undefined) {
             clearTimeout(saveTimer);
