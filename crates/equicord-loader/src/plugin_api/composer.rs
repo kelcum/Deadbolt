@@ -23,7 +23,7 @@ use crate::patches::middle_click_tweaks::focus_offsets;
 use crate::patches::open_channel::{self, Vtable};
 use crate::plugin_api::{extensions, notifications};
 use crate::plugins::natives;
-use crate::utils::flow::{self, Holder};
+use crate::utils::flow::{self, Holder, Root};
 use crate::utils::image::{Image, Slots};
 use crate::utils::ops::{self, Mem, Op, Operand, Target};
 
@@ -303,21 +303,36 @@ fn locate_focus(image: &Image, window_focus: usize) -> Result<usize, String> {
         .functions_at_column(b"rich_text/state.rs", 31)
         .into_iter()
         .filter_map(|(start, end)| {
+            let mut called = false;
             flow::walk(image, start, end, |insn, state| {
                 let Op::Call(target) = insn.op else {
                     return ControlFlow::Continue(());
                 };
-                ControlFlow::Break(match (target, state.argument(0), state.argument(1)) {
-                    (
-                        Target::Direct(target),
-                        flow::Value::Offset {
-                            from: Holder::Argument(0),
-                            offset,
-                        },
-                        flow::Value::Argument(1),
-                    ) if compares_focus(target) => Some(offset as usize),
+                let focus = match (target, state.argument(0)) {
+                    (Target::Direct(target), flow::Value::Offset { from, offset }) if compares_focus(target) => {
+                        Some((from, offset as usize))
+                    }
                     _ => None,
-                })
+                };
+                let captured = flow::Value::Loaded {
+                    from: Holder::Loaded {
+                        from: Root::Argument(0),
+                        offset: 0,
+                    },
+                    offset: 0,
+                    size: 8,
+                };
+                let first = !std::mem::replace(&mut called, true);
+                match (focus, state.argument(1)) {
+                    (Some((Holder::Argument(0), offset)), flow::Value::Argument(1)) if first => {
+                        ControlFlow::Break(Some(offset))
+                    }
+                    (Some((Holder::Argument(1), offset)), window) if window == captured => {
+                        ControlFlow::Break(Some(offset))
+                    }
+                    (Some(_), _) => ControlFlow::Break(None),
+                    _ => ControlFlow::Continue(()),
+                }
             })?
         })
         .collect();

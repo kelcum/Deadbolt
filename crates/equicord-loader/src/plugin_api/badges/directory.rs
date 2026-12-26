@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
@@ -22,6 +22,8 @@ const LARGEST_LOOP: usize = 0x200;
 const PANEL_BADGES: usize = 0x20;
 const PANEL_LOADING: usize = 0x28;
 const JSON_DEPTH: u64 = 128;
+const JSON_INDEX: usize = 0x28;
+const JSON_REMAINING_DEPTH: usize = 0x48;
 const MOST_BADGE_SIZE: usize = 0x1000;
 const MOST_NATIVE: usize = 4096;
 // Discord numbers its badges from the bottom of the u32 range.
@@ -32,6 +34,7 @@ static DETAIL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ICON_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ANIMATE: AtomicUsize = AtomicUsize::new(0);
 static DECODE: AtomicUsize = AtomicUsize::new(0);
+static DECODES_ELEMENT: AtomicBool = AtomicBool::new(false);
 static BADGE_SIZE: AtomicUsize = AtomicUsize::new(0);
 static BADGE_ID: AtomicUsize = AtomicUsize::new(usize::MAX);
 // Discord's list and our badges as JSON, with the list that holds both. An entry keeps its two lists for good, so an
@@ -56,6 +59,7 @@ struct List {
 pub struct Directory {
     pub select: usize,
     pub decode: usize,
+    pub decodes_element: bool,
     pub badge_size: usize,
     pub detail: usize,
     pub icon: usize,
@@ -91,6 +95,14 @@ pub fn locate(image: &Image) -> Result<Directory, String> {
         .collect();
     decoders.sort_unstable();
     decoders.dedup();
+    let decodes_element = decoders.is_empty();
+    if decodes_element {
+        decoders.extend(
+            functions_referencing(image, b"previous_acked_tier")
+                .into_iter()
+                .filter(|&decoder| decodes_badge_element(image, decoder, badge_size)),
+        );
+    }
     let [decode] = decoders[..] else {
         return Err(format!("badge decoder not unique ({} matches)", decoders.len()));
     };
@@ -104,8 +116,58 @@ pub fn locate(image: &Image) -> Result<Directory, String> {
         detail,
         select,
         decode,
+        decodes_element,
         badge_size,
     })
+}
+
+fn decodes_badge_element(image: &Image, decoder: usize, badge_size: usize) -> bool {
+    let Some((start, end)) = image.function_bounds(decoder) else {
+        return false;
+    };
+    let mut fields = BTreeSet::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let Some(mem) = insn.mem
+            && mem.base.is_some_and(|base| state.value(base) == flow::Value::Argument(1))
+        {
+            fields.insert(mem.accessed());
+        }
+        ControlFlow::Continue(())
+    });
+    let callers = image.callers(decoder);
+    crate::utils::arguments::forwards(image, decoder, 2).is_ok()
+        && fields.contains(&(JSON_INDEX as i64))
+        && fields.contains(&(JSON_REMAINING_DEPTH as i64))
+        && !callers.is_empty()
+        && callers.into_iter().all(|site| {
+            image.function_bounds(site).is_some_and(|(start, end)| {
+                let mut decoded = None;
+                flow::walk_with_output(image, start, end, |insn, state| {
+                    if let Op::Call(_) = insn.op {
+                        if insn.at == site {
+                            let json = matches!(
+                                state.argument(1),
+                                flow::Value::Argument(0)
+                                    | flow::Value::Loaded {
+                                        from: flow::Holder::Argument(0),
+                                        offset: 0,
+                                        size: 8,
+                                    }
+                            );
+                            decoded = json.then(|| state.argument(0));
+                        } else if decoded.is_some()
+                            && Some(state.argument(1)) == decoded
+                            && state.argument(0) == flow::Value::Output
+                            && state.argument(2) == flow::Value::Constant(badge_size as u64)
+                        {
+                            return ControlFlow::Break(());
+                        }
+                    }
+                    ControlFlow::Continue(())
+                })
+                .is_some()
+            })
+        })
 }
 
 // The detail builds an animated picture on top of a still one. The grid's own still builder makes the same calls as
@@ -224,11 +286,17 @@ unsafe fn decode(badge: &str, out: *mut u8) -> bool {
     let mut decoded = [0usize; MOST_BADGE_SIZE / size_of::<usize>()];
     let (data, len) = (badge.as_ptr() as usize, badge.len());
     let reader = [data, len, 0, 0, data, len];
-    // SAFETY: the caller vouches for the address, and the reader is the one Phoenix makes for a response body.
+    let mut json = [0, 1, 0, data, len, 0, 0, data, len, JSON_DEPTH as usize];
+    // SAFETY: the caller vouches for the address, and the reader is the one Phoenix makes for a response body, alone or
+    // inside the deserializer with an empty scratch buffer.
     unsafe {
         let decode: extern "C-unwind" fn(*mut usize, *const [usize; 6]) -> *mut usize =
             core::mem::transmute(sret_target!(DECODE));
-        decode(decoded.as_mut_ptr(), &reader);
+        if DECODES_ELEMENT.load(Ordering::Relaxed) {
+            decode(decoded.as_mut_ptr(), json.as_mut_ptr().cast());
+        } else {
+            decode(decoded.as_mut_ptr(), &reader);
+        }
         if decoded[0] == usize::MAX {
             return false;
         }
@@ -389,6 +457,7 @@ pub fn install(image: &Image) -> Result<(), String> {
         .map_err(|refusal| refusal.describe("badge directory icon"))?;
     ANIMATE.store(directory.animate, Ordering::Relaxed);
     DECODE.store(directory.decode, Ordering::Relaxed);
+    DECODES_ELEMENT.store(directory.decodes_element, Ordering::Relaxed);
     BADGE_SIZE.store(directory.badge_size, Ordering::Relaxed);
     // SAFETY: the detour forwards the three arguments the check counted and the size, and returns what a builder returns.
     unsafe { crate::utils::hook::Hook::install(directory.icon, sret_entry!(icon_detour), &ICON_TRAMP) }
