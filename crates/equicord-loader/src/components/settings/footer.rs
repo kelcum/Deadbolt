@@ -151,14 +151,12 @@ fn locate_row(image: &Image, push_element: usize) -> Result<(usize, usize), Stri
 }
 
 extern "C-unwind" fn footer_row_detour(footer: usize, row: usize) -> usize {
-    // SAFETY: `FOOTER_CHILD` is Phoenix's verified push of one owned element into another.
     let original: extern "C-unwind" fn(usize, usize) -> usize =
         unsafe { std::mem::transmute(FOOTER_CHILD.load(Ordering::Acquire)) };
     let footer = original(footer, row);
     let Some(native) = better_activities::native().filter(|_| gpui::is_ready()) else {
         return footer;
     };
-    // SAFETY: the footer and the line are owned elements, and each builder hands its element back.
     unsafe {
         let line = native.styled(native.line(0.0), |style| {
             style.px::<1>(style.layout.font_size, 12.0);

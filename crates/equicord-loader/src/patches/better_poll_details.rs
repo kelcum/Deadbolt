@@ -102,7 +102,6 @@ extern "C-unwind" fn render(parent: usize, captures: *const Captures) -> usize {
         visible: &1,
         rest: [MaybeUninit::uninit(); 8],
     };
-    // SAFETY: locate counts the words the renderer reads before its first call.
     unsafe {
         captures
             .cast::<MaybeUninit<usize>>()
