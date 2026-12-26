@@ -4,11 +4,13 @@
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::api::SharedString;
 use crate::components::gpui::{self, Div, Gpui};
+use crate::patches::better_activities::{self, Child};
 use crate::utils::arguments;
-use crate::utils::flow;
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::replace_direct_call;
-use crate::utils::image::{Image, Slots, Survivors, choose};
+use crate::utils::image::{Callees, Image, Slots, Survivors, choose};
 use crate::utils::ops::{Op, Target};
 
 const MUTED: [f32; 4] = [2.0 / 3.0, 0.00943, 149.0 / 255.0, 1.0];
@@ -101,6 +103,73 @@ pub(crate) fn locate(image: &Image) -> Result<(usize, usize), String> {
     Ok((call_site, callee))
 }
 
+fn locate_row(image: &Image, push_element: usize) -> Result<(usize, usize), String> {
+    let footer = choose(
+        crate::patches::locate::functions_referencing(image, b"settings-footerversion-row"),
+        Survivors::One,
+        Ok,
+    )
+    .named("settings sidebar footer")?;
+    let (start, end) = image
+        .function_bounds(footer)
+        .ok_or("settings sidebar footer bounds missing")?;
+    let row = image.find(b"version-rowlinks");
+    let links: Vec<usize> = row.iter().map(|at| at + b"version-row".len()).collect();
+    let formed = flow::addresses(image, start, end);
+    let only = |strings: &[usize], name: &str| {
+        choose(
+            formed
+                .iter()
+                .filter(|(_, target)| strings.contains(target))
+                .map(|&(at, _)| at),
+            Survivors::One,
+            Ok,
+        )
+        .named(name)
+    };
+    let (row_at, links_at) = (only(&row, "version row")?, only(&links, "footer links")?);
+    let builds = |at| image.callees(at, Callees::DIRECT_AND_SLOT_CALLS);
+    let mut pushes = Vec::new();
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if (row_at..links_at).contains(&insn.at)
+            && let Op::Call(target) = insn.op
+            && let Some(push) = called(image, target)
+            && builds(push) == builds(push_element)
+        {
+            pushes.push((insn.at, push, state.argument(0), state.argument(1)));
+        }
+        ControlFlow::Continue(())
+    });
+    let &[(_, inner, ..), (site, push, Value::Returned(Some(footer)), Value::Returned(Some(row)))] = &pushes[..] else {
+        return Err("settings footer does not push its version row".into());
+    };
+    if inner != push || row != push || footer == push {
+        return Err("settings footer pushes something else than its version row".into());
+    }
+    arguments::forwards(image, push, 2).map_err(|err| err.describe("settings footer push"))?;
+    Ok((site, push))
+}
+
+extern "C-unwind" fn footer_row_detour(footer: usize, row: usize) -> usize {
+    // SAFETY: `FOOTER_CHILD` is Phoenix's verified push of one owned element into another.
+    let original: extern "C-unwind" fn(usize, usize) -> usize =
+        unsafe { std::mem::transmute(FOOTER_CHILD.load(Ordering::Acquire)) };
+    let footer = original(footer, row);
+    let Some(native) = better_activities::native().filter(|_| gpui::is_ready()) else {
+        return footer;
+    };
+    // SAFETY: the footer and the line are owned elements, and each builder hands its element back.
+    unsafe {
+        let line = native.styled(native.line(0.0), |style| {
+            style.px::<1>(style.layout.font_size, 12.0);
+            style.put(style.layout.text_color, 1u32);
+            style.put(style.layout.text_color + 4, MUTED);
+        });
+        let line = native.push(line, &Child::text(SharedString::owned(&version_line())));
+        native.push_element(footer, line)
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
 extern "C-unwind" fn footer_child_entry() {
@@ -147,7 +216,12 @@ pub(super) fn install(image: &Image) {
     let entry = footer_child_detour as *const () as usize;
     #[cfg(target_arch = "aarch64")]
     let entry = footer_child_entry as *const () as usize;
-    match locate(image).and_then(|(site, callee)| {
+    let found = locate(image).map(|(site, callee)| (site, callee, entry)).or_else(|err| {
+        let native = better_activities::native().ok_or(err)?;
+        locate_row(image, native.push_element)
+            .map(|(site, callee)| (site, callee, footer_row_detour as *const () as usize))
+    });
+    match found.and_then(|(site, callee, entry)| {
         replace_direct_call(image, site, callee, entry, || {
             FOOTER_CHILD.store(callee, Ordering::Release);
             Ok(())
@@ -187,7 +261,9 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(fixture) else {
                 continue;
             };
-            let (site, callee) = locate(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+            let (site, callee) = locate(&image)
+                .or_else(|_| locate_row(&image, better_activities::locate(&image)?[0].push_element))
+                .unwrap_or_else(|error| panic!("{fixture}: {error}"));
             let mut pins = Pins::open(&image, "settings_footer");
             pins.pin("version_append_call", Address(site - image.base));
             pins.address("version_append", callee);
