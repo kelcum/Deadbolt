@@ -5,7 +5,7 @@ import definePlugin, { OptionType } from "@utils/types";
 const settings = definePluginSettings({
     title: {
         type: OptionType.STRING,
-        default: "Equicord",
+        default: "Deadbolt",
         description: "Window title prefix",
     },
 });

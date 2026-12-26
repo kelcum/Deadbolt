@@ -10,7 +10,7 @@ import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_HOTKEY = ["Control", "Shift", "P"];
 const pages = new Map([
-    ["Open Equicord tab", "Equicord"],
+    ["Open Deadbolt tab", "Deadbolt"],
     ["Open Plugin tab", "Plugins"],
     ["Open Themes tab", "Themes"],
     ["Open Updater tab", "Updater"],
@@ -165,9 +165,9 @@ function onKeyDown(event: KeyboardEvent) {
             const page = label === "Check for Updates" ? "Updater" : pages.get(label);
             if (page && !openEquicordSettings?.(page)) showToast?.(`Could not open ${page}.`, "danger");
             if (label === "Restart Client") relaunch?.();
-            if (label === "Open in Github") openExternal?.("https://github.com/Equicord/Equicord-2");
+            if (label === "Open in Github") openExternal?.("https://github.com/kelcum/Deadbolt");
             if (label === "Copy Git Info") {
-                copyToClipboard?.(`gitHash: ${getDebugInfo?.().gitHash.slice(0, 7)}\ngitRemote: Equicord/Equicord-2`);
+                copyToClipboard?.(`gitHash: ${getDebugInfo?.().gitHash.slice(0, 7)}\ngitRemote: kelcum/Deadbolt`);
                 showToast?.("Copied git info to clipboard!", "success");
             }
             return;

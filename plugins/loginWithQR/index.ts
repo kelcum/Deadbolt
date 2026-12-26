@@ -24,6 +24,7 @@ function cancelSession(nextState: "idle" | "not_found" = "idle") {
     handshake = undefined;
     verifyState = nextState;
     if (token) cancelHandshake(token);
+    equicord.refreshSettingsTab();
 }
 
 function cancelHandshake(token: string) {
@@ -62,6 +63,7 @@ async function beginSession(input: string) {
         }
     } finally {
         if (generation === request) pending = false;
+        equicord.refreshSettingsTab();
     }
 }
 
@@ -88,6 +90,7 @@ async function approveSession() {
         }
     } finally {
         if (generation === request) pending = false;
+        equicord.refreshSettingsTab();
     }
 }
 

@@ -36,7 +36,7 @@ function toastOptions() {
 const settings = definePluginSettings({
     useDesktopSettings: {
         type: OptionType.BOOLEAN,
-        description: "Follow Equicord's desktop notification settings instead of always showing a toast.",
+        description: "Follow Deadbolt's desktop notification settings instead of always showing a toast.",
         default: false,
     },
     position: {

@@ -333,6 +333,9 @@ mod tests {
 
     #[test]
     fn favorite_emoji_order_and_reaction_counts_survive_partial_updates() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let favorites = len(5, &[len(1, b"123456789012345678"), len(1, "👍".as_bytes())].concat());
         let entry = |count| len(1, &[len(1, "👍".as_bytes()), len(2, &[8, count])].concat());
         set(&base64_encode(
@@ -354,6 +357,9 @@ mod tests {
 
     #[test]
     fn channel_totals_keep_exact_ids_across_partial_gif_updates() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let id = 1234567890123456789_u64;
         let entry = [vec![9], id.to_le_bytes().to_vec(), len(2, &[8, 172, 2])].concat();
         set(&base64_encode(&len(12, &len(1, &entry))));
@@ -377,6 +383,9 @@ mod tests {
 
     #[test]
     fn favorite_gif_round_trip_preserves_other_entries() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let initial = [18, 2, 16, 1];
         set(&crate::api::local_net::base64_encode(&initial));
         let mut input = json!({"favorite":true,"url":"https://example.org/a.gif","src":"https://example.org/a.gif","width":96,"height":72,"format":1});

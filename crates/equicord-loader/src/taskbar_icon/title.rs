@@ -149,7 +149,7 @@ fn run() {
                     prefix = if settings_model::get("plugins.Title.enabled") {
                         settings_model::value("plugins.Title.title")
                             .and_then(|v| v.as_str().map(str::to_owned))
-                            .unwrap_or_else(|| "Equicord".to_owned())
+                            .unwrap_or_else(|| "Deadbolt".to_owned())
                     } else {
                         String::new()
                     };

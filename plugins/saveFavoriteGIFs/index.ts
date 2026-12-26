@@ -91,7 +91,7 @@ async function saveWorkingGifs(): Promise<void> {
 
 const settings = definePluginSettings({
     showToolboxButton: {
-        description: "Show 'Save Favorite GIFs' button in Equicord Toolbox (Requires Reload)",
+        description: "Show 'Save Favorite GIFs' button in Deadbolt Toolbox (Requires Reload)",
         type: OptionType.BOOLEAN,
         default: true,
         restartNeeded: true,

@@ -52,7 +52,7 @@ function fuzzyScore(query: string, text: string) {
 
 const DEFAULT_HOTKEY = [getDebugInfo?.()?.os === "macos" ? "meta" : "ctrl", "shift", "p"];
 const saved = Storage.get<string>("hotkey", "").toLowerCase().split("+").map(key => key.trim()).filter(Boolean);
-const settingsPages = ["Equicord", "Plugins", "Themes", "Updater", "Changelog", "Cloud", "Backup & Restore"];
+const settingsPages = ["Deadbolt", "Plugins", "Themes", "Updater", "Changelog", "Cloud", "Backup & Restore"];
 
 function openSettingsPage(title: string) {
     if (title !== "QuickCSS") closePalette();
@@ -170,12 +170,12 @@ function onKeyDown(event: KeyboardEvent) {
             }),
         });
         for (const [id, label, page] of [
-            ["settings", "Open Equicord Settings", "Equicord"],
+            ["settings", "Open Deadbolt Settings", "Deadbolt"],
             ["quickCss", "Open QuickCSS", "QuickCSS"],
             ["updater", "Open Updater", "Updater"],
             ["changelog", "Open Changelog", "Changelog"],
         ]) {
-            items.push({ id: "equicord." + id, section: "Equicord", label, run: () => openSettingsPage(page) });
+            items.push({ id: "equicord." + id, section: "Deadbolt", label, run: () => openSettingsPage(page) });
         }
     }
     const guildId = ChannelStore.getChannel(SelectedChannelStore.getChannelId() ?? "")?.guild_id;
@@ -273,7 +273,7 @@ function onKeyDown(event: KeyboardEvent) {
     );
 
     if (relaunch) items.push({
-        id: "equicord.restart", section: "Equicord", label: "Restart Discord",
+        id: "equicord.restart", section: "Deadbolt", label: "Restart Discord",
         keywords: "restart reload refresh", run: relaunch,
     });
     items.push({
@@ -298,7 +298,7 @@ function onKeyDown(event: KeyboardEvent) {
 
     const home = { placeholder: "Search for commands...", items };
     let page = home;
-    let title = "Equicord";
+    let title = "Deadbolt";
     let draft: CustomCommand | undefined;
     if (shortcut) {
         const item = items.find(entry => entry.id === shortcut);
@@ -523,7 +523,7 @@ function onKeyDown(event: KeyboardEvent) {
             } else if (action !== "cancel") return;
             draft = undefined;
             selected = 0;
-            palette?.update({ title: "Equicord", body: render() });
+            palette?.update({ title: "Deadbolt", body: render() });
             return;
         }
         const id = results[selected]?.id;
@@ -560,7 +560,7 @@ function onKeyDown(event: KeyboardEvent) {
                 void DataStore.set("CommandPalette_aliases", aliases);
             }
             alias = action === "set-alias" ? aliases[id] ?? "" : undefined;
-            palette?.update({ title: alias === undefined ? "Equicord" : "Set Alias", body: render() });
+            palette?.update({ title: alias === undefined ? "Deadbolt" : "Set Alias", body: render() });
             return;
         }
         actions = false;
@@ -758,7 +758,7 @@ function onKeyDown(event: KeyboardEvent) {
             page = home;
             query = "";
             selected = 0;
-            palette?.update({ title: "Equicord", body: render() });
+            palette?.update({ title: "Deadbolt", body: render() });
         } else if (key === "Escape") {
             closePalette();
         } else {

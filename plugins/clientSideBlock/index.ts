@@ -354,8 +354,11 @@ definePlugin({
                 } else if (op.item?.member) {
                     const uid = op.item.member?.user?.id ?? op.item.member?.user_id;
                     if (uid && isLocallyBlocked(String(uid), guildId)) {
-                        op.op = "DELETE";
-                        delete op.item;
+                        if (op.op === "INSERT") data.ops = data.ops.filter((other: unknown) => other !== op);
+                        else {
+                            op.op = "DELETE";
+                            delete op.item;
+                        }
                         changed = true;
                     }
                 }

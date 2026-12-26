@@ -1396,7 +1396,7 @@ pub fn render(g: &Gpui) -> Div {
     page = section(
         page,
         "Settings Sync",
-        "Synchronize your Equicord settings to the cloud. This makes it easy to keep your configuration consistent across multiple devices without manual import/export.",
+        "Synchronize your Deadbolt settings to the cloud. This makes it easy to keep your configuration consistent across multiple devices without manual import/export.",
     );
     page = g.child(
         page,

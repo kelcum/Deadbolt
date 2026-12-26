@@ -161,7 +161,9 @@ const settings = definePluginSettings({
                 setTimeout(() => {
                     if (!active || seq !== searchSeq) return;
                     void searchGoogleFonts(value).then(results => {
-                        if (active && seq === searchSeq) searchResults = results;
+                        if (!active || seq !== searchSeq) return;
+                        searchResults = results;
+                        equicord.refreshSettingsTab();
                     });
                 }, 300);
             } else if (action.startsWith("select-font:")) {

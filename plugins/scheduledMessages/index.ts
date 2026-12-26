@@ -18,6 +18,8 @@ interface ScheduledItem {
     content: string;
     sendAt: number;
     createdAt?: number;
+    userId?: string;
+    failed?: boolean;
     reactions?: ScheduledReaction[];
 }
 
@@ -92,7 +94,7 @@ function getChannelLabel(channelId: string): string {
     const ch = ChannelStore.getChannel(channelId);
     if (!ch) return `#${channelId}`;
     if (ch.type === 1) {
-        const recip = Array.isArray(ch.recipients) ? ch.recipients[0] : undefined;
+        const recip = ch.recipients?.[0] ?? ch.recipient_ids?.[0];
         const user = typeof recip === "string" ? UserStore.getUser(recip) : recip;
         return String(user?.global_name || user?.username || "DM");
     }
@@ -147,7 +149,7 @@ function recreatePhantomMessages(): void {
     cleanupAllPhantomMessages();
     if (!running) return;
     for (const item of loadQueue()) {
-        if (item.sendAt > Date.now()) createPhantomMessage(item);
+        if (item.sendAt > Date.now() && (!item.userId || item.userId === UserStore.getCurrentUser()?.id)) createPhantomMessage(item);
     }
 }
 
@@ -231,6 +233,7 @@ function scheduleMessage(channelId: string, content: string, sendAt: number): { 
         content: content.trim(),
         sendAt,
         createdAt: Date.now(),
+        userId: UserStore.getCurrentUser()?.id,
     };
     queue.push(item);
     saveQueue(queue);
@@ -253,9 +256,12 @@ async function sendItem(item: ScheduledItem): Promise<boolean> {
             );
         }
         return true;
-    } catch {
-        if (settings.store.showNotifications) {
-            showToast?.(`Failed to send scheduled message to ${getChannelLabel(item.channelId)}`, "danger");
+    } catch (error) {
+        const { status } = error as { status?: number; };
+        const gaveUp = status === 400 || status === 403 || status === 404;
+        if (gaveUp) saveQueue(loadQueue().map(m => m.id === item.id ? { ...m, failed: true } : m));
+        if (gaveUp || settings.store.showNotifications) {
+            showToast?.(`Failed to send scheduled message to ${getChannelLabel(item.channelId)}${gaveUp ? ". It will not be retried." : ""}`, "danger");
         }
         return false;
     }
@@ -274,7 +280,8 @@ async function checkDueMessages(): Promise<void> {
         const due: ScheduledItem[] = [];
 
         for (const item of queue) {
-            if (item.sendAt > now || inFlightIds.has(item.id)) continue;
+            if (item.sendAt > now || item.failed || inFlightIds.has(item.id)) continue;
+            if (item.userId && item.userId !== UserStore.getCurrentUser()?.id) continue;
             const recentCount = (sentTimestamps.get(item.channelId) ?? []).filter(t => now - t < 60_000).length;
             const planned = plannedPerChannel.get(item.channelId) ?? 0;
             if (recentCount + planned >= maxPerMin) continue;
@@ -325,7 +332,7 @@ function openViewScheduledModal(): void {
         return;
     }
     const lines = queue.map(item =>
-        `• [${item.id}] ${getChannelLabel(item.channelId)} @ ${safeFormatDateTime(item.sendAt)}${formatRemaining(item.sendAt)}\n  ${item.content.slice(0, 120)}`,
+        `• [${item.id}] ${getChannelLabel(item.channelId)} @ ${safeFormatDateTime(item.sendAt)}${item.failed ? " (failed)" : formatRemaining(item.sendAt)}\n  ${item.content.slice(0, 120)}`,
     );
     confirmAction({
         title: `Scheduled Messages (${queue.length})`,
@@ -556,8 +563,12 @@ definePlugin({
         return { cancel: true };
     },
 
-    onBeforeMessageSend(channelId, message) {
+    onBeforeMessageSend(channelId, message, options) {
         if (!scheduleMode) return;
+        if (options.uploads.length || options.stickerIds.length || options.messageReference) {
+            showToast?.("Only plain text can be scheduled, so this was not sent. Turn off Schedule Mode to send it now.", "warning");
+            return { cancel: true };
+        }
         const content = message.content?.trim();
         if (!content || content.startsWith("/")) return;
         scheduleMode = false;
