@@ -30,6 +30,7 @@ const settings = definePluginSettings({
         default: false,
     },
     dmMentionToggle: {
+        hidden: true,
         description: "Show the reply mention toggle in DMs and group DMs",
         type: OptionType.BOOLEAN,
         default: true,

@@ -1,5 +1,6 @@
 import { addKeyListener, type KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { definePluginSettings, Settings, SettingsStore } from "@api/Settings";
+import { DraftStore, DraftType, SelectedChannelStore } from "@api/Stores";
 import { listThemes } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import { getDebugInfo, showToast } from "@utils/native";
@@ -105,6 +106,8 @@ function onKeyDown(event: KeyboardEvent) {
     }
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
     if (!themes.length) return;
+    const channelId = SelectedChannelStore.getChannelId();
+    if (event.textInputFocused && channelId && DraftStore.getDraft(channelId, DraftType.ChannelMessage)) return;
     if ((event.key === "ArrowUp" || event.key === "ArrowDown") && Settings.plugins.QuickReply?.enabled) return;
     event.preventDefault();
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {

@@ -4,6 +4,7 @@ import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     loop: {
+        hidden: true,
         description: "Whether to make the PiP video loop or not",
         type: OptionType.BOOLEAN,
         default: true,

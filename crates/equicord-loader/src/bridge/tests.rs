@@ -14385,6 +14385,7 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     rig.ui_action("CustomRPC", "config", "field:appName", Some("Equicord"));
     let _ = crate::api::gateway::drain_queued_sends();
     rig.ui_action("CustomRPC", "config", "field:details", Some("Rust Port"));
+    rig.engine.fire_all_timers();
     let queued = crate::api::gateway::drain_queued_sends();
     assert!(
         !queued.is_empty(),
@@ -23323,6 +23324,7 @@ fn a_backend_that_only_answers_v1_is_used_as_v1() {
 #[test]
 fn cloud_calls_answer_the_plugin_when_they_end() {
     let mut rig = Rig::new();
+    settings_model::set("cloud.authenticated", true);
     crate::api::rest::set_test_mock(Some(|request: &Value| {
         let status = if request["path"] == "/users/@me" { 200 } else { 404 };
         Ok(crate::api::rest::Response {
@@ -27497,6 +27499,14 @@ fn deadbolt_token_guard_and_draft_history() {
         assert!(passes(&mut rig, secret), "{secret}");
     }
     assert!(passes(&mut rig, "just a normal message"));
+    rig.load(
+        "EarlySender",
+        r#"equicord.definePlugin({ onBeforeMessageSend() { equicord.storage.set("sent", true); return { cancel: true }; } })"#,
+    );
+    rig.builtin("TokenGuard");
+    assert!(!passes(&mut rig, "password: hunter33"));
+    assert_eq!(rig.storage("EarlySender")["sent"], Value::Null);
+    plugins::unregister("EarlySender");
     rig.disable("TokenGuard");
 
     rig.builtin("DraftHistory");
@@ -28761,4 +28771,43 @@ fn plugin_storage_keeps_what_another_discord_stored_meanwhile() {
     rig.after("DROP", r#"{"key":"gone"}"#);
     rig.after("STORE", r#"{"key":"mine","value":3}"#);
     assert_eq!(rig.storage("TestShared"), json!({ "mine": 3, "theirs": 2 }));
+}
+
+#[test]
+fn deadbolt_mention_recent_first_and_reduced_motion_plus() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    for name in ["setMentionOrder", "setReducedMotion"] {
+        settings_model::remove(&format!("test.{name}"));
+    }
+    plugins::natives::register("setMentionOrder", |args| {
+        settings_model::put("test.setMentionOrder", args[0].clone());
+        Ok(json!(true))
+    });
+    plugins::natives::register("setReducedMotion", |args| {
+        settings_model::put("test.setReducedMotion", args[0].clone());
+        Ok(json!(true))
+    });
+    crate::api::state::ingest(
+        "READY",
+        r#"{"user":{"id":"5","username":"me"},"private_channels":[{"id":"70","type":1,"recipient_ids":["7"],"last_message_id":"900"},{"id":"80","type":1,"recipient_ids":["8"],"last_message_id":"950"}]}"#,
+    );
+    crate::plugin_api::extensions::record_active_channel(300000000000000001);
+    for (id, author) in [("101", "6"), ("102", "5"), ("103", "7")] {
+        crate::api::state::ingest(
+            "MESSAGE_CREATE",
+            &json!({"id":id,"channel_id":"300000000000000001","author":{"id":author},"content":"hi"}).to_string(),
+        );
+    }
+    rig.builtin("MentionRecentFirst");
+    rig.pump();
+    assert_eq!(settings_model::value("test.setMentionOrder"), Some(json!(["7", "6", "8"])));
+    rig.disable("MentionRecentFirst");
+    assert_eq!(settings_model::value("test.setMentionOrder"), Some(json!([])));
+    rig.builtin("ReducedMotionPlus");
+    assert_eq!(settings_model::value("test.setReducedMotion"), Some(json!(true)));
+    rig.disable("ReducedMotionPlus");
+    assert_eq!(settings_model::value("test.setReducedMotion"), Some(json!(false)));
+    crate::plugin_api::extensions::clear_active_channel();
+    crate::api::state::reset();
 }

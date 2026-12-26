@@ -216,6 +216,7 @@ const settings = definePluginSettings({
         placeholder: themes.MaterialCandy,
     },
     tryDiscordHighlighter: {
+        hidden: true,
         displayName: "Try Discord's highlighter",
         type: OptionType.SELECT,
         description: "Use the more lightweight default Discord highlighter and theme.",
@@ -227,6 +228,7 @@ const settings = definePluginSettings({
         ],
     },
     ignoredLanguages: {
+        hidden: true,
         type: OptionType.STRING,
         description: "Comma separated list of languages to leave to Discord's default codeblocks",
         default: "ansi",

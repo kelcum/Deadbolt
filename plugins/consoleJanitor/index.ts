@@ -28,24 +28,28 @@ function loadAllowLevels(): AllowLevels {
 
 const settings = definePluginSettings({
     disableLoggers: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Filter plugin console messages",
         default: false,
         restartNeeded: true,
     },
     disableSpotifyLogger: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Hide console messages tagged Spotify",
         default: true,
         restartNeeded: true,
     },
     whitelistedLoggers: {
+        hidden: true,
         type: OptionType.STRING,
         description: "Semicolon (;) separated list of loggers to allow even if others are hidden",
         default: "GatewaySocket; Routing/Utils",
         multiline: true,
     },
     allowLevel: {
+        hidden: true,
         type: OptionType.COMPONENT,
         default: DEFAULT_LEVELS as Partial<AllowLevels>,
         displayName: "Filter List",

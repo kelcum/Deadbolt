@@ -174,6 +174,7 @@ function updateStyles() {
 
 const settings = definePluginSettings({
     noMirroredCamera: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Prevents the camera from being mirrored on your screen",
         restartNeeded: true,
@@ -197,6 +198,7 @@ const settings = definePluginSettings({
         default: false,
     },
     forceRoleIcon: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Forces role icons to display next to messages in compact mode",
         restartNeeded: true,
@@ -209,6 +211,7 @@ const settings = definePluginSettings({
         default: false,
     },
     restoreFileDownloadButton: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Adds back the Download button at the top right corner of files",
         restartNeeded: true,
@@ -221,6 +224,7 @@ const settings = definePluginSettings({
         default: false,
     },
     noModalAnimation: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Remove the 300ms long animation when opening or closing modals",
         restartNeeded: true,
@@ -239,12 +243,14 @@ const settings = definePluginSettings({
         default: false,
     },
     jsonGateway: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Forces JSON on gateway reconnect",
         restartNeeded: true,
         default: false,
     },
     hideVoiceIndicatorForMutedChannels: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Hide voice indicator in server list when only active channels are muted",
         restartNeeded: true,
@@ -263,12 +269,14 @@ const settings = definePluginSettings({
         default: false,
     },
     showAllBadges: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Shows every profile badge instead of collapsing the rest behind +n",
         restartNeeded: true,
         default: false,
     },
     gifPickerTyping: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Shows you as typing while the GIF picker is open",
         restartNeeded: true,

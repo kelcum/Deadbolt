@@ -216,7 +216,7 @@ const settings = definePluginSettings({
     Servers: { description: "Servers that are included", type: OptionType.STRING, default: "" },
     autoNavigate: { type: OptionType.BOOLEAN, description: "Automatically navigates to the voice-channel.", default: false },
     autoCamera: { type: OptionType.BOOLEAN, description: "Automatically turns on camera", default: false },
-    autoStream: { type: OptionType.BOOLEAN, description: "Automatically turns on stream", default: false },
+    autoStream: { hidden: true, type: OptionType.BOOLEAN, description: "Automatically turns on stream", default: false },
     selfMute: { type: OptionType.BOOLEAN, description: "Automatically mutes your mic when joining voice-channel.", default: false },
     selfDeafen: { type: OptionType.BOOLEAN, description: "Automatically deafems your mic when joining voice-channel.", default: false },
     leaveEmpty: { type: OptionType.BOOLEAN, description: "Finds a random-call, when the voice chat is empty.", default: false },

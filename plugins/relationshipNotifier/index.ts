@@ -74,7 +74,7 @@ let me: string | undefined;
 let lists: Lists = { guilds: {}, groups: {}, friends: {}, requests: {} };
 const guildIcons = new Map<string, string>();
 const groupIcons = new Map<string, string>();
-let checking = false;
+let checkRun = 0;
 let active = false;
 let initialCheck: number | undefined;
 const selfRemoved = new Set<string>();
@@ -135,20 +135,20 @@ function leftGroup(id: string) {
 }
 
 async function syncAndRunChecks() {
-    if (checking || !active) return;
-    checking = true;
+    if (!active) return;
+    const run = ++checkRun;
     try {
         const [user, guilds, channels, relationships] = await Promise.all(
             ["/users/@me", "/users/@me/guilds", "/users/@me/channels", "/users/@me/relationships"].map(url => RestAPI.get(url)),
         );
-        if (!active) return;
+        if (!active || run !== checkRun) return;
         const userId = user.body.id as string;
         const [oldGuilds, oldGroups, oldFriends] = await DataStore.getMany([
             `relationship-notifier-guilds-${userId}`,
             `relationship-notifier-groups-${userId}`,
             `relationship-notifier-friends-${userId}`,
         ]);
-        if (!active) return;
+        if (!active || run !== checkRun) return;
         me = userId;
         const legacy = oldGuilds && oldGroups && oldFriends ? undefined : Storage.get<Lists | undefined>(me);
         guildIcons.clear();
@@ -196,8 +196,6 @@ async function syncAndRunChecks() {
         }
     } catch (e) {
         log.warn(`could not load your servers, groups and friends: ${e instanceof Error ? e.message : e}`);
-    } finally {
-        checking = false;
     }
 }
 
@@ -214,7 +212,7 @@ definePlugin({
     },
     stop() {
         active = false;
-        checking = false;
+        checkRun++;
         clearTimeout(initialCheck);
         initialCheck = undefined;
         for (const timer of selfRemovedTimers.values()) clearTimeout(timer);
@@ -255,6 +253,10 @@ definePlugin({
         READY(data: { user?: { id: string; }; guilds?: { id: string; }[]; merged_members?: { user_id: string; roles?: string[]; }[][]; }) {
             guildRoles.clear();
             selfRemovedRoles.clear();
+            if (data?.user?.id !== me) {
+                me = undefined;
+                lists = { guilds: {}, groups: {}, friends: {}, requests: {} };
+            }
             data?.guilds?.forEach((guild, i) => {
                 const self = data.merged_members?.[i]?.find(m => m.user_id === data.user?.id);
                 if (self?.roles) guildRoles.set(guild.id, self.roles.map(String));

@@ -12,11 +12,13 @@ import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     noiseSuppression: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Noise Suppression",
         default: true,
     },
     echoCancellation: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Echo Cancellation",
         default: true,

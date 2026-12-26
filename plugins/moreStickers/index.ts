@@ -247,7 +247,7 @@ const settings = definePluginSettings({
 
             if (action === "insert-url") {
                 const match = lineUrlRe.exec(addStickerUrl);
-                let errorMessage = "";
+                let errorMessage = match ? "" : "Invalid URL";
                 if (match) {
                     try {
                         const kind = match[1] as LineKind;
@@ -266,7 +266,7 @@ const settings = definePluginSettings({
                 const kind: LineKind | null = addStickerHtml.includes('data-test="emoji-name-title"')
                     ? "emoji"
                     : addStickerHtml.includes('data-test="sticker-name-title"') ? "sticker" : null;
-                let errorMessage = "";
+                let errorMessage = kind ? "" : "This is not a LINE sticker or emoji page";
                 if (kind) {
                     try {
                         await saveStickerPack(convert(parseHtml(addStickerHtml, kind), kind));

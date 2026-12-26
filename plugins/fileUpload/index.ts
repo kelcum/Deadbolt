@@ -586,7 +586,7 @@ const settings = definePluginSettings({
     apngToGif: { type: OptionType.BOOLEAN, description: "Convert APNG uploads to GIF", default: false, hidden: true },
     preserveOriginalFilename: { type: OptionType.BOOLEAN, description: "Preserve the original filename when uploading.", default: true, hidden: true },
     autoCopy: { type: OptionType.BOOLEAN, description: "Auto copy upload URL", default: true, hidden: true },
-    autoUploadPastedFiles: { type: OptionType.BOOLEAN, description: "Automatically upload files from clipboard to image host when pasting in chat input.", default: false },
+    autoUploadPastedFiles: { hidden: true, type: OptionType.BOOLEAN, description: "Automatically upload files from clipboard to image host when pasting in chat input.", default: false },
     webdavUrl: { type: OptionType.STRING, description: "WebDAV server URL", default: "", hidden: true },
     webdavUsername: { type: OptionType.STRING, description: "WebDAV username", default: "", hidden: true },
     webdavPassword: { type: OptionType.STRING, description: "WebDAV password or app token", default: "", hidden: true },

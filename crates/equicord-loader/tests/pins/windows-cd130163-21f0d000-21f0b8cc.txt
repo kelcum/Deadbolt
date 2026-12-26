@@ -266,7 +266,6 @@ full_profile_badges.cells = 0x91c377c
 full_profile_badges.press = 0x8f5f9f3
 full_profile_badges.render = 0x8fb2cd5
 full_profile_badges.user_offset = 0x788
-gate.access = 0x6752590
 gateway.frame_handler = 0xf24a4d0
 gateway_outbound.alloc = 0x69901c0
 gateway_outbound.command_drop = 0xf235930
