@@ -17,8 +17,9 @@ pub struct Response {
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(super) use native::follow;
+#[cfg(any(windows, target_os = "macos"))]
 pub use native::core;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use native::drop_future;
