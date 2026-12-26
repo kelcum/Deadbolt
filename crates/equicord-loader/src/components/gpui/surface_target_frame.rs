@@ -52,6 +52,20 @@ impl Frame {
             return false;
         };
         self.native_window = window;
+        if native_id.starts_with("mh.kchannel-list.")
+            && let Some((_, channel)) = native_id.split_once(".kch-")
+            && let Some((id, _)) = channel.split_once('.')
+            && let Ok(id) = id.parse::<u64>()
+        {
+            for node in self.nodes.iter_mut().rev() {
+                if !matches!(node.target.native_id.as_str(), "el" | "") || node.target.bounds[3] > 48.0 {
+                    break;
+                }
+                let target = Arc::make_mut(&mut node.target);
+                target.native_id = "ch".into();
+                target.native_key = Some(id);
+            }
+        }
         let parent = self.nodes.last().map(|node| Arc::clone(&node.target));
         self.nodes.push(Node {
             target: Arc::new(PointerTarget {
@@ -60,6 +74,7 @@ impl Frame {
                 id,
                 surface,
                 native_id: native_id.into(),
+                native_key: key,
                 bounds,
                 parent,
             }),
@@ -259,6 +274,29 @@ fn surface_targets_keep_reused_hitboxes_until_gpui_removes_them() {
     let target = target.unwrap();
     assert_eq!(target.id, focused.id);
     assert_eq!(target.bounds, bounds);
+}
+
+#[test]
+fn channel_label_identifies_its_clickable_row() {
+    let mut frame = Frame::default();
+    let bounds = [72.0, 201.0, 204.0, 29.0];
+    assert!(frame.enter(1, "channel-list-box", Some(9), bounds, Some((20, "channelList")), false));
+    assert!(frame.enter(1, "el", Some(123), bounds, None, false));
+    assert!(frame.enter(
+        1,
+        "mh.kchannel-list.k123.0.kch-123456789012345678.0",
+        None,
+        bounds,
+        None,
+        false
+    ));
+    frame.leave(None);
+    frame.leave(Some(34));
+    frame.leave(Some(35));
+    let row = frame.first_hit([34].into_iter()).unwrap();
+    assert_eq!(row.native_id, "ch");
+    assert_eq!(row.native_key, Some(123456789012345678));
+    assert_eq!(frame.first_hit([35].into_iter()).unwrap().native_key, Some(9));
 }
 
 #[test]

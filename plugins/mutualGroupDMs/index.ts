@@ -1,5 +1,6 @@
 import { ChannelStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import { openChannel } from "@utils/native";
 import definePlugin from "@utils/types";
 
@@ -37,10 +38,37 @@ function getGroupDMName(channel: Record<string, any>): string {
     return recipientIds(channel)
         .map(id => {
             const user = UserStore.getUser(id) ?? rawRecipients.find(r => typeof r === "object" && String(r?.id) === id);
-            return RelationshipStore.getRelationship(id)?.nickname || user?.global_name || user?.globalName || user?.username || id;
+            return RelationshipStore.getRelationship(id)?.nickname || user?.global_name || user?.globalName || user?.username;
         })
-        .join(", ");
+        .filter(Boolean)
+        .join(", ") || "Group DM";
 }
+
+function groupCountLabel(count: number) {
+    return `${count || "No"} Mutual Group${count === 1 ? "" : "s"}`;
+}
+
+function groupIcon(channel: Record<string, any>) {
+    return channel.icon ? `https://cdn.discordapp.com/channel-icons/${channel.id}/${channel.icon}.png?size=64` : undefined;
+}
+
+function groupRows(groups: Record<string, any>[]): Equicord.UiNode[] {
+    return groups.map(channel => {
+        const name = getGroupDMName(channel);
+        return {
+            type: "row", align: "center", action: channel.id, hover: true, gap: 10, padding: 6,
+            children: [
+                { type: "avatar", size: 40, name, src: groupIcon(channel) },
+                { type: "stack", gap: 2, children: [
+                    { type: "text", text: name, weight: 600 },
+                    { type: "text", text: `${recipientIds(channel).length + 1} Members`, size: 12, color: "muted" },
+                ] },
+            ],
+        };
+    });
+}
+
+let groupsModal: Equicord.CustomModalHandle | undefined;
 
 definePlugin({
     name: "MutualGroupDMs",
@@ -49,37 +77,65 @@ definePlugin({
     authors: [Devs.amia],
     isVencord: true,
 
-    renderProfileSection: {
-        render({ userId }) {
-            const user = UserStore.getUser(userId);
-            if (user?.bot || userId === String(UserStore.getCurrentUser()?.id ?? "")) return null;
-            const gdms = findMutualGroupDMs(userId);
-            const count = gdms.length;
+    renderProfileTab: {
+        label: "Mutual Groups",
+        render({ user }) {
+            if (user.bot || user.id === UserStore.getCurrentUser()?.id) return null;
+            const groups = findMutualGroupDMs(user.id);
+            const rows = groupRows(groups);
+            if (!rows.length) rows.push({ type: "text", text: "You don't have any group chats in common.", color: "muted" });
+            return { label: groupCountLabel(groups.length), content: rows };
+        },
+    },
+
+    renderProfileCollection: {
+        render({ user }) {
+            if (user.bot || user.id === UserStore.getCurrentUser()?.id) return null;
+            const groups = findMutualGroupDMs(user.id);
+            const count = groups.length;
             return {
-                type: "stack",
-                gap: 6,
-                children: [
-                    { type: "text", text: `${count === 0 ? "No" : count} Mutual Group${count !== 1 ? "s" : ""}`, size: 12, weight: 600 },
-                    ...(count === 0
-                        ? [{ type: "text", text: "You don't have any group chats in common", color: "muted" } as Equicord.UiNode]
-                        : gdms.map(channel => ({
-                            type: "row",
-                            gap: 8,
-                            align: "center",
-                            children: [
-                                { type: "button", id: `mutual-gdm-${channel.id}`, label: getGroupDMName(channel), size: "small", action: `open:${channel.id}` },
-                                { type: "text", text: `${recipientIds(channel).length + 1} Members`, color: "muted" },
-                            ],
-                        } as Equicord.UiNode))),
-                ],
+                type: "profile_collection",
+                label: groupCountLabel(count),
+                count, action: user.id,
+                previews: groups.slice(0, count === 4 ? 4 : 3).map(channel => ({
+                    src: groupIcon(channel),
+                    text: getGroupDMName(channel).split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase(),
+                })),
             };
         },
     },
 
     gateway: {
-        "equicord:extension-click"(payload: { slot?: string; owner?: string; action?: string; }) {
-            if (payload?.slot !== "profile_section" || payload.owner !== "MutualGroupDMs" || !payload.action?.startsWith("open:")) return;
-            openChannel?.(payload.action.slice(5));
+        "equicord:extension-click"({ slot, owner, action, userId: profileId }: Equicord.UiClickEvent) {
+            if (owner !== "MutualGroupDMs" || !action || (slot !== "profile_collection" && slot !== "profile_tab")) return;
+            const userId = slot === "profile_tab" ? profileId : action;
+            if (!userId) return;
+            if (slot === "profile_tab") {
+                const channel = ChannelStore.getChannel(action);
+                if (channel?.type === 3 && recipientIds(channel).includes(userId)) openChannel?.(action);
+                return;
+            }
+            const groups = findMutualGroupDMs(userId);
+            groupsModal?.close();
+            const modal = groupsModal = openModal({
+                title: "Mutual Groups",
+                body: groups.length ? {
+                    type: "scroll", height: Math.min(groups.length * 54, 378), gap: 4,
+                    children: groupRows(groups),
+                } : { type: "text", text: "You don't have any group chats in common.", color: "muted" },
+                onAction(channelId) {
+                    const channel = ChannelStore.getChannel(channelId);
+                    if (groupsModal !== modal || channel?.type !== 3 || !recipientIds(channel).includes(userId)) return;
+                    modal.close();
+                    openChannel?.(channelId);
+                },
+                onClose() { if (groupsModal === modal) groupsModal = undefined; },
+            });
         },
+    },
+
+    stop() {
+        groupsModal?.close();
+        groupsModal = undefined;
     },
 });

@@ -48,7 +48,7 @@ function parseIdList(raw: unknown): Set<string> {
 
 function cacheMessage(id: unknown, authorId: unknown, guildId: unknown): void {
     if (typeof id !== "string" || typeof authorId !== "string") return;
-    if (msgAuthors.size >= MAX_CACHE) {
+    if (!msgAuthors.has(id) && msgAuthors.size >= MAX_CACHE) {
         const first = msgAuthors.keys().next().value;
         if (first !== undefined) msgAuthors.delete(first);
     }
@@ -56,6 +56,18 @@ function cacheMessage(id: unknown, authorId: unknown, guildId: unknown): void {
         authorId,
         guildId: typeof guildId === "string" ? guildId : undefined,
     });
+}
+
+function recordMessage(msg: Record<string, any>): void {
+    const previous = msgAuthors.get(msg?.id);
+    const guildId = msg?.guild_id ?? previous?.guildId;
+    const userId = msg?.author?.id ?? previous?.authorId;
+    cacheMessage(msg?.id, userId, guildId);
+    if (typeof guildId === "string" && typeof userId === "string") {
+        recordMember(guildId, userId, msg?.member?.roles);
+    }
+    const ref = msg?.referenced_message;
+    if (ref) cacheMessage(ref.id, ref.author?.id, ref.guild_id ?? guildId);
 }
 
 function recordMember(guildId: string, userId: string, roles: unknown): void {
@@ -76,14 +88,14 @@ function recordGuildMembers(guildId: unknown, members: unknown): void {
     }
 }
 
-function shouldMention(authorId: string, guildId?: string): boolean {
+function shouldMention(authorId: string, guildId?: string, cachedRoles?: unknown): boolean {
     const users = parseIdList(settings.store.userList);
     let isListed = users.has(authorId);
     if (guildId && !isListed) {
         const roleSet = parseIdList(settings.store.roleList);
         if (roleSet.size > 0) {
-            const roles = memberRoles.get(`${guildId}:${authorId}`);
-            if (roles && roles.some(role => roleSet.has(role))) {
+            const roles = memberRoles.get(`${guildId}:${authorId}`) ?? cachedRoles;
+            if (Array.isArray(roles) && roles.some(role => roleSet.has(role))) {
                 isListed = true;
             }
         }
@@ -111,10 +123,13 @@ definePlugin({
     },
 
     gateway: {
-        READY(data: { guilds?: { id?: string; members?: unknown }[] }) {
+        READY(data: { guilds?: { id?: string; members?: unknown }[]; merged_members?: unknown[] }) {
+            msgAuthors.clear();
+            memberRoles.clear();
             if (Array.isArray(data?.guilds)) {
-                for (const g of data.guilds) {
+                for (const [index, g] of data.guilds.entries()) {
                     recordGuildMembers(g?.id, g?.members);
+                    recordGuildMembers(g?.id, data.merged_members?.[index]);
                 }
             }
         },
@@ -151,23 +166,13 @@ definePlugin({
                 recordMember(m.guild_id, m.user.id, m.roles);
             }
         },
-        MESSAGE_CREATE(msg: Record<string, any>) {
-            cacheMessage(msg?.id, msg?.author?.id, msg?.guild_id);
-            if (typeof msg?.guild_id === "string" && typeof msg?.author?.id === "string" && msg?.member?.roles) {
-                recordMember(msg.guild_id, msg.author.id, msg.member.roles);
-            }
-            if (msg?.referenced_message?.id && msg?.referenced_message?.author?.id) {
-                cacheMessage(msg.referenced_message.id, msg.referenced_message.author.id, msg?.guild_id);
+        GUILD_MEMBER_REMOVE(m: { guild_id?: string; user?: { id?: string } }) {
+            if (typeof m?.guild_id === "string" && typeof m?.user?.id === "string") {
+                recordMember(m.guild_id, m.user.id, []);
             }
         },
-        MESSAGE_UPDATE(msg: Record<string, any>) {
-            if (msg?.id && msg?.author?.id) {
-                cacheMessage(msg.id, msg.author.id, msg.guild_id);
-            }
-            if (msg?.referenced_message?.id && msg?.referenced_message?.author?.id) {
-                cacheMessage(msg.referenced_message.id, msg.referenced_message.author.id, msg?.guild_id);
-            }
-        },
+        MESSAGE_CREATE: recordMessage,
+        MESSAGE_UPDATE: recordMessage,
     },
 
     onBeforeRestRequest(req) {
@@ -184,26 +189,15 @@ definePlugin({
         const channelId = urlMatch[1];
         const refChannelId = typeof ref.channel_id === "string" && ref.channel_id ? ref.channel_id : channelId;
         const refGuildId = typeof ref.guild_id === "string" && ref.guild_id ? ref.guild_id : undefined;
-        let target = msgAuthors.get(refId);
-        if (!target) {
-            const cached = MessageStore.getMessage(refChannelId, refId) ?? (refChannelId !== channelId ? MessageStore.getMessage(channelId, refId) : undefined);
-            const authorId = cached?.author?.id;
-            if (typeof authorId === "string") {
-                const guildId = typeof cached?.guild_id === "string"
-                    ? cached.guild_id
-                    : (refGuildId ?? (typeof ChannelStore.getChannel(refChannelId)?.guild_id === "string"
-                        ? (ChannelStore.getChannel(refChannelId)!.guild_id as string)
-                        : undefined));
-                target = { authorId, guildId };
-            }
-        } else if (!target.guildId) {
-            const chGuild = refGuildId ?? ChannelStore.getChannel(refChannelId)?.guild_id;
-            if (typeof chGuild === "string") {
-                target = { authorId: target.authorId, guildId: chGuild };
-            }
-        }
-
-        const isExempt = target ? shouldMention(target.authorId, target.guildId) : !settings.store.shouldPingListed;
+        const target = msgAuthors.get(refId);
+        const cached = !target || !memberRoles.has(`${target.guildId}:${target.authorId}`)
+            ? MessageStore.getMessage(refChannelId, refId) ?? (refChannelId !== channelId ? MessageStore.getMessage(channelId, refId) : undefined)
+            : undefined;
+        const authorId = target?.authorId ?? cached?.author?.id;
+        const guildId = target?.guildId ?? cached?.guild_id ?? refGuildId ?? ChannelStore.getChannel(refChannelId)?.guild_id;
+        const isExempt = typeof authorId === "string"
+            ? shouldMention(authorId, guildId, cached?.member?.roles)
+            : !settings.store.shouldPingListed;
         const wasSuppressed = req.body.allowed_mentions?.replied_user === false;
         const ping = settings.store.inverseShiftReply ? wasSuppressed !== isExempt : !wasSuppressed && isExempt;
 

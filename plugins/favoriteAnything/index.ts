@@ -1,6 +1,7 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { addExpressionPickerButton, updateExpressionPickerButton } from "@api/ExpressionPicker";
+import { addMessageAccessory, refreshMessageAccessories, removeMessageAccessory } from "@api/MessageAccessories";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, PermissionStore } from "@api/Stores";
@@ -74,6 +75,8 @@ interface FavoriteEntry {
 }
 
 let favorites: FavoriteEntry[] = [];
+const embedButtons = new Map<string, Map<string, FavoriteEntry>>();
+let buttonId = 0;
 let active = false;
 let currentRunId = 0;
 const cleanups: (() => void)[] = [];
@@ -167,9 +170,7 @@ function extractEntries(rawMsg: Record<string, any> | undefined, attachmentId?: 
     return found;
 }
 
-async function toggleMessageFavorites(event: Equicord.UiClickEvent, attachmentId?: string): Promise<void> {
-    const msg = await getContextMessage(event);
-    const items = extractEntries(msg, attachmentId);
+function toggleFavorites(items: FavoriteEntry[], messageId?: string): void {
     if (!items.length) return;
     const ids = new Set(items.map(entryKey));
     if ([...ids].every(id => favorites.some(f => entryKey(f) === id))) {
@@ -180,6 +181,7 @@ async function toggleMessageFavorites(event: Equicord.UiClickEvent, attachmentId
         }
     }
     persistFavorites();
+    refreshMessageAccessories(messageId);
 }
 
 function entryKey(entry: FavoriteEntry): string {
@@ -237,6 +239,7 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
     if (action.startsWith("remove:")) {
         favorites = favorites.filter(entry => entryKey(entry) !== id);
         persistFavorites();
+        refreshMessageAccessories();
     } else if (action.startsWith("pick:") && event.channelId && event.channelId !== "0") {
         const channel = ChannelStore.getChannel(event.channelId);
         if (!channel || !(channel.type === 1 || channel.type === 3 || PermissionStore.can(PermissionsBits.ATTACH_FILES, channel) || PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel))) return;
@@ -295,13 +298,50 @@ definePlugin({
                 .filter((x): x is FavoriteEntry => x !== null);
         }
 
+        addMessageAccessory("FavoriteAnything", ({ message, messageId }) => {
+            embedButtons.delete(messageId);
+            const embeds = message.message_snapshots?.[0]?.message?.embeds ?? message.embeds;
+            if (!Array.isArray(embeds) || !embeds.length) return null;
+            const items = extractEntries({ embeds }).filter(item => URL.parse(item.url)?.protocol === "https:");
+            if (!items.length) return null;
+            const buttons = new Map<string, FavoriteEntry>();
+            const saved = new Set(favorites.map(entryKey));
+            const children = items.map((item): Equicord.UiNode => {
+                const action = `favorite-embed-${++buttonId}`;
+                buttons.set(action, item);
+                const selected = saved.has(entryKey(item));
+                return {
+                    type: "button",
+                    id: action,
+                    action,
+                    icon: "icons/Star.svg",
+                    label: items.length === 1 ? "" : item.filename.slice(0, 30),
+                    tooltip: `${selected ? "Unfavorite" : "Favorite"} ${item.filename}`,
+                    variant: selected ? "primary" : "secondary",
+                    size: "small",
+                };
+            });
+            embedButtons.set(messageId, buttons);
+            if (embedButtons.size > 1000) embedButtons.delete(embedButtons.keys().next().value!);
+            return { type: "row", gap: 4, wrap: true, children };
+        }, undefined, event => {
+            const item = embedButtons.get(event.messageId ?? "")?.get(event.action ?? "");
+            if (item) toggleFavorites([item], event.messageId);
+        });
+
         cleanups.push(
             addContextMenuItem("message", {
                 icon: "icons/Star.svg",
                 id: "vc-favorite-anything",
                 label: "Favorite Attachment",
                 render({ attachmentId }) {
-                    return { onClick: event => toggleMessageFavorites(event, attachmentId) };
+                    return {
+                        async onClick(event) {
+                            const runId = currentRunId;
+                            const message = await getContextMessage(event);
+                            if (active && currentRunId === runId) toggleFavorites(extractEntries(message, attachmentId), event.messageId);
+                        },
+                    };
                 },
             }),
             addExpressionPickerButton(PICKER_ID, {
@@ -315,6 +355,8 @@ definePlugin({
     stop() {
         active = false;
         currentRunId++;
+        removeMessageAccessory("FavoriteAnything");
+        embedButtons.clear();
         while (cleanups.length) cleanups.pop()?.();
         favorites = [];
     },

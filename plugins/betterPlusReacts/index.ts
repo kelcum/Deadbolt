@@ -1,3 +1,4 @@
+import { showToast } from "@utils/native";
 import { RestAPI } from "@api/RestAPI";
 import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
@@ -7,7 +8,7 @@ const MAX_HISTORY = 50;
 const recentByChannel = new Map<string, string[]>(); // channelId -> message IDs (oldest -> newest)
 
 const PLUS_CUSTOM_RE = /^(\++)<a?:([a-zA-Z0-9_]+):(\d+)>$/;
-const PLUS_SHORTCODE_RE = /^(\++):([a-zA-Z0-9_~-]+):$/;
+const PLUS_SHORTCODE_RE = /^(\++):([a-zA-Z0-9_+~-]+):$/;
 const PLUS_UNICODE_RE = /^(\++)((?:[\p{Regional_Indicator}]{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*))$/u;
 
 function resolveShortcodeEmoji(channelId: string, name: string): string | null {
@@ -27,7 +28,8 @@ function resolveShortcodeEmoji(channelId: string, name: string): string | null {
             return encodeURIComponent(`${match.name}:${match.id}`);
         }
     }
-    return null;
+    const unicode = equicord.native.emojiForShortcode?.(needle);
+    return unicode ? encodeURIComponent(unicode) : null;
 }
 
 function compareSnowflake(a: string, b: string): number {
@@ -89,7 +91,8 @@ definePlugin({
         },
     },
 
-    onBeforeMessageSend(channelId, message) {
+    onBeforeMessageSend(channelId, message, options, props) {
+        if (options?.uploads?.length || props?.uploads?.length || props?.hasStickers || message.stickerIds?.length) return;
         const raw = message.content?.trim();
         if (!raw || !raw.startsWith("+")) return;
 
@@ -116,11 +119,14 @@ definePlugin({
         }
 
         const list = getOrderedChannelMessageIds(channelId);
-        if (list.length < count) return { cancel: true };
+        if (list.length < count) {
+            showToast?.("No matching message in recent history", "danger");
+            return { cancel: true };
+        }
         const targetId = list[list.length - count];
         void RestAPI.put({
             url: `/channels/${channelId}/messages/${targetId}/reactions/${encodedEmoji}/@me`,
-        }).catch(() => { });
+        }).catch(() => showToast?.("Could not add reaction", "danger"));
         return { cancel: true };
     },
 });

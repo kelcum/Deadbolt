@@ -40,6 +40,7 @@ struct Element {
 #[derive(Default)]
 struct Frame {
     window: usize,
+    native_window: usize,
     painted: bool,
     overlays: Vec<Overlay>,
     elements: Vec<Element>,
@@ -189,6 +190,7 @@ pub(super) fn draw<T>(window: usize, focus_available: bool, cache_refs: bool, dr
     let restore = Restore(
         CURRENT.replace(Some(Frame {
             window,
+            native_window: if cfg!(windows) { 0 } else { window },
             provider_budget: Duration::from_millis(4),
             focus: tracks_focus.then(FocusFrame::default),
             tracks_transitions,
@@ -245,12 +247,23 @@ pub(super) fn is_generated(drawable: usize) -> bool {
     })
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn replace_native_window(window: usize) -> usize {
+    CURRENT.with_borrow_mut(|current| {
+        current
+            .as_mut()
+            .map_or(0, |frame| std::mem::replace(&mut frame.native_window, window))
+    })
+}
+
 pub(super) fn css_zoom() -> f32 {
-    let Some(window) = CURRENT.with_borrow(|frame| frame.as_ref().map(|f| f.window)) else {
+    let Some(window) = CURRENT.with_borrow(|frame| frame.as_ref().map(|f| f.native_window)) else {
         return 1.0;
     };
-    // SAFETY: the frame borrows the Window until draw returns.
-    unsafe { super::surface_scene::css_zoom(window) }.unwrap_or_else(super::locate::zoom)
+    if window == 0 {
+        return super::locate::zoom();
+    }
+    super::surface_scene::css_zoom().unwrap_or_else(super::locate::zoom)
 }
 
 pub(super) fn drawing() -> bool {
@@ -453,6 +466,18 @@ pub(super) fn hovered_style_targets(window: usize, ids: impl Iterator<Item = usi
             Some(targets) => HoveredStyleTargets::Actors(targets.hovered_actors(ids)),
             None => HoveredStyleTargets::Hitboxes(ids.collect()),
         }
+    })
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn platform_window(native: usize) -> Option<usize> {
+    WINDOWS.with_borrow(|windows| {
+        windows.iter().find_map(|(&window, view)| {
+            view.targets
+                .as_ref()
+                .filter(|targets| targets.native_window == native)
+                .map(|_| window)
+        })
     })
 }
 
@@ -949,6 +974,7 @@ fn surface_focus_styles_follow_the_registered_target_without_callback_subscripti
         hover_actor: false,
         id: ElementId::Surface(11),
         native_id: "channel-header".into(),
+        native_key: None,
         surface: "headerBar",
         bounds: [0.0; 4],
         parent: None,
@@ -958,6 +984,7 @@ fn surface_focus_styles_follow_the_registered_target_without_callback_subscripti
         hover_actor: false,
         id: ElementId::Descendant(19),
         native_id: "search".into(),
+        native_key: None,
         surface: "headerBar",
         bounds: [0.0; 4],
         parent: Some(std::sync::Arc::new(root)),

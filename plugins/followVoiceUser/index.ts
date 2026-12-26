@@ -47,7 +47,8 @@ definePlugin({
                 label: "Follow User",
                 checked: followed?.userId === userId,
                 onClick() {
-                    followed = followed?.userId === userId ? null : { userId, lastChannelId: null };
+                    const channel = VoiceStateStore.getVoiceStateForUser(userId)?.channel_id;
+                    followed = followed?.userId === userId ? null : { userId, lastChannelId: channel ?? null };
                 },
             }]);
         },
@@ -58,37 +59,40 @@ definePlugin({
     },
 
     gateway: {
+        READY() {
+            followed = null;
+        },
         VOICE_STATE_UPDATE(vs: { user_id?: string | number; channel_id?: string | null; guild_id?: string | null }) {
             const uid = vs?.user_id !== undefined ? String(vs.user_id) : "";
-            if (!followed || uid !== followed.userId) return;
-            if (!isFriend(followed.userId)) return;
+            if (!followed || uid !== followed.userId || vs.channel_id === undefined) return;
+            if (!isFriend(uid)) {
+                followed = null;
+                return;
+            }
             const me = UserStore.getCurrentUser();
             const myState = me?.id ? VoiceStateStore.getVoiceStateForUser(me.id) : undefined;
+            const previous = followed.lastChannelId;
+            if (vs.channel_id === null) followed.lastChannelId = null;
             if (settings.store.onlyWhenInVoice && !myState?.channel_id) return;
 
-            if (vs.channel_id && vs.channel_id !== followed.lastChannelId) {
+            if (vs.channel_id === previous) return;
+            if (vs.channel_id === null && (!settings.store.leaveWhenUserLeaves || previous !== myState?.channel_id)) return;
+            if (vs.channel_id === myState?.channel_id) {
                 followed.lastChannelId = vs.channel_id;
-                if (vs.channel_id === myState?.channel_id) return;
-                try {
-                    sendGatewayPayload(4, {
-                        guild_id: vs.guild_id ?? null,
-                        channel_id: vs.channel_id,
-                        self_mute: Boolean(myState?.self_mute),
-                        self_deaf: Boolean(myState?.self_deaf),
-                    });
-                } catch {}
-            } else if (!vs.channel_id) {
-                followed.lastChannelId = null;
-                if (!settings.store.leaveWhenUserLeaves || !myState?.channel_id) return;
-                try {
-                    sendGatewayPayload(4, {
-                        guild_id: myState.guild_id ?? null,
-                        channel_id: null,
-                        self_mute: Boolean(myState.self_mute),
-                        self_deaf: Boolean(myState.self_deaf),
-                    });
-                } catch {}
+                return;
             }
+            try {
+                sendGatewayPayload(4, {
+                    guild_id: (vs.channel_id ? vs.guild_id : myState?.guild_id) ?? null,
+                    channel_id: vs.channel_id,
+                    self_mute: Boolean(myState?.self_mute),
+                    self_deaf: Boolean(myState?.self_deaf),
+                });
+                followed.lastChannelId = vs.channel_id;
+            } catch {}
+        },
+        RELATIONSHIP_UPDATE(data: { id?: string; type?: number }) {
+            if (followed && data.id === followed.userId && data.type !== 1) followed = null;
         },
         RELATIONSHIP_REMOVE(data: { id?: string | number }) {
             const removedId = data?.id !== undefined ? String(data.id) : "";

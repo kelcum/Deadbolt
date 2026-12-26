@@ -299,7 +299,7 @@ impl fmt::Display for Uncached {
 }
 
 const ANSWERS_MAGIC: &[u8; 5] = b"EQLA\x01";
-const ANSWERS_MAX: usize = 4096;
+const ANSWERS_MAX: usize = 8192;
 const ANSWER_NEEDLE_MAX: usize = 4096;
 const SEARCH_RULES: u32 = {
     let source = include_bytes!("image.rs");
@@ -2981,6 +2981,17 @@ mod tests {
         assert!(image.lea_refs(image.base + 0x2100).is_empty());
         assert_eq!(image.lea_refs(image.base + 0x2300), [image.base + 0x1040]);
         assert!(image.snapshot().is_some());
+    }
+
+    #[test]
+    fn saved_answers_round_trip_past_four_thousand_entries() {
+        let mut memory = amd64_image(0x2100);
+        let image = loaded(&mut memory);
+        for i in 0..=4096u32 {
+            image.remember(super::Query::Find(i.to_le_bytes().to_vec()), &[]);
+        }
+        let saved = image.snapshot().unwrap();
+        assert_eq!(image.restore(&saved), Ok(4097));
     }
 
     #[test]

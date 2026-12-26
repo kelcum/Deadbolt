@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::locate::{external_callees_of, follow_tail_branches, unique_caller};
 use crate::api::settings_model;
@@ -10,6 +11,9 @@ use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image, Slots};
 use crate::utils::ops::{Op, Target};
 
+static SHARED_CLIENT: AtomicBool = AtomicBool::new(false);
+static LAST_GUILD: AtomicU64 = AtomicU64::new(0);
+static EXPANDED: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 static TOGGLE_FOLDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SET_FOLDER_EXP_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static COLLAPSE_ALL_FOLDERS_FN: AtomicUsize = AtomicUsize::new(0);
@@ -364,6 +368,116 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
     })
 }
 
+#[derive(Debug, PartialEq)]
+enum FolderAction {
+    CollapseAll,
+    Expand(u64, bool),
+}
+
+fn folder_action(
+    folders: &serde_json::Value,
+    guild: u64,
+    expanded: &BTreeSet<u64>,
+    close_all: bool,
+    close_server: bool,
+    force_open: bool,
+) -> Option<FolderAction> {
+    let guild = guild.to_string();
+    let folder = folders.as_array()?.iter().find(|f| {
+        f["guildIds"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == &guild))
+    })?;
+    let Some(id) = folder.get("id").filter(|id| !id.is_null()) else {
+        return close_all.then_some(FolderAction::CollapseAll);
+    };
+    let id = id["value"].as_str()?.parse::<i64>().ok()? as u64;
+    if id == 0 {
+        return None;
+    }
+    let open = expanded.contains(&id);
+    if force_open && !open {
+        return Some(FolderAction::Expand(id, true));
+    }
+    close_server.then_some(FolderAction::Expand(id, false))
+}
+
+pub(super) fn check_client(image: &Image, show: usize, collapse: usize) -> bool {
+    let mut target = collapse;
+    for _ in 0..2 {
+        let [site] = image.callers(target)[..] else {
+            return false;
+        };
+        let Some(caller) = image.function_start(site) else {
+            return false;
+        };
+        if caller == site {
+            target = caller;
+            continue;
+        }
+        let calls = image.callees(caller, Callees::DIRECT_AND_SLOT_CALLS);
+        let Some(pair) = calls.windows(2).find(|pair| pair[1] == target) else {
+            return false;
+        };
+        return image.callees(show, Callees::DIRECT_AND_SLOT_CALLS).contains(&pair[0]);
+    }
+    false
+}
+
+pub(super) fn prepare_selection(image: &Image, show: usize) {
+    let collapse = COLLAPSE_ALL_FOLDERS_FN.load(Ordering::Acquire);
+    if collapse != 0 && SET_FOLDER_EXP_TRAMP.load(Ordering::Acquire) != 0 {
+        if !check_client(image, show, collapse) {
+            crate::log("BetterFolders: could not verify the channel selection client");
+            return;
+        }
+        SHARED_CLIENT.store(true, Ordering::Release);
+    }
+}
+
+pub(super) unsafe fn select_channel(client: *mut c_void, channel: u64) {
+    if !SHARED_CLIENT.load(Ordering::Acquire)
+        || client.is_null()
+        || !settings_model::get_or("plugins.BetterFolders.enabled", false)
+    {
+        return;
+    }
+    let close_all = settings_model::get_or("plugins.BetterFolders.closeAllFolders", false);
+    let close_server = settings_model::get_or("plugins.BetterFolders.closeServerFolder", false);
+    let force_open = settings_model::get_or("plugins.BetterFolders.forceOpen", false);
+    if !close_all && !close_server && !force_open {
+        return;
+    }
+    let guild = crate::api::state::channel_guild_id(channel).unwrap_or_default();
+    if LAST_GUILD.swap(guild, Ordering::Relaxed) == guild || guild == 0 {
+        return;
+    }
+    let folders = crate::plugin_api::user_settings::get_setting("guildFolders", "folders");
+    let action = folder_action(
+        &folders,
+        guild,
+        &EXPANDED.lock().unwrap_or_else(|err| err.into_inner()),
+        close_all,
+        close_server,
+        force_open,
+    );
+    match action {
+        Some(FolderAction::CollapseAll) => collapse_all(client),
+        Some(FolderAction::Expand(id, open)) => set_guild_folder_expanded_detour(client, id, open as u8),
+        None => {}
+    }
+}
+
+fn collapse_all(client: *mut c_void) {
+    let collapse = COLLAPSE_ALL_FOLDERS_FN.load(Ordering::Acquire);
+    if collapse != 0 {
+        EXPANDED.lock().unwrap_or_else(|err| err.into_inner()).clear();
+        // SAFETY: the folder hooks and channel selection borrow the same Phoenix client.
+        let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(collapse) };
+        f(client);
+    }
+}
+
 fn better_folders_close_others() -> bool {
     settings_model::get_or("plugins.BetterFolders.enabled", false)
         && settings_model::get_or("plugins.BetterFolders.closeOthers", false)
@@ -371,11 +485,7 @@ fn better_folders_close_others() -> bool {
 
 extern "C" fn toggle_guild_folder_detour(client: *mut c_void, folder_id: u64, was_expanded: u8) -> u8 {
     if was_expanded == 0 && !client.is_null() && better_folders_close_others() {
-        let collapse = COLLAPSE_ALL_FOLDERS_FN.load(Ordering::Acquire);
-        if collapse != 0 {
-            let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(collapse) };
-            f(client);
-        }
+        collapse_all(client);
     }
     let orig = TOGGLE_FOLDER_TRAMP.load(Ordering::Acquire);
     let f: extern "C" fn(*mut c_void, u64, u8) -> u8 = unsafe { std::mem::transmute(orig) };
@@ -384,15 +494,17 @@ extern "C" fn toggle_guild_folder_detour(client: *mut c_void, folder_id: u64, wa
 
 extern "C" fn set_guild_folder_expanded_detour(client: *mut c_void, folder_id: u64, expanded: u8) {
     if expanded != 0 && !client.is_null() && better_folders_close_others() {
-        let collapse = COLLAPSE_ALL_FOLDERS_FN.load(Ordering::Acquire);
-        if collapse != 0 {
-            let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(collapse) };
-            f(client);
-        }
+        collapse_all(client);
     }
     let orig = SET_FOLDER_EXP_TRAMP.load(Ordering::Acquire);
     let f: extern "C" fn(*mut c_void, u64, u8) = unsafe { std::mem::transmute(orig) };
     f(client, folder_id, expanded);
+    let mut folders = EXPANDED.lock().unwrap_or_else(|err| err.into_inner());
+    if expanded == 0 {
+        folders.remove(&folder_id);
+    } else {
+        folders.insert(folder_id);
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -471,6 +583,37 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_options_distinguish_expanded_folders_from_ungrouped_servers() {
+        use FolderAction::{CollapseAll, Expand};
+        let folders = serde_json::json!([
+            {"guildIds":["9","10"], "id":{"value":"-4"}},
+            {"guildIds":["11"]}
+        ]);
+        let id = (-4i64) as u64;
+        let closed = BTreeSet::new();
+        let open = BTreeSet::from([id]);
+        assert_eq!(folder_action(&folders, 12, &open, true, false, false), None);
+        assert_eq!(folder_action(&folders, 9, &closed, true, false, false), None);
+        assert_eq!(
+            folder_action(&folders, 11, &open, true, false, false),
+            Some(CollapseAll)
+        );
+        assert_eq!(
+            folder_action(&folders, 9, &closed, false, true, true),
+            Some(Expand(id, true))
+        );
+        assert_eq!(
+            folder_action(&folders, 10, &open, false, true, true),
+            Some(Expand(id, false))
+        );
+        assert_eq!(folder_action(&folders, 10, &open, false, false, true), None);
+        assert_eq!(
+            folder_action(&folders, 10, &closed, false, true, false),
+            Some(Expand(id, false))
+        );
+    }
 
     #[test]
     fn locates_the_x86_sites() {

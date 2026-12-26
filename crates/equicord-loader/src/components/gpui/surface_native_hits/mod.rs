@@ -208,13 +208,28 @@ fn x64_windows_vector(image: &Image, code: &[Instruction]) -> Option<(usize, usi
                     && id.memory_index() != Register::None
                     && id.memory_displacement64() == 0
                     && id.memory_size().size() == size_of::<usize>()
-                    && tail[copy + 1..].iter().take(4).any(|rect| {
-                        rect.mnemonic() == Mnemonic::Movups
-                            && rect.op1_kind() == OpKind::Memory
-                            && rect.memory_base() == address
-                            && rect.memory_index() == id.memory_index()
-                            && rect.memory_displacement64() == size_of::<usize>() as u64
-                    })
+                    && {
+                        let fields = &tail[copy + 1..];
+                        let reads = |ins: &Instruction, offset, width| {
+                            ins.op1_kind() == OpKind::Memory
+                                && ins.memory_base() == address
+                                && ins.memory_index() == id.memory_index()
+                                && ins.memory_displacement64() == offset
+                                && ins.memory_size().size() == width
+                        };
+                        // A Hitbox has bounds and a clip rectangle followed
+                        // by a byte of behavior. Other vectors also copy an
+                        // ID and one rectangle in the same reuse function.
+                        [8, 24].into_iter().all(|offset| {
+                            fields
+                                .iter()
+                                .take(6)
+                                .any(|ins| ins.mnemonic() == Mnemonic::Movups && reads(ins, offset, 16))
+                        }) && fields
+                            .iter()
+                            .take(6)
+                            .any(|ins| ins.mnemonic() == Mnemonic::Movzx && reads(ins, 40, 1))
+                    }
             }))
         .then_some((storage, stride))
     });

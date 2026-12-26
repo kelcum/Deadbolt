@@ -1,7 +1,7 @@
 import { sendGatewayPayload } from "@api/Gateway";
 import { dismissNotice, getCurrentNotice, listNotices, showNotice } from "@api/Notices";
 import { definePluginSettings } from "@api/Settings";
-import { PresenceStore } from "@api/Stores";
+import { PresenceStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -36,6 +36,16 @@ const BACK_ONLINE_MESSAGE = "Welcome back! Click the button to go online. Click 
 let manualOnlineConfirmed = false;
 let idleSince: number | null = null;
 let remainNoticeId: string | null = null;
+let pendingIdle: number | undefined;
+
+function resetIdle() {
+    clearTimeout(pendingIdle);
+    pendingIdle = undefined;
+    if (remainNoticeId) dismissNotice(remainNoticeId);
+    remainNoticeId = null;
+    idleSince = null;
+    manualOnlineConfirmed = false;
+}
 
 function confirmBackOnline(): void {
     manualOnlineConfirmed = true;
@@ -63,45 +73,54 @@ definePlugin({
     isVencord: true,
     settings,
 
-    start() {
-        manualOnlineConfirmed = false;
-        idleSince = null;
-        remainNoticeId = null;
-    },
+    stop: resetIdle,
 
-    stop() {
-        if (remainNoticeId) {
-            dismissNotice(remainNoticeId);
-            remainNoticeId = null;
-        }
-        idleSince = null;
-        manualOnlineConfirmed = false;
+    gateway: {
+        READY: resetIdle,
     },
 
     gatewaySendBefore: {
         PRESENCE_UPDATE(d: Record<string, any>) {
             if (!d || typeof d !== "object") return;
             const timeoutMinutes = Number(settings.store.idleTimeout ?? 10);
-
-            // Auto-idle disabled (0): block automatic afk/idle transitions
-            if (timeoutMinutes === 0 && (d.afk === true || (d.status === "idle" && d.since != null))) {
-                d.afk = false;
-                if (d.status === "idle") d.status = "online";
+            if (timeoutMinutes === 0) {
+                resetIdle();
+                if (d.status !== "idle" || (d.afk !== true && d.since == null)) return;
+                d.status = "online";
                 d.since = null;
                 return d;
             }
 
-            // Custom timeout > 0: track idle start and gate premature idle transitions
-            if (d.status === "idle" || d.afk === true) {
+            if (d.status !== "online" && d.status !== "idle") {
+                resetIdle();
+                return;
+            }
+
+            clearTimeout(pendingIdle);
+            pendingIdle = undefined;
+            if (d.status === "idle") {
                 const now = Date.now();
-                const thresholdMs = timeoutMinutes * 60_000;
-                if (d.since && typeof d.since === "number" && now - d.since < thresholdMs) {
+                const since = typeof d.since === "number" && d.since > 0 && d.since <= now ? d.since : null;
+                const remaining = since === null ? 0 : since + timeoutMinutes * 60_000 - now;
+                if (since !== null && remaining > 0) {
+                    const idle = { ...d };
+                    const account = UserStore.getCurrentUser()?.id;
+                    pendingIdle = setTimeout(() => {
+                        pendingIdle = undefined;
+                        if (!account || UserStore.getCurrentUser()?.id !== account) return;
+                        const current = PresenceStore.getStatus();
+                        if (current?.status === "invisible" || current?.status === "dnd") return;
+                        try {
+                            sendGatewayPayload(3, { ...idle, activities: current?.activities ?? idle.activities });
+                            idleSince = since;
+                            manualOnlineConfirmed = false;
+                        } catch {}
+                    }, remaining);
                     d.status = "online";
-                    d.afk = false;
                     d.since = null;
                     return d;
                 }
-                if (idleSince === null) idleSince = now;
+                idleSince ??= since ?? now;
                 manualOnlineConfirmed = false;
                 return;
             }
@@ -118,7 +137,6 @@ definePlugin({
                 }
                 if (!manualOnlineConfirmed) {
                     d.status = "idle";
-                    d.afk = true;
                     d.since = idleSince;
                     const alreadyQueued =
                         getCurrentNotice()?.message === BACK_ONLINE_MESSAGE ||

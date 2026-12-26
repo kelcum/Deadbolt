@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { existsSync } from "fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "fs/promises";
-import { join } from "path";
+import { basename, join } from "path";
 import { runInNewContext } from "vm";
 import { bundleQuickCss } from "./bundleQuickCss.ts";
 
@@ -40,17 +40,20 @@ function metadata(dir: string, code: string): Equicord.Manifest {
 }
 
 // Nothing in dist/plugins is touched until every plugin has bundled.
-const bundles = await Promise.all(names.map(async dir => {
-    const result = await build({
-        entryPoints: [join(root, dir, "index.ts")],
-        bundle: true,
-        write: false,
-        format: "iife",
-        target: "es2023",
-        charset: "utf8",
-        logLevel: "warning",
-    });
-    const code = result.outputFiles[0].text;
+const result = await build({
+    entryPoints: Object.fromEntries(names.map(dir => [dir, join(root, dir, "index.ts")])),
+    outdir: out,
+    bundle: true,
+    write: false,
+    format: "iife",
+    target: "es2023",
+    define: { EQUICORD_TIME_ZONES: JSON.stringify(Intl.supportedValuesOf("timeZone").join("|")) },
+    charset: "utf8",
+    logLevel: "warning",
+});
+const bundles = result.outputFiles.map(file => {
+    const dir = basename(file.path, ".js");
+    const code = file.text;
     const plugin = metadata(dir, code);
     const sanitizeHeader = (value: string) => value.replace(/[\r\n]+/g, " ");
     const header = [
@@ -60,12 +63,13 @@ const bundles = await Promise.all(names.map(async dir => {
         ...plugin.tags?.length ? [["tags", sanitizeHeader(plugin.tags.join(", "))]] : [],
         ["enabled", plugin.enabledByDefault ?? false],
         ...plugin.required ? [["required", true]] : [],
+        ...plugin.requiresRestart ? [["requiresRestart", true]] : [],
         ...plugin.isVencord ? [["vencord", true]] : [],
         ...plugin.isModified ? [["modified", true]] : [],
         ...(plugin.patches ?? []).map(patch => ["patch", JSON.stringify(patch)]),
     ];
     return [`${dir}.js`, header.map(([field, value]) => `// @${field} ${value}\n`).join("") + code];
-}));
+});
 
 await mkdir(out, { recursive: true });
 const wanted = new Set(bundles.map(([file]) => file));

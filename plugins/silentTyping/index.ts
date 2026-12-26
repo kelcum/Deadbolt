@@ -1,8 +1,9 @@
 import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import { findGroupChildrenByChildId } from "@api/ContextMenu";
+import { refreshMemberListDecorators } from "@api/MemberListDecorators";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, MessageStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { ChannelStore, MessageStore, SelectedChannelStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { setSilentTyping } from "@utils/native";
@@ -19,16 +20,19 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Hide other users' typing indicators from above the chat bar.",
         default: false,
+        onChange: refreshIndicators,
     },
     hideMembersListTypingIndicators: {
         type: OptionType.BOOLEAN,
         description: "Hide other users' typing indicators from the members list.",
         default: false,
+        onChange: refreshIndicators,
     },
     hideDmListTypingIndicators: {
         type: OptionType.BOOLEAN,
         description: "Hide typing indicators on conversations in the Direct Messages list.",
         default: false,
+        onChange: refreshIndicators,
     },
     chatIcon: {
         type: OptionType.BOOLEAN,
@@ -114,6 +118,35 @@ let lastChannelId: string | undefined;
 let removeButton: (() => void) | undefined;
 let refreshTimer: number | undefined;
 const lastSentByChannel = new Map<string, number>();
+const typing = new Map<string, { channel: string; name: string; expires: number }>();
+let expiry: number | undefined;
+let removeIndicator: (() => void) | undefined;
+
+function refreshIndicators() {
+    clearTimeout(expiry);
+    const now = Date.now();
+    let next = Infinity;
+    const names: string[] = [];
+    for (const [key, entry] of typing) {
+        if (entry.expires <= now) {
+            typing.delete(key);
+            continue;
+        }
+        next = Math.min(next, entry.expires);
+        if (entry.channel === lastChannelId) names.push(entry.name);
+    }
+    if (next < Infinity) expiry = setTimeout(refreshIndicators, next - now);
+    refreshMemberListDecorators();
+    if (settings.store.hideChatBoxTypingIndicators || !names.length) {
+        removeIndicator?.();
+        removeIndicator = undefined;
+        return;
+    }
+    const text = names.length === 1 ? `${names[0]} is typing...` : `${names.length} people are typing...`;
+    const node = { type: "text", text, color: "muted", size: 12 } as const;
+    if (removeIndicator) updateChatBarButton("silent-typing-users", { node });
+    else removeIndicator = addChatBarButton("silent-typing-users", { chat: "main", node });
+}
 
 function getEffectiveList(): string[] {
     const raw = settings.store.defaultHidden ? settings.store.disabledLocations : settings.store.enabledLocations;
@@ -282,6 +315,15 @@ definePlugin({
     isModified: true,
     tags: ["Chat", "Privacy"],
     settings,
+    renderMemberListDecorator({ type, user, channel }) {
+        if (!typing.size) return;
+        const dm = type === "dm";
+        if (dm ? settings.store.hideDmListTypingIndicators : settings.store.hideMembersListTypingIndicators) return;
+        const entry = dm
+            ? Array.from(typing.values()).find(item => item.channel === channel?.id)
+            : typing.get(`${lastChannelId}:${user?.id}`);
+        if (entry) return { text: "•••", color: "brand", tooltip: `${entry.name} is typing...` };
+    },
     contextMenus: {
         "textarea-context"(children) {
             if (!settings.store.chatContextMenu) return;
@@ -303,10 +345,13 @@ definePlugin({
         },
     },
     start() {
+        lastChannelId = SelectedChannelStore.getChannelId() ?? undefined;
         syncSlots();
         refresh();
     },
     stop() {
+        typing.clear();
+        refreshIndicators();
         clearTimeout(refreshTimer);
         refreshTimer = undefined;
         removeButton?.();
@@ -381,7 +426,8 @@ definePlugin({
                     }
                 }
 
-                const booleans: [string, "hideMembersListTypingIndicators" | "hideDmListTypingIndicators" | "chatIcon" | "chatContextMenu" | "defaultHidden"][] = [
+                const booleans: [string, "hideChatBoxTypingIndicators" | "hideMembersListTypingIndicators" | "hideDmListTypingIndicators" | "chatIcon" | "chatContextMenu" | "defaultHidden"][] = [
+                    ["chat-bar-indicators", "hideChatBoxTypingIndicators"],
                     ["members-list-indicators", "hideMembersListTypingIndicators"],
                     ["dm-list-indicators", "hideDmListTypingIndicators"],
                     ["chat-icon", "chatIcon"],
@@ -415,19 +461,38 @@ definePlugin({
         },
         TYPING_START(data) {
             const { hideChatBoxTypingIndicators, hideMembersListTypingIndicators, hideDmListTypingIndicators } = settings.store;
-            if (data?.guild_id) {
-                if (hideChatBoxTypingIndicators || hideMembersListTypingIndicators) return false;
-            } else {
-                if (hideChatBoxTypingIndicators || hideDmListTypingIndicators) return false;
-            }
+            if (!hideChatBoxTypingIndicators && !hideMembersListTypingIndicators && !hideDmListTypingIndicators) return;
+            const channel = data?.channel_id;
+            const user = data?.user_id;
+            if (!channel || !user) return;
+            const guild = data.guild_id ?? ChannelStore.getChannel(channel)?.guild_id;
+            const hideList = guild ? hideMembersListTypingIndicators : hideDmListTypingIndicators;
+            if (!hideChatBoxTypingIndicators && !hideList) return;
+            if (hideChatBoxTypingIndicators && hideList) return false;
+            if (user === UserStore.getCurrentUser()?.id) return false;
+            const author = data.member?.user ?? UserStore.getUser(user);
+            const name = data.member?.nick || author?.global_name || author?.username || "Someone";
+            typing.set(`${channel}:${user}`, { channel, name, expires: Date.now() + 10000 });
+            refreshIndicators();
+            return false;
         },
     },
     gateway: {
+        READY() {
+            typing.clear();
+            refreshIndicators();
+        },
+        "equicord:channel-select"({ channelId }) {
+            lastChannelId = channelId;
+            if (typing.size) refreshIndicators();
+            if (removeButton) updateChatBarButton("silent-typing", buttonState());
+        },
         VOICE_STATE_UPDATE(state) {
             if (!settings.store.alwaysEnableInActiveVoiceChat) return;
             if (state?.user_id === UserStore.getCurrentUser()?.id) refresh();
         },
         MESSAGE_CREATE(message) {
+            if (typing.delete(`${message.channel_id}:${message.author?.id}`)) refreshIndicators();
             if (message.author?.id !== UserStore.getCurrentUser()?.id) return;
             if (typeof message.channel_id === "string") {
                 const ts = typeof message.timestamp === "number"

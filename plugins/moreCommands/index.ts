@@ -1,7 +1,10 @@
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, OptionalMessageOption, RequiredMessageOption, sendBotMessage } from "@api/Commands";
+import { saveBytes } from "@api/Files";
+import { canvas, decode, encodeGif, encodePng } from "@api/Images";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
-import { DraftType, UploadAttachmentStore, UploadManager, UserStore } from "@api/Stores";
+import { UserStore } from "@api/Stores";
+import { commandImage } from "@utils/commandImage";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { getDebugInfo } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -140,6 +143,68 @@ function uwuify(message: string): string {
         answer += replaced ? next : w.replace(/n(?=[aeo])/g, "ny").replace(/l|r/g, "w");
     }
     return `${answer} ${endings[Math.floor(Math.random() * endings.length)]}`;
+}
+
+interface CloudUser {
+    member: { id: string; avatar?: string };
+    affinity: number;
+}
+
+let generation = 0;
+
+async function saveFriendCloud(users: CloudUser[], token: number) {
+    const high = users[0].affinity;
+    const low = users[users.length - 1].affinity;
+    const layers: { image: Equicord.ImageFrame; x: number; y: number; width: number; height: number }[] = [];
+    for (const { member, affinity } of users) {
+        if (token !== generation) return;
+        const path = member.avatar
+            ? "avatars/" + member.id + "/" + member.avatar + ".webp?size=256"
+            : "embed/avatars/" + Number(BigInt(member.id) % 5n) + ".png";
+        let image: Equicord.ImageFrame;
+        try {
+            const response = await fetch("https://cdn.discordapp.com/" + path);
+            if (!response.ok) continue;
+            [image] = await decode(await response.bytes());
+            if (!image) continue;
+        } catch {
+            continue;
+        }
+        const { width, height, data } = image;
+        for (let y = 0; y < height; y++) {
+            const normalized = (2 * y + 1) / height - 1;
+            const edge = Math.round(width * (1 - Math.sqrt(1 - normalized ** 2)) / 2);
+            for (let x = 0; x < edge; x++) {
+                data[4 * (y * width + x) + 3] = 0;
+                data[4 * (y * width + width - x - 1) + 3] = 0;
+            }
+        }
+        const size = high === low ? 180 : Math.round(120 + 120 * (affinity - low) / (high - low));
+        // Place the highest affinity first and search outwards for a free circle.
+        for (let step = 0; ; step++) {
+            const radius = 18 * Math.sqrt(step);
+            const x = Math.round(radius * Math.cos(step * 2.4) - size / 2);
+            const y = Math.round(radius * Math.sin(step * 2.4) - size / 2);
+            if (layers.some(layer => {
+                const delta = (size - layer.width) / 2;
+                return (x - layer.x + delta) ** 2 + (y - layer.y + delta) ** 2 < ((size + layer.width) / 2 + 4) ** 2;
+            })) continue;
+            layers.push({ image, x, y, width: size, height: size });
+            break;
+        }
+    }
+    if (token !== generation) return;
+    if (!layers.length) throw new Error("Could not load any avatars.");
+    const left = Math.min(...layers.map(item => item.x)) - 8;
+    const top = Math.min(...layers.map(item => item.y)) - 8;
+    for (const item of layers) {
+        item.x -= left;
+        item.y -= top;
+    }
+    const width = Math.max(...layers.map(item => item.x + item.width)) + 8;
+    const height = Math.max(...layers.map(item => item.y + item.height)) + 8;
+    const bytes = await encodePng(await canvas(width, height, layers));
+    if (generation === token) await saveBytes("friendcloud.png", bytes);
 }
 
 function calculateAffinityScore(affinity: Record<string, any>): number {
@@ -554,9 +619,10 @@ const coreCommands: Equicord.SlashCommand[] = [
             },
         ],
         execute: async (opts, ctx) => {
+            const token = generation;
             const count = findOption(opts, "count", 25);
-            if (!count) {
-                sendBotMessage(ctx.channel.id, { content: "The count must be 1 or higher!" });
+            if (!Number.isInteger(count) || count < 1 || count > 120) {
+                sendBotMessage(ctx.channel.id, { content: "Choose between 1 and 120 users." });
                 return;
             }
             try {
@@ -567,16 +633,15 @@ const coreCommands: Equicord.SlashCommand[] = [
                     return;
                 }
                 const users = affinities
-                    .map((e: any) => ({ member: UserStore.getUser(String(e.user_id ?? e.otherUserId)), affinity: calculateAffinityScore(e) }))
-                    .filter(x => x.member?.id)
+                    .map((e: any) => ({ member: UserStore.getUser(String(e.user_id ?? e.other_user_id ?? e.otherUserId)), affinity: calculateAffinityScore(e) }))
+                    .filter((x): x is CloudUser => typeof x.member?.id === "string" && Number.isFinite(x.affinity))
                     .sort((a, b) => b.affinity - a.affinity)
                     .slice(0, count);
                 if (!users.length) {
                     sendBotMessage(ctx.channel.id, { content: `No valid users found in affinities. ${PRIVACY_SETTINGS_HINT}` });
                     return;
                 }
-                const lines = users.map((u, idx) => `${idx + 1}. ${u.member!.global_name || u.member!.username} (${u.affinity})`);
-                sendBotMessage(ctx.channel.id, { content: `Top ${users.length} interacted users:\n${lines.join("\n")}` });
+                await saveFriendCloud(users, token);
             } catch (e: unknown) {
                 if (e instanceof Error) sendBotMessage(ctx.channel.id, { content: e.message });
             }
@@ -603,18 +668,24 @@ const coreCommands: Equicord.SlashCommand[] = [
                 type: ApplicationCommandOptionType.INTEGER,
             },
         ],
-        execute: (opts, ctx) => {
-            const image = UploadAttachmentStore.getUpload(ctx.channel.id, "image", DraftType.SlashCommand);
-            UploadManager.clearAll(ctx.channel.id, DraftType.SlashCommand);
-            if (!image) {
-                sendBotMessage(ctx.channel.id, { content: "No Image specified!" });
-                return;
+        async execute(opts, ctx) {
+            try {
+                const token = generation;
+                const image = await commandImage(ctx.channel.id);
+                if (!image) return;
+                const w = findOption(opts, "width", undefined);
+                const h = findOption(opts, "height", undefined);
+                const width = w ?? (h === undefined ? image.width : Math.round(image.width * h / image.height));
+                const height = h ?? (w === undefined ? image.height : Math.round(image.height * w / image.width));
+                if (![width, height].every(n => Number.isInteger(n) && n > 0) || width * height > 4096 ** 2 || Math.max(width, height) > 65535) {
+                    throw new Error("Invalid GIF dimensions. Use positive dimensions up to 16 megapixels.");
+                }
+                const frame = await canvas(width, height, [{ image, x: 0, y: 0, width, height }]);
+                const bytes = await encodeGif([frame]);
+                if (generation === token) await saveBytes("image.gif", bytes);
+            } catch (error) {
+                sendBotMessage(ctx.channel.id, { content: String(error) });
             }
-            if (!image.isImage) {
-                sendBotMessage(ctx.channel.id, { content: "Upload is not an image" });
-                return;
-            }
-            sendBotMessage(ctx.channel.id, { content: "Image-to-GIF canvas encoding is not available in Phoenix native runtime." });
         },
     },
 ];
@@ -631,6 +702,10 @@ definePlugin({
 
     start() {
         startedAt = Date.now();
+    },
+
+    stop() {
+        generation++;
     },
 
     onBeforeMessageSend(_channelId, message) {

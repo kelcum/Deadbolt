@@ -67,6 +67,17 @@ jobs:
             - name: Build
               run: cargo build --release
 
+            - name: Build with pinned Rushc
+              if: hashFiles('rushc.json') != ''
+              env:
+                  RUSTC: missing-rustc
+              run: node scripts/rushc.mjs --release
+
+            - name: Test with pinned Stardust
+              if: hashFiles('stardust.json') != ''
+              run: >-
+                  node scripts/stardust.mjs test -- bridge::engine::
+
     Images:
         name: Images tool
         runs-on: ubuntu-latest

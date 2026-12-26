@@ -29,13 +29,13 @@ function loadAllowLevels(): AllowLevels {
 const settings = definePluginSettings({
     disableLoggers: {
         type: OptionType.BOOLEAN,
-        description: "Disables Discords loggers",
+        description: "Filter plugin console messages",
         default: false,
         restartNeeded: true,
     },
     disableSpotifyLogger: {
         type: OptionType.BOOLEAN,
-        description: "Disable the Spotify logger, which leaks account information and access token",
+        description: "Hide console messages tagged Spotify",
         default: true,
         restartNeeded: true,
     },

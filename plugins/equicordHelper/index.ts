@@ -12,6 +12,7 @@ import definePlugin from "@utils/types";
 const GUILD_ID = "1173279886065029291";
 const SUPPORT_CHANNEL_ID = "1297590739911573585";
 const EQUIBOT_USER_ID = "1243063117852835941";
+const HELPER_ROLE_ID = "1509542478905213088";
 const VC_SUPPORT_CHANNEL_ID = "1026515880080842772";
 const UNOFFICIAL_GUILD_ID = "1547592274576285768";
 
@@ -38,7 +39,7 @@ function extractPluginLinks(msg: Record<string, any>): { name: string; url: stri
         found.push({ name: pluginName, url: rawUrl, description });
     };
 
-    if (Array.isArray(msg.embeds)) {
+    if (msg.author?.id !== EQUIBOT_USER_ID && Array.isArray(msg.embeds)) {
         for (const embed of msg.embeds) {
             pushUrl(embed?.url, typeof embed?.description === "string" ? embed.description : undefined);
         }
@@ -65,14 +66,23 @@ definePlugin({
     start() {
         addMessageAccessory("EquicordHelper", ({ message: msg }) => {
             const guildId = msg.guild_id || ChannelStore.getChannel(msg.channel_id)?.guild_id;
-            if (guildId !== GUILD_ID) return null;
-
-            const nodes: Equicord.UiNode[] = [];
-
+            const authorId = msg.author?.id;
+            if (guildId !== GUILD_ID || !authorId) return null;
+            const isBot = authorId === EQUIBOT_USER_ID;
             const contentLower = typeof msg.content === "string" ? msg.content.toLowerCase() : "";
             const startsWithEnable = contentLower.startsWith("enable");
             const startsWithDisable = contentLower.startsWith("disable");
-            if (startsWithEnable || startsWithDisable) {
+            if (!isBot) {
+                if (!startsWithEnable && !startsWithDisable && !msg.embeds?.length) return null;
+                const roles = msg.member?.roles ?? GuildStore.getGuild(guildId)?.members?.find(
+                    (member: { user?: { id: string; }; user_id?: string; }) => (member.user?.id ?? member.user_id) === authorId
+                )?.roles;
+                if (!Array.isArray(roles) || !roles.includes(HELPER_ROLE_ID)) return null;
+            }
+
+            const nodes: Equicord.UiNode[] = [];
+
+            if (!isBot && (startsWithEnable || startsWithDisable)) {
                 const backtickWords = (contentLower.match(/`\w+`/g) ?? []).map((w: string) => w.slice(1, -1));
                 const matchedName = Object.keys(plugins)
                     .filter(name => backtickWords.includes(name.toLowerCase()))
@@ -96,6 +106,8 @@ definePlugin({
 
             for (const link of extractPluginLinks(msg)) {
                 const name = Object.keys(plugins).find(p => p.toLowerCase() === link.name.toLowerCase());
+                const required = !!name && isPluginRequired(name);
+                const unavailable = "This plugin is unavailable in this build of Equicord.";
                 nodes.push({
                     type: "card",
                     children: [{
@@ -104,15 +116,16 @@ definePlugin({
                         children: [
                             name
                                 ? { type: "button", id: `settings-${name}`, label: "", icon: "icons/Settings.svg", tooltip: "Settings", action: `settings:${name}` }
-                                : { type: "icon", icon: "icons/Warning.svg" },
+                                : { type: "icon", icon: "icons/Warning.svg", tooltip: unavailable },
+                            ...(required ? [{ type: "icon" as const, icon: "icons/Lock.svg", tooltip: "Equicord requires this plugin." }] : []),
                             {
                                 type: "switch",
                                 id: `card-${link.name}`,
                                 label: name ?? link.name,
-                                description: name ? plugins[name].description : link.description || "This plugin is not on this version of Equicord. Try updating!",
+                                description: name ? plugins[name].description : link.description || unavailable,
                                 value: !!name && isPluginEnabled(name),
-                                disabled: !name || isPluginRequired(name),
-                                action: `card:${name}`,
+                                disabled: !name || required,
+                                action: name ? `card:${name}` : "",
                             },
                         ],
                     }],
@@ -127,6 +140,7 @@ definePlugin({
                 openModal({ title: name, size: "lg", body: { type: "plugin_settings", name } });
                 return;
             }
+            if ((kind !== "toggle" && kind !== "card") || isPluginRequired(name)) return;
             const wasEnabled = isPluginEnabled(name);
             if (kind === "toggle" && pluginRequiresRestart(plugins[name])) {
                 confirmAction({

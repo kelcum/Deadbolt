@@ -19,6 +19,12 @@ struct HostBoxer {
 static BOXER: OnceLock<HostBoxer> = OnceLock::new();
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
+pub(in crate::components::gpui) const COLLAPSED_INDICATOR: &str = "eq-collapsed-dock";
+
+pub(in crate::components::gpui) fn uses_indicator_child() -> bool {
+    available() && super::super::surface_hooks::uses_split_navigation()
+}
+
 pub(super) fn is_foreground(data: &BTreeMap<String, String>) -> bool {
     available()
         && (data.contains_key("data-vc-collapsible-ui-user-area-detached")
@@ -28,6 +34,7 @@ pub(super) fn is_foreground(data: &BTreeMap<String, String>) -> bool {
 
 pub(super) fn wants_reveal(data: &BTreeMap<String, String>) -> bool {
     data.contains_key("data-vc-collapsible-ui-account-reveal")
+        || (uses_indicator_child() && super::super::surface_hooks::collapse_reveal_hovered("userArea"))
         || (data.contains_key("data-vc-collapsible-ui-user-area") && super::super::surface_refs::account_popup_pinned())
 }
 
@@ -162,10 +169,32 @@ unsafe extern "C-unwind" fn foreground_box(out: *mut AnyElement, div: *mut Div) 
     let original = BOXER
         .get()
         .expect("native account boxer installed before the call patch");
-    let priority = (is_foreground(&crate::plugin_api::surface_classes::data("userArea"))
-        && unsafe { super::super::surface_hooks::is_account_host(div) })
-    .then(|| super::surface_css::layer_priority("account-row"))
-    .flatten();
+    let data = crate::plugin_api::surface_classes::data("userArea");
+    // SAFETY: the native boxer receives an initialized Div.
+    let is_host = unsafe { super::super::surface_hooks::is_account_host(div) };
+    if is_host
+        && uses_indicator_child()
+        && data.contains_key("data-vc-collapsible-ui-user-area")
+        && super::super::is_ready()
+    {
+        let g = super::super::Gpui;
+        let mut indicator = g.style(g.div(), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset + 16, 6.0);
+            style.px::<1>(style.layout.size + 8, 8.0);
+            style.px::<4>(style.layout.corner_radii, 4.0);
+            style.background([0.61905, 0.05833, 0.52941, 1.0]);
+        });
+        if super::super::surface_hooks::name_new_div(&mut indicator, COLLAPSED_INDICATOR)
+            && let Some(indicator) = g.deferred(indicator)
+        {
+            // SAFETY: the checked account boxer consumes this initialized Div after the append.
+            unsafe { div.write(g.push_any(div.read(), indicator)) };
+        }
+    }
+    let priority = (is_foreground(&data) && is_host)
+        .then(|| super::surface_css::layer_priority("account-row"))
+        .flatten();
     // SAFETY: the checked call owns both slots; the native boxer consumes the Div.
     let result = unsafe { (original.call)(out, div) };
     let Some(layer) = USER_PANEL.get() else { return result };
