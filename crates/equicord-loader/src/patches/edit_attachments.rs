@@ -328,6 +328,7 @@ extern "C-unwind" fn paste_detour(state: *mut c_void, item: *const [usize; 3], c
         return;
     }
     if let Some((_, edit)) = edit
+        && RENDER.load(Ordering::Relaxed) != 0
         && settings_model::get_or("plugins.AddAttachments.enabled", false)
     {
         // SAFETY: Phoenix lends the clipboard item for the call.
@@ -370,7 +371,7 @@ struct Field {
 struct Found {
     begin: usize,
     state: State,
-    field: Field,
+    field: Result<Field, String>,
     paste: usize,
 }
 
@@ -538,14 +539,17 @@ fn locate(image: &Image, entry: usize) -> Result<Found, String> {
             Survivors::One,
             |bounds| edit_field(image, bounds),
         )
-        .named("edit field")?;
+        .named("edit field")
+        .and_then(|field| {
+            Ok(Field {
+                render: x86_entry(image, field.render, 4)?,
+                ..field
+            })
+        });
     Ok(Found {
         begin: x86_entry(image, begin, 4)?,
         state,
-        field: Field {
-            render: x86_entry(image, field.render, 4)?,
-            ..field
-        },
+        field,
         paste: paste_handler(image, entry)?,
     })
 }
@@ -557,22 +561,26 @@ pub fn install(image: &Image) -> String {
     };
     STATE_OFFSET.store(found.state.pane, Ordering::Relaxed);
     MESSAGE_OFFSET.store(found.state.message, Ordering::Relaxed);
-    EDITOR_OFFSET.store(found.field.editor, Ordering::Relaxed);
+    let mut hooks = vec![
+        (found.begin, begin_detour as *const () as usize, &BEGIN),
+        (found.paste, paste_detour as *const () as usize, &PASTE),
+    ];
+    if let Ok(field) = &found.field {
+        EDITOR_OFFSET.store(field.editor, Ordering::Relaxed);
+        hooks.push((field.render, render_entry as *const () as usize, &RENDER));
+    }
     // SAFETY: each target starts its located function and each detour forwards every argument it takes, on arm64
     // `eq_edit_field_entry` keeps every argument register.
-    let hooked = unsafe {
-        Hook::install_all(&[
-            (found.begin, begin_detour as *const () as usize, &BEGIN),
-            (found.field.render, render_entry as *const () as usize, &RENDER),
-            (found.paste, paste_detour as *const () as usize, &PASTE),
-        ])
-    };
-    if let Err((_, err)) = hooked {
+    if let Err((_, err)) = unsafe { Hook::install_all(&hooks) } {
         return format!("edit_attachments: {err}");
     }
+    let field = match found.field {
+        Ok(field) => field,
+        Err(err) => return format!("edit_attachments: no buttons while editing, {err}"),
+    };
     let detour = child_detour as *const () as usize;
-    match replace_direct_call(image, found.field.site, found.field.child, detour, || {
-        CHILD.store(found.field.child, Ordering::Release);
+    match replace_direct_call(image, field.site, field.child, detour, || {
+        CHILD.store(field.child, Ordering::Release);
         Ok(())
     }) {
         Ok(()) => format!(
@@ -603,11 +611,12 @@ mod tests {
             pins.address("begin", found.begin);
             pins.pin("state_offset", Offset(found.state.pane));
             pins.pin("message_offset", Offset(found.state.message));
-            pins.address("render", found.field.render);
-            pins.pin("editor_offset", Offset(found.field.editor));
-            pins.address("child_call", found.field.site);
-            pins.address("child", found.field.child);
             pins.address("paste", found.paste);
+            let field = found.field.unwrap_or_else(|err| panic!("{variable}: {err}"));
+            pins.address("render", field.render);
+            pins.pin("editor_offset", Offset(field.editor));
+            pins.address("child_call", field.site);
+            pins.address("child", field.child);
         }
     }
 
