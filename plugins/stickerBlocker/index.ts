@@ -38,7 +38,34 @@ const settings = definePluginSettings({
 const MAX_REMOVED_TRACKED = 200;
 
 const accessoryDisposers = new Map<string, () => void>();
-const removedByMessage = new Map<string, { channelId: string; stickers: { id: string; name?: string; format_type?: number }[] }>();
+const fields = ["sticker_items", "stickers"] as const;
+type Sticker = { id: string; name?: string; format_type?: number; };
+type StickerFields = Partial<Record<typeof fields[number], Sticker[]>>;
+interface Hidden {
+    channelId: string;
+    originals: StickerFields;
+    stickers: Sticker[];
+}
+
+const removedByMessage = new Map<string, Hidden>();
+
+function forget(messageId: string) {
+    accessoryDisposers.get(messageId)?.();
+    accessoryDisposers.delete(messageId);
+    removedByMessage.delete(messageId);
+}
+
+function restore(messageId: string, entry: Hidden, blocked: Set<string>) {
+    const patch: StickerFields = {};
+    for (const field of fields) {
+        const original = entry.originals[field];
+        if (original) patch[field] = original.filter(s => !blocked.has(s.id));
+    }
+    updateMessage(entry.channelId, messageId, patch);
+    entry.stickers = entry.stickers.filter(s => blocked.has(s.id));
+    if (entry.stickers.length) attachUnblockButtons(messageId, entry.stickers);
+    else forget(messageId);
+}
 
 function parseBlockedIds(): Set<string> {
     const out = new Set<string>();
@@ -60,16 +87,9 @@ function toggleBlock(id: string): boolean {
 
 function unblock(id: string) {
     if (parseBlockedIds().has(id)) toggleBlock(id);
+    const blocked = parseBlockedIds();
     for (const [messageId, entry] of removedByMessage) {
-        const restored = entry.stickers.filter(s => s.id === id);
-        if (!restored.length) continue;
-        entry.stickers = entry.stickers.filter(s => s.id !== id);
-        const current: Record<string, any>[] = MessageStore.getMessage(entry.channelId, messageId)?.sticker_items ?? [];
-        updateMessage(entry.channelId, messageId, { sticker_items: [...current.filter(s => s?.id !== id), ...restored] });
-        accessoryDisposers.get(messageId)?.();
-        accessoryDisposers.delete(messageId);
-        if (entry.stickers.length) attachUnblockButtons(messageId, entry.stickers);
-        else removedByMessage.delete(messageId);
+        if (entry.stickers.some(s => s.id === id)) restore(messageId, entry, blocked);
     }
 }
 
@@ -119,7 +139,7 @@ function attachUnblockButtons(messageId: string, removed: { id: string; name?: s
             wrap: true,
             children,
         },
-        onClick(ev) {
+        onAction(ev) {
             if (ev.action?.startsWith("unblock:")) unblock(ev.action.slice("unblock:".length));
         },
     }, messageId);
@@ -131,64 +151,37 @@ function scrubStickers(msg: Record<string, any>, channelId: string = msg?.channe
     const blocked = parseBlockedIds();
     if (blocked.size === 0) return false;
 
-    const removed: { id: string; name?: string; format_type?: number }[] = [];
-    const seenRemoved = new Set<string>();
+    const previous = removedByMessage.get(msg.id);
+    const originals: StickerFields = { ...previous?.originals };
+    const removed = new Map<string, Sticker>();
     let changed = false;
-
-    if (Array.isArray(msg.sticker_items) && msg.sticker_items.length > 0) {
-        const kept = [];
-        for (const s of msg.sticker_items) {
-            if (s && typeof s.id === "string" && blocked.has(s.id)) {
-                if (!seenRemoved.has(s.id)) {
-                    seenRemoved.add(s.id);
-                    removed.push(s);
-                }
-                changed = true;
-            } else {
-                kept.push(s);
-            }
+    for (const field of fields) {
+        const items: Sticker[] = msg[field];
+        if (!Array.isArray(items) || !items.some(s => blocked.has(s?.id))) continue;
+        // A second block in the same channel sees the already filtered row.
+        const original = previous?.originals[field];
+        const visible = original?.filter(s => !previous?.stickers.some(hidden => hidden.id === s.id));
+        if (!visible || visible.length !== items.length || visible.some((s, i) => s.id !== items[i].id)) {
+            originals[field] = items;
         }
-        if (changed) msg.sticker_items = kept;
+        msg[field] = items.filter(s => !blocked.has(s?.id));
+        changed = true;
     }
+    if (!changed || typeof msg.id !== "string" || !channelId) return changed;
 
-    if (Array.isArray(msg.stickers) && msg.stickers.length > 0) {
-        const kept = [];
-        let stickersChanged = false;
-        for (const s of msg.stickers) {
-            if (s && typeof s.id === "string" && blocked.has(s.id)) {
-                if (!seenRemoved.has(s.id)) {
-                    seenRemoved.add(s.id);
-                    removed.push(s);
-                }
-                stickersChanged = true;
-                changed = true;
-            } else {
-                kept.push(s);
-            }
-        }
-        if (stickersChanged) msg.stickers = kept;
-    }
-
-    if (changed && removed.length > 0) {
-        if (typeof msg.id === "string") {
-            const previous = removedByMessage.get(msg.id);
-            if (previous) {
-                for (const sticker of previous.stickers) {
-                    if (blocked.has(sticker.id) && !seenRemoved.has(sticker.id)) removed.push(sticker);
-                }
-                removedByMessage.delete(msg.id);
-            }
-            while (removedByMessage.size >= MAX_REMOVED_TRACKED) {
-                const oldest = removedByMessage.keys().next().value;
-                if (!oldest) break;
-                removedByMessage.delete(oldest);
-            }
-            removedByMessage.set(msg.id, { channelId: String(channelId), stickers: removed });
-            attachUnblockButtons(msg.id, removed);
+    for (const list of Object.values(originals)) {
+        for (const item of list) {
+            if (blocked.has(item.id)) removed.set(item.id, item);
         }
     }
-
-    return changed;
+    if (!previous && removedByMessage.size >= MAX_REMOVED_TRACKED) {
+        const oldest = removedByMessage.keys().next().value;
+        if (oldest) forget(oldest);
+    }
+    const stickers = [...removed.values()];
+    removedByMessage.set(msg.id, { channelId, originals, stickers });
+    attachUnblockButtons(msg.id, stickers);
+    return true;
 }
 
 function stickerMenuItem(id: string, channelId?: string | null) {
@@ -247,19 +240,16 @@ definePlugin({
     },
 
     stop() {
-        for (const dispose of accessoryDisposers.values()) dispose();
-        accessoryDisposers.clear();
-        for (const [messageId, { channelId, stickers }] of removedByMessage) {
-            updateMessage(channelId, messageId, { sticker_items: [...(MessageStore.getMessage(channelId, messageId)?.sticker_items ?? []), ...stickers] });
-        }
-        removedByMessage.clear();
+        const blocked = new Set<string>();
+        for (const [id, entry] of removedByMessage) restore(id, entry, blocked);
     },
 
     gateway: {
-        MESSAGE_DELETE({ id }) {
-            removedByMessage.delete(id);
-            accessoryDisposers.get(id)?.();
-            accessoryDisposers.delete(id);
+        MESSAGE_DELETE({ id }: { id: string; }) {
+            forget(id);
+        },
+        MESSAGE_DELETE_BULK({ ids }: { ids: string[]; }) {
+            for (const id of ids) forget(id);
         },
         "equicord:messages-loaded"({ channelId }: { channelId: string; }) {
             scrubChannel(channelId);

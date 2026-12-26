@@ -1397,6 +1397,7 @@ export const PermissionsBits = Object.freeze({
     MANAGE_ROLES: 1n << 28n,
     MANAGE_GUILD_EXPRESSIONS: 1n << 30n,
     USE_EXTERNAL_STICKERS: 1n << 37n,
+    SEND_MESSAGES_IN_THREADS: 1n << 38n,
     MODERATE_MEMBERS: 1n << 40n,
     CREATE_GUILD_EXPRESSIONS: 1n << 43n,
     SEND_VOICE_MESSAGES: 1n << 46n,

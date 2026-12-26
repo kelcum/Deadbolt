@@ -715,6 +715,18 @@
         frecency: () => JSON.parse(host.frecencyOp("get", "")) ?? undefined,
         loadFrecency: async () => stores.frecency()
             ?? JSON.parse(host.frecencyOp("set", String((await request("GET")("/users/@me/settings-proto/2")).body?.settings ?? ""))),
+        async setFavoriteGif(item) {
+            const url = "/users/@me/settings-proto/2";
+            const latest = (await request("GET")(url)).body?.settings;
+            if (!latest) throw new Error("Could not refresh favourites");
+            host.frecencyOp("set", latest);
+            const settings = host.frecencyOp("encodeFavoriteGif", JSON.stringify(item));
+            if (settings === "invalid") throw new Error("Could not update favourites");
+            if (!settings) return;
+            const result = await request("PATCH")({ url, body: { settings } });
+            if (!result.ok) throw new Error("Could not save favourites");
+            host.frecencyOp("merge", settings);
+        },
         async reorderFavoriteEmojis(order) {
             const current = (await stores.loadFrecency()).favoriteEmojis.emojis;
             if (!Array.isArray(order) || current.length !== order.length ||
@@ -1425,11 +1437,18 @@
                     host.saveFile(id, String(defaultName), String(content));
                 });
             },
-            saveBytes(defaultName, bytes, { openText = false } = {}) {
+            attachImage(channelId, bytes) {
                 return new Promise((resolve, reject) => {
                     const id = host.requestId();
                     requests.set(id, { resolve, reject, file: "save" });
-                    host.saveBytes(id, String(defaultName), bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), openText === true);
+                    host.attachImage(id, String(channelId), bytes);
+                });
+            },
+            saveBytes(defaultName, bytes, options = {}) {
+                return new Promise((resolve, reject) => {
+                    const id = host.requestId();
+                    requests.set(id, { resolve, reject, file: "save" });
+                    host.saveBytes(id, String(defaultName), bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), options?.openText === true, options === true);
                 });
             },
             zipSync(files, { level = 6 } = {}) {
@@ -2538,6 +2557,7 @@
                             return Object.freeze({
                                 id,
                                 native: Boolean(res?.native),
+                                previewPng: bytes => host.modalPreview?.(id, bytes) ?? null,
                                 update(next = {}) {
                                     const upd = JSON.parse(host.modalOp("updateCustom", JSON.stringify({
                                         id,
@@ -3065,7 +3085,11 @@
         DateTimeFormat.prototype.format = function (input) {
             return this.formatToParts(input).map(p => p.value).join("");
         };
-        return Object.freeze({ DateTimeFormat });
+        function supportedValuesOf(key) {
+            if (key !== "timeZone") throw new RangeError("Unsupported Intl key: " + key);
+            return (native.listTimeZones?.() ?? ["UTC"]).sort();
+        }
+        return Object.freeze({ DateTimeFormat, supportedValuesOf });
     };
     if (typeof Intl === "undefined") defineLazy("Intl", buildIntl);
 

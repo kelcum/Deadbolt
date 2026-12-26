@@ -21,7 +21,8 @@ mod window;
 
 pub(super) use sidebar_width_probe::native_title_progress;
 pub(super) use sidebar_width_probe::{
-    account_dock_fill, account_indicator, account_reveal, account_width, sample_account_reveal,
+    account_dock_fill, account_indicator, account_reveal, account_width, observe_account_indicator,
+    sample_account_reveal, uses_split_navigation,
 };
 
 pub(crate) fn sample_composer_actions(row: &Div, expanded: bool) -> Option<(f32, Option<f32>)> {
@@ -64,6 +65,10 @@ pub(super) fn uses_native_collapse_layout(id: &str) -> bool {
     sidebar_width_probe::uses_native_width(id) || (id == "channel-header" && header_cache::available())
 }
 
+pub(super) fn uses_native_collapse_hover() -> bool {
+    surface_input::can_read_window_pointer()
+}
+
 pub(super) fn collapse_reveal_hovered(surface: &str) -> bool {
     sidebar_width_probe::draw_reveal_hovered(surface)
 }
@@ -96,6 +101,35 @@ pub(super) unsafe fn is_account_host(div: *const Div) -> bool {
             && unsafe { with_id(interactivity.add(sites.id_field), |name, _| name == "user-panels-host") }
     })
 }
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn name_new_div(div: &mut Div, name: &'static str) -> bool {
+    let Some(sites) = SURFACE_STYLE.get() else { return false };
+    // SAFETY: the live Div and the two fields were checked by the native style locator.
+    let inter = unsafe {
+        (div as *mut Div)
+            .cast::<u8>()
+            .add(sites.div_field)
+            .cast::<*mut u8>()
+            .read_unaligned()
+    };
+    if inter.is_null() || name.len() >= usize::from(crate::api::STATIC_TAG) {
+        return false;
+    }
+    // The locator verifies 0xff as the empty optional ElementId. Only assign
+    // to an unnamed Div, and use the inline SharedString native variant.
+    let id = unsafe { inter.add(sites.id_field) };
+    if unsafe { id.read() } != u8::MAX {
+        return false;
+    }
+    unsafe {
+        id.add(8)
+            .cast::<crate::api::SharedString>()
+            .write_unaligned(crate::api::SharedString::owned(name));
+        id.write(2);
+    }
+    true
+}
+
 struct Trampoline<F>(std::sync::atomic::AtomicUsize, std::marker::PhantomData<F>);
 
 impl<F: Copy> Trampoline<F> {
@@ -132,6 +166,7 @@ type RequestLayout = unsafe extern "C-unwind" fn(*mut u8, usize, usize) -> usize
 type DivLayout = unsafe extern "C-unwind" fn(usize, *const u8, *const *mut u8) -> usize;
 type Resolve = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, usize, usize, usize) -> *mut u8;
 static DRAW: Trampoline<Draw> = Trampoline::new();
+static DRAW_ROOTS: Trampoline<unsafe extern "C-unwind" fn(usize, usize)> = Trampoline::new();
 static REDRAW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static SURFACE_WINDOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static PREPAINT: Trampoline<Prepaint> = Trampoline::new();
@@ -242,8 +277,40 @@ pub(crate) fn install_surface_styles(image: &Image) -> Result<(), String> {
     }
     if let Err(error) = surface_focus::install(image) {
         crate::log(&format!("surface classes: focus callbacks unavailable, {error}"));
+        match install_draw_roots(image) {
+            Ok(()) => {
+                crate::log("surface classes: native draw scopes installed via GPUI window roots");
+                if let Err(error) = surface_focus::install_live(image) {
+                    crate::log(&format!("surface classes: {error}"));
+                }
+            }
+            Err(error) => crate::log(&format!("surface classes: native draw scopes unavailable, {error}")),
+        }
     }
     Ok(())
+}
+
+fn install_draw_roots(image: &Image) -> Result<(), String> {
+    let entry = super::surface_resolver::draw_roots(image)?;
+    // SAFETY: the shared locator verifies the native Window and App argument convention.
+    unsafe { Hook::install(entry, draw_roots as *const () as usize, &DRAW_ROOTS.0) }.map(std::mem::forget)
+}
+
+unsafe extern "C-unwind" fn draw_roots(window: usize, app: usize) {
+    // SAFETY: this callback owns the native Window and App during the root draw.
+    let tracks_focus = surface_focus::begin_live_draw(window);
+    let collects_targets = surface_refs::begin_target_frame(window);
+    let _sidebar = unsafe { sidebar_width_probe::begin_frame(window, app) };
+    unsafe { super::render_with_app(app as *mut _, || DRAW_ROOTS.original()(window, app)) };
+    if tracks_focus {
+        // SAFETY: the root draw owns the live Window during focus publication.
+        unsafe { surface_focus::finish_live_draw(window) };
+    }
+    header_cache::frame_drawn(window);
+    if collects_targets && surface_targets::cache_available() {
+        // SAFETY: this root draw still owns the rendered Window.
+        unsafe { surface_refs::finish_target_frame(window) };
+    }
 }
 
 pub(crate) fn surface_styles_ready() -> bool {
@@ -329,12 +396,22 @@ unsafe extern "C-unwind" fn request_layout(drawable: *mut u8, window: usize, app
             return None;
         }
         // SAFETY: the layout locator verified this Drawable's live Div Interactivity field.
-        unsafe { css_ancestor(drawable, offset, sites, window) }
+        let scope = unsafe { css_ancestor(drawable, offset, sites, window) }?;
+        if let Some(image) = IMAGE.get()
+            && let Some(at) = offset.checked_sub(sites.div_field)
+        {
+            // SAFETY: the request_layout locator verified this embedded Div.
+            unsafe { super::surface_layers::hide_declutter_child(drawable.add(at).cast(), image) };
+        }
+        Some(scope)
     });
     unsafe { original(drawable, window, app) }
 }
 
 unsafe extern "C-unwind" fn div_layout(window: usize, id: *const u8, captures: *const *mut u8) -> usize {
+    // Stateful Divs share this closure but skip the plain Drawable<Div> layout hook.
+    // Keep their ancestry through child layout. enter deduplicates plain Divs.
+    let mut _scope = None;
     if !captures.is_null()
         && let Some(sites) = SURFACE_STYLE.get()
     {
@@ -345,6 +422,14 @@ unsafe extern "C-unwind" fn div_layout(window: usize, id: *const u8, captures: *
                 if div.is_null() {
                     return;
                 }
+                if surface_css::needs_ancestry() {
+                    _scope = css_ancestor(div, sites.div_field, sites, window);
+                    if _scope.as_ref().is_some_and(|scope| scope.entered())
+                        && let Some(image) = IMAGE.get()
+                    {
+                        super::surface_layers::hide_declutter_child(div.cast(), image);
+                    }
+                }
                 let inter = div.add(sites.div_field).cast::<*const u8>().read_unaligned();
                 if !inter.is_null()
                     && (surface_css::has_child_rules()
@@ -352,6 +437,16 @@ unsafe extern "C-unwind" fn div_layout(window: usize, id: *const u8, captures: *
                         || matches!(*inter.add(sites.id_field), 2 | 5))
                 {
                     let app = captures.add(4).read() as usize;
+                    // Emoji IDs can contain Unicode, outside the CSS identifier alphabet.
+                    let id = inter.add(sites.id_field);
+                    if *id == 2
+                        && super::is_ready()
+                        && let Some(name) =
+                            super::surface_identity::read_shared_text(&*id.add(8).cast::<[u8; 24]>(), 256, IMAGE.get())
+                        && let Some(pill) = name.strip_prefix("reaction-")
+                    {
+                        crate::plugin_api::message_decorations::append_reactors(div.cast(), window, app, pill);
+                    }
                     with_id(inter.add(sites.id_field), |name, key| {
                         if matches!(name, "badge-directory-content" | "badge-detail-scroller") && super::is_ready() {
                             crate::plugin_api::badges::row::append_directory(div.cast(), app, name, key);
@@ -766,6 +861,16 @@ unsafe fn layout_constraints(out: *const u8, fields: &ComputedFields) -> ([Optio
     (sizes, flex)
 }
 #[test]
+fn locates_the_native_draw_with_or_without_surface_focus() {
+    let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+        return;
+    };
+    if surface_focus::locate(&image).is_none() {
+        super::surface_resolver::draw_roots(&image).expect("GPUI draw for CollapsibleUI");
+    }
+}
+
+#[test]
 fn locates_the_surface_style_hooks_on_phoenix() {
     let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
         return;
@@ -784,7 +889,10 @@ fn locates_the_surface_style_hooks_on_phoenix() {
         "Window::mouse_position unavailable"
     );
     let _targets = surface_targets::locate(&image).expect("native Div hitbox state");
-    let _focus = surface_focus::locate(&image).expect("native focus registration and rendered focus");
+    assert!(
+        surface_focus::locate(&image).is_some() || surface_focus::live_sites(&image).is_some(),
+        "native focus registration and focus key"
+    );
     let sites = locate::surface_style(&image, &basics).expect("native surface style resolver");
     assert!(sites.components.is_some(), "GPUI component stack unavailable");
     let paint = locate::prepaint(&image, basics.into_any).expect("native surface geometry");
@@ -808,6 +916,7 @@ fn locates_the_surface_style_hooks_on_phoenix() {
     assert!(sites.paint.is_some(), "Drawable<Div>::paint ancestry hook");
     assert!(style::field("opacity", &sites.style).is_some());
     assert!(style::field("display", &sites.style).is_some());
+    assert!(style::field("visibility", &sites.style).is_some());
     assert!(style::field("position", &sites.style).is_some());
     for property in [
         "flex-basis",

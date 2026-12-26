@@ -26,6 +26,8 @@ mod host_layer;
 pub(super) use host_layer::available as account_foreground_available;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use host_layer::install as install_host_layer;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) use host_layer::{COLLAPSED_INDICATOR, uses_indicator_child};
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 pub(super) fn account_foreground_available() -> bool {
     false
@@ -661,4 +663,104 @@ fn surface_layers_move_only_the_new_account_child() {
         pending(2).defer(host);
     }
     assert_eq!(heap, [sibling, sibling, expected]);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+static PROFILE_HOVER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn set_hidden_profile_hover(prepaint: Option<usize>) {
+    PROFILE_HOVER.store(prepaint.unwrap_or_default(), std::sync::atomic::Ordering::Release);
+}
+
+// A tag follows the username and may precede badges. Standalone hover
+// controls and rows with more than one candidate must keep their children.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn profile_tag_index(elements: &[AnyElement], mut matches: impl FnMut(usize) -> bool) -> Option<usize> {
+    let mut found = None;
+    for (index, child) in elements.iter().enumerate() {
+        if matches(child[2] as usize) {
+            if index == 0 || found.is_some() {
+                return None;
+            }
+            found = Some(index);
+        }
+    }
+    found
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+static HIDE_GIFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn set_hidden_gift(hide: bool) {
+    HIDE_GIFT.store(hide, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) unsafe fn hide_declutter_child(div: *mut Div, image: &Image) {
+    use std::sync::atomic::Ordering;
+
+    let prepaint = PROFILE_HOVER.load(Ordering::Acquire);
+    let gift = HIDE_GIFT.load(Ordering::Acquire) && surface_css::composer_actions();
+    if (!gift && (prepaint == 0 || !surface_css::profile_tag_row())) || !super::is_ready() {
+        return;
+    }
+    let Some(field) = prepared_children() else { return };
+    // SAFETY: the layout callback has unique access before child layout.
+    let Some(list) = (unsafe { children(div, field) }) else {
+        return;
+    };
+    if list.count < 2 || list.count > 32 {
+        return;
+    }
+    // SAFETY: the verified native length covers these initialized AnyElements.
+    let elements = unsafe { std::slice::from_raw_parts_mut(list.elements, list.count) };
+    if gift {
+        if let [button, _, _, _, _] = elements {
+            hide_child(button);
+        }
+        return;
+    }
+    // Resolve the outer drawable once. Its inner hover Div only exists in prepaint.
+    static TABLE: OnceLock<usize> = OnceLock::new();
+    let Some(index) = profile_tag_index(elements, |table| {
+        if let Some(&known) = TABLE.get() {
+            return table == known;
+        }
+        if super::surface_resolver::drawable_method_x64(image, table, 5) != Some(prepaint) {
+            return false;
+        }
+        let _ = TABLE.set(table);
+        true
+    }) else {
+        return;
+    };
+    hide_child(&mut elements[index]);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn hide_child(child: &mut AnyElement) {
+    // Keep the whole subtree owned by GPUI. Hiding only the inner Div
+    // leaves its parent in the layout and accessibility tree.
+    let g = super::Gpui;
+    let hidden = g.style(g.div(), |style| style.put(style.layout.display, 3u8));
+    let wrapper = g.push_any(hidden, *child);
+    g.into_any(wrapper, child.as_mut_ptr().cast());
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn declutter_preserves_unrelated_profile_controls() {
+    let row = |tables: &[u64]| {
+        let elements: Vec<_> = tables.iter().map(|&table| [0, 0, table, 0]).collect();
+        profile_tag_index(&elements, |table| table == 2)
+    };
+    assert_eq!(row(&[]), None);
+    assert_eq!(row(&[2]), None);
+    assert_eq!(row(&[2, 1, 3]), None);
+    assert_eq!(row(&[1, 3]), None);
+    assert_eq!(row(&[1, 2, 3, 2]), None);
+    assert_eq!(row(&[1, 2]), Some(1));
+    assert_eq!(row(&[1, 1, 1, 3, 2, 4]), Some(4));
 }

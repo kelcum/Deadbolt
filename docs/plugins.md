@@ -322,3 +322,7 @@ Copy your bundle from `dist/plugins` into that folder. A file there replaces the
 - The plugin was tried in a running Phoenix. Say on which platform.
 - New Rust behind it follows [style.md](style.md) and comes with its locator test.
 - The title is `feat(plugins): ...`, see [CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests).
+
+## Testing GIF video previews
+
+GIF Collections uses FFmpeg to convert video previews. Add the directory containing the FFmpeg executable to your PATH, verify it with `ffmpeg -version`, then restart Phoenix so it inherits the updated PATH.

@@ -38,7 +38,7 @@ pub(super) fn emoji_preview(emoji: &str) -> Option<&'static str> {
     enqueue(&format!("{EMOJI_ASSETS}{code}.png"), false)
 }
 
-pub(super) fn preview(url: &str) -> Option<&'static str> {
+pub(in crate::components) fn preview(url: &str) -> Option<&'static str> {
     if !allowed(url) {
         return None;
     }
@@ -91,7 +91,11 @@ fn allowed(url: &str) -> bool {
     };
     matches!(
         authority,
-        "static.klipy.com" | "cdn.discordapp.com" | "media.discordapp.net"
+        "static.klipy.com"
+            | "cdn.discordapp.com"
+            | "media.discordapp.net"
+            | "images-ext-1.discordapp.net"
+            | "images-ext-2.discordapp.net"
     ) && matches!(
         url.split(['?', '#']).next().and_then(|s| s.rsplit_once('.')),
         Some((_, "mp4" | "webm"))

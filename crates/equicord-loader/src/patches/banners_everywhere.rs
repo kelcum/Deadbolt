@@ -268,6 +268,13 @@ fn by_user(texts: &Map<String, Value>) -> HashMap<u64, String> {
         .collect()
 }
 
+fn usrbg_banner(user: u64) -> Option<String> {
+    let guard = USRBG.read().unwrap_or_else(|err| err.into_inner());
+    let usrbg = guard.as_ref()?;
+    let etag = usrbg.etags.get(&user)?;
+    Some(format!("{}{user}?{etag}", usrbg.base))
+}
+
 fn edit_banner(user: u64) -> Option<String> {
     if !settings_model::get_or("plugins.EditUsers.enabled", false) {
         return None;
@@ -283,21 +290,19 @@ fn banner(user: u64) -> Option<String> {
     if !on("enabled") {
         return None;
     }
-    let banners = BANNERS.read().unwrap_or_else(|err| err.into_inner());
-    let native = banners.as_ref().and_then(|map| map.get(&user));
+    let native = BANNERS
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .as_ref()
+        .and_then(|banners| banners.get(&user).cloned());
     if settings_model::get_or("plugins.USRBG.enabled", false)
         && (native.is_none() || !settings_model::get_or("plugins.USRBG.nitroFirst", true))
-        && let Some(usrbg) = &*USRBG.read().unwrap_or_else(|err| err.into_inner())
-        && let Some(etag) = usrbg.etags.get(&user)
+        && let Some(url) = usrbg_banner(user)
     {
-        return Some(format!("{}{user}?{etag}", usrbg.base));
+        return Some(url);
     }
     let url = native?;
-    Some(if on("animate") {
-        url.clone()
-    } else {
-        url.replace(".gif", ".png")
-    })
+    Some(if on("animate") { url } else { url.replace(".gif", ".png") })
 }
 
 extern "C-unwind" fn fill_mask(mask: usize, picture: *mut u8) -> usize {
@@ -378,7 +383,44 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
     }
 }
 
+pub(crate) fn register_usrbg() {
+    natives::register("setUsrbgBanners", |args| {
+        if args[0].is_null() {
+            *USRBG.write().unwrap_or_else(|err| err.into_inner()) = None;
+            crate::components::gpui::redraw_workspace();
+            return Ok(Value::Bool(true));
+        }
+        let list = args[0]
+            .as_str()
+            .ok_or("setUsrbgBanners expects the list as JSON text")?;
+        let list: Value = serde_json::from_str(list).map_err(|err| format!("USRBG list: {err}"))?;
+        let (Some(endpoint), Some(bucket), Some(prefix), Some(users)) = (
+            list["endpoint"].as_str().filter(|url| url.starts_with("https://")),
+            list["bucket"].as_str(),
+            list["prefix"].as_str(),
+            list["users"].as_object(),
+        ) else {
+            return Err("the USRBG list has no endpoint, bucket, prefix or users".into());
+        };
+        let usrbg = Usrbg {
+            base: format!("{endpoint}/{bucket}/{prefix}"),
+            etags: by_user(users),
+        };
+        *USRBG.write().unwrap_or_else(|err| err.into_inner()) = Some(usrbg);
+        crate::components::gpui::redraw_workspace();
+        Ok(Value::Bool(true))
+    });
+    natives::register("usrbgBanner", |args| {
+        Ok(args[0]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .and_then(usrbg_banner)
+            .map_or(Value::Null, Value::String))
+    });
+}
+
 pub fn install(image: &Image) -> String {
+    register_usrbg();
     let Some(targets) = better_activities::native() else {
         return "BannersEverywhere: no element builders".to_owned();
     };
@@ -430,32 +472,6 @@ pub fn install(image: &Image) -> String {
             _ => return Err("setEditUserBanners expects an object or null".into()),
         };
         *EDIT_BANNERS.write().unwrap_or_else(|err| err.into_inner()) = banners;
-        crate::components::gpui::redraw_workspace();
-        Ok(Value::Bool(true))
-    });
-    natives::register("setUsrbgBanners", |args| {
-        if args[0].is_null() {
-            *USRBG.write().unwrap_or_else(|err| err.into_inner()) = None;
-            crate::components::gpui::redraw_workspace();
-            return Ok(Value::Bool(true));
-        }
-        let list = args[0]
-            .as_str()
-            .ok_or("setUsrbgBanners expects the list as JSON text")?;
-        let list: Value = serde_json::from_str(list).map_err(|err| format!("USRBG list: {err}"))?;
-        let (Some(endpoint), Some(bucket), Some(prefix), Some(users)) = (
-            list["endpoint"].as_str().filter(|url| url.starts_with("https://")),
-            list["bucket"].as_str(),
-            list["prefix"].as_str(),
-            list["users"].as_object(),
-        ) else {
-            return Err("the USRBG list has no endpoint, bucket, prefix or users".into());
-        };
-        let usrbg = Usrbg {
-            base: format!("{endpoint}/{bucket}/{prefix}"),
-            etags: by_user(users),
-        };
-        *USRBG.write().unwrap_or_else(|err| err.into_inner()) = Some(usrbg);
         crate::components::gpui::redraw_workspace();
         Ok(Value::Bool(true))
     });

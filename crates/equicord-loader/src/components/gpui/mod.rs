@@ -165,12 +165,12 @@ pub use locate::{
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 #[cfg(any(windows, target_os = "macos"))]
 pub use modal::ViewRefusal;
-pub(crate) use modal::workspace_id;
 pub use modal::{
     Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, close_view_modal, forget_text_inputs,
     open_custom_view_modal, open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view, remember_workspace,
     render_app, set_view_modal_meta,
 };
+pub(crate) use modal::{close_view_modal_if, workspace_id};
 #[cfg(test)]
 pub use modal::{has_text_input, remember_text_input};
 pub(crate) use scroll_offset::ScrollOffset;
@@ -2570,6 +2570,10 @@ impl Gpui {
 
     pub fn animated_cover_image(&self, asset: &str, size: f32, radius: f32, id: u64) -> Div {
         self.raster(asset, [size; 2], radius, true, Some(id))
+    }
+
+    pub(crate) fn animated_cover(&self, asset: &str, width: f32, height: f32, radius: f32, id: u64) -> Div {
+        self.raster(asset, [width, height], radius, true, Some(id))
     }
 
     pub fn cover_image(&self, asset: &str, width: f32, height: f32) -> Div {

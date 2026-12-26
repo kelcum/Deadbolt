@@ -1,98 +1,113 @@
-import { addChannelToolbarButton, updateHeaderBarButton } from "@api/HeaderBar";
 import { definePluginSettings } from "@api/Settings";
-import { RelationshipStore, UserStore } from "@api/Stores";
-import { openUserProfile } from "@utils/native";
+import { UserStore } from "@api/Stores";
+import { addUserAreaButton, updateUserAreaButton } from "@api/UserArea";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     showPanel: {
-        description: "Show a spectator panel when clicking the toolbar button.",
+        description: "Show the spectator count in the user area alongside the viewer list shortcut.",
         type: OptionType.BOOLEAN,
         default: true,
-        onChange() {
-            expanded = false;
-            render();
-        },
+        onChange: refresh,
     },
 });
 
-const button = "WhosWatching";
-let remove: (() => void) | undefined;
-let stream = "";
+interface Stream {
+    stream_key: string;
+    viewer_ids?: string[];
+}
+
+const button = "stream-viewers";
+let removeButton: (() => void) | undefined;
+let panel: Equicord.CustomModalHandle | undefined;
+let streamKey = "";
 let viewers: string[] = [];
-let expanded = false;
 
-function reset() {
-    remove?.();
-    remove = undefined;
-    stream = "";
-    viewers = [];
-    expanded = false;
+function nameOf(id: string) {
+    const user = UserStore.getUser(id);
+    return user?.global_name || user?.username || id;
 }
 
-function render() {
-    if (!stream) return;
-    const names: string[] = [];
-    const rows: Equicord.UiNode[] = [];
-    for (const id of viewers) {
-        const user = UserStore.getUser(id);
-        if (!user) continue;
-        const name = RelationshipStore.getRelationship(id)?.nickname || user.global_name || user.username;
-        names.push(name);
-        if (rows.length < 12) rows.push({
-            type: "row", gap: 6, action: id,
-            children: [
-                { type: "avatar", userId: id, name, size: 24 },
-                { type: "text", text: name },
-            ],
-        });
-    }
-    const title = viewers.length ? `Spectators (${viewers.length})` : "No spectators";
-    if (viewers.length > names.length) names.push(`+${viewers.length - names.length}`);
-    if (viewers.length > rows.length) rows.push({ type: "text", text: `+${viewers.length - rows.length}` });
-    remove ??= addChannelToolbarButton(button, {
-        icon: "icons/Eye.svg",
-        onClick({ action }) {
-            if (action && viewers.includes(action)) return openUserProfile?.(action);
-            if (!settings.store.showPanel) return;
-            expanded = !expanded;
-            render();
+function render(): Equicord.UiNode {
+    if (!viewers.length) return { type: "text", text: "No spectators", color: "muted" };
+    return {
+        type: "scroll", id: button, maxHeight: 360, gap: 6,
+        children: viewers.map(id => {
+            const name = nameOf(id);
+            return {
+                type: "row", gap: 8, children: [
+                    { type: "avatar", userId: id, name, size: 28 },
+                    { type: "user_mention", userId: id, name },
+                ],
+            };
+        }),
+    };
+}
+
+function openViewers() {
+    if (panel || !streamKey) return;
+    const modal = openModal({
+        title: "Stream Spectators",
+        body: render(),
+        onClose() {
+            if (panel === modal) panel = undefined;
         },
-    }, 31);
-    updateHeaderBarButton(button, {
-        icon: "icons/Eye.svg", active: expanded, tooltip: [title, ...names].join("\n"),
-        popout: expanded ? { type: "stack", gap: 6, children: [{ type: "text", text: title }, ...rows] } : null,
     });
+    if (modal.native) panel = modal;
 }
 
-function update(data: { stream_key?: string; viewer_ids?: string[] }) {
-    const me = UserStore.getCurrentUser()?.id;
-    if (!me || !data.stream_key?.endsWith(`:${me}`)) return;
-    if (stream !== data.stream_key) reset();
-    stream = data.stream_key;
-    if (Array.isArray(data.viewer_ids)) viewers = [...new Set(data.viewer_ids.filter(id => typeof id === "string" && id !== me))];
-    render();
+function refresh() {
+    if (!streamKey) return;
+    const names = viewers.slice(0, 8).map(nameOf).join(", ");
+    const extra = viewers.length > 8 ? " +" + (viewers.length - 8) : "";
+    const meta = {
+        label: String(viewers.length), showLabel: settings.store.showPanel,
+        icon: "icons/Eye.svg", tooltip: names ? "Watching: " + names + extra : "No spectators",
+        onClick: openViewers,
+    };
+    if (removeButton) updateUserAreaButton(button, meta);
+    else removeButton = addUserAreaButton(button, meta);
+    panel?.update({ body: render() });
+}
+
+function clear() {
+    streamKey = "";
+    viewers = [];
+    removeButton?.();
+    removeButton = undefined;
+    panel?.close();
+    panel = undefined;
+}
+
+function update({ stream_key, viewer_ids }: Stream) {
+    const self = UserStore.getCurrentUser()?.id;
+    if (!self || typeof stream_key !== "string" || stream_key.split(":").at(-1) !== self) return;
+    if (streamKey !== stream_key) {
+        clear();
+        streamKey = stream_key;
+    }
+    if (Array.isArray(viewer_ids)) viewers = [...new Set(viewer_ids.filter(id => /^\d+$/.test(id) && id !== self))];
+    refresh();
 }
 
 definePlugin({
     name: "WhosWatching",
-    description: "Shows who is watching your stream in the channel toolbar.",
+    description: "See who is watching your screen share from the user area.",
     tags: ["Activity"],
     authors: [EquicordDevs.Fres, Devs.thororen],
     settings,
-
-    stop: reset,
-
     gateway: {
-        READY: reset,
+        READY: clear,
         STREAM_CREATE: update,
         STREAM_UPDATE: update,
-        STREAM_DELETE(data: { stream_key?: string }) {
-            if (stream === data.stream_key) reset();
+        STREAM_DELETE({ stream_key }: Stream) {
+            if (stream_key === streamKey) clear();
         },
-        USER_UPDATE(data: { id?: string }) {
-            if (data.id && viewers.includes(data.id)) render();
+        VOICE_STATE_UPDATE({ user_id, channel_id, self_stream }) {
+            if (user_id === UserStore.getCurrentUser()?.id && (!channel_id || self_stream === false)) clear();
         },
     },
+    stop: clear,
 });

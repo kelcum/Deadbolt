@@ -1,5 +1,5 @@
-import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
+import { definePluginSettings } from "@api/Settings";
 import { getUserSettingLazy } from "@api/UserSettings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
@@ -33,62 +33,65 @@ const settings = definePluginSettings({
     },
 });
 
+const expiry = getUserSettingLazy<string>("status", "statusExpiresAtMs");
+let updating = false;
+
+async function setTimeoutForStatus(duration: number) {
+    if (updating) return;
+    updating = true;
+    try {
+        await expiry.updateSetting(duration ? String(Date.now() + duration) : "0");
+        showToast?.(duration ? "Status timeout updated" : "Status timeout removed", "success");
+    } catch {
+        showToast?.("Could not update status timeout", "danger");
+    } finally {
+        updating = false;
+    }
+}
+
+function presets() {
+    const { extraSeconds, extraMinutes, extraHours, extraDays, showForeverOnTop } = settings.store;
+    const userId = UserStore.getCurrentUser()?.id;
+    const choices = new Map<number, string>([
+        [900_000, "For 15 Minutes"],
+        [3_600_000, "For 1 Hour"],
+        [28_800_000, "For 8 Hours"],
+        [86_400_000, "For 24 Hours"],
+        [259_200_000, "For 3 Days"],
+    ]);
+    function add(values: string, scale: number, unit: string) {
+        for (const part of values.split(",")) {
+            const n = Number(part.trim());
+            const ms = n * scale;
+            if (!Number.isSafeInteger(n) || n <= 0 || !Number.isSafeInteger(Date.now() + ms)) continue;
+            choices.set(ms, "For " + n + " " + unit + (n === 1 ? "" : "s"));
+        }
+    }
+    add(extraSeconds, 1000, "Second");
+    add(extraMinutes, 60000, "Minute");
+    add(extraHours, 3600000, "Hour");
+    add(extraDays, 86400000, "Day");
+    add("1,2,3", 7 * 86400000, "Week");
+    add("2,4", 30 * 86400000, "Month");
+    const items = [...choices].sort(([a], [b]) => a - b);
+    if (showForeverOnTop) items.unshift([0, "Forever"]);
+    else items.push([0, "Forever"]);
+    return items.map(([duration, label]) => ({
+        id: "status-duration-" + duration,
+        label,
+        onClick: () => { if (userId && UserStore.getCurrentUser()?.id === userId) void setTimeoutForStatus(duration); },
+    }));
+}
+
 definePlugin({
     name: "CustomStatusTimeouts",
     description: "Adds configurable timeout presets to the status (presence) menu.",
     tags: ["Activity", "Utility"],
     authors: [EquicordDevs.Kiri, Devs.thororen],
     settings,
-
     contextMenus: {
         account(children) {
-            const userId = UserStore.getCurrentUser()?.id;
-            if (!userId) return;
-            const { extraSeconds, extraMinutes, extraHours, extraDays, showForeverOnTop } = settings.store;
-            const units = [
-                [extraSeconds, 1000, "Second"],
-                [extraMinutes, 60_000, "Minute"],
-                [extraHours, 3_600_000, "Hour"],
-                [extraDays, 86_400_000, "Day"],
-                ["1,2,3", 604_800_000, "Week"],
-                ["2,4", 2_592_000_000, "Month"],
-            ] as const;
-            const durations = new Map<number, string>([
-                [900_000, "For 15 Minutes"],
-                [3_600_000, "For 1 Hour"],
-                [28_800_000, "For 8 Hours"],
-                [86_400_000, "For 24 Hours"],
-                [259_200_000, "For 3 Days"],
-            ]);
-            const now = Date.now();
-            for (const [values, ms, unit] of units) {
-                for (const part of values.split(",")) {
-                    const amount = Number(part.trim());
-                    const duration = amount * ms;
-                    if (duration > 0 && Number.isSafeInteger(duration) && duration <= Number.MAX_SAFE_INTEGER - now && !durations.has(duration)) {
-                        durations.set(duration, `For ${amount} ${unit}${amount === 1 ? "" : "s"}`);
-                    }
-                }
-            }
-            const sorted = [...durations].sort(([a], [b]) => a - b);
-            sorted.splice(showForeverOnTop ? 0 : sorted.length, 0, [0, "Forever"]);
-            children.push([{
-                id: "status-duration",
-                label: "Status Duration",
-                children: sorted.map(([duration, label]) => ({
-                    id: "status-duration-" + duration,
-                    label,
-                    async onClick() {
-                        if (UserStore.getCurrentUser()?.id !== userId) return;
-                        const expiresAt = duration ? Date.now() + duration : 0;
-                        try {
-                            await getUserSettingLazy("status", "statusExpiresAtMs").updateSetting(String(expiresAt));
-                        } catch {
-                            showToast?.("Could not update status duration.", "danger");
-                        }
-                    },
-                })),
-            }]);
+            children.push({ id: "status-duration", label: "Status Duration", children: presets() });
         },
     },
 });

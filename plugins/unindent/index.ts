@@ -1,3 +1,5 @@
+import { updateMessage } from "@api/MessageUpdater";
+import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { createMessageDisplay } from "@utils/messageDisplay";
 import definePlugin from "@utils/types";
@@ -20,6 +22,12 @@ function unindent(message: { content: string; }) {
     message.content = unindentContent(message.content);
 }
 
+function unindentIncoming(message: Record<string, any>) {
+    if (typeof message?.content !== "string" || !message.content.includes("```")) return;
+    const next = unindentContent(message.content);
+    if (next !== message.content) return { ...message, content: next };
+}
+
 const display = createMessageDisplay();
 
 definePlugin({
@@ -28,7 +36,19 @@ definePlugin({
     authors: [Devs.Ven],
     isVencord: true,
     tags: ["Chat", "Utility"],
-    gateway: display.gateway,
+    gateway: {
+        ...display.gateway,
+        "equicord:messages-loaded"({ channelId }: { channelId: string; }) {
+            for (const message of MessageStore.getMessages(channelId)) {
+                const next = unindentIncoming(message);
+                if (next) updateMessage(channelId, message.id, { content: next.content });
+            }
+        },
+    },
+    gatewayBefore: {
+        MESSAGE_CREATE: unindentIncoming,
+        MESSAGE_UPDATE: unindentIncoming,
+    },
     stop: display.restoreAll,
     renderMessageAccessory({ message, channelId, messageId }) {
         if (typeof message.content === "string") {

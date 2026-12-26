@@ -69,6 +69,7 @@ pub mod no_rpc;
 pub mod no_typing_animation;
 pub mod open_channel;
 pub mod picture_in_picture;
+pub(crate) mod open_in_app;
 pub mod plain_folder_icon;
 pub mod relaunch;
 pub mod repatch;

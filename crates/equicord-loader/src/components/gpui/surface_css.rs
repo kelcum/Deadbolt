@@ -58,6 +58,53 @@ struct Element {
     own: bool,
 }
 
+// Stateful Divs can resolve again during paint without their layout ancestors.
+// Keep explicitly hidden, non-interactive elements scoped to this Window draw.
+thread_local! {
+    static HIDDEN: RefCell<Option<std::collections::BTreeSet<usize>>> = const { RefCell::new(None) };
+}
+
+pub(super) struct VisibilityScope(Option<std::collections::BTreeSet<usize>>);
+
+impl Drop for VisibilityScope {
+    fn drop(&mut self) {
+        HIDDEN.set(self.0.take());
+    }
+}
+
+pub(super) fn begin_visibility() -> VisibilityScope {
+    VisibilityScope(HIDDEN.replace(Some(Default::default())))
+}
+
+fn hidden_in_draw(identity: usize, hidden: bool) -> bool {
+    HIDDEN.with_borrow_mut(|current| {
+        let Some(ids) = current else { return false };
+        if hidden {
+            ids.insert(identity);
+        }
+        ids.contains(&identity)
+    })
+}
+
+#[test]
+fn hidden_elements_are_local_to_one_draw() {
+    {
+        let _outer = begin_visibility();
+        assert!(hidden_in_draw(42, true));
+        assert!(!hidden_in_draw(43, false));
+        {
+            let _nested = begin_visibility();
+            assert!(!hidden_in_draw(42, false));
+            assert!(hidden_in_draw(43, true));
+        }
+        assert!(hidden_in_draw(42, false));
+        assert!(!hidden_in_draw(43, false));
+    }
+    assert!(!hidden_in_draw(42, false));
+    let _next = begin_visibility();
+    assert!(!hidden_in_draw(42, false));
+}
+
 pub(super) struct ElementScope(Option<usize>);
 
 impl Drop for ElementScope {
@@ -1402,6 +1449,28 @@ fn apply_cascade(
 }
 
 #[cfg(test)]
+pub(crate) fn hidden_by_sheet(css: &str) -> impl Fn(&str) -> bool {
+    let sheet = compile(css);
+    move |id| {
+        let vars = Variables::new();
+        let target = StyleMatch {
+            id,
+            attributes: &vars,
+            inline: &vars,
+            state: State::default(),
+            ancestors: &[],
+        };
+        let mut hidden = false;
+        apply_cascade(&sheet, &target, &[], |name, value| {
+            if name == "display" {
+                hidden = matches!(value, style::Value::Enum(3));
+            }
+        });
+        hidden
+    }
+}
+
+#[cfg(test)]
 fn visit_rules(
     sheet: &Stylesheet,
     id: &str,
@@ -1749,6 +1818,17 @@ fn apply_style(identity: usize, id: &str, state: State, absolute: bool, mut appl
                     }
                 }
             }
+            if attributes.contains_key("data-vc-collapsible-ui-enabled")
+                && matches!(
+                    id,
+                    "rail-nav" | "sidebar-nav" | "side-panel-members" | "channel-header" | "app-title"
+                )
+                && super::surface_hooks::uses_native_collapse_hover()
+                && !attributes.contains_key("data-vc-collapsible-ui-panel-focus")
+                && !account_reopens_sidebar(&attributes)
+            {
+                attributes.remove("data-vc-collapsible-ui-interaction-expanded");
+            }
             if id == "rail-nav"
                 && attributes.contains_key("data-vc-collapsible-ui-guild-bar")
                 && (super::surface_refs::guild_menu_pinned()
@@ -1760,7 +1840,7 @@ fn apply_style(identity: usize, id: &str, state: State, absolute: bool, mut appl
                 && attributes.contains_key("data-vc-collapsible-ui-channel-list")
                 && attributes.contains_key("data-vc-collapsible-ui-native-layout")
             {
-                if attributes.contains_key("data-vc-collapsible-ui-sidebar-focus")
+                if attributes.contains_key("data-vc-collapsible-ui-panel-focus")
                     || account_reopens_sidebar(&attributes)
                     || super::surface_refs::channel_popup_pinned()
                     || super::surface_hooks::collapse_reveal_hovered("sidebar")
@@ -1785,7 +1865,24 @@ fn apply_style(identity: usize, id: &str, state: State, absolute: bool, mut appl
             {
                 attributes.insert("data-vc-collapsible-ui-interaction-expanded".into(), String::new());
             }
+            if id == super::surface_layers::COLLAPSED_INDICATOR {
+                let account = crate::plugin_api::surface_classes::data("userArea");
+                if account.contains_key("data-vc-collapsible-ui-user-area")
+                    && !account.contains_key("data-vc-collapsible-ui-interaction-expanded")
+                    && super::surface_hooks::account_reveal().is_none()
+                    && !super::surface_hooks::collapse_reveal_hovered("userArea")
+                    && !super::surface_refs::account_popup_pinned()
+                    && let Some([left, width]) = super::surface_hooks::account_indicator()
+                {
+                    attributes.insert("data-vc-collapsible-ui-indicator-visible".into(), String::new());
+                    inline.insert("--vc-cui-indicator-left".into(), format!("{left}px"));
+                    inline.insert("--vc-cui-indicator-width".into(), format!("{width}px"));
+                }
+            }
             if id == "account-row" && attributes.contains_key("data-vc-collapsible-ui-user-area") {
+                if super::surface_layers::uses_indicator_child() {
+                    attributes.insert("data-vc-collapsible-ui-indicator-child".into(), String::new());
+                }
                 if let Some([_, width]) = super::surface_hooks::account_indicator() {
                     attributes.insert("data-vc-collapsible-ui-native-indicator".into(), String::new());
                     inline.insert("--vc-cui-indicator-width".into(), format!("{width}px"));
@@ -1796,6 +1893,7 @@ fn apply_style(identity: usize, id: &str, state: State, absolute: bool, mut appl
                     attributes.insert("data-vc-collapsible-ui-account-reveal".into(), String::new());
                 }
                 if (attributes.contains_key("data-vc-collapsible-ui-account-reveal")
+                    || super::surface_hooks::collapse_reveal_hovered("userArea")
                     || super::surface_hooks::account_reveal().is_some())
                     && super::surface_layers::account_foreground_available()
                 {
@@ -1940,6 +2038,7 @@ pub(super) unsafe fn apply_native(
     let absolute = fields
         .position
         .is_some_and(|offset| unsafe { out.add(offset).read() == 1 });
+    let mut visibility = None;
     let mut original_fill = None;
     let state = State {
         native_key: key,
@@ -1959,6 +2058,11 @@ pub(super) unsafe fn apply_native(
             }
             unsafe { style::apply(out, fields, "background", style::Value::Color(color)) };
             return;
+        }
+        if property == "visibility"
+            && let style::Value::Enum(value) = value
+        {
+            visibility = Some(value);
         }
         if property == "position" {
             fixed = matches!(value, style::Value::Fixed);
@@ -1991,6 +2095,14 @@ pub(super) unsafe fn apply_native(
         unsafe { super::surface_grid::remember(identity, out, grid) };
     }
     if needs_pointer_events() {
+        if hidden_in_draw(identity, visibility == Some(1) && pointer_events == Some(false)) && visibility.is_none() {
+            // SAFETY: the resolver initialized this Style. The visibility field is optional.
+            unsafe {
+                style::apply(out, fields, "visibility", style::Value::Enum(1));
+                style::apply(out, fields, "opacity", style::Value::Scalar(1, 0.0));
+            }
+            pointer_events.get_or_insert(false);
+        }
         ANCESTORS.with_borrow_mut(|path| {
             if let Some(element) = path.iter_mut().rfind(|element| element.identity == identity) {
                 element.pointer_events = pointer_events;
@@ -2187,6 +2299,33 @@ fn svg_selectors_match_children_without_styling_the_parent() {
 }
 
 #[test]
+fn layout_closure_preserves_stateful_parents_and_deduplicates_plain_divs() {
+    let sheet = compile(r#"#account-trigger div:not([id]) > #mana-node { content: "sample" }"#);
+    let _trigger = enter(1, "account-trigger", 0, &[], BTreeMap::new);
+    for depth in [0, 3] {
+        let mut parents = Vec::new();
+        for index in 0..depth {
+            parents.push(enter(index + 10, "el", 0, &[], BTreeMap::new));
+        }
+        for (wrapper, expected) in [("avatar", false), ("", true)] {
+            let _drawable = enter(2, wrapper, 0, &[], BTreeMap::new);
+            let _closure = enter(2, wrapper, 0, &[], BTreeMap::new);
+            ANCESTORS.with_borrow(|path| {
+                assert_eq!(path.len(), depth + 2);
+                assert_eq!(
+                    sheet.rules[0]
+                        .selector
+                        .matches("mana-node", &Variables::new(), State::default(), path),
+                    expected
+                );
+            });
+        }
+        while parents.pop().is_some() {}
+    }
+    ANCESTORS.with_borrow(|path| assert_eq!(path.len(), 1));
+}
+
+#[test]
 fn components_match_by_type_and_separate_direct_children() {
     let _outer = enter(1, "outer", 0, &[], BTreeMap::new);
     {
@@ -2284,6 +2423,32 @@ fn div_selectors_distinguish_named_and_anonymous_children() {
             visit_rules(&sheet, id, &Variables::new(), false, &[], false, |_, _| matched = true);
             assert_eq!(matched, expected, "{selector} on {id}");
         }
+    }
+}
+
+#[test]
+fn declutter_profile_overlay_only_matches_wider_children_of_the_current_card() {
+    // Full profile ancestry from the Canary layout trace.
+    let _modal = enter(1, "profile-modal", 1, &[], BTreeMap::new);
+    let _body = enter(2, "", 2, &[], BTreeMap::new);
+    let _container = enter(3, "", 3, &[], BTreeMap::new);
+    let _content = enter(4, "", 4, &[], BTreeMap::new);
+    let _header = enter(5, "el", 5, &[], BTreeMap::new);
+    let _frame = enter(6, "el", 6, &[], BTreeMap::new);
+    for (card_width, child_width, expected) in [
+        (Some(300.0), Some(316.0), true),
+        (Some(300.0), Some(300.0), false),
+        (Some(300.0), Some(268.0), false),
+        (Some(0.0), Some(316.0), false),
+        (None, Some(316.0), false),
+        (Some(300.0), None, false),
+    ] {
+        let _card = enter(7, "el", 7, &[], BTreeMap::new);
+        assert!(!profile_overlay(|| card_width));
+        let _layer = enter(8, "el", 8, &[], BTreeMap::new);
+        assert_eq!(profile_overlay(|| child_width), expected);
+        let _nested = enter(9, "el", 9, &[], BTreeMap::new);
+        assert!(!profile_overlay(|| Some(500.0)));
     }
 }
 
@@ -2497,6 +2662,43 @@ fn surface_css_custom_properties_follow_their_declaring_surface() {
     assert_eq!(values.get("width").cloned(), style::parse("width", "60px"));
 }
 
+#[test]
+fn collapsible_account_foreground_does_not_slide_its_buttons() {
+    let plugin = include_str!("../../../../../plugins/collapsibleUi/index.ts");
+    let (_, template) = plugin.split_once("const collapsibleCss = `").unwrap();
+    let (css, _) = template.split_once("`;").unwrap();
+    let sheet = compile(css);
+    let mut parent = [Element {
+        identity: 1,
+        id: "account-row".into(),
+        attributes: BTreeMap::from([
+            ("data-vc-collapsible-ui-enabled".into(), "".into()),
+            ("data-vc-collapsible-ui-user-area".into(), "".into()),
+        ]),
+        inline: Variables::new(),
+        state: State::default(),
+        prepaint_hover: None,
+        profile_width: None,
+        last_child_hover: false,
+        pointer_events: None,
+        own: false,
+        children: BTreeMap::new(),
+    }];
+    let transform = |parent: &[Element]| {
+        let mut transform = None;
+        visit_rules(&sheet, "", &Variables::new(), false, parent, false, |name, value| {
+            if name == "transform" {
+                transform = Some(value);
+            }
+        });
+        transform
+    };
+    assert_eq!(transform(&parent), style::parse("transform", "translate(0px, 12px)"));
+    parent[0]
+        .attributes
+        .insert("data-vc-collapsible-ui-account-foreground".into(), "".into());
+    assert_eq!(transform(&parent), style::parse("transform", "none"));
+}
 #[test]
 fn surface_css_focus_within_composes_with_hover_and_selector_lists() {
     let sheet = compile(
@@ -2863,4 +3065,57 @@ fn quickcss_reports_lines_without_discarding_neighboring_rules() {
     let issues = diagnostics(css);
     assert_eq!(issues.iter().map(|i| i.0).collect::<Vec<_>>(), [3, 4, 7], "{issues:?}");
     assert_eq!(compile(css).rules.len(), 1);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn profile_tag_row() -> bool {
+    ANCESTORS.with_borrow(|path| {
+        let [outer @ .., parent, _] = path.as_slice() else {
+            return false;
+        };
+        parent.id == "el" && outer.iter().any(|node| node.id == "profile-modal")
+    })
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn declutter_limits_tag_rows_to_the_profile_modal() {
+    let _other = enter(10, "el", 100, &[], BTreeMap::new);
+    let _row = enter(20, "", 200, &[], BTreeMap::new);
+    assert!(!profile_tag_row());
+    let _profile = enter(30, "profile-modal", 300, &[], BTreeMap::new);
+    let _group = enter(40, "el", 400, &[], BTreeMap::new);
+    assert!(!profile_tag_row());
+    let _identity = enter(50, "", 500, &[], BTreeMap::new);
+    assert!(profile_tag_row());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl ElementScope {
+    pub(super) fn entered(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn composer_actions() -> bool {
+    ANCESTORS.with_borrow(|path|matches!(path.as_slice(),[..,scroller,_,row] if scroller.id=="composer-scroller" && matches!(row.state.position,Some((3,_)))))
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn declutter_gift_only_matches_the_composer_action_row() {
+    let _scroller = enter(10, "composer-scroller", 100, &[], BTreeMap::new);
+    let _parent = enter(20, "", 200, &[], BTreeMap::new);
+    ANCESTORS.with_borrow_mut(|path| {
+        path[1].children.extend([(300, (2, 2)), (400, (3, 1))]);
+    });
+    {
+        let _input = enter(30, "", 300, &[], BTreeMap::new);
+        assert!(!composer_actions());
+    }
+    let _actions = enter(40, "", 400, &[], BTreeMap::new);
+    assert!(composer_actions());
+    let duplicate = enter(40, "", 400, &[], BTreeMap::new);
+    assert!(!duplicate.entered());
 }

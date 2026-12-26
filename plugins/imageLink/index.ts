@@ -40,15 +40,11 @@ definePlugin({
 
     gateway: {
         "equicord:messages-loaded"({ channelId }: { channelId: string; }) {
-            if (!channelId) return;
-            for (const msg of MessageStore.getMessages(channelId, 256)) {
-                if (msg?.id && keepImageLinkVisible(msg, false)) {
-                    updateMessage(channelId, msg.id, { content: msg.content });
-                }
+            for (const message of MessageStore.getMessages(channelId)) {
+                if (keepImageLinkVisible(message, false)) updateMessage(channelId, message.id, { content: message.content });
             }
         },
     },
-
     gatewayBefore: {
         MESSAGE_CREATE(msg: Record<string, any>) {
             return keepImageLinkVisible(msg, false);

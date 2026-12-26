@@ -7,7 +7,7 @@ import definePlugin from "@utils/types";
 let removeBtn: (() => void) | undefined;
 let activeChannel: string | undefined;
 
-function preview(channelId?: string) {
+function preview(channelId = SelectedChannelStore.getChannelId()) {
     const content = channelId && DraftStore.getDraft(channelId, DraftType.ChannelMessage);
     if (!content) return;
     sendBotMessage(channelId, { content, author: UserStore.getCurrentUser() });
@@ -21,7 +21,7 @@ function setVisible(visible: boolean) {
         return;
     }
     removeBtn = addChatBarButton("preview-message", {
-        chat: "any",
+        chat: "main",
         icon: "icons/Eye.svg",
         tooltip: "Preview Message",
         color: "default",

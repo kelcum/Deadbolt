@@ -1,87 +1,186 @@
-import { addMessageAccessory, refreshMessageAccessories, removeMessageAccessory } from "@api/MessageAccessories";
-import { updateMessage } from "@api/MessageUpdater";
-import { RestAPI } from "@api/RestAPI";
-import { definePluginSettings } from "@api/Settings";
-import { MessageStore, PermissionStore } from "@api/Stores";
-import { Devs, PermissionsBits } from "@utils/constants";
+import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccessories";
+import { isPluginEnabled } from "@api/PluginManager";
 import { openUserProfile } from "@utils/native";
+import { RestAPI } from "@api/RestAPI";
+import { definePluginSettings, Settings } from "@api/Settings";
+import { ChannelStore, MessageStore, PermissionStore, RelationshipStore } from "@api/Stores";
+import { Devs, PermissionsBits } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { reactorAvatar, reactorRow, type Reactor } from "@utils/reactionUsers";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     clickableAvatars: {
-        description: "While this is enabled, clicking a reacting user's avatar will open their profile instead of adding the reaction",
+        description: "Open profiles when clicking reactor avatars",
         type: OptionType.BOOLEAN,
         default: true,
-        onChange: () => refreshMessageAccessories(),
     },
     reactionLimit: {
         description: "Only show for messages with at most this many reactions",
         type: OptionType.SLIDER,
         markers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         default: 8,
-        onChange: () => refreshMessageAccessories(),
     },
     reactorLimit: {
         description: "Only show for reactions with at most this many users who reacted (0 to always show)",
         type: OptionType.NUMBER,
         default: 0,
-        onChange: () => refreshMessageAccessories(),
     },
     disableReadOnlyChannels: {
         description: "Disable showing for messages sent in channels that you cannot send messages, such as announcement channels",
         type: OptionType.BOOLEAN,
         default: false,
-        onChange: () => refreshMessageAccessories(),
     },
 });
 
 interface Reaction {
-    emoji: { name: string; id?: string };
+    emoji: { id?: string; name?: string; };
     count: number;
-    count_details?: { normal: number; burst: number };
+    count_details?: { normal: number; burst: number; };
 }
 
-interface Reactor {
-    id: string;
-    username: string;
-    global_name?: string;
-    avatar?: string;
+let panel: Equicord.CustomModalHandle | undefined;
+
+function choices(channelId: string, reactions?: Reaction[]) {
+    if (!Array.isArray(reactions) || !reactions.length || reactions.length > settings.store.reactionLimit) return [];
+    if (settings.store.disableReadOnlyChannels) {
+        const channel = ChannelStore.getChannel(channelId);
+        if (!channel || (channel.type !== 1 && channel.type !== 3 && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel))) return [];
+    }
+    const items: { key: string; label: string; type: number; count: number; }[] = [];
+    for (const reaction of reactions) {
+        const { emoji, count, count_details } = reaction;
+        if (!emoji?.name || (settings.store.reactorLimit > 0 && count > settings.store.reactorLimit)) continue;
+        const key = emoji.id ? emoji.name + ":" + emoji.id : emoji.name;
+        const label = emoji.id ? ":" + emoji.name + ":" : emoji.name;
+        const normal = count_details?.normal ?? count;
+        if (normal > 0) items.push({ key, label, type: 0, count: normal });
+        if (count_details?.burst) items.push({ key, label: "Super " + label, type: 1, count: count_details.burst });
+    }
+    return items;
 }
 
-const reactors = new Map<string, Promise<Reactor[]>>();
-const changed = new Map<string, Reaction[]>();
-let requests = Promise.resolve();
+type Item = ReturnType<typeof choices>[number];
 let generation = 0;
+let tail = Promise.resolve();
+const cache = new Map<string, { until: number; result: Promise<Reactor[]> }>();
 
-function reset() {
-    generation++;
-    requests = Promise.resolve();
-    reactors.clear();
-    changed.clear();
+interface ReactionEvent {
+    channel_id: string;
+    message_id: string;
+    user_id?: string;
+    emoji?: { id?: string; name?: string };
+    optimistic?: boolean;
+    burst?: boolean;
+    type?: number;
 }
 
-function change(event: Record<string, any>, delta: number) {
-    if (event.optimistic || !event.channel_id || !event.message_id) return;
-    const { channel_id: channel, message_id: id, emoji } = event;
-    const message = MessageStore.getMessage(channel, id);
-    const current: Reaction[] = changed.get(id) ?? message?.reactions ?? [];
-    const key = emoji?.id || emoji?.name;
-    const next = current.filter(r => (r.emoji.id || r.emoji.name) !== key);
-    const old = current.find(r => (r.emoji.id || r.emoji.name) === key);
-    if (key && delta) {
-        const counts = { normal: old?.count ?? 0, burst: 0, ...old?.count_details };
-        const type = event.burst || event.type === 1 ? "burst" : "normal";
-        counts[type] = Math.max(0, counts[type] + delta);
-        const count = counts.normal + counts.burst;
-        if (count) next.push({ emoji, count, count_details: counts });
+const observed = new Map<string, string>();
+
+function timestamp(channel: string, message: string, item: Item, user: string) {
+    if (!isPluginEnabled("ReactionTimestamps")) return;
+    return observed.get([channel, message, item.type, item.key, user].join(":"));
+}
+
+function invalidate(event: ReactionEvent, added = false) {
+    const { channel_id, message_id, emoji, user_id } = event;
+    const prefix = channel_id + ":" + message_id + ":";
+    for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
+    if (event.optimistic) return;
+    const name = emoji?.id ? emoji.name + ":" + emoji.id : emoji?.name;
+    if (!user_id || !name) {
+        for (const key of observed.keys()) {
+            if (key.startsWith(prefix) && (!name || key.startsWith(prefix + "0:" + name + ":") || key.startsWith(prefix + "1:" + name + ":"))) observed.delete(key);
+        }
+        return;
     }
-    for (const cacheKey of reactors.keys()) {
-        if (cacheKey.startsWith(key ? `${id}:${key}:` : `${id}:`)) reactors.delete(cacheKey);
+    const key = prefix + (event.burst || event.type === 1 ? 1 : 0) + ":" + name + ":" + user_id;
+    if (!added) observed.delete(key);
+    else if (isPluginEnabled("ReactionTimestamps") && !observed.has(key)) {
+        observed.set(key, new Date().toLocaleString());
+        if (observed.size > 2000) observed.delete(observed.keys().next().value!);
     }
-    if (!message && !changed.has(id)) return;
-    changed.set(id, key ? next : []);
-    if (changed.size > 500) changed.delete(changed.keys().next().value!);
-    updateMessage(channel, id);
+}
+
+function reactors(channelId: string, messageId: string, item: Item) {
+    const key = [channelId, messageId, item.type, item.key, item.count].join(":");
+    const cached = cache.get(key);
+    if (cached && cached.until > Date.now()) return cached.result;
+    const epoch = generation;
+    const result: Promise<Reactor[]> = tail.then(async (): Promise<Reactor[]> => {
+        if (generation !== epoch || cache.get(key)?.result !== result) return [];
+        try {
+            const { body } = await RestAPI.get<Reactor[]>({
+                url: "/channels/" + channelId + "/messages/" + messageId + "/reactions/" + encodeURIComponent(item.key),
+                query: { limit: 100, type: item.type },
+            });
+            return generation === epoch && cache.get(key)?.result === result && Array.isArray(body) ? body : [];
+        } catch {
+            return [];
+        }
+    });
+    tail = result.then(() => {});
+    if (cache.size >= 128) cache.delete(cache.keys().next().value!);
+    cache.set(key, { until: Date.now() + 30000, result });
+    return result;
+}
+
+async function bubbles(channelId: string, messageId: string, item: Item): Promise<Equicord.UiNode | null> {
+    const users = await reactors(channelId, messageId, item);
+    const hideBlocked = isPluginEnabled("NoBlockedMessages");
+    const visible = users.filter(user => {
+        if (!hideBlocked) return true;
+        const rel = RelationshipStore.getRelationship(user.id);
+        return rel?.type !== 2 && !(rel?.user_ignored && Settings.plugins.NoBlockedMessages?.alsoHideIgnoredUsers !== false);
+    });
+    if (!visible.length) return null;
+    const key = [channelId, messageId, item.type, item.key].join(":");
+    const avatars: Equicord.UiNode[] = visible.slice(0, 5).map(user => {
+        const avatar = reactorAvatar(user, 22);
+        return {
+            type: "row", gap: 0, tooltip: [avatar.name, timestamp(channelId, messageId, item, user.id)].filter(Boolean).join(" · "),
+            action: settings.store.clickableAvatars ? "user:" + user.id : undefined,
+            children: [avatar],
+        };
+    });
+    const children: Equicord.UiNode[] = [
+        { type: "row", avatarOverlap: 6, gap: 0, children: avatars },
+    ];
+    const more = item.count - users.length + visible.length - avatars.length;
+    if (more > 0) children.push({
+        type: "row", action: key, children: [{ type: "text", text: "+" + more, color: "muted", size: 12 }],
+    });
+    return { type: "row", reactionKey: item.key, burst: !!item.type, gap: 4, children };
+}
+
+async function showReactors(channelId: string, messageId: string, selected: string) {
+    if (panel) return;
+    const message = MessageStore.getMessage(channelId, messageId);
+    const item = choices(channelId, message?.reactions).find(row => row.type + ":" + row.key === selected);
+    if (!item) return;
+    const modal = openModal({
+        title: "Who Reacted · " + item.label,
+        body: { type: "text", text: "Loading reactions…" },
+        onClose() { if (panel === modal) panel = undefined; },
+    });
+    if (!modal.native) return;
+    panel = modal;
+    try {
+        const { body } = await RestAPI.get<Reactor[]>({
+            url: "/channels/" + channelId + "/messages/" + messageId + "/reactions/" + encodeURIComponent(item.key),
+            query: { limit: 100, type: item.type },
+        });
+        if (panel !== modal) return;
+        if (!Array.isArray(body)) throw new Error();
+        const children = body.map(user => reactorRow(user, settings.store.clickableAvatars, timestamp(channelId, messageId, item, user.id)));
+        if (!children.length) children.push({ type: "text", text: "No reactions remain." });
+        if (item.count > body.length && body.length === 100) {
+            children.push({ type: "text", text: "Showing the first 100 users.", color: "muted" });
+        }
+        modal.update({ body: { type: "scroll", id: "reactors", height: 360, gap: 6, children } });
+    } catch {
+        if (panel === modal) modal.update({ body: { type: "text", text: "Could not load reactions.", color: "danger" } });
+    }
 }
 
 definePlugin({
@@ -91,73 +190,42 @@ definePlugin({
     authors: [Devs.Ven, Devs.KannaDev, Devs.newwares, Devs.paige, Devs.BioTomateDE],
     isVencord: true,
     settings,
-
+    gateway: {
+        MESSAGE_REACTION_ADD(event: ReactionEvent) { invalidate(event, true); },
+        MESSAGE_REACTION_REMOVE: (event: ReactionEvent) => invalidate(event),
+        MESSAGE_REACTION_REMOVE_ALL: (event: ReactionEvent) => invalidate(event),
+        MESSAGE_REACTION_REMOVE_EMOJI: (event: ReactionEvent) => invalidate(event),
+        READY() {
+            generation++;
+            cache.clear();
+            observed.clear();
+            panel?.close();
+            panel = undefined;
+        },
+    },
     start() {
-        addMessageAccessory("WhoReacted", async ({ message, messageId, channelId, channel }) => {
-            const list: Reaction[] = changed.get(messageId) ?? message.reactions;
-            if (!Array.isArray(list) || !list.length || list.length > settings.store.reactionLimit) return null;
-            if (settings.store.disableReadOnlyChannels && channel?.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) return null;
-            const run = generation;
-            const rows: Equicord.UiNode[] = [];
-            for (const { emoji, count, count_details } of list) {
-                if (!emoji?.name) continue;
-                const name = emoji.id ? `${emoji.name}:${emoji.id}` : emoji.name;
-                for (const type of [0, 1]) {
-                    const total = type ? count_details?.burst : count_details?.normal ?? count;
-                    if (!total || (settings.store.reactorLimit && total > settings.store.reactorLimit)) continue;
-                    const key = `${messageId}:${emoji.id || emoji.name}:${type}`;
-                    let pending = reactors.get(key);
-                    if (!pending) {
-                        pending = requests.then(async () => {
-                            if (run !== generation || reactors.get(key) !== pending) return [];
-                            const response = await RestAPI.get<Reactor[]>({
-                                url: `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(name)}`,
-                                query: { limit: 5, type },
-                            });
-                            return Array.isArray(response.body) ? response.body : [];
-                        }).catch(() => {
-                            setTimeout(() => {
-                                if (reactors.get(key) === pending) reactors.delete(key);
-                            }, 30000);
-                            return [];
-                        });
-                        requests = pending.then(() => new Promise<void>(resolve => setTimeout(resolve, 250)));
-                        reactors.set(key, pending);
-                        if (reactors.size > 500) reactors.delete(reactors.keys().next().value!);
-                    }
-                    const users = await pending;
-                    if (run !== generation || reactors.get(key) !== pending) return null;
-                    if (!users.length) continue;
-                    const children: Equicord.UiNode[] = [{ type: "text", text: (emoji.id ? `:${emoji.name}:` : emoji.name) + (type ? " (burst)" : "") }];
-                    for (const user of users.slice(0, 5)) {
-                        children.push({
-                            type: "row", action: settings.store.clickableAvatars ? user.id : undefined,
-                            children: [{
-                                type: "avatar", size: 20, userId: user.id, name: user.global_name || user.username,
-                                src: user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.webp?size=64` : undefined,
-                            }],
-                        });
-                    }
-                    if (total > users.length) children.push({ type: "text", text: `+${total - users.length}` });
-                    rows.push({ type: "row", gap: 4, children });
-                }
+        addMessageAccessory("WhoReacted", async ({ channelId, messageId, message }) => {
+            const items = choices(channelId, message.reactions);
+            if (!items.length) return null;
+            const groups = await Promise.all(items.map(item => bubbles(channelId, messageId, item)));
+            const children = groups.filter((node): node is Equicord.UiNode => node !== null);
+            return children.length ? { type: "row", gap: 0, children } : null;
+        }, undefined, event => {
+            if (event.action?.startsWith("user:")) {
+                if (settings.store.clickableAvatars) openUserProfile?.(event.action.slice(5));
+                return;
             }
-            return rows;
-        }, undefined, ({ action }) => {
-            if (action && settings.store.clickableAvatars) openUserProfile?.(action);
+            const [channelId, messageId, ...selection] = (event.action ?? "").split(":");
+            if (channelId && messageId && selection.length) void showReactors(channelId, messageId, selection.join(":"));
         });
     },
-
     stop() {
+        generation++;
+        cache.clear();
+        observed.clear();
+        tail = Promise.resolve();
         removeMessageAccessory("WhoReacted");
-        reset();
-    },
-
-    gateway: {
-        READY: reset,
-        MESSAGE_REACTION_ADD(event) { change(event, 1); },
-        MESSAGE_REACTION_REMOVE(event) { change(event, -1); },
-        MESSAGE_REACTION_REMOVE_EMOJI(event) { change(event, 0); },
-        MESSAGE_REACTION_REMOVE_ALL(event) { change(event, 0); },
+        panel?.close();
+        panel = undefined;
     },
 });

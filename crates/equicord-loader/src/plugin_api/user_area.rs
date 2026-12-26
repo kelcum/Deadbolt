@@ -2394,7 +2394,13 @@ mod tests {
                     }
                     (target, 8)
                 }
-                Site::LastChild(target, render, _) => {
+                Site::LastChild(target, render, call) => {
+                    assert!(
+                        image
+                            .branches_of(render, Callees::DIRECT_AND_SLOT_CALLS)
+                            .contains(&(call, target)),
+                        "{variable}"
+                    );
                     assert!(render_window(&image, render).is_ok(), "{variable}");
                     let inline = locate_inline(&image).unwrap();
                     assert_eq!(

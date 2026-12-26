@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
@@ -11,8 +11,10 @@ struct ChannelReadState {
     latest: u64,
     acked: u64,
     mentions: bool,
+    live_mentions: bool,
     eligible: Option<bool>,
     archived: bool,
+    thread_parent: Option<u64>,
     thread_only: bool,
     live: bool,
 }
@@ -56,6 +58,7 @@ impl ReadStates {
         state.guild = guild.and_then(|id| id.parse().ok()).or(state.guild);
         match data["type"].as_u64() {
             Some(10..=12) => {
+                state.thread_parent = id(&data["parent_id"]).or(state.thread_parent);
                 if let Some(member) = data.get("member") {
                     state.eligible = Some(member.is_object());
                 } else {
@@ -73,6 +76,37 @@ impl ReadStates {
         }
         if let Some(latest) = id(&data["last_message_id"]) {
             state.latest = state.latest.max(latest);
+        }
+    }
+
+    pub(super) fn sync_threads(&mut self, data: &Value) {
+        let Some(guild) = id(&data["guild_id"]) else { return };
+        let Some(threads) = data["threads"].as_array() else {
+            return;
+        };
+        let members = data["members"].as_array();
+        if members.is_some() {
+            // A sync replaces membership even for parents with no remaining active threads.
+            let parents = data["channel_ids"]
+                .as_array()
+                .map(|ids| ids.iter().filter_map(id).collect::<HashSet<_>>());
+            for state in self.0.values_mut() {
+                if state.guild == Some(guild)
+                    && let Some(parent) = state.thread_parent
+                    && parents.as_ref().is_none_or(|ids| ids.contains(&parent))
+                {
+                    state.eligible = Some(false);
+                }
+            }
+        }
+        for thread in threads {
+            self.channel(thread, data["guild_id"].as_str());
+            if members.is_some() {
+                self.joined_thread(&thread["id"], false);
+            }
+        }
+        for member in members.into_iter().flatten() {
+            self.joined_thread(&member["id"], true);
         }
     }
 
@@ -103,6 +137,7 @@ impl ReadStates {
             if own && thread >= state.acked {
                 state.acked = thread;
                 state.mentions = false;
+                state.live_mentions = true;
             }
         }
     }
@@ -128,6 +163,7 @@ impl ReadStates {
             if own_message && message >= state.acked {
                 state.acked = message;
                 state.mentions = false;
+                state.live_mentions = true;
             }
         }
     }
@@ -142,9 +178,13 @@ impl ReadStates {
         {
             let state = self.0.entry(channel).or_default();
             if message >= state.acked || data["manual"].as_bool() == Some(true) {
+                if message != state.acked {
+                    state.live_mentions = false;
+                }
                 state.acked = message;
                 if let Some(mentions) = data["mention_count"].as_u64() {
                     state.mentions = mentions > 0;
+                    state.live_mentions = true;
                 }
             }
         }
@@ -178,7 +218,8 @@ impl ReadStates {
             state.guild = state.guild.or((guild != 0).then_some(guild));
             state.eligible.get_or_insert(true);
             state.latest = state.latest.max(latest);
-            if acked >= state.acked {
+            if acked > state.acked || (acked == state.acked && !state.live_mentions) {
+                state.live_mentions = false;
                 state.acked = acked;
                 state.mentions = mentions > 0;
             }
@@ -253,5 +294,39 @@ mod tests {
                 json!({ "channel_id": "12", "message_id": "16", "guild_id": null }),
             ]
         );
+    }
+
+    #[test]
+    fn read_all_preserves_live_mention_counts_when_cache_ack_ids_match() {
+        let mut states = ReadStates::default();
+        states.ack(&json!({"channel_id":"11","message_id":"100","mention_count":0}));
+        states.ack(&json!({"channel_id":"12","message_id":"200","mention_count":1}));
+        states.merge_cache(vec![[11, 100, 100, 1, 90], [12, 200, 200, 0, 90]]);
+        let snapshot = states.unread("");
+        assert_eq!(
+            serde_json::from_str::<Value>(&snapshot).unwrap(),
+            json!([{"channel_id":"12","message_id":"200","guild_id":"90"}])
+        );
+        states.message(&json!({"channel_id":"12","id":"201"}), false);
+        assert_eq!(states.unread(&snapshot), "[]");
+        assert_eq!(
+            serde_json::from_str::<Value>(&states.unread("")).unwrap(),
+            json!([{"channel_id":"12","message_id":"201","guild_id":"90"}])
+        );
+    }
+
+    #[test]
+    fn read_all_fills_partial_ready_without_regressing_live_acks() {
+        let mut states = ReadStates::default();
+        states.channel_updates("1", &json!([{"id":"10","last_message_id":"200"}]));
+        states.ack(&json!({"channel_id":"11","message_id":"300"}));
+        states.merge_cache(vec![[11, 250, 100, 1, 1], [12, 400, 350, 0, 1]]);
+        let snapshot = states.unread("");
+        assert_eq!(
+            serde_json::from_str::<Value>(&snapshot).unwrap(),
+            json!([{"channel_id":"12","message_id":"400","guild_id":"1"}])
+        );
+        states.ack(&json!({"channel_id":"12","message_id":"401"}));
+        assert_eq!(states.unread(&snapshot), "[]");
     }
 }

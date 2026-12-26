@@ -24,6 +24,7 @@ static PREPAINT: Trampoline<Prepaint> = Trampoline::new();
 static ENTITY: OnceLock<usize> = OnceLock::new();
 static STYLE: OnceLock<usize> = OnceLock::new();
 static HEIGHT: OnceLock<usize> = OnceLock::new();
+static WIDTH: OnceLock<usize> = OnceLock::new();
 const COLLAPSED_HEIGHT: f32 = 14.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,6 +49,8 @@ struct HeaderMotion {
 
 thread_local! {
     static CURRENT: Cell<Option<ViewKey>> = const { Cell::new(None) };
+    static NAVIGATION: Cell<Option<ViewKey>> = const { Cell::new(None) };
+    static NAV_KEYS: RefCell<HashMap<usize, [Option<u64>; 2]>> = RefCell::new(HashMap::new());
     static HEADERS: RefCell<HashMap<usize, HeaderView>> = RefCell::new(HashMap::new());
 }
 
@@ -63,16 +66,46 @@ impl Drop for Scope {
     }
 }
 
+struct NavigationScope(Option<ViewKey>);
+
+impl Drop for NavigationScope {
+    fn drop(&mut self) {
+        NAVIGATION.set(self.0);
+    }
+}
+
+fn navigation_index(name: &str) -> Option<usize> {
+    match name {
+        "rail-nav" => Some(0),
+        "sidebar-nav" => Some(1),
+        _ => None,
+    }
+}
+
 fn collapsed(window: usize) -> bool {
     let data = crate::plugin_api::surface_classes::data("headerBar");
     data.contains_key("data-vc-collapsible-ui-header-bar")
-        && !data.contains_key("data-vc-collapsible-ui-interaction-expanded")
-        && !super::sidebar_width_probe::reveal_hovered(window, "headerBar")
+        && !super::sidebar_width_probe::interaction_expanded(window, "headerBar", &data)
         && !crate::plugin_api::collapsible_menu::toolbar_open()
         && !super::super::surface_refs::header_popup_pinned()
 }
 
 pub(super) fn observe(name: &str) {
+    if let Some(index) = navigation_index(name)
+        && let Some(key) = NAVIGATION.get()
+    {
+        let changed = NAV_KEYS.with_borrow_mut(|views| {
+            let slots = views.entry(key.window).or_default();
+            if slots[index] == Some(key.entity) {
+                return false;
+            }
+            slots[index] = Some(key.entity);
+            true
+        });
+        if changed && super::sidebar_width_probe::uses_navigation_width_cache() {
+            crate::plugin_api::surface_classes::redraw();
+        }
+    }
     if name != "channel-header" {
         return;
     }
@@ -170,6 +203,7 @@ pub(super) fn install(image: &Image) -> Result<(), String> {
     let _ = ENTITY.set(*request_entity);
     let _ = STYLE.set(*style);
     let _ = HEIGHT.set(height);
+    let _ = WIDTH.set(height - size_of::<u64>());
     // SAFETY: both functions validated their ABI and the same native entity offset.
     unsafe {
         Hook::install_all(&[
@@ -202,7 +236,12 @@ unsafe extern "C-unwind" fn prepaint_view(
     app: usize,
 ) -> usize {
     // SAFETY: the detour retains the native borrow for its entire prepaint scope.
-    let key = unsafe { view_key(view, window).filter(|_| native_height(view).is_some()) };
+    let key = unsafe { view_key(view, window) };
+    let _navigation = NavigationScope(NAVIGATION.get());
+    if let Some(key) = key.filter(|_| unsafe { native_extent(view, WIDTH.get()).is_some() }) {
+        NAVIGATION.set(Some(key));
+    }
+    let key = key.filter(|_| unsafe { native_extent(view, HEIGHT.get()).is_some() });
     // A replayed header can also be observed inside an enclosing AnyView.
     // Only a view with a native height to animate can own the header layout.
     let _scope = Scope(CURRENT.replace(key));
@@ -210,12 +249,12 @@ unsafe extern "C-unwind" fn prepaint_view(
     unsafe { PREPAINT.original()(out, view, a, b, c, d, window, app) }
 }
 
-struct HeightOverride {
+struct ExtentOverride {
     slot: *mut f32,
     original: f32,
 }
 
-impl Drop for HeightOverride {
+impl Drop for ExtentOverride {
     fn drop(&mut self) {
         // SAFETY: the request still owns the borrowed native view.
         unsafe { self.slot.write_unaligned(self.original) };
@@ -251,30 +290,30 @@ pub(super) fn frame_drawn(window: usize) {
 }
 
 /// The caller borrows the live AnyView for the native request or prepaint.
-unsafe fn native_height(view: *mut u8) -> Option<(*mut f32, f32)> {
+unsafe fn native_extent(view: *mut u8, field: Option<&usize>) -> Option<(*mut f32, f32)> {
     // SAFETY: the AnyView layout locator verified the optional refinement.
     let style = unsafe { view.add(*STYLE.get()?) };
     if unsafe { style.cast::<u32>().read_unaligned() } == 2 {
         return None;
     }
     // SAFETY: Layout located the height in the native refinement, and the locator checked its bounds.
-    let height = unsafe { style.add(*HEIGHT.get()?) };
-    let Some(Length::Pixels(original)) = (unsafe { Length::read(height) }) else {
+    let extent = unsafe { style.add(*field?) };
+    let Some(Length::Pixels(original)) = (unsafe { Length::read(extent) }) else {
         return None;
     };
     // SAFETY: the pixel variant carries an initialized float in this slot.
-    let slot = unsafe { height.add(size_of::<u32>()).cast::<f32>() };
+    let slot = unsafe { extent.add(size_of::<u32>()).cast::<f32>() };
     (original.is_finite() && original > 0.0).then_some((slot, original))
 }
 
-unsafe fn resolved_height(view: *mut u8, window: usize, app: usize) -> Option<HeightOverride> {
+unsafe fn resolved_height(view: *mut u8, window: usize, app: usize) -> Option<ExtentOverride> {
     // SAFETY: this is the live AnyView borrowed by the native layout request.
     let key = unsafe { view_key(view, window) }?;
     if !HEADERS.with_borrow(|headers| headers.get(&window).is_some_and(|header| header.entity == key.entity)) {
         return None;
     }
     // SAFETY: the native request holds the view for the lifetime of the override.
-    let (slot, original) = unsafe { native_height(view) }?;
+    let (slot, original) = unsafe { native_extent(view, HEIGHT.get()) }?;
     let collapsed = collapsed(window);
     let minimum = COLLAPSED_HEIGHT.min(original);
     let target = if collapsed { minimum } else { original };
@@ -332,9 +371,34 @@ unsafe fn resolved_height(view: *mut u8, window: usize, app: usize) -> Option<He
     if value == original {
         return None;
     }
-    // SAFETY: native_height checked and returned the live pixel slot.
+    // SAFETY: native_extent checked and returned the live pixel slot.
     unsafe { slot.write_unaligned(value) };
-    Some(HeightOverride { slot, original })
+    Some(ExtentOverride { slot, original })
+}
+
+unsafe fn resolved_navigation_width(view: *mut u8, window: usize) -> Option<ExtentOverride> {
+    if !super::sidebar_width_probe::uses_navigation_width_cache() {
+        return None;
+    }
+    // SAFETY: this is the same AnyView borrowed by the request hook.
+    let key = unsafe { view_key(view, window) }?;
+    let index = NAV_KEYS.with_borrow(|views| {
+        let mut matching = views
+            .get(&window)?
+            .iter()
+            .enumerate()
+            .filter(|(_, entity)| **entity == Some(key.entity));
+        let (index, _) = matching.next()?;
+        matching.next().is_none().then_some(index)
+    })?;
+    // SAFETY: the verified native style contains the width of the cached view.
+    let (slot, original) = unsafe { native_extent(view, WIDTH.get()) }?;
+    let value = super::sidebar_width_probe::cached_navigation_width(index, original);
+    if value == original {
+        return None;
+    }
+    unsafe { slot.write_unaligned(value) };
+    Some(ExtentOverride { slot, original })
 }
 
 unsafe extern "C-unwind" fn request_view(
@@ -347,5 +411,6 @@ unsafe extern "C-unwind" fn request_view(
 ) -> usize {
     // SAFETY: the audited request ABI borrows the native view through this call.
     let _height = unsafe { resolved_height(view, window, app) };
+    let _width = unsafe { resolved_navigation_width(view, window) };
     unsafe { REQUEST.original()(out, view, a, b, window, app) }
 }

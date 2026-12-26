@@ -72,34 +72,45 @@ fn show_queued(app: *mut c_void) {
     }
 }
 
-// A mouse leave makes GPUI update its window, which flushes, so queued work does not wait out an idle spell. Not sent
-// to a window under the cursor, whose hover it would drop.
 #[cfg(windows)]
-pub fn wake() {
+pub(crate) fn window_under_pointer() -> *mut c_void {
     #[repr(C)]
     struct Point {
         x: i32,
         y: i32,
     }
     unsafe extern "system" {
+        fn GetCursorPos(point: *mut Point) -> i32;
+        fn WindowFromPoint(point: Point) -> *mut c_void;
+    }
+    let mut cursor = Point { x: 0, y: 0 };
+    // SAFETY: GetCursorPos fills the stack Point before WindowFromPoint uses it.
+    unsafe {
+        if GetCursorPos(&mut cursor) == 0 {
+            std::ptr::null_mut()
+        } else {
+            WindowFromPoint(cursor)
+        }
+    }
+}
+
+// A mouse leave makes GPUI update its window, which flushes, so queued work does not wait out an idle spell. Not sent
+// to a window under the cursor, whose hover it would drop.
+#[cfg(windows)]
+pub fn wake() {
+    unsafe extern "system" {
         fn EnumWindows(each: extern "system" fn(*mut c_void, isize) -> i32, data: isize) -> i32;
         fn GetWindowThreadProcessId(window: *mut c_void, process: *mut u32) -> u32;
         fn IsWindowVisible(window: *mut c_void) -> i32;
         fn PostMessageW(window: *mut c_void, message: u32, wparam: usize, lparam: isize) -> i32;
-        fn GetCursorPos(point: *mut Point) -> i32;
-        fn WindowFromPoint(point: Point) -> *mut c_void;
     }
     const WM_MOUSELEAVE: u32 = 0x02a3;
     extern "system" fn leave(window: *mut c_void, _: isize) -> i32 {
         let mut process = 0;
-        let mut cursor = Point { x: 0, y: 0 };
         // SAFETY: EnumWindows passes a live window, the rest only fill the locals.
         unsafe {
             GetWindowThreadProcessId(window, &mut process);
-            if process == std::process::id()
-                && IsWindowVisible(window) != 0
-                && (GetCursorPos(&mut cursor) == 0 || WindowFromPoint(cursor) != window)
-            {
+            if process == std::process::id() && IsWindowVisible(window) != 0 && window_under_pointer() != window {
                 PostMessageW(window, WM_MOUSELEAVE, 0, 0);
             }
         }
@@ -312,11 +323,17 @@ pub fn loaded_image(url: &str) -> Option<(&'static str, f32)> {
         let Some(asset) = image_asset(&url) else {
             return;
         };
+        let avatar = url.starts_with("https://cdn.discordapp.com/avatars/");
         REQUESTED
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .get_or_insert_default()
             .insert(url, Some(asset));
+        // Reaction bars cache their own view, so a workspace redraw alone
+        // leaves the fallback initials visible until the next pointer event.
+        if avatar {
+            crate::plugin_api::message_decorations::request_redraw();
+        }
         crate::components::gpui::redraw_workspace();
         let _ = crate::components::gpui::redraw_view();
     });

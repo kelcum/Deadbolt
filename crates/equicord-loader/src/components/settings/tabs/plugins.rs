@@ -262,6 +262,10 @@ fn set(name: &'static str, enabled: bool) {
     let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
         return;
     };
+    // A native dismissal can leave the previous plugin modal registered. The switch is now in Settings.
+    if !enabled {
+        crate::components::plugin_modal::forget_owner(name);
+    }
     settings_model::set(&plugin.key(), enabled);
     if plugin.restart_needed {
         RESTART.store(true, Ordering::Relaxed);
@@ -1122,6 +1126,22 @@ fn component_slide(arg: &str, fraction: f32, _: *mut c_void) {
     let _ = redraw_view();
 }
 
+pub(crate) fn modal_select(g: &Gpui, id: &'static str, node: &Value) -> Div {
+    let pick = SelectPick {
+        plugin: String::new(),
+        key: String::new(),
+        action: node["action"].as_str().unwrap_or_default().to_owned(),
+        value: node["value"].as_str().unwrap_or_default().to_owned(),
+    };
+    let options = node["options"].as_array().map_or(&[][..], Vec::as_slice);
+    let (choices, current) = select_choices(id, &pick, options, |v| v.as_str().map(str::to_owned));
+    g.select(id, &choices, current, node["disabled"] == true, |place| {
+        if let Some(pick) = picked(place) {
+            crate::components::plugin_modal::dispatch_modal_action(&pick.action, Some(&pick.value), None);
+        }
+    })
+}
+
 fn component_select(place: &'static str) {
     if let Some(pick) = picked(place) {
         bridge::ui_action(&pick.plugin, &pick.key, &pick.action, Some(pick.value));
@@ -1445,6 +1465,24 @@ impl NodeContext {
     }
 }
 
+fn extension_text_color(color: Option<&str>) -> [f32; 4] {
+    match color {
+        Some("muted") => MUTED,
+        Some("danger") => RED,
+        Some("link") => LINK,
+        Some("warn") => YELLOW,
+        _ => crate::components::plugin_modal::parse_color(color, TEXT),
+    }
+}
+
+fn extension_tooltip(g: &Gpui, next: NextPlace, node: &Value, content: Div) -> Div {
+    let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty()) else {
+        return content;
+    };
+    let Some(place) = next() else { return content };
+    g.child(content, g.cover_button_owned(place, "", tooltip, 0, |_| {}))
+}
+
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(crate) fn render_extension_node_at(
     g: &Gpui,
@@ -1559,14 +1597,25 @@ pub(crate) fn render_extension_node_at(
                 container = g.style(container, |style| style.put(style.layout.flex_wrap, 1u8));
             }
             let child_context = context.child(background);
-            for child in node["children"].as_array().into_iter().flatten() {
-                container = g.child(
-                    container,
-                    render_extension_node_at(g, next, slot, owner, id, child, child_context),
-                );
+            let overlap = node["avatarOverlap"].as_f64().unwrap_or(0.).clamp(0., 10.) as f32;
+            let children = node["children"].as_array().map(Vec::as_slice).unwrap_or_default();
+            for (index, child) in children.iter().enumerate() {
+                let mut rendered = render_extension_node_at(g, next, slot, owner, id, child, child_context);
+                if overlap > 0. && index + 1 < children.len() && child["children"][0]["type"] == "avatar" {
+                    let size = child["children"][0]["size"].as_f64().unwrap_or(20.) as f32;
+                    let holder = g.style(g.div(), |style| style.px::<1>(style.layout.size, (size - overlap).max(1.)));
+                    rendered = g.child(holder, rendered);
+                }
+                container = g.child(container, rendered);
             }
             let primary = box_action(next, slot, owner, id, node);
             if let Some(token) = &primary {
+                if node["children"][0]["type"] == "avatar"
+                    && let Some(tooltip) = node["tooltip"].as_str().filter(|s| !s.is_empty())
+                    && let Some(place) = next()
+                {
+                    return g.child(container, g.cover_button_owned(place, token, tooltip, 0, ext_node_button));
+                }
                 container = g.attach_left_click_owned(container, token, |token, _| ext_node_button(token));
             }
             if slot == "profile_tab"
@@ -1593,10 +1642,10 @@ pub(crate) fn render_extension_node_at(
                     );
                 });
             }
-            container
+            extension_tooltip(g, next, node, container)
         }
-        "avatar" | "badge" | "dot" | "markdown" => crate::components::plugin_modal::render_node(g, node, depth),
-        "image" if slot == "message_accessory" => {
+        "dot" | "markdown" => crate::components::plugin_modal::render_node(g, node, depth),
+        "image" if slot == "message_accessory" && node["size"].is_null() && node["height"].is_null() => {
             let src = node["src"].as_str().unwrap_or_default();
             if !src.starts_with("https://cdn.discordapp.com/attachments/")
                 && !src.starts_with("https://media.discordapp.net/")
@@ -1610,7 +1659,7 @@ pub(crate) fn render_extension_node_at(
             let width = width.min(240.0 / ratio);
             g.wide_image(asset, width, width * ratio)
         }
-        "image" => {
+        "image" if matches!(slot, "profile_tab" | "message_decoration") => {
             let Some((src, size, radius)) = square_image(slot, node) else {
                 return g.div();
             };
@@ -1721,6 +1770,23 @@ pub(crate) fn render_extension_node_at(
             }
             box_div
         }
+        "image" if matches!(slot, "message_accessory" | "profile_section") => {
+            let Some((asset, _)) = node["src"]
+                .as_str()
+                .filter(|url| url.starts_with("https://"))
+                .and_then(crate::plugin_api::notifications::loaded_image)
+            else {
+                return g.div();
+            };
+            let size = node["size"].as_f64().unwrap_or(48.0) as f32;
+            let radius = node["radius"].as_f64().unwrap_or(8.0) as f32;
+            if let Some(height) = node["height"].as_f64() {
+                return g.animated_cover_fill_width(asset, height as f32, radius, 0);
+            }
+            g.rounded_image_with_radius(asset, size, radius)
+        }
+        "avatar" => crate::components::plugin_modal::render_avatar(g, node),
+        "badge" => crate::components::plugin_modal::render_badge(g, node),
         "text" => {
             let text = node["text"].as_str().unwrap_or_default();
             let size = node["size"].as_f64().unwrap_or(12.0) as f32;
@@ -1728,16 +1794,12 @@ pub(crate) fn render_extension_node_at(
             let raw = node["color"].as_str();
             let color = context
                 .foreground(raw)
-                .unwrap_or_else(|| crate::components::plugin_modal::parse_color(raw, TEXT));
-            let label = g.text(text, size, weight, color);
-            if let Some(tooltip) = node["tooltip"].as_str().filter(|text| !text.is_empty())
-                && let Some(place) = next()
-            {
-                let wrapper = g.child(g.div(), label);
-                g.child(wrapper, g.cover_button(place, tooltip, 2, |_| {}))
-            } else {
-                label
+                .unwrap_or_else(|| extension_text_color(raw));
+            let mut label = g.text(text, size, weight, color);
+            if let Some(width) = node["width"].as_f64() {
+                label = g.style(label, |style| style.px::<1>(style.layout.size, width as f32));
             }
+            extension_tooltip(g, next, node, label)
         }
         "notice" => {
             let text = node["text"].as_str().unwrap_or_default();
@@ -2896,6 +2958,16 @@ mod tests {
         ] {
             assert_eq!(super::square_image("profile_tab", &json!({"src":src})), None);
         }
+    }
+
+    #[test]
+    fn extension_text_keeps_counter_warning_and_custom_colors() {
+        assert_eq!(super::extension_text_color(Some("muted")), super::MUTED);
+        assert_eq!(super::extension_text_color(Some("warn")), super::YELLOW);
+        assert_eq!(super::extension_text_color(Some("danger")), super::RED);
+        let orange = super::extension_text_color(Some("#f57731"));
+        assert!(orange[0] > 0.04 && orange[0] < 0.08 && orange[1] > 0.8);
+        assert_eq!(super::extension_text_color(Some("#invalid")), super::TEXT);
     }
 
     #[test]

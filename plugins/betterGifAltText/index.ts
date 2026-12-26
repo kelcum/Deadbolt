@@ -1,3 +1,4 @@
+import { MessageStore } from "@api/Stores";
 import { updateMessage } from "@api/MessageUpdater";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
@@ -75,6 +76,14 @@ definePlugin({
     isVencord: true,
     tags: ["Media", "Accessibility", "Customisation"],
 
+    gateway: {
+        "equicord:messages-loaded"({ channelId }: { channelId: string }) {
+            for (const message of MessageStore.getMessages(channelId, 256)) {
+                const patch = gifPatch(message);
+                if (patch) updateMessage(channelId, message.id, patch);
+            }
+        },
+    },
     gatewayBefore: {
         MESSAGE_CREATE: improveGifAlt,
         MESSAGE_UPDATE: improveGifAlt,

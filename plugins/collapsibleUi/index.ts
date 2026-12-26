@@ -109,7 +109,7 @@ function panelInteraction(surface: Equicord.SurfaceId, dependent: Equicord.Surfa
     let hovered = false;
     let focused = false;
     const update = (nextHover: boolean, nextFocus: boolean) => {
-        const changed = (hovered || focused) !== (nextHover || nextFocus) || (surface === "sidebar" && focused !== nextFocus);
+        const changed = (hovered || focused) !== (nextHover || nextFocus) || focused !== nextFocus;
         hovered = nextHover;
         focused = nextFocus;
         if (started && changed) {
@@ -146,7 +146,7 @@ function sidebarProps(): Equicord.SurfaceProvidedProps {
         "data-vc-collapsible-ui-enabled": "",
         "data-vc-collapsible-ui-channel-list": "",
         "data-vc-collapsible-ui-interaction-expanded": interactions.sidebar.expanded ? "" : undefined,
-        "data-vc-collapsible-ui-sidebar-focus": interactions.sidebar.focused ? "" : undefined,
+        "data-vc-collapsible-ui-panel-focus": interactions.sidebar.focused ? "" : undefined,
         "data-vc-collapsible-ui-sidebar-account-reveal": interactions.userArea.expanded ? "" : undefined,
         ...interactions.sidebar.props,
     };
@@ -162,6 +162,7 @@ function surfaceProps(panel: typeof nativePanels[number]): Equicord.SurfaceProvi
             [`data-vc-collapsible-ui-${panel.classId}` as const]: "",
             "data-vc-collapsible-ui-title-drag-strip": surface === "titleBar" && store.headerBarCollapsed ? "" : undefined,
             "data-vc-collapsible-ui-interaction-expanded": interaction.expanded ? "" : undefined,
+            "data-vc-collapsible-ui-panel-focus": interaction.focused ? "" : undefined,
             "data-vc-collapsible-ui-account-reveal": surface === "userArea" && interaction.expanded ? "" : undefined,
             "data-vc-collapsible-ui-sidebar-account-reveal": surface === "guildBar" && interactions.userArea.expanded ? "" : undefined,
             ...interaction.props,
@@ -196,7 +197,7 @@ const collapsibleCss = `
     transition: var(--vc-cui-fade);
 }
 
-[data-vc-collapsible-ui-enabled]:not([data-vc-collapsible-ui-members-list]) > * {
+[data-vc-collapsible-ui-enabled]:not([data-vc-collapsible-ui-members-list], [data-vc-collapsible-ui-account-foreground]) > * {
     transform: translate(0px, 0px);
     transition: transform 300ms cubic-bezier(0.22, 1.24, 0.36, 1);
 }
@@ -208,7 +209,7 @@ const collapsibleCss = `
 [data-vc-collapsible-ui-header-bar] { --vc-cui-slide-y: -12px; }
 [data-vc-collapsible-ui-user-area] { --vc-cui-slide-y: 12px; }
 
-[data-vc-collapsible-ui-enabled]:not([data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-native-width-motion], [data-vc-collapsible-ui-native-title], [data-vc-collapsible-ui-members-list]):is([data-vc-collapsible-ui-native-layout], :not(:hover, :focus-within)) > * {
+[data-vc-collapsible-ui-enabled]:not([data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-native-width-motion], [data-vc-collapsible-ui-native-title], [data-vc-collapsible-ui-members-list], [data-vc-collapsible-ui-account-foreground]):is([data-vc-collapsible-ui-native-layout], :not(:hover, :focus-within)) > * {
     transform: translate(var(--vc-cui-slide-x, 0px), var(--vc-cui-slide-y, 0px));
     transition-duration: 0ms;
 }
@@ -263,8 +264,7 @@ const collapsibleCss = `
 }
 
 [data-vc-collapsible-ui-title-bar]:not(:is(:hover, :focus-within, [data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-native-title])),
-[data-vc-collapsible-ui-header-bar]:not([data-vc-collapsible-ui-interaction-expanded]):is([data-vc-collapsible-ui-native-layout], :not(:hover, :focus-within)),
-[data-vc-collapsible-ui-user-area]:not(:is(:hover, :focus-within, [data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-account-foreground])) {
+[data-vc-collapsible-ui-header-bar]:not([data-vc-collapsible-ui-interaction-expanded]):is([data-vc-collapsible-ui-native-layout], :not(:hover, :focus-within)) {
     height: var(--vc-cui-collapsed-height) !important;
     min-height: var(--vc-cui-collapsed-height) !important;
     max-height: var(--vc-cui-collapsed-height) !important;
@@ -275,16 +275,35 @@ const collapsibleCss = `
 [data-vc-collapsible-ui-header-bar][data-vc-collapsible-ui-native-layout]:not([data-vc-collapsible-ui-interaction-expanded]) {
     opacity: 0;
 }
-[data-vc-collapsible-ui-user-area] { --vc-cui-collapsed-height: 12px; }
+[data-vc-collapsible-ui-user-area]:not([data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-account-foreground]):is([data-vc-collapsible-ui-native-indicator], :not(:hover, :focus-within)) {
+    /* Reserve the strip for the background and clip native controls below it. */
+    height: 8px !important;
+    min-height: 8px !important;
+    max-height: 8px !important;
+    padding: 8px 0 0;
+    align-items: flex-start;
+    overflow: hidden;
+    border-radius: 4px;
+    background-color: #80848e;
+    transition-duration: 0ms;
+}
 [data-vc-collapsible-ui-title-bar],
 [data-vc-collapsible-ui-header-bar] { --vc-cui-collapsed-height: 14px; }
 [data-vc-collapsible-ui-title-drag-strip] { --vc-cui-collapsed-height: 18px; }
 
 [data-vc-collapsible-ui-user-area]:not([data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-account-foreground]):is([data-vc-collapsible-ui-native-indicator], :not(:hover, :focus-within)) > *,
-#user-panels-host[data-vc-collapsible-ui-dock-collapsed] > :not(#user-panels, #account-row),
+#user-panels-host[data-vc-collapsible-ui-dock-collapsed] > :not(#user-panels, #account-row, #eq-collapsed-dock),
 #user-panels[data-vc-collapsible-ui-dock-collapsed] > :not(#account-row),
 #quest-bar[data-vc-collapsible-ui-dock-collapsed] {
-    display: none !important;
+    /* Keep the native children in prepaint while the dock is collapsed. */
+    height: 0 !important;
+    min-height: 0 !important;
+    max-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
 }
 
 [data-vc-collapsible-ui-dock-collapsed],
@@ -297,12 +316,20 @@ const collapsibleCss = `
     width: var(--vc-cui-indicator-width) !important;
     min-width: var(--vc-cui-indicator-width) !important;
     max-width: var(--vc-cui-indicator-width) !important;
-    min-height: 8px !important;
-    height: 8px !important;
-    max-height: 8px !important;
-    padding: 0;
-    border-radius: 4px;
-    background-color: #80848e;
+}
+
+[data-vc-collapsible-ui-user-area][data-vc-collapsible-ui-indicator-child]:not([data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-account-foreground]) {
+    opacity: 0 !important;
+}
+
+#eq-collapsed-dock {
+    pointer-events: none !important;
+    opacity: 0;
+}
+
+#eq-collapsed-dock[data-vc-collapsible-ui-indicator-visible] {
+    left: var(--vc-cui-indicator-left);
+    width: var(--vc-cui-indicator-width);
     opacity: 1;
 }
 

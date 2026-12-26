@@ -197,6 +197,35 @@ pub(crate) fn resolve(
         crate::api::state::hydrate_accessory_history(channel, message);
     }
     resolved
+        .into_iter()
+        .filter(|child| !child.entry.as_ref().is_some_and(is_reactor))
+        .collect()
+}
+
+fn is_reactor(entry: &ExtensionEntry) -> bool {
+    entry.owner == "WhoReacted" && entry.id == "WhoReacted"
+}
+
+// Reactor stacks belong inside the native pills. Never fall back to a second
+// reaction bar when the native view is unavailable.
+pub(crate) fn reaction_stack(channel: u64, message: u64, emoji: &str, burst: bool) -> Option<ExtensionEntry> {
+    let [entries] = super::extensions::visible_matching([ACCESSORY], is_reactor);
+    let mut entry = entries.into_iter().next()?;
+    let cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let row = cache.as_ref()?.rows.get(&(ACCESSORY, channel, message))?;
+    let node = row.nodes.get(&factory_id(&entry))?;
+
+    entry.meta["node"] = node["children"]
+        .as_array()?
+        .iter()
+        .find(|group| {
+            let Some(key) = group["reactionKey"].as_str() else {
+                return false;
+            };
+            group["burst"] == burst && (key == emoji || key.split_once(':').is_some_and(|(_, id)| id == emoji))
+        })?
+        .clone();
+    Some(entry)
 }
 
 pub(crate) fn resolve_nodes(

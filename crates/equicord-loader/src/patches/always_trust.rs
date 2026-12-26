@@ -288,6 +288,14 @@ extern "C-unwind" fn trusted_domain_detour(links: usize, url: *const u8, len: us
     original(links, url, len)
 }
 
+// Read one snapshot so disabling the plugin cannot look like turning off confirmation.
+fn skip_delete_dialog(values: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
+    let flag = |key: &str| values.get(key).and_then(serde_json::Value::as_bool);
+    flag("plugins.AlwaysTrust.enabled") == Some(true)
+        && flag("plugins.AlwaysTrust.noDeleteSafety").unwrap_or(true)
+        && flag("plugins.AlwaysTrust.confirmModal") == Some(false)
+}
+
 extern "C-unwind" fn open_delete_detour(
     window: usize,
     settings: usize,
@@ -295,7 +303,7 @@ extern "C-unwind" fn open_delete_detour(
     on_close: *const [(*mut usize, *const usize); 2],
     app: usize,
 ) {
-    if enabled("noDeleteSafety") && !enabled("confirmModal") {
+    if settings_model::with_read(skip_delete_dialog) {
         // SAFETY: set before the entry is patched. The delete button of Phoenix's own dialog passes the same
         // four values, and the two callbacks were moved to us, so they are released once it returned.
         unsafe {
@@ -405,6 +413,30 @@ pub fn install(image: &Image) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipping_the_dialog_requires_explicitly_disabling_confirmation() {
+        let mut values = std::collections::BTreeMap::new();
+        for enabled in [false, true] {
+            for skip_name in [false, true] {
+                for confirm in [false, true] {
+                    values.insert("plugins.AlwaysTrust.enabled".into(), enabled.into());
+                    values.insert("plugins.AlwaysTrust.noDeleteSafety".into(), skip_name.into());
+                    values.insert("plugins.AlwaysTrust.confirmModal".into(), confirm.into());
+                    assert_eq!(skip_delete_dialog(&values), enabled && skip_name && !confirm);
+                }
+            }
+        }
+        values.remove("plugins.AlwaysTrust.confirmModal");
+        assert!(!skip_delete_dialog(&values));
+        values.insert("plugins.AlwaysTrust.confirmModal".into(), "false".into());
+        assert!(!skip_delete_dialog(&values));
+        values.remove("plugins.AlwaysTrust.noDeleteSafety");
+        values.insert("plugins.AlwaysTrust.confirmModal".into(), false.into());
+        assert!(skip_delete_dialog(&values));
+        values.remove("plugins.AlwaysTrust.enabled");
+        assert!(!skip_delete_dialog(&values));
+    }
 
     #[test]
     fn locates_the_link_checks_and_the_delete_dialog() {

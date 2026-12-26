@@ -323,6 +323,11 @@ unsafe extern "C-unwind" fn eq_mana_artwork_load(
     unsafe { crate::utils::arm64::call_sret(tramp, sret.cast(), [path as usize, len, 0, 0, 0, 0, 0, 0]) }
 }
 
+#[cfg(test)]
+pub(super) fn has_runtime(path: &str) -> bool {
+    RUNTIME.read().unwrap().iter().any(|(name, _)| name == path)
+}
+
 pub fn has(path: &str) -> bool {
     snowflake(path).is_some() || ASSETS.iter().any(|&(asset, _)| asset == path)
 }

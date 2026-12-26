@@ -19,7 +19,9 @@ fn varint(buf: &mut &[u8]) -> Option<u64> {
     None
 }
 
-fn records(mut buf: &[u8]) -> Vec<(u64, &[u8], &[u8])> {
+type Record<'a> = (u64, &'a [u8], &'a [u8]);
+
+fn records(mut buf: &[u8]) -> Vec<Record<'_>> {
     let mut out = Vec::new();
     loop {
         let start = buf;
@@ -87,6 +89,74 @@ pub fn emoji_order(ids: &[String]) -> String {
     crate::api::local_net::base64_encode(&patch)
 }
 
+/// Patch only the GIF favourites field. Retain unknown fields and existing
+/// entries byte for byte. Refuse to rewrite an incomplete settings snapshot.
+pub fn gif_patch(input: &Value) -> Option<String> {
+    use super::user_settings::proto::{put_len, put_varint};
+    fn checked(buf: &[u8]) -> Option<Vec<Record<'_>>> {
+        let fields = records(buf);
+        (fields.iter().map(|r| r.2.len()).sum::<usize>() == buf.len()).then_some(fields)
+    }
+    let url = input["url"].as_str()?.strip_prefix("https://")?;
+    if url.is_empty() || url.len() > 4096 {
+        return None;
+    }
+    let url = input["url"].as_str()?;
+    let add = input["favorite"].as_bool()?;
+    let proto = PROTO.read().ok()?.clone()?;
+    if proto.is_empty() {
+        return None;
+    }
+    let mut items = Vec::new();
+    let mut order = 0;
+    let mut found = false;
+    for (_, data, _) in checked(&proto)?.into_iter().filter(|r| r.0 == 2) {
+        for (field, bytes, raw) in checked(data)? {
+            if field == 1 {
+                let entry = checked(bytes)?;
+                let key = entry.iter().rfind(|r| r.0 == 1)?.1;
+                if key == url.as_bytes() {
+                    found = true;
+                    continue;
+                }
+                for (_, value, _) in entry.into_iter().filter(|r| r.0 == 2) {
+                    for (_, mut n, _) in checked(value)?.into_iter().filter(|r| r.0 == 5) {
+                        order = order.max(varint(&mut n)?);
+                    }
+                }
+            }
+            items.extend_from_slice(raw);
+        }
+    }
+    if add == found {
+        return Some(String::new());
+    }
+    if add {
+        let src = input["src"].as_str()?.as_bytes();
+        if !src.starts_with(b"https://") || src.len() > 4096 || order >= u64::from(u32::MAX) {
+            return None;
+        }
+        let mut value = Vec::new();
+        put_len(&mut value, 2, src);
+        for (key, n) in [
+            (1, input["format"].as_u64()?.clamp(1, 2)),
+            (3, input["width"].as_u64()?.clamp(1, 65535)),
+            (4, input["height"].as_u64()?.clamp(1, 65535)),
+            (5, order + 1),
+        ] {
+            put_varint(&mut value, key << 3);
+            put_varint(&mut value, n);
+        }
+        let mut entry = Vec::new();
+        put_len(&mut entry, 1, url.as_bytes());
+        put_len(&mut entry, 2, &value);
+        put_len(&mut items, 1, &entry);
+    }
+    let mut patch = Vec::new();
+    put_len(&mut patch, 2, &items);
+    Some(crate::api::local_net::base64_encode(&patch))
+}
+
 pub fn current() -> String {
     let Some(proto) = PROTO.read().ok().and_then(|g| g.clone()) else {
         return "null".to_owned();
@@ -119,13 +189,53 @@ pub fn current() -> String {
         channels.insert(id.to_string(), json!({ "totalUses": uses }));
     }
     let channels = Value::Object(channels);
-    let emojis: Vec<_> = fields
-        .iter()
-        .filter(|r| r.0 == 5)
-        .flat_map(|r| records(r.1))
-        .filter(|r| r.0 == 1)
-        .filter_map(|r| std::str::from_utf8(r.1).ok())
-        .collect();
+    let mut usage = format!(r#","guildAndChannelFrecency":{{"guildAndChannels":{channels}}}"#);
+    for (number, key, collection) in [
+        (6, "emojiFrecency", "emojis"),
+        (13, "emojiReactionFrecency", "emojis"),
+    ] {
+        if !fields.iter().any(|r| r.0 == number) {
+            continue;
+        }
+        let mut totals = serde_json::Map::new();
+        for (_, entry, _) in fields
+            .iter()
+            .filter(|r| r.0 == number)
+            .flat_map(|r| records(r.1))
+            .filter(|r| r.0 == 1)
+        {
+            let entry = records(entry);
+            let Some((_, bytes, _)) = entry.iter().rfind(|r| r.0 == 1) else {
+                continue;
+            };
+            let id = {
+                let Ok(emoji) = std::str::from_utf8(bytes) else {
+                    continue;
+                };
+                emoji.to_owned()
+            };
+            let total = entry
+                .iter()
+                .filter(|r| r.0 == 2)
+                .flat_map(|r| records(r.1))
+                .filter(|r| r.0 == 1)
+                .filter_map(|r| varint(&mut { r.1 }))
+                .next_back()
+                .unwrap_or_default();
+            totals.insert(id, json!({ "totalUses": total as u32 }));
+        }
+        usage.push_str(&format!(r#","{key}":{{"{collection}":{}}}"#, Value::Object(totals)));
+    }
+    {
+        let emojis: Vec<_> = fields
+            .iter()
+            .filter(|r| r.0 == 5)
+            .flat_map(|r| records(r.1))
+            .filter(|r| r.0 == 1)
+            .filter_map(|r| std::str::from_utf8(r.1).ok())
+            .collect();
+        usage.push_str(&format!(r#","favoriteEmojis":{{"emojis":{}}}"#, json!(emojis)));
+    }
     let favorites: Vec<_> = fields
         .into_iter()
         .filter(|r| r.0 == 2)
@@ -159,9 +269,8 @@ pub fn current() -> String {
     }
     let gifs: Vec<String> = gifs.iter().map(|(url, gif)| format!("{}:{gif}", json!(url))).collect();
     format!(
-        r#"{{"favoriteGifs":{{"gifs":{{{}}},"hideTooltip":{hide_tooltip}}},"favoriteEmojis":{{"emojis":{}}},"guildAndChannelFrecency":{{"guildAndChannels":{channels}}}}}"#,
-        gifs.join(","),
-        json!(emojis)
+        r#"{{"favoriteGifs":{{"gifs":{{{}}},"hideTooltip":{hide_tooltip}}}{usage}}}"#,
+        gifs.join(",")
     )
 }
 
@@ -220,6 +329,67 @@ mod tests {
         assert_eq!(value["guildAndChannelFrecency"]["guildAndChannels"], json!({}));
         assert_eq!(value["favoriteEmojis"]["emojis"], json!(["wave"]));
         reset();
+    }
+
+    #[test]
+    fn favorite_emoji_order_and_reaction_counts_survive_partial_updates() {
+        let favorites = len(5, &[len(1, b"123456789012345678"), len(1, "👍".as_bytes())].concat());
+        let entry = |count| len(1, &[len(1, "👍".as_bytes()), len(2, &[8, count])].concat());
+        set(&base64_encode(
+            &[favorites, len(6, &entry(5)), len(13, &entry(9))].concat(),
+        ));
+        let value: Value = serde_json::from_str(&current()).unwrap();
+        assert_eq!(value["favoriteEmojis"]["emojis"], json!(["123456789012345678", "👍"]));
+        assert_eq!(value["emojiFrecency"]["emojis"]["👍"]["totalUses"], 5);
+        assert_eq!(value["emojiReactionFrecency"]["emojis"]["👍"]["totalUses"], 9);
+        ingest(
+            "USER_SETTINGS_PROTO_UPDATE",
+            &json!({ "type": 2, "partial": true, "proto": "KgA=" }),
+        );
+        let value: Value = serde_json::from_str(&current()).unwrap();
+        assert_eq!(value["favoriteEmojis"]["emojis"], json!([]));
+        assert_eq!(value["emojiReactionFrecency"]["emojis"]["👍"]["totalUses"], 9);
+        reset();
+    }
+
+    #[test]
+    fn channel_totals_keep_exact_ids_across_partial_gif_updates() {
+        let id = 1234567890123456789_u64;
+        let entry = [vec![9], id.to_le_bytes().to_vec(), len(2, &[8, 172, 2])].concat();
+        set(&base64_encode(&len(12, &len(1, &entry))));
+        ingest(
+            "USER_SETTINGS_PROTO_UPDATE",
+            &json!({ "type": 2, "partial": true, "proto": "EgA=" }),
+        );
+        let value: Value = serde_json::from_str(&current()).unwrap();
+        assert_eq!(
+            value["guildAndChannelFrecency"]["guildAndChannels"][id.to_string()]["totalUses"],
+            300
+        );
+        ingest(
+            "USER_SETTINGS_PROTO_UPDATE",
+            &json!({ "type": 2, "partial": true, "proto": "YgA=" }),
+        );
+        let value: Value = serde_json::from_str(&current()).unwrap();
+        assert_eq!(value["guildAndChannelFrecency"]["guildAndChannels"], json!({}));
+        reset();
+    }
+
+    #[test]
+    fn favorite_gif_round_trip_preserves_other_entries() {
+        let initial = [18, 2, 16, 1];
+        set(&crate::api::local_net::base64_encode(&initial));
+        let mut input = json!({"favorite":true,"url":"https://example.org/a.gif","src":"https://example.org/a.gif","width":96,"height":72,"format":1});
+        let first = gif_patch(&input).unwrap();
+        set(&first);
+        assert_eq!(gif_patch(&input).unwrap(), "");
+        input["url"] = json!("https://example.org/b.gif");
+        set(&gif_patch(&input).unwrap());
+        input["favorite"] = json!(false);
+        assert_eq!(gif_patch(&input).unwrap(), first);
+        set(&crate::api::local_net::base64_encode(&[18, 4, 1]));
+        assert!(gif_patch(&input).is_none());
+        ingest("READY", &Value::Null);
     }
 
     #[test]

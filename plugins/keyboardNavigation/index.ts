@@ -78,6 +78,11 @@ function closePalette() {
 }
 
 function onKeyDown(event: KeyboardEvent) {
+    if (modal && event.key === "Escape") {
+        event.preventDefault();
+        closePalette();
+        return;
+    }
     if (navigate && ["ArrowUp", "ArrowDown", "Enter"].includes(event.key)) {
         event.preventDefault();
         navigate(event.key);

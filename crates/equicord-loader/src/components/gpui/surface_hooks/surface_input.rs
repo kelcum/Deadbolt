@@ -87,13 +87,16 @@ unsafe extern "C-unwind" fn mouse_dispatch(window: usize, input: usize, vtable: 
     let hits = super::SURFACE_STYLE.get().and_then(|sites| sites.pointer_hits.as_ref());
     unsafe { surface_pointer::with_dispatch(window, hits, || original(window, input, vtable, app)) };
     let position = POINTER.get().and_then(|sites| sites.event.window_position);
-    let Some((hits, position)) = hits.zip(position).filter(|_| window != 0) else {
+    let Some(position) = position.filter(|_| window != 0) else {
         return;
     };
     // Native geometry also covers thin strips whose children have no hitbox.
     let point = unsafe { (window as *const u8).add(position).cast::<[f32; 2]>().read_unaligned() };
-    let has_hit = unsafe { hits.hovered_ids(window) }.next().is_some();
-    if super::sidebar_width_probe::update_reveal_hover(window, has_hit.then_some(point)) {
+    let has_hit = hits.is_some_and(|hits| unsafe { hits.hovered_ids(window) }.next().is_some());
+    let pointer_in_window = super::super::surface_refs::platform_window(window).map_or(has_hit, |hwnd| {
+        crate::plugin_api::notifications::window_under_pointer() as usize == hwnd
+    });
+    if super::sidebar_width_probe::update_reveal_hover(window, pointer_in_window.then_some(point)) {
         surface_classes::redraw();
     }
     if let Some([left, top, width, height]) = super::sidebar_width_probe::composer_bounds(window) {

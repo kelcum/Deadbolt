@@ -1,5 +1,9 @@
 //! Plugin media tabs in the native composer expression picker.
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "expression_mana.rs"]
+mod mana;
+
 use std::{
     cell::Cell,
     ffi::c_void,
@@ -24,6 +28,7 @@ use crate::{
 
 #[path = "expression_video.rs"]
 mod video;
+pub(super) use video::preview as video_preview;
 
 const SLOT: &str = "expression_picker";
 const OPEN: &str = "open";
@@ -201,6 +206,83 @@ fn locate_stock_click(image: &Image, builders: impl IntoIterator<Item = usize>) 
     one(candidates.into_iter(), "native expression tab click unavailable")
 }
 
+fn locate_panel_child(
+    image: &Image,
+    panel: &[Instruction],
+    anchor: usize,
+    handle: usize,
+) -> Result<(usize, usize), String> {
+    let basics = gpui::locate::basics(image)?;
+    one(
+        panel.iter().enumerate().filter_map(|(at, ins)| {
+            let site = call(ins)?;
+            if !(anchor..handle).contains(&site.0) {
+                return None;
+            }
+            let wrapper = code(image, site.1).ok()?;
+            if !copies_div(&wrapper, Register::R8D) {
+                return None;
+            }
+            let calls: Vec<_> = wrapper.iter().filter_map(call).collect();
+            let [(_, copy), (_, child_push), ..] = calls.as_slice() else {
+                return None;
+            };
+            let mut child = Decoder::with_ip(
+                64,
+                image.read(*child_push, 16)?,
+                *child_push as u64,
+                DecoderOptions::NONE,
+            );
+            let offset = child.decode();
+            let tail = child.decode();
+            if offset.mnemonic() != Mnemonic::Add
+                || offset.op0_register() != Register::RCX
+                || offset.immediate(1) as usize != basics.children
+                || tail.mnemonic() != Mnemonic::Jmp
+                || tail.near_branch_target() as usize != basics.push
+            {
+                return None;
+            }
+            let copy: Vec<_> = Decoder::with_ip(64, image.read(*copy, 32)?, *copy as u64, DecoderOptions::NONE)
+                .into_iter()
+                .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+                .collect();
+            let consumes_child = wrapper.iter().take(14).any(|ins| {
+                ins.mnemonic() == Mnemonic::Mov
+                    && ins.op0_register() == Register::RDX
+                    && ins.op1_register() == Register::R8
+            }) && [0, 16].into_iter().all(|offset| {
+                copy.iter().any(|ins| {
+                    ins.mnemonic() == Mnemonic::Movups
+                        && ins.op1_kind() == iced_x86::OpKind::Memory
+                        && ins.memory_base() == Register::RDX
+                        && ins.memory_displacement64() == offset
+                }) && copy.iter().any(|ins| {
+                    ins.mnemonic() == Mnemonic::Movups
+                        && ins.op0_kind() == iced_x86::OpKind::Memory
+                        && ins.memory_base() == Register::RCX
+                        && ins.memory_displacement64() == offset
+                })
+            });
+            let setup = &panel[at.saturating_sub(12)..at];
+            let moves_child = setup.iter().any(|ins| {
+                ins.mnemonic() == Mnemonic::Lea
+                    && ins.op0_register() == Register::R8
+                    && ins.memory_base() == Register::RBP
+            }) && [0, 16].into_iter().all(|offset| {
+                setup.iter().any(|ins| {
+                    ins.mnemonic() == Mnemonic::Movaps
+                        && ins.op0_kind() == iced_x86::OpKind::Memory
+                        && ins.memory_base() == Register::R8
+                        && ins.memory_displacement64() == offset
+                })
+            });
+            (consumes_child && moves_child && arguments::forwards(image, site.1, 3).is_ok()).then_some(site)
+        }),
+        "expression panel child append unavailable",
+    )
+}
+
 fn locate(image: &Image) -> Result<Routes, String> {
     let background = references(image, b"expression-picker-refresh-tab-bg");
     let text = references(image, b"expression-picker-refresh-tab-text");
@@ -293,7 +375,7 @@ fn locate(image: &Image) -> Result<Routes, String> {
     )?;
     // The panel moves its selected content's AnyElement into a layout wrapper.
     let panel_code = code(image, panel_fn)?;
-    let (panel, nested) = one(
+    let panel = one(
         panel_code.iter().enumerate().filter_map(|(at, branch)| {
             let site = call(branch)?;
             if site.0 <= anchor {
@@ -371,7 +453,19 @@ fn locate(image: &Image) -> Result<Routes, String> {
                 .then_some((site, nested))
         }),
         "expression panel content wrapper unavailable",
-    )?;
+    );
+    let (panel, nested) = match panel {
+        Ok(panel) => panel,
+        Err(_) => {
+            let handle = references(image, b"expression-picker-height-handle")
+                .into_iter()
+                .filter(|&site| site > anchor && image.function_start(site) == Some(panel_fn))
+                .min()
+                .ok_or("expression panel resize handle unavailable")?;
+            (locate_panel_child(image, &panel_code, anchor, handle)?, true)
+        }
+    };
+
     // Canary can render either navigation layout under the same picker root.
     let compact_navs: std::collections::BTreeSet<_> =
         references(image, b"expression-picker-tabsExpression Picker Categories")
@@ -682,13 +776,21 @@ fn lottie(g: &Gpui, item: &Value, name: &str, size: f32) -> Option<Div> {
     (element[0] != 0).then(|| g.push_any(g.div(), element))
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn refresh_folders() {
+    super::gif_picker::redraw();
+    let _ = crate::plugin_api::notifications::on_app(redraw_on_app);
+}
+
 pub(crate) fn redraw() {
-    if ACTIVE.load(Relaxed) {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    super::gif_picker::redraw();
+    if ACTIVE.load(Relaxed) || extensions::has_visible_slot("expression_picker") {
         let _ = crate::plugin_api::notifications::on_app(redraw_on_app);
     }
 }
 
-fn refresh_gallery() {
+pub(super) fn refresh_gallery() {
     use std::{sync::mpsc, thread, time::Duration};
 
     static REFRESH: OnceLock<Option<mpsc::SyncSender<()>>> = OnceLock::new();
@@ -718,6 +820,8 @@ fn redraw_on_app(app: *mut c_void) {
 }
 
 unsafe extern "C-unwind" fn on_stock_click(capture: usize, event: usize, window: usize, app: *mut c_void) {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    super::gif_picker::close_folder_menu();
     if ACTIVE.swap(false, Relaxed) {
         HOVERED.store(0, Relaxed);
         redraw_on_app(app);
@@ -733,7 +837,114 @@ fn on_hover(_: u64, _: bool, app: *mut c_void) {
     redraw_on_app(app);
 }
 
+static SELECTED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn source_key(entry: &ExtensionEntry) -> String {
+    format!("source:{}:{}", entry.owner, entry.id)
+}
+
+fn selected_source<'a>(entries: &'a [ExtensionEntry], key: &str) -> Option<&'a ExtensionEntry> {
+    entries
+        .iter()
+        .find(|entry| source_key(entry) == key)
+        .or_else(|| entries.first())
+}
+
+fn saved_entries() -> Vec<ExtensionEntry> {
+    let entries = extensions::visible_for_slot(SLOT);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let entries = entries
+        .into_iter()
+        .filter(|entry| entry.owner != "GifCollections")
+        .collect();
+    entries
+}
+
+fn selected_entry() -> Option<ExtensionEntry> {
+    let entries = saved_entries();
+    let selected = SELECTED.lock().unwrap_or_else(|e| e.into_inner());
+    selected_source(&entries, &selected).cloned()
+}
+
+fn picker_button(g: &Gpui, label: &str, action: &str, selected: bool) -> Div {
+    let button = g.style(g.flex(g.div()), |s| {
+        s.px::<4>(s.layout.corner_radii, 5.0);
+        s.px::<4>(s.layout.padding, 5.0);
+        s.background(if selected { [0.65, 0.72, 0.58, 1.0] } else { SURFACE });
+    });
+    let button = g.child(button, g.text(label, 12.0, 500.0, TEXT));
+    g.attach_left_click_owned(button, action, |action, app| {
+        on_click(action);
+        redraw_on_app(app);
+    })
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn gif_collections() -> Option<ExtensionEntry> {
+    let [mut entries] = extensions::visible_matching([SLOT], |entry| {
+        entry.owner == "GifCollections" && entry.id == "gif-collections"
+    });
+    entries.pop()
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn open_collection(action: &str, app: *mut c_void) {
+    let Some(entry) = gif_collections() else { return };
+    Gpui.reset_menu_scroll(GALLERY_SCROLL);
+    *SELECTED.lock().unwrap_or_else(|e| e.into_inner()) = source_key(&entry);
+    HOVERED.store(0, Relaxed);
+    ACTIVE.store(true, Relaxed);
+    on_click(action);
+    redraw_on_app(app);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn collection_action(action: &str) {
+    if let Some(entry) = gif_collections() {
+        dispatch_picker(&entry, action);
+    }
+}
+
+fn dispatch_picker(entry: &ExtensionEntry, action: &str) {
+    let context = extensions::live_context();
+    crate::bridge::dispatch_event(
+        "equicord:extension-action",
+        json!({
+            "slot": SLOT, "owner": entry.owner, "id": entry.id, "action": action, "channelId": context.channel_id.to_string(),
+        }),
+    );
+}
+
+fn panel_entry() -> Option<ExtensionEntry> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some(entry) = gif_collections()
+        && *SELECTED.lock().unwrap_or_else(|e| e.into_inner()) == source_key(&entry)
+    {
+        return Some(entry);
+    }
+    selected_entry()
+}
+
 fn on_click(action: &str) {
+    if action == OPEN {
+        SELECTED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    if action == "back" {
+        ACTIVE.store(false, Relaxed);
+    }
+    let action = if action.starts_with("source:") {
+        if !extensions::visible_for_slot(SLOT)
+            .iter()
+            .any(|entry| source_key(entry) == action)
+        {
+            return;
+        }
+        *SELECTED.lock().unwrap_or_else(|e| e.into_inner()) = action.to_owned();
+        HOVERED.store(0, Relaxed);
+        OPEN
+    } else {
+        action
+    };
     let app = gpui::click_app();
     if let Some(index) = action
         .strip_prefix("filter:")
@@ -742,37 +953,17 @@ fn on_click(action: &str) {
     {
         FILTERS.fetch_xor(1 << index, Relaxed);
         HOVERED.store(0, Relaxed);
-    } else if let Some(entry) = extensions::visible_for_slot(SLOT).into_iter().next() {
+    } else if let Some(entry) = panel_entry() {
         if action == OPEN {
             ACTIVE.store(true, Relaxed);
         }
-        let context = extensions::live_context();
-        crate::bridge::dispatch_event(
-            "equicord:extension-action",
-            json!({
-                "slot": SLOT,
-                "owner": entry.owner,
-                "id": entry.id,
-                "action": action,
-                "channelId": context.channel_id.to_string(),
-            }),
-        );
+        dispatch_picker(&entry, action);
     }
     redraw_on_app(app);
 }
 
 fn on_tile_click(action: &str, app: *mut c_void) {
-    #[cfg(windows)]
-    {
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn GetKeyState(key: i32) -> i16;
-        }
-        // SAFETY: this callback runs in the Windows mouse-down dispatch.
-        if unsafe { GetKeyState(1) } >= 0 {
-            return;
-        }
-    }
+    // The GPUI listener already filters left-button releases. The key is up here.
     on_click(action);
     redraw_on_app(app);
 }
@@ -811,31 +1002,66 @@ fn tile(g: &Gpui, entry: &Value, kind: &str, index: usize) -> Div {
         s.flex_shrink(0.0);
     });
     let row = g.attach_hover_id(row, key, &HOVERED, on_hover);
+    let row = if entry["manageable"] == true {
+        g.attach_right_click_owned(row, &format!("manage:{id}"), |action, app| {
+            on_click(action);
+            redraw_on_app(app);
+        })
+    } else {
+        row
+    };
     let source = entry["src"].as_str().filter(|src| src.starts_with("https://"));
     let emoji = (kind == "emoji")
         .then(|| entry["unicode"].as_str())
         .flatten()
         .and_then(video::emoji_preview);
-    let preview = lottie(g, entry, name, media_size).unwrap_or_else(|| {
-        match source
-            .or(emoji)
+    let preview = if entry["folder"] == true {
+        source
             .or_else(|| entry["video"].as_str().and_then(video::preview))
-        {
-            Some(src) if kind == "gif" => {
-                use std::hash::{DefaultHasher, Hash, Hasher};
-                let mut hasher = DefaultHasher::new();
-                ("equicord/favourite-preview", id, src).hash(&mut hasher);
-                let path = src.split(['?', '#']).next().unwrap_or(src);
-                if path.ends_with(".gif") || path.ends_with(".webp") {
-                    refresh_gallery();
+            .map_or_else(
+                || g.div(),
+                |src| {
+                    use std::hash::{DefaultHasher, Hash, Hasher};
+                    let mut hasher = DefaultHasher::new();
+                    ("equicord/collection", id, src).hash(&mut hasher);
+                    if src
+                        .split(['?', '#'])
+                        .next()
+                        .is_some_and(|path| path.ends_with(".gif") || path.ends_with(".webp"))
+                    {
+                        refresh_gallery();
+                    }
+                    g.animated_cover_image(src, size - 24.0, 5.0, hasher.finish())
+                },
+            )
+    } else {
+        lottie(g, entry, name, media_size).unwrap_or_else(|| {
+            match source
+                .or(emoji)
+                .or_else(|| entry["video"].as_str().and_then(video::preview))
+            {
+                Some(src) if kind == "gif" => {
+                    use std::hash::{DefaultHasher, Hash, Hasher};
+                    let mut hasher = DefaultHasher::new();
+                    ("equicord/favourite-preview", id, src).hash(&mut hasher);
+                    let path = src.split(['?', '#']).next().unwrap_or(src);
+                    if path.ends_with(".gif") || path.ends_with(".webp") {
+                        refresh_gallery();
+                    }
+                    g.animated_cover_image(src, size, 5.0, hasher.finish())
                 }
-                g.animated_cover_image(src, size, 5.0, hasher.finish())
+                Some(src) => g.image(src, media_size),
+                None => g.text(name, if kind == "emoji" { media_size } else { 11.0 }, 500.0, TEXT),
             }
-            Some(src) => g.image(src, media_size),
-            None => g.text(name, if kind == "emoji" { media_size } else { 11.0 }, 500.0, TEXT),
-        }
-    });
-    let row = g.child(row, preview);
+        })
+    };
+    let row = if entry["folder"] == true {
+        let column = g.child(g.stack(3.0), preview);
+        let caption = name.chars().take(14).collect::<String>();
+        g.child(row, g.child(column, g.text(&caption, 12.0, 600.0, TEXT)))
+    } else {
+        g.child(row, preview)
+    };
     let hovered = HOVERED.load(Relaxed) == key;
     let remove_size = if kind == "emoji" { 14.0 } else { 22.0 };
     let pick = format!("pick:{id}");
@@ -849,7 +1075,7 @@ fn tile(g: &Gpui, entry: &Value, kind: &str, index: usize) -> Div {
         });
         g.attach_left_click_owned(target, &pick, on_tile_click)
     };
-    if !hovered {
+    if !hovered || entry["removable"] == false {
         return g.child(row, pick_area(0.0, size, size));
     }
     let row = g.child(row, pick_area(0.0, size - remove_size - 3.0, remove_size + 3.0));
@@ -858,7 +1084,7 @@ fn tile(g: &Gpui, entry: &Value, kind: &str, index: usize) -> Div {
     let remove = g.slot_glyph_button_owned(
         "expression-remove-favourite",
         &format!("remove:{id}"),
-        "Remove favourite",
+        entry["removeLabel"].as_str().unwrap_or("Remove favourite"),
         glyph,
         remove_size,
         4.0,
@@ -871,6 +1097,153 @@ fn tile(g: &Gpui, entry: &Value, kind: &str, index: usize) -> Div {
         s.px::<1>(s.layout.inset + 8, 3.0);
     });
     g.child(row, remove)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn mana_collection_open() -> bool {
+    ACTIVE.load(Relaxed) && panel_entry().is_some_and(|active| active.owner == "GifCollections")
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn render_mana_gif_collections(g: &Gpui) -> Div {
+    let Some(entry) = gif_collections() else { return g.div() };
+    collection_page(g, &entry)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn collection_page(g: &Gpui, entry: &ExtensionEntry) -> Div {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    const VIEWPORT: f32 = 393.0;
+    let title = entry.meta["heading"].as_str().unwrap_or("GIFs");
+    let body = g.style(g.stack(0.0), |s| {
+        s.width(1.0);
+        s.flex_grow(1.0);
+        s.px::<1>(s.layout.min_size + 8, 0.0);
+    });
+    let ink = if crate::api::styles::host_light_mode() { [0.0, 0.0, 0.12, 1.0] } else { TEXT };
+    let header = g.style(g.flex(g.div()), |s| {
+        s.width(1.0);
+        s.px::<1>(s.layout.size + 8, 40.0);
+        s.px::<1>(s.layout.padding + 24, 16.0);
+        s.px::<1>(s.layout.padding + 16, 12.0);
+        s.px::<2>(s.layout.gap, 16.0);
+        s.put(s.layout.align_items, 4u8);
+        s.flex_shrink(0.0);
+        s.put(s.layout.overflow, [2u8; 2]);
+    });
+    let back = g.slot_glyph_button_owned(
+        "collection-back",
+        "back",
+        "Back",
+        g.hover_icon("icons/ArrowSmallLeft.svg", 24.0, ink, ink),
+        24.0,
+        4.0,
+        None,
+        on_click,
+    );
+    let body = g.child(body, g.child(g.child(header, back), g.text(title, 16.0, 600.0, ink)));
+    let line = g.style(g.div(), |s| {
+        s.width(1.0);
+        s.px::<1>(s.layout.size + 8, 1.0);
+        s.background(SURFACE);
+    });
+    let body = g.child(body, line);
+    let items = entry.meta["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if items.is_empty() {
+        let empty = g.style(g.flex(g.div()), |s| {
+            s.flex_grow(1.0);
+            s.put(s.layout.align_items, 4u8);
+            s.put(s.layout.justify_content, 4u8);
+        });
+        return g.child(body, g.child(empty, g.text("No GIFs yet", 15.0, 500.0, MUTED)));
+    }
+    let (slots, height) = super::gif_picker::masonry(items.iter().map(|item| {
+        let w = item["width"].as_f64().unwrap_or(1.0).max(1.0);
+        let h = item["height"].as_f64().unwrap_or(1.0).max(1.0);
+        (230.0 * (h / w) as f32).clamp(72.0, 360.0)
+    }));
+    let scroll = -g.menu_scroll_offset(GALLERY_SCROLL);
+    let mut canvas = g.style(g.div(), |s| {
+        s.width(1.0);
+        s.px::<1>(s.layout.size + 8, height);
+        s.flex_shrink(0.0);
+    });
+    for (i, (item, slot)) in items.iter().zip(slots).enumerate() {
+        if g.tracks_scroll_offsets() && !slot.near(scroll, VIEWPORT) {
+            continue;
+        }
+        let Some(id) = item["id"].as_str() else { continue };
+        let key = i as u64 + 1;
+        let row = g.style(g.div(), |s| {
+            s.width(0.488);
+            s.put(s.layout.position, 1u8);
+            s.px::<1>(s.layout.inset, slot.top);
+            s.px::<1>(s.layout.inset + if slot.right_column { 8 } else { 24 }, 0.0);
+            s.px::<1>(s.layout.size + 8, slot.height);
+            s.put(s.layout.overflow, [2u8; 2]);
+            s.px::<4>(s.layout.corner_radii, 5.0);
+            s.background(SURFACE);
+        });
+        let row = g.attach_hover_id(row, key, &HOVERED, on_hover);
+        let mut row = g.attach_right_click_owned(row, &format!("manage:{id}"), on_tile_click);
+        let src = item["src"]
+            .as_str()
+            .filter(|s| s.starts_with("https://"))
+            .or_else(|| item["video"].as_str().and_then(video_preview));
+        if let Some(src) = src {
+            let mut hash = DefaultHasher::new();
+            (id, src).hash(&mut hash);
+            row = g.child(row, g.animated_cover_fill_width(src, slot.height, 5.0, hash.finish()));
+            refresh_gallery();
+        }
+        let favorite = item["favorite"] == true;
+        let show_star = HOVERED.load(Relaxed) == key || favorite;
+        let area = |top: f32, right: f32, height: f32| {
+            let hit = g.style(g.div(), |s| {
+                s.put(s.layout.position, 1u8);
+                s.px::<1>(s.layout.inset, top);
+                s.px::<1>(s.layout.inset + 24, 0.0);
+                s.px::<1>(s.layout.inset + 8, right);
+                s.px::<1>(s.layout.size + 8, height);
+            });
+            g.attach_left_click_owned(hit, &format!("pick:{id}"), on_tile_click)
+        };
+        // Reserve the star corner even before the hover repaint.
+        row = g.child(row, area(0.0, 40.0, 40.0));
+        row = g.child(row, area(40.0, 0.0, slot.height - 40.0));
+        if show_star {
+            let ink = if favorite { [0.12, 1.0, 0.58, 1.0] } else { TEXT };
+            let star = g.slot_glyph_button_owned(
+                "collection-star",
+                &format!("star:{id}"),
+                if favorite {
+                    "Remove from Favourites"
+                } else {
+                    "Add to Favourites"
+                },
+                g.hover_icon("icons/Star.svg", 20.0, ink, ink),
+                32.0,
+                5.0,
+                Some([0.0, 0.0, 0.0, 0.45]),
+                on_click,
+            );
+            row = g.child(
+                row,
+                g.style(star, |s| {
+                    s.put(s.layout.position, 1u8);
+                    s.px::<1>(s.layout.inset, 6.0);
+                    s.px::<1>(s.layout.inset + 8, 6.0);
+                }),
+            );
+        }
+        canvas = g.child(canvas, row);
+    }
+    let inset = g.style(g.child(g.stack(0.0), canvas), |s| s.px::<4>(s.layout.padding, 12.0));
+    let scroll = g.scroll_box(GALLERY_SCROLL, Some(VIEWPORT), None, None, false, inset);
+    g.child(
+        body,
+        gallery_scrollbar(g, g.child(g.div(), scroll), height + 24.0, VIEWPORT),
+    )
 }
 
 fn content(g: &Gpui, extension: &ExtensionEntry, grid_width: f32) -> Div {
@@ -889,9 +1262,33 @@ fn content(g: &Gpui, extension: &ExtensionEntry, grid_width: f32) -> Div {
         s.px::<1>(s.layout.min_size + 8, 0.0);
         s.px::<4>(s.layout.padding, 10.0);
     });
-    let filters = FILTERS.load(Relaxed);
+    let sources = saved_entries();
+    if sources.len() > 1 && extension.owner != "GifCollections" {
+        let mut tabs = g.style(g.flex(g.div()), |s| {
+            s.px::<2>(s.layout.gap, 5.0);
+            s.put(s.layout.flex_wrap, 1u8);
+        });
+        for source in &sources {
+            let label = source.meta["label"].as_str().unwrap_or(&source.owner);
+            let selected = source.owner == extension.owner && source.id == extension.id;
+            tabs = g.child(tabs, picker_button(g, label, &source_key(source), selected));
+        }
+        body = g.child(body, tabs);
+    }
+    let category = extension.meta["mediaKind"].as_str();
+    let filters = if category.is_some() { 7 } else { FILTERS.load(Relaxed) };
     let mut toggles = g.style(g.flex(g.div()), |s| s.px::<2>(s.layout.gap, 6.0));
+    if let Some(actions) = extension.meta["pickerActions"].as_array() {
+        for action in actions {
+            if let (Some(label), Some(id)) = (action["label"].as_str(), action["action"].as_str()) {
+                toggles = g.child(toggles, picker_button(g, label, id, false));
+            }
+        }
+    }
     for (index, (_, label)) in GROUPS.iter().enumerate() {
+        if category.is_some() {
+            break;
+        }
         let selected = filters & (1 << index) != 0;
         let Some(action) = FILTER_IDS.get(index, || format!("filter:{index}")) else {
             continue;
@@ -935,7 +1332,7 @@ fn content(g: &Gpui, extension: &ExtensionEntry, grid_width: f32) -> Div {
     let mut section_count = 0;
     let mut content_height = 0.0;
     for (group, (kind, label)) in GROUPS.iter().enumerate() {
-        if filters & (1 << group) == 0 {
+        if category.is_some_and(|value| value != *kind) || filters & (1 << group) == 0 {
             continue;
         }
         let gap = tile_gap(kind);
@@ -960,6 +1357,7 @@ fn content(g: &Gpui, extension: &ExtensionEntry, grid_width: f32) -> Div {
         section_count += 1;
         content_height += LABEL_HEIGHT + TILE_GAP + tiles_height;
 
+        let label = extension.meta["heading"].as_str().unwrap_or(label);
         let heading = g.style(g.text(label, 12.0, 600.0, TEXT), |s| {
             s.px::<1>(s.layout.size + 8, LABEL_HEIGHT);
         });
@@ -967,9 +1365,17 @@ fn content(g: &Gpui, extension: &ExtensionEntry, grid_width: f32) -> Div {
         section = g.child(
             section,
             if count == 0 {
-                g.style(g.text("No favourites yet", 12.0, 400.0, MUTED), |s| {
-                    s.px::<1>(s.layout.size + 8, LABEL_HEIGHT);
-                })
+                g.style(
+                    g.text(
+                        extension.meta["emptyLabel"].as_str().unwrap_or("No favourites yet"),
+                        12.0,
+                        400.0,
+                        MUTED,
+                    ),
+                    |s| {
+                        s.px::<1>(s.layout.size + 8, LABEL_HEIGHT);
+                    },
+                )
             } else {
                 tiles
             },
@@ -1051,57 +1457,60 @@ unsafe extern "C-unwind" fn render_root(
 unsafe extern "C-unwind" fn render_tabs(out: *mut [u64; 4], row: *mut Div) -> *mut [u64; 4] {
     trace_picker(2, "navigation");
     let original = TABS.get().expect("expression tab conversion installed before use");
-    let extension = (IN_PICKER.get() && gpui::is_ready())
-        .then(|| extensions::visible_for_slot(SLOT).into_iter().next())
-        .flatten();
+    let extension = (IN_PICKER.get() && gpui::is_ready()).then(selected_entry).flatten();
     if let Some(entry) = extension {
-        let label = entry.meta["label"].as_str().unwrap_or("Favourite Anything");
-        // SAFETY: this conversion consumes the caller's completed navigation Div.
+        // SAFETY: the native conversion consumes the caller's completed navigation Div.
         let parent = unsafe { row.read() };
-        let g = Gpui;
-        let active = ACTIVE.load(Relaxed);
-        let (fallback_ink, overlay) = if crate::api::styles::host_light_mode() {
-            ([0.0, 0.0, 0.18, 1.0], 0.0)
-        } else {
-            ([0.628, 0.64, 0.88, 1.0], 1.0)
-        };
         let (_, app) = RENDER_CONTEXT.get();
-        // SAFETY: the picker root supplies the app for this native render.
-        let ink = unsafe { super::theme_engine::active_token(app, "text-default") }.unwrap_or(fallback_ink);
-        let tab = g.style(g.flex(g.div()), |s| {
-            s.px::<4>(s.layout.corner_radii, 8.0);
-            s.px::<1>(s.layout.padding + 8, 12.0);
-            s.px::<1>(s.layout.padding + 24, 12.0);
-            s.px::<1>(s.layout.size + 8, 30.0);
-            s.put(s.layout.align_items, 4u8);
-            s.put(s.layout.justify_content, 4u8);
-            s.put(s.layout.white_space, 1u8);
-            s.flex_shrink(0.0);
-            if active {
-                s.background([0.0, 0.0, overlay, 0.12]);
-            }
-        });
-        let tab = if active {
-            tab
-        } else {
-            g.hover_background(tab, [0.0, 0.0, overlay, 0.08])
-        };
-        let label = g.style(g.text(label, 14.0, 600.0, ink), |s| {
-            s.px::<1>(s.layout.line_height, 18.0);
-        });
-        let tab = g.child(tab, label);
-        let mut tabs = g.child(
-            parent,
-            g.attach_left_click(tab, OPEN, |action, app| {
-                on_click(action);
-                redraw_on_app(app);
-            }),
-        );
+        let mut tabs = Gpui.child(parent, favorite_tab(&entry, app));
         // SAFETY: preserve the native conversion and its AnyElement output.
         return unsafe { original(out, &mut tabs) };
     }
     // SAFETY: forward the untouched native navigation.
     unsafe { original(out, row) }
+}
+
+fn favorite_tab(entry: &ExtensionEntry, app: *mut c_void) -> Div {
+    let g = Gpui;
+    let active = ACTIVE.load(Relaxed) && panel_entry().is_some_and(|item| item.owner != "GifCollections");
+    let (fallback_ink, overlay) = if crate::api::styles::host_light_mode() {
+        ([0.0, 0.0, 0.18, 1.0], 0.0)
+    } else {
+        ([0.628, 0.64, 0.88, 1.0], 1.0)
+    };
+    // SAFETY: the native picker render supplies the live App.
+    let ink = unsafe { super::theme_engine::active_token(app, "text-default") }.unwrap_or(fallback_ink);
+    let tab = g.style(g.flex(g.div()), |s| {
+        s.px::<4>(s.layout.corner_radii, 8.0);
+        s.px::<1>(s.layout.padding + 8, 12.0);
+        s.px::<1>(s.layout.padding + 24, 12.0);
+        s.px::<1>(s.layout.size + 8, 30.0);
+        s.put(s.layout.align_items, 4u8);
+        s.put(s.layout.justify_content, 4u8);
+        s.put(s.layout.white_space, 1u8);
+        s.flex_shrink(0.0);
+        if active {
+            s.background([0.0, 0.0, overlay, 0.12]);
+        }
+    });
+    let tab = if active {
+        tab
+    } else {
+        g.hover_background(tab, [0.0, 0.0, overlay, 0.08])
+    };
+    let label = if entry.owner == "FavoriteAnything" || saved_entries().len() > 1 {
+        "Saved"
+    } else {
+        entry.meta["label"].as_str().unwrap_or("Saved")
+    };
+    let label = g.style(g.text(label, 14.0, 600.0, ink), |s| {
+        s.px::<1>(s.layout.line_height, 18.0)
+    });
+    let tab = g.child(tab, label);
+    g.attach_left_click(tab, OPEN, |action, app| {
+        on_click(action);
+        redraw_on_app(app);
+    })
 }
 
 unsafe extern "C-unwind" fn on_compact_click(capture: usize, event: usize, window: usize, app: *mut c_void) {
@@ -1119,8 +1528,15 @@ unsafe fn panel_content(child: *mut [u64; 4], width: f32) -> Option<[u64; 4]> {
     if !IN_PICKER.get() || !ACTIVE.load(Relaxed) || !gpui::is_ready() {
         return None;
     }
-    let entry = extensions::visible_for_slot(SLOT).into_iter().next()?;
+    let entry = panel_entry()?;
     let g = Gpui;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let body = if entry.owner == "GifCollections" {
+        collection_page(&g, &entry)
+    } else {
+        content(&g, &entry, width)
+    };
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
     let body = content(&g, &entry, width);
     let hidden = g.style(g.div(), |s| s.put(s.layout.display, 3u8));
     // SAFETY: take ownership of the stock AnyElement once and keep it mounted off the layout.
@@ -1249,7 +1665,14 @@ pub fn install(image: &Image) -> String {
             }
             Err(error) => crate::log(&format!("expression_picker: {error}")),
         }
-        TRACE_PICKER.store(std::env::var_os("EQUICORD_TRACE_PICKER").is_some(), Relaxed);
+        let trace_picker = std::env::var_os("EQUICORD_TRACE_PICKER").is_some();
+        TRACE_PICKER.store(trace_picker, Relaxed);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Err(error) = mana::install(image) {
+            crate::log(&format!(
+                "expression_picker: native Mana Favorites tab unavailable, {error}"
+            ));
+        }
         READY.store(true, Relaxed);
         Ok::<_, String>(routes)
     })();

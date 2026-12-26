@@ -8,6 +8,7 @@ const DATASTORE_KEY = "bannersEverywhere";
 const CACHE_DELAY = 5000;
 
 let data: Record<string, { url: string; fetchedAt: number; }> | undefined;
+let generation = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 const settings = definePluginSettings({
@@ -46,14 +47,18 @@ definePlugin({
     settings,
 
     async start() {
-        data = await DataStore.get(DATASTORE_KEY) ?? {};
+        const token = ++generation;
+        const saved = await DataStore.get<typeof data>(DATASTORE_KEY);
+        if (token !== generation) return;
+        data = saved ?? {};
         refresh(true);
     },
 
     stop() {
+        generation++;
+        data = undefined;
         clearTimeout(timer);
         timer = undefined;
-        data = undefined;
         setMemberBanners?.(null);
     },
 

@@ -1,4 +1,5 @@
 import { updateMessage } from "@api/MessageUpdater";
+import { MessageStore } from "@api/Stores";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
@@ -105,6 +106,14 @@ definePlugin({
     tags: ["Media", "Appearance"],
     settings,
 
+    gateway: {
+        "equicord:messages-loaded"({ channelId }: { channelId: string; }) {
+            for (const message of MessageStore.getMessages(channelId)) {
+                const patch = imagePatch(message);
+                if (patch) updateMessage(channelId, message.id, patch);
+            }
+        },
+    },
     gatewayBefore: {
         MESSAGE_CREATE: upgradeMessage,
         MESSAGE_UPDATE: upgradeMessage,

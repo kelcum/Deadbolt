@@ -59,6 +59,7 @@ struct Draft {
 }
 
 struct Pane {
+    view: [u64; 4],
     channel: u64,
     handle: [u64; 4],
     #[cfg(target_arch = "x86_64")]
@@ -318,6 +319,8 @@ pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
         panes.insert(
             handle[0],
             Pane {
+                // SAFETY: the live pane Context begins with App followed by the entity handle.
+                view: unsafe { (cx as *const u64).add(1).cast::<[u64; 4]>().read_unaligned() },
                 channel,
                 handle,
                 selection,
@@ -520,6 +523,90 @@ pub(crate) unsafe fn paste_link(state: *mut u8, item: *const [usize; 3], cx: *co
         replace(state, start, end, text.as_ptr(), text.len(), 0, 1, cx.cast_mut());
     }
     true
+}
+
+pub(crate) fn attach_image(channel: u64, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    if !cfg!(all(windows, target_arch = "x86_64")) || channel == 0 || channel != extensions::live_context().channel_id {
+        return Err("Open the original chat or save the image instead.".into());
+    }
+    let extension = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::Gif) => "gif",
+        _ => return Err("Expected a PNG or GIF.".into()),
+    };
+    let dir = crate::home().join("cache").join("composer-images");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Phoenix reads staged files asynchronously. Expire only our generated images.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(id) = name
+                .strip_prefix("image-")
+                .and_then(|s| s.strip_suffix(".png").or_else(|| s.strip_suffix(".gif")))
+            else {
+                continue;
+            };
+            if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+                && let Ok(modified) = meta.modified()
+                && modified.elapsed().is_ok_and(|age| age.as_secs() > 7 * 86400)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let nonce = getrandom::u64().map_err(|e| e.to_string())?;
+    let path = dir.join(format!("image-{nonce:016x}.{extension}"));
+    let filename = path.to_str().ok_or("Invalid cache path")?.to_owned();
+    let mut file = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
+    let result = (|| {
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        drop(file);
+        let (done, wait) = std::sync::mpsc::channel();
+        if !notifications::run_on_app(move |app| {
+            let Some(fields) = FIELDS.get() else { return };
+            let view = PANES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .filter(|pane| pane.channel == channel)
+                .max_by_key(|pane| pane.seen)
+                .map(|pane| pane.view);
+            let Some(view) = view else { return };
+            if channel != extensions::live_context().channel_id || open_channel::update_entity().is_none() {
+                return;
+            }
+            // SAFETY: the same entity map lookup as for the editor, on the app thread.
+            if unsafe { editor_state(fields, app as usize, view[0]) }.is_null() {
+                return;
+            }
+            open_channel::update(
+                app,
+                view,
+                "discord_desktop_chat::chat::pane::ChatPaneView",
+                |pane, cx| {
+                    // SAFETY: update leases the current pane and its Context for the call.
+                    let added = unsafe { crate::patches::auto_zipper::add_generated(pane, cx, &filename) };
+                    let _ = done.send(added);
+                },
+            );
+        }) {
+            return Err("The chat window is not ready.".to_owned());
+        }
+        if wait.recv() != Ok(true) {
+            return Err("Composer no longer available. Save the image instead.".to_owned());
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
 }
 
 fn edit(args: &Value, edit: impl FnOnce(String) -> Edit) -> Result<Value, String> {

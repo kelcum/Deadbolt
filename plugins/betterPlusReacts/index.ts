@@ -1,3 +1,4 @@
+import { showToast } from "@utils/native";
 import { RestAPI } from "@api/RestAPI";
 import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
@@ -90,7 +91,8 @@ definePlugin({
         },
     },
 
-    onBeforeMessageSend(channelId, message) {
+    onBeforeMessageSend(channelId, message, options, props) {
+        if (options?.uploads?.length || props?.uploads?.length || props?.hasStickers || message.stickerIds?.length) return;
         const raw = message.content?.trim();
         if (!raw || !raw.startsWith("+")) return;
 
@@ -117,11 +119,14 @@ definePlugin({
         }
 
         const list = getOrderedChannelMessageIds(channelId);
-        if (list.length < count) return { cancel: true };
+        if (list.length < count) {
+            showToast?.("No matching message in recent history", "danger");
+            return { cancel: true };
+        }
         const targetId = list[list.length - count];
         void RestAPI.put({
             url: `/channels/${channelId}/messages/${targetId}/reactions/${encodedEmoji}/@me`,
-        }).catch(() => { });
+        }).catch(() => showToast?.("Could not add reaction", "danger"));
         return { cancel: true };
     },
 });

@@ -51,6 +51,26 @@ pub fn unzoomed<T>(build: impl FnOnce() -> T) -> T {
     build()
 }
 
+// GPUI stores the solid colour and gradient data side by side. A style
+// without a fill can leave the payload uninitialized.
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct NativeBackground {
+    tag: u32,
+    color_space: u32,
+    solid: [f32; 4],
+    gradient: [u32; 12],
+}
+
+impl NativeBackground {
+    pub(super) fn solid(solid: [f32; 4]) -> Self {
+        Self {
+            solid,
+            ..Self::default()
+        }
+    }
+}
+
 pub struct Style {
     pub(super) ptr: *mut u8,
     pub layout: &'static Layout,
@@ -81,10 +101,7 @@ impl Style {
     }
 
     pub fn background(&self, color: [f32; 4]) {
-        let at = self.layout.background;
-        self.put(at, 0u64);
-        self.put(at + 8, color);
-        self.put(at + 0x18, [0u64; 6]);
+        self.put(self.layout.background, NativeBackground::solid(color));
     }
 
     pub fn flex_grow(&self, value: f32) {

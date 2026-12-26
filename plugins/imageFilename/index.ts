@@ -40,7 +40,7 @@ definePlugin({
             if (!channel || !attachmentId) return;
             for (const message of MessageStore.getMessages(channel)) {
                 const file = message.attachments?.find((item: { id: string; }) => item.id === attachmentId);
-                if (!file) continue;
+                if (!file || file.spoiler || file.filename?.startsWith("SPOILER_")) continue;
                 const label = imageTitle(file.url ?? file.proxy_url);
                 if (!label) return;
                 children.push([{
@@ -79,5 +79,38 @@ definePlugin({
                 },
             };
         },
+    },
+
+    renderMessageAccessory({ message }) {
+        const images = new Map<string, string>();
+        function add(src: unknown, filename?: string) {
+            if (typeof src !== "string" || images.has(src) || images.size >= 10) return;
+            try {
+                const url = new URL(src);
+                if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
+                const gif = /(^|\.)(tenor|giphy|imgur)\.com$/i.test(url.hostname);
+                const name = filename || decodeURIComponent(url.pathname.split("/").pop() ?? "");
+                if (name.startsWith("SPOILER_") || (!gif && !/\.(png|jpe?g|gif|webp|avif)$/i.test(name))) return;
+                images.set(src, gif || settings.store.showFullUrl ? src : name);
+            } catch {
+                // Ignore malformed media URLs.
+            }
+        }
+        for (const file of message?.attachments ?? []) {
+            if (!file.spoiler) add(file.url, file.filename);
+        }
+        if (!message?.content?.includes("||")) {
+            for (const embed of message?.embeds ?? []) {
+                if (embed.type === "gifv") add(embed.url);
+                else add(embed.image?.url ?? (embed.type === "image" ? embed.url : undefined));
+            }
+        }
+        if (!images.size) return null;
+        return {
+            type: "row", gap: 6, wrap: true,
+            children: Array.from(images.values(), (tooltip, i): Equicord.UiNode => ({
+                type: "text", color: "muted", text: images.size === 1 ? "Image" : "Image " + (i + 1), tooltip,
+            })),
+        };
     },
 });

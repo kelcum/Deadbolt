@@ -473,6 +473,15 @@ pub fn visible_by_priority(slot: &str) -> Vec<ExtensionEntry> {
     entries
 }
 
+/// Read a small value without cloning every picker item during layout.
+/// The callback runs under the registry read lock and must not re-enter it.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn with_visible_meta<T>(slot: &str, owner: &str, id: &str, read: impl FnOnce(&Value) -> Option<T>) -> Option<T> {
+    let reg = REGISTRY.read().unwrap_or_else(|e| e.into_inner());
+    let entry = reg.iter().find(|e| !e.hidden && e.slot == slot && e.owner == owner && e.id == id)?;
+    read(&entry.meta)
+}
+
 /// The visible entries of each of `slots` that pass `keep`, in registry order, from one registry read.
 /// `keep` runs under the read lock, so it must not call back into the registry or into Phoenix.
 pub fn visible_matching<const N: usize>(

@@ -41,7 +41,9 @@ const SOCKET_IDS: Record<ServiceKey, string> = {
 
 let selectedTab: ServiceKey = "abs";
 let running = false;
-let pollTimer: number | null = null;
+type Poll = { timer?: number; };
+const polls = new Map<ServiceKey, Poll>();
+let socketGeneration = 0;
 let lastActivitySummary = "";
 const activitySummaries = new Map<ServiceKey, string>();
 let absToken: string | null = null;
@@ -95,10 +97,6 @@ function sendPresenceActivity(service: ServiceKey, activity: Record<string, any>
     lastActivitySummary = [...activitySummaries.values()].join(" | ");
 }
 
-function clearPresence(): void {
-    for (const service of Object.keys(SOCKET_IDS) as ServiceKey[]) sendPresenceActivity(service, null);
-}
-
 async function resolveExternalAsset(appId: string, url: string): Promise<string | undefined> {
     const response = await RestAPI.post<Array<{ external_asset_path?: string; }>>({
         url: `/applications/${appId}/external-assets`,
@@ -106,6 +104,31 @@ async function resolveExternalAsset(appId: string, url: string): Promise<string 
     });
     const path = response.body?.[0]?.external_asset_path;
     return path ? `mp:${path}` : undefined;
+}
+
+const applicationAssets = new Map<string, Promise<Map<string, string>>>();
+const publicCovers = new Map<string, Promise<string | undefined>>();
+
+function namedAssets(appId: string): Promise<Map<string, string>> {
+    const cached = applicationAssets.get(appId);
+    if (cached) return cached;
+    if (applicationAssets.size >= 16) applicationAssets.clear();
+    const result = RestAPI.get<Array<{ name: string; id: string; }>>({
+        url: `/oauth2/applications/${encodeURIComponent(appId)}/assets`,
+    }).then(response => new Map(response.body.map(asset => [asset.name, asset.id])))
+        .catch(() => new Map<string, string>());
+    applicationAssets.set(appId, result);
+    return result;
+}
+
+function publicCover(appId: string, url: string): Promise<string | undefined> {
+    const key = appId + ":" + url;
+    const cached = publicCovers.get(key);
+    if (cached) return cached;
+    if (publicCovers.size >= 64) publicCovers.clear();
+    const result = resolveExternalAsset(appId, url).catch(() => undefined);
+    publicCovers.set(key, result);
+    return result;
 }
 
 // --- Service 1: Gensokyo Radio ---
@@ -119,8 +142,16 @@ async function pollGensokyoRadio(): Promise<Record<string, any> | null> {
     const album = data?.SONGINFO?.ALBUM || undefined;
     const start = Number(data?.SONGTIMES?.SONGSTART);
     const end = Number(data?.SONGTIMES?.SONGEND);
+    const appId = "1253772057926303804";
+    const file = data?.MISC?.ALBUMART;
+    const [icons, cover] = await Promise.all([
+        namedAssets(appId),
+        typeof file === "string" && /^[\w.-]+\.(?:jpg|jpeg|png|webp)$/i.test(file)
+            ? publicCover(appId, `https://gensokyoradio.net/images/albums/500/${file}`)
+            : undefined,
+    ]);
     return {
-        application_id: "1253772057926303804",
+        application_id: appId,
         name: "Gensokyo Radio",
         details: title,
         state: artist || undefined,
@@ -128,6 +159,8 @@ async function pollGensokyoRadio(): Promise<Record<string, any> | null> {
             ? { start: start * 1000, end: end * 1000 }
             : undefined,
         assets: {
+            large_image: cover,
+            small_image: icons.get("logo"),
             large_text: album,
             small_text: "Gensokyo Radio",
         },
@@ -180,14 +213,22 @@ async function pollStatsFm(): Promise<Record<string, any> | null> {
         buttons.push({ label: "View Song", url: `https://stats.fm/track/${track.id}` });
     }
 
+    const image = track.albums?.[0]?.image;
+    const showArt = !settings.store.sfm_alwaysHideArt && typeof image === "string"
+        && /^https:\/\/(?:i\.scdn\.co|is\d+[-\w]*\.mzstatic\.com|i\.stats\.fm)\/[\w./%+-]+$/i.test(image)
+        && !image.includes("2a96cbd8b46e442fc41c2b86b821562f");
+    const [icons, cover] = await Promise.all([namedAssets(appId), showArt ? publicCover(appId, image) : undefined]);
+    const logo = icons.get("statsfm-large");
+    const art = cover ?? (settings.store.sfm_missingArt === "placeholder" ? icons.get("placeholder") : undefined);
     return {
         application_id: appId,
         name: statusName,
         details: track.name,
         state: artists,
         assets: {
+            large_image: art ?? logo,
             large_text: albums || undefined,
-            ...(settings.store.sfm_showLogo ? { small_text: "Stats.fm" } : {}),
+            ...(art && settings.store.sfm_showLogo ? { small_image: logo, small_text: "Stats.fm" } : {}),
         },
         buttons: buttons.length ? buttons.map(b => b.label) : undefined,
         metadata: buttons.length ? { button_urls: buttons.map(b => b.url) } : undefined,
@@ -235,11 +276,11 @@ async function pollJellyfin(report?: (message: string, success?: boolean) => voi
     const apiKey = settings.store.jf_apiKey.trim();
     const user = settings.store.jf_userId.trim().toLowerCase();
     if (!baseUrl || !apiKey || !user) {
-        report?.("Enter a valid Jellyfin server URL, API key, and user ID or username.");
+        report?.("Check the Jellyfin URL, API key and user ID or name.");
         return null;
     }
     if (baseUrl.startsWith("http://") && !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(baseUrl)) {
-        report?.("Use HTTPS for Jellyfin over the network. Plain HTTP is supported on localhost.");
+        report?.("Jellyfin requires HTTPS outside localhost.");
         return null;
     }
 
@@ -251,7 +292,7 @@ async function pollJellyfin(report?: (message: string, success?: boolean) => voi
     if (!res.ok) {
         report?.(res.status === 401 || res.status === 403
             ? `Jellyfin rejected the API key (HTTP ${res.status}).`
-            : `Jellyfin's sessions endpoint returned HTTP ${res.status}. Check the server URL.`);
+            : `Jellyfin returned HTTP ${res.status}. Check the server URL.`);
         return null;
     }
     const sessions = await res.json<any[]>().catch(() => null);
@@ -266,7 +307,7 @@ async function pollJellyfin(report?: (message: string, success?: boolean) => voi
         && (matchesUser(session) || session.AdditionalUsers?.some(matchesUser)));
     const session = playback.find(session => !session.PlayState?.IsPaused) ?? playback[0];
     if (!session) {
-        report?.("Jellyfin is reachable. Start playback on the configured account and check its user ID or username.");
+        report?.("No playback. Check the Jellyfin user or play media.");
         return null;
     }
 
@@ -274,7 +315,7 @@ async function pollJellyfin(report?: (message: string, success?: boolean) => voi
     const playState = session.PlayState;
     const isPaused = Boolean(playState?.IsPaused);
     if (isPaused && !settings.store.jf_showPausedState) {
-        report?.("Jellyfin detected paused playback. Enable Show When Paused to display it.");
+        report?.("Jellyfin paused. Turn on Show When Paused.");
         return null;
     }
     report?.("Jellyfin detected playback for the configured account.", true);
@@ -301,7 +342,7 @@ async function pollJellyfin(report?: (message: string, success?: boolean) => voi
     switch (settings.store.jf_nameDisplay || "default") {
         case "full":
             if (media.type === "Episode" && media.seriesName) {
-                appName = privacy ? `${media.seriesName} - [Episode Hidden]` : `${media.seriesName} - ${media.name}`;
+                appName = privacy ? "[Episode Hidden]" : `${media.seriesName} - ${media.name}`;
             } else if (media.type === "Audio") {
                 appName = privacy ? "[Track Hidden]" : `${media.artist || "Unknown Artist"} - ${media.name}`;
             } else {
@@ -319,7 +360,7 @@ async function pollJellyfin(report?: (message: string, success?: boolean) => voi
                 .replace(/\{year\}/g, media.year?.toString() || "");
             break;
         default:
-            appName = media.type === "Episode" && media.seriesName
+            appName = !privacy && media.type === "Episode" && media.seriesName
                 ? media.seriesName
                 : (privacy ? "[Media Hidden]" : media.name || "Jellyfin");
             break;
@@ -372,7 +413,7 @@ async function pollJellyfin(report?: (message: string, success?: boolean) => voi
         state: state || "something",
         assets: {
             large_image: settings.store.jf_privacyMode ? undefined : cover,
-            large_text: media.seriesName || media.album || undefined,
+            large_text: privacy ? undefined : media.seriesName || media.album || undefined,
         },
         timestamps,
         type,
@@ -453,11 +494,13 @@ function formatNavidromeString(tpl: string, track: Record<string, any>): string 
         .replaceAll("{quality}", track.suffix ? `${String(track.suffix).toUpperCase()}${track.bitRate ? ` ${track.bitRate}kbps` : ""}` : "");
 }
 
-async function pollNavidrome(): Promise<Record<string, any> | null> {
+async function pollNavidrome(poll: Poll): Promise<Record<string, any> | null> {
     const baseUrl = normalizeUrl(settings.store.nd_serverUrl);
     const username = settings.store.nd_username.trim();
     const password = settings.store.nd_password;
     if (!baseUrl || !username || !password) return null;
+
+    if (!baseUrl.startsWith("https://")) return null;
 
     const salt = Math.random().toString(36).substring(2, 8);
     const token = md5Hex(password + salt);
@@ -465,6 +508,7 @@ async function pollNavidrome(): Promise<Record<string, any> | null> {
     const res = await fetch(`${baseUrl}/rest/getNowPlaying?${q}`);
     if (!res.ok) return null;
     const data = await res.json<any>();
+    if (polls.get("nd") !== poll) return null;
     const entries = data?.["subsonic-response"]?.nowPlaying?.entry;
     if (!Array.isArray(entries) || !entries.length) {
         ndCurrentTrackId = undefined;
@@ -481,6 +525,7 @@ async function pollNavidrome(): Promise<Record<string, any> | null> {
 
     const durationMs = (track.duration ?? 0) * 1000;
     if (track.id !== ndCurrentTrackId || !ndStartTs) {
+        ndPauseTs = undefined;
         ndCurrentTrackId = track.id;
         const elapsedMs = track.positionMs ?? ((track.minutesAgo ?? 0) * 60 * 1000);
         ndStartTs = Date.now() - elapsedMs;
@@ -515,9 +560,7 @@ async function pollNavidrome(): Promise<Record<string, any> | null> {
     }
     const albumArtMode = settings.store.nd_albumArtMode ?? "none";
     if (albumArtMode === "instance" && track.coverArt) {
-        const artSalt = Math.random().toString(36).substring(2, 8);
-        const artToken = md5Hex(password + artSalt);
-        assets.large_image = `${baseUrl}/rest/getCoverArt?id=${encodeURIComponent(String(track.coverArt))}&u=${encodeURIComponent(username)}&t=${artToken}&s=${artSalt}&v=1.12.0&c=equicord-rpc`;
+        assets.large_image = `${baseUrl}/rest/getCoverArt?id=${encodeURIComponent(String(track.coverArt))}`;
     } else if (albumArtMode === "lastfm" && track.artist) {
         const apiKey = settings.store.nd_lastfmApiKey.trim() || "feff915bf5987580c9dc354d523dc6b9";
         const cacheKey = `${track.id}:${apiKey}`;
@@ -550,14 +593,22 @@ async function pollNavidrome(): Promise<Record<string, any> | null> {
             } catch {
                 coverUrl = null;
             }
+            if (polls.get("nd") !== poll) return null;
             ndLastFmCache.set(cacheKey, coverUrl);
         }
         if (coverUrl) assets.large_image = coverUrl;
     }
-    if (settings.store.nd_showSmallImage) assets.small_text = "Navidrome";
 
     const statusDisplayMap: Record<string, number> = { off: 0, artist: 1, track: 2 };
     const appId = settings.store.nd_clientId.trim() || "1470554657506984069";
+    if (!assets.large_image || settings.store.nd_showSmallImage) {
+        const logo = (await namedAssets(appId)).get("navidrome");
+        assets.large_image ??= logo;
+        if (settings.store.nd_showSmallImage && logo) {
+            assets.small_image = logo;
+            assets.small_text = "Navidrome";
+        }
+    }
 
     return {
         application_id: appId,
@@ -614,7 +665,7 @@ function resolveAudiobookCover(baseUrl: string, token: string, media: AudiobookM
     return asset;
 }
 
-async function pollAudioBookShelf(retried = false): Promise<Record<string, any> | null> {
+async function pollAudioBookShelf(poll: Poll, retried = false): Promise<Record<string, any> | null> {
     const baseUrl = normalizeUrl(settings.store.abs_serverUrl);
     const username = settings.store.abs_username.trim();
     const password = settings.store.abs_password;
@@ -628,6 +679,7 @@ async function pollAudioBookShelf(retried = false): Promise<Record<string, any> 
         });
         if (!loginRes.ok) return null;
         const loginData = await loginRes.json<any>();
+        if (polls.get("abs") !== poll) return null;
         absToken = loginData?.user?.token ?? null;
         if (!absToken) return null;
     }
@@ -636,13 +688,15 @@ async function pollAudioBookShelf(retried = false): Promise<Record<string, any> 
     const res = await fetch(`${baseUrl}/api/me/listening-sessions`, {
         headers: { Authorization: `Bearer ${token}` },
     });
+    if (polls.get("abs") !== poll) return null;
     if (res.status === 401) {
         absToken = null;
-        if (!retried) return pollAudioBookShelf(true);
+        if (!retried) return pollAudioBookShelf(poll, true);
         return null;
     }
     if (!res.ok) return null;
     const data = await res.json<{ sessions?: any[]; }>();
+    if (polls.get("abs") !== poll) return null;
     const active = (data?.sessions ?? []).find(s => s?.updatedAt && !s?.isFinished && Date.now() - s.updatedAt <= 30_000);
 
     const media: AudiobookMetadata | undefined = active?.mediaMetadata;
@@ -679,8 +733,8 @@ const TOSU_GAME_STATES: Record<number, string> = {
     4: "Song Select (Edit)",
     5: "Song Select (Play)",
     6: "Select Drawings",
+    8: "Update",
     9: "Busy",
-    10: "Update",
     11: "Lobby",
     12: "Match Setup",
     13: "Select Multi",
@@ -705,11 +759,11 @@ const TOSU_MODE_ASSETS: Record<number, { small_image: string; small_text: string
 
 const TOSU_BANCHO_STATES: Record<number, string> = {
     0: "Idle", 1: "AFK", 2: "Playing", 3: "Editing", 4: "Modding",
-    5: "Multiplayer", 6: "Watching", 7: "Testing", 8: "Submitting",
-    9: "Paused", 10: "Lobby", 11: "Multiplaying", 12: "osu!direct",
+    5: "Multiplayer", 6: "Watching", 8: "Testing", 9: "Submitting",
+    10: "Paused", 11: "Lobby", 12: "Multiplaying", 13: "osu!direct",
 };
 
-function parseTosuMessage(raw: string): Record<string, any> | null {
+async function parseTosuMessage(raw: string): Promise<Record<string, any> | null> {
     try {
         const json = JSON.parse(raw);
         if (json?.error || !json?.state || !json?.beatmap || !json?.profile) return null;
@@ -747,7 +801,8 @@ function parseTosuMessage(raw: string): Record<string, any> | null {
         } else if (state.number === 7 && resultsScreen) {
             activity.type = 3;
             const mods = resultsScreen.mods?.name ? `+${resultsScreen.mods.name} ` : "";
-            activity.name = `${resultsScreen.playerName} | ${beatmap.artist} - ${beatmap.title} [${beatmap.version}] ${mods}(${beatmap.mapper}, ${stars}*)`;
+            const player = settings.store.tosu_privacyMode && resultsScreen.playerName === profile.name ? "" : `${resultsScreen.playerName} | `;
+            activity.name = `${player}${beatmap.artist} - ${beatmap.title} [${beatmap.version}] ${mods}(${beatmap.mapper}, ${stars}*)`;
             const fc = resultsScreen.maxCombo === beatmap.stats?.maxCombo
                 ? "FC"
                 : `| ${resultsScreen.maxCombo}x/${beatmap.stats?.maxCombo ?? 0}x`;
@@ -769,6 +824,21 @@ function parseTosuMessage(raw: string): Record<string, any> | null {
             activity.details = TOSU_GAME_STATES[state.number] ?? "Idle";
             activity.state = TOSU_BANCHO_STATES[profile.banchoStatus?.number] ?? undefined;
         }
+        const rank = state.number === 2 ? play?.rank?.current : state.number === 7 ? resultsScreen?.rank : undefined;
+        const grade = typeof rank === "string" ? rank.toLowerCase().replace(/^x/, "ss") : "";
+        const [badge, cover] = await Promise.all([
+            /^(?:ss?h?|[abcdf])$/.test(grade)
+                ? publicCover(activity.application_id, `https://raw.githubusercontent.com/AutumnVN/gosu-rich-presence/main/grade/${grade}.png`)
+                : undefined,
+            Number.isSafeInteger(beatmap.set) && beatmap.set > 0
+                ? publicCover(activity.application_id, `https://assets.ppy.sh/beatmaps/${beatmap.set}/covers/list@2x.jpg`)
+                : undefined,
+        ]);
+        if (badge) {
+            assets.small_image = badge;
+            delete assets.small_text;
+        }
+        if (cover) assets.large_image = cover;
         return activity;
     } catch {
         return null;
@@ -776,6 +846,7 @@ function parseTosuMessage(raw: string): Record<string, any> | null {
 }
 
 function stopTosu(): void {
+    socketGeneration++;
     if (tosuReconnectTimer !== null) {
         clearTimeout(tosuReconnectTimer);
         tosuReconnectTimer = null;
@@ -802,99 +873,97 @@ function startTosu(): void {
     const host = (settings.store.tosu_serverUrl || "127.0.0.1:24050").trim().replace(/^ws:\/\//i, "").replace(/\/$/, "");
     const url = `ws://${host}/websocket/v2`;
     try {
+        const generation = socketGeneration;
+        let sequence = 0;
         tosuSocket = connectWs(url, {
             onMessage(data) {
+                if (generation !== socketGeneration) return;
                 if (tosuInThrottle) return;
                 tosuInThrottle = true;
                 tosuThrottleTimer = setTimeout(() => { tosuInThrottle = false; }, 3000);
                 if (tosuIdleTimer !== null) clearTimeout(tosuIdleTimer);
-                tosuIdleTimer = setTimeout(() => sendPresenceActivity("tosu", null), 6000);
-                sendPresenceActivity("tosu", parseTosuMessage(data));
+                const message = ++sequence;
+                tosuIdleTimer = setTimeout(() => {
+                    sequence++;
+                    sendPresenceActivity("tosu", null);
+                }, 6000);
+                void parseTosuMessage(data).then(activity => {
+                    if (generation === socketGeneration && message === sequence) sendPresenceActivity("tosu", activity);
+                });
             },
             onError() {
+                if (generation !== socketGeneration) return;
                 tosuSocket?.close();
             },
             onClose() {
+                if (generation !== socketGeneration) return;
                 tosuSocket = null;
+                stopTosu();
                 if (running && settings.store.servicesEnabled && settings.store.tosu_enabled) {
                     tosuReconnectTimer = setTimeout(startTosu, 5000);
                 }
             },
         });
     } catch (err) {
+        tosuReconnectTimer = setTimeout(startTosu, 5000);
         log.warn(`tosu connect failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 }
 
-function computePollIntervalMs(): number {
-    const intervals: number[] = [];
-    if (settings.store.gr_enabled) intervals.push(Math.max(1, Number(settings.store.gr_refreshInterval) || 15) * 1000);
-    if (settings.store.nd_enabled) intervals.push(Math.max(1, Number(settings.store.nd_refreshInterval) || 10) * 1000);
-    if (settings.store.abs_enabled || settings.store.jf_enabled || settings.store.px_enabled) intervals.push(10_000);
-    if (settings.store.sfm_enabled) intervals.push(16_000);
-    return intervals.length ? Math.min(...intervals) : 15_000;
-}
-
-function schedulePollTimer(): void {
-    if (pollTimer !== null) {
-        clearInterval(pollTimer);
-        pollTimer = null;
+function stopPoll(key: ServiceKey): void {
+    const poll = polls.get(key);
+    if (!poll) return;
+    polls.delete(key);
+    if (poll.timer !== undefined) clearTimeout(poll.timer);
+    sendPresenceActivity(key, null);
+    if (key === "abs") {
+        absToken = null;
+        absCover = undefined;
+    } else if (key === "jf") {
+        jfCover = undefined;
+    } else if (key === "nd") {
+        ndLastFmCache.clear();
+        ndCurrentTrackId = undefined;
+        ndStartTs = undefined;
+        ndPauseTs = undefined;
     }
-    if (!running || !settings.store.servicesEnabled) return;
-    pollTimer = setInterval(() => {
-        void pollActiveService(false);
-    }, computePollIntervalMs());
 }
 
-function syncServices(): void {
+function syncServices(changedKey?: string, delay = 0): void {
     if (!running) return;
-    if (!settings.store.servicesEnabled) {
-        if (pollTimer !== null) {
-            clearInterval(pollTimer);
-            pollTimer = null;
+    const s = settings.store;
+    if (!s.servicesEnabled || !s.tosu_enabled) stopTosu();
+    else if (!tosuSocket && tosuReconnectTimer === null) startTosu();
+
+    function sync(key: ServiceKey, enabled: boolean, seconds: number, fetchActivity: (poll: Poll) => Promise<Record<string, any> | null>): void {
+        if (!s.servicesEnabled || !enabled) return stopPoll(key);
+        if (changedKey?.startsWith(key + "_")) stopPoll(key);
+        if (polls.has(key)) return;
+
+        const poll: Poll = {};
+        polls.set(key, poll);
+        async function update(): Promise<void> {
+            if (polls.get(key) !== poll) return;
+            const activity = await fetchActivity(poll).catch(() => null);
+            if (polls.get(key) !== poll) return;
+            if (key === "nd" && !activity) {
+                ndCurrentTrackId = undefined;
+                ndStartTs = undefined;
+                ndPauseTs = undefined;
+            }
+            sendPresenceActivity(key, activity);
+            poll.timer = setTimeout(update, seconds * 1000);
         }
-        stopTosu();
-        if (lastActivitySummary) clearPresence();
-        return;
+        if (delay && changedKey?.startsWith(key + "_")) poll.timer = setTimeout(update, delay);
+        else void update();
     }
-    if (settings.store.tosu_enabled) {
-        if (!tosuSocket) startTosu();
-    } else {
-        stopTosu();
-    }
-    schedulePollTimer();
-    void pollActiveService(false);
-}
 
-async function pollActiveService(notify: boolean): Promise<void> {
-    if (!running || !settings.store.servicesEnabled) return;
-
-    const pollers: Array<{ key: ServiceKey; enabled: boolean; fn: () => Promise<Record<string, any> | null>; }> = [
-        { key: "abs", enabled: settings.store.abs_enabled, fn: () => pollAudioBookShelf(false) },
-        { key: "sfm", enabled: settings.store.sfm_enabled, fn: pollStatsFm },
-        { key: "jf", enabled: settings.store.jf_enabled, fn: pollJellyfin },
-        { key: "px", enabled: settings.store.px_enabled, fn: pollPlex },
-        { key: "nd", enabled: settings.store.nd_enabled, fn: pollNavidrome },
-        { key: "gr", enabled: settings.store.gr_enabled, fn: pollGensokyoRadio },
-    ];
-
-    await Promise.all(pollers.map(async poller => {
-        if (!poller.enabled) {
-            sendPresenceActivity(poller.key, null);
-            return;
-        }
-        try {
-            const activity = await poller.fn();
-            if (!running || !settings.store.servicesEnabled) return;
-            sendPresenceActivity(poller.key, activity);
-        } catch {
-            sendPresenceActivity(poller.key, null);
-        }
-    }));
-
-    if (notify) {
-        showToast?.(lastActivitySummary ? `RPC: ${lastActivitySummary}` : "RichPresence: no active track from enabled services", lastActivitySummary ? "success" : "info");
-    }
+    sync("abs", s.abs_enabled, 10, pollAudioBookShelf);
+    sync("sfm", s.sfm_enabled, 16, pollStatsFm);
+    sync("jf", s.jf_enabled, 10, () => pollJellyfin());
+    sync("px", s.px_enabled, 10, pollPlex);
+    sync("nd", s.nd_enabled, Math.max(1, Number(s.nd_refreshInterval) || 10), pollNavidrome);
+    sync("gr", s.gr_enabled, Math.max(1, Number(s.gr_refreshInterval) || 15), pollGensokyoRadio);
 }
 
 function renderTabFields(tab: ServiceKey): Equicord.UiNode[] {
@@ -1050,7 +1119,7 @@ function renderTabFields(tab: ServiceKey): Equicord.UiNode[] {
                 textInput("px_token", "Plex Token", "X-Plex-Token", true),
                 textInput("px_username", "Plex Username", "Plex username"),
                 toggle("px_showEpisodeName", "Show Episode Name"),
-                toggle("px_showCover", "Show Cover Art"),
+                { type: "text", text: "Plex cover art is unavailable. Your server URL and token stay out of the activity.", color: "muted" },
                 toggle("px_showPausedState", "Show When Paused"),
                 toggle("px_privacyMode", "Privacy Mode"),
             ];
@@ -1108,7 +1177,7 @@ const settings = definePluginSettings({
         onAction(action, value) {
             if (action === "check:jf") {
                 void pollJellyfin((message, success) => showToast?.(message, success ? "success" : "info"))
-                    .catch(() => showToast?.("Could not connect to Jellyfin. Check the server URL and connection.", "danger"));
+                    .catch(() => showToast?.("Cannot reach Jellyfin. Check the URL and network.", "danger"));
                 return;
             }
             if (action.startsWith("tab:")) {
@@ -1119,19 +1188,19 @@ const settings = definePluginSettings({
             if (action.startsWith("set:")) {
                 const key = action.slice(4);
                 (settings.store as Record<string, unknown>)[key] = value ?? "";
-                if (key === "abs_serverUrl" || key === "abs_username" || key === "abs_password") {
-                    absToken = null;
-                    absCover = undefined;
+                if (key === "tosu_serverUrl" && settings.store.tosu_enabled) {
+                    stopTosu();
+                    if (running && settings.store.servicesEnabled) tosuReconnectTimer = setTimeout(startTosu, 750);
+                } else {
+                    syncServices(key, 750);
                 }
-                if (key === "jf_serverUrl" || key === "jf_apiKey") jfCover = undefined;
-                if (key === "tosu_serverUrl" && settings.store.tosu_enabled) startTosu();
                 return;
             }
             if (action.startsWith("bool:")) {
                 const key = action.slice(5);
                 const next = !Boolean((settings.store as Record<string, unknown>)[key]);
                 (settings.store as Record<string, unknown>)[key] = next;
-                syncServices();
+                syncServices(key);
                 return;
             }
             if (action.startsWith("sel:")) {
@@ -1143,7 +1212,7 @@ const settings = definePluginSettings({
                 } else {
                     (settings.store as Record<string, unknown>)[key] = raw;
                 }
-                syncServices();
+                syncServices(key);
             }
         },
     },
@@ -1242,7 +1311,7 @@ const settings = definePluginSettings({
     px_token: { description: "Plex token.", type: OptionType.STRING, default: "", hidden: true },
     px_username: { description: "Plex username to show sessions for.", type: OptionType.STRING, default: "", hidden: true },
     px_showEpisodeName: { description: "Show episode name after season/episode info.", type: OptionType.BOOLEAN, default: true, hidden: true },
-    px_showCover: { description: "Show cover art. Your Plex token is sent to Discord in the image URL.", type: OptionType.BOOLEAN, default: false, hidden: true },
+    px_showCover: { description: "Reserved for Plex artwork. Currently unavailable.", type: OptionType.BOOLEAN, default: false, hidden: true },
     px_showPausedState: { description: "Show presence when media is paused.", type: OptionType.BOOLEAN, default: true, hidden: true },
     px_privacyMode: { description: "Hide media details.", type: OptionType.BOOLEAN, default: false, hidden: true },
     gr_refreshInterval: { description: "Refresh interval in seconds.", type: OptionType.SLIDER, markers: [1, 2, 2.5, 3, 5, 10, 15], default: 15, hidden: true },
@@ -1333,18 +1402,9 @@ definePlugin({
 
     stop() {
         running = false;
-        if (pollTimer !== null) {
-            clearInterval(pollTimer);
-            pollTimer = null;
-        }
+        applicationAssets.clear();
+        publicCovers.clear();
+        for (const key of polls.keys()) stopPoll(key);
         stopTosu();
-        absToken = null;
-        absCover = undefined;
-        jfCover = undefined;
-        ndLastFmCache.clear();
-        ndCurrentTrackId = undefined;
-        ndStartTs = undefined;
-        ndPauseTs = undefined;
-        if (lastActivitySummary) clearPresence();
     },
 });

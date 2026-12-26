@@ -126,7 +126,7 @@ fn locate(image: &Image) -> Result<Found, String> {
     Ok(Found {
         show: x86_entry(image, show, 5)?,
         select,
-        open,
+        open: x86_entry(image, open, 8)?,
         update: locate_update(image)?,
     })
 }

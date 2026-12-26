@@ -1,3 +1,4 @@
+export const setDraft = equicord.native.setDraft?.bind(equicord.native);
 export const setSilentTyping = equicord.native.setSilentTyping?.bind(equicord.native);
 export const openChannel = equicord.native.openChannel?.bind(equicord.native);
 export const openUserProfile = equicord.native.openUserProfile?.bind(equicord.native);
@@ -28,6 +29,9 @@ export const setEditUserBanners = equicord.native.setEditUserBanners?.bind(equic
 export const setCustomUserColors = equicord.native.setCustomUserColors?.bind(equicord.native);
 export const setIrcColors = equicord.native.setIrcColors?.bind(equicord.native);
 export const setEditUserColors = equicord.native.setEditUserColors?.bind(equicord.native);
+export const setContentWarnings = equicord.native.setContentWarnings?.bind(equicord.native);
+export const setUserAvatars = equicord.native.setUserAvatars?.bind(equicord.native);
+export const usrbgBanner = equicord.native.usrbgBanner?.bind(equicord.native);
 export const setUsrbgBanners = equicord.native.setUsrbgBanners?.bind(equicord.native);
 export const profileBanners = equicord.native.profileBanners?.bind(equicord.native);
 export const setRelativeTimeFloor = equicord.native.setRelativeTimeFloor?.bind(equicord.native);
