@@ -131,7 +131,7 @@ struct Targets {
 }
 
 fn locate(image: &Image) -> Result<Targets, String> {
-    let folders = functions_referencing(image, b"rail-folder");
+    let folders = functions_referencing(image, b"guild-folder-media-badge");
     let menus = functions_referencing(image, b"folder-menu");
     let mut renderers = folders.intersection(&menus);
     let Some(&render) = renderers.next().filter(|_| renderers.next().is_none()) else {
@@ -151,6 +151,7 @@ fn locate(image: &Image) -> Result<Targets, String> {
     let mut folder_end = 0;
     let mut folder_fields = BTreeSet::new();
     let mut result = None;
+    let mut written = BTreeSet::new();
     flow::walk_with_output::<()>(image, render, end, |ins, state| {
         if let Op::Branch(otherwise) = ins.op
             && let Some(test) = state.test(ins)
@@ -178,6 +179,12 @@ fn locate(image: &Image) -> Result<Targets, String> {
             if pair.is_some() {
                 folder_fields.insert(offset + 8);
             }
+        }
+        if let Op::Store { mem, size, pair, .. } = ins.op
+            && mem.base.is_some_and(|base| state.value(base) == Value::Output)
+        {
+            let bytes = size as i64 * (1 + i64::from(pair.is_some()));
+            written.extend(mem.offset..mem.offset + bytes);
         }
         if let Op::Call(_) = ins.op
             && let Some(&(_, to)) = calls.iter().find(|&&(at, _)| at == ins.at)
@@ -208,7 +215,7 @@ fn locate(image: &Image) -> Result<Targets, String> {
             _ => break,
         };
     }
-    if output != gpui::locate::basics(image)?.into_any {
+    if output != gpui::locate::basics(image)?.into_any && !written.into_iter().eq(0..size_of::<Element>() as i64) {
         return Err("folder return is not an AnyElement".into());
     }
     let mut fields = ids.iter().filter_map(|(&(_, offset), uses)| {
