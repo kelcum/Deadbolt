@@ -2,13 +2,17 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::MaybeUninit;
 use std::ops::ControlFlow;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::Value as Json;
 
 use super::gateway::alloc_phoenix_string;
 use super::locate::{follow_tail_branches, functions_referencing};
 use crate::api::settings_model;
 use crate::api::state::channel_guild_id;
 use crate::plugin_api::context_menu::grow_size;
+use crate::plugins::natives;
 use crate::utils::arguments::{Refusal, forwards};
 use crate::utils::flow::{self, Holder, Returns, Value};
 use crate::utils::hook::Hook;
@@ -25,6 +29,7 @@ static PLAIN_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static NOTICE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static GROW_ONE: AtomicUsize = AtomicUsize::new(0);
 static HERE_TEXT: AtomicUsize = AtomicUsize::new(0);
+static ORDER: RwLock<Vec<u64>> = RwLock::new(Vec::new());
 
 thread_local! {
     static NODES: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
@@ -34,12 +39,15 @@ const MENTION: &str = "@someone";
 const DESCRIPTION: &str = "Mention someone randomly";
 
 const ROW: usize = 0x130;
+const ROW_USER_TAG: usize = 0;
+const ROW_USER: usize = 8;
 const ROW_LABEL: usize = 0x10;
 const ROW_TEXT: usize = 0x28;
 const ROW_DESCRIPTION: usize = 0x40;
 const ROW_NONE: [usize; 8] = [0x58, 0x70, 0x88, 0xa0, 0xb8, 0xd0, 0xe8, 0x108];
 const ROW_FLAGS: usize = 0x128;
 const ROW_KIND: usize = 0x12a;
+const USER: u8 = 0;
 const ROLE: u8 = 1;
 const HERE: u8 = 3;
 
@@ -213,6 +221,55 @@ fn check_rows(image: &Image, (start, end): (usize, usize)) -> Result<(), String>
         Some(offset) => Err(format!("option {offset:#x} is not read")),
         None => Ok(()),
     }
+}
+
+fn locate_user_rows(image: &Image, suggestions: &Suggestions) -> Result<usize, String> {
+    let mut reached = BTreeSet::from([suggestions.rows]);
+    for _ in 0..3 {
+        let next: Vec<usize> = reached
+            .iter()
+            .flat_map(|&f| image.callees(f, Callees::DIRECT_AND_SLOT_CALLS))
+            .collect();
+        reached.extend(next);
+    }
+    choose(
+        functions_referencing(image, b"\x02<@\xc0\x01>\0")
+            .into_iter()
+            .filter(|f| reached.contains(f)),
+        Survivors::One,
+        |f| {
+            let (start, end) = image.function_bounds(f).ok_or("no function bounds")?;
+            let mut stores: BTreeMap<i64, (u8, Value)> = BTreeMap::new();
+            flow::walk_outlined(image, Returns::ThroughOutput, start, end, |insn, state| {
+                match insn.op {
+                    Op::Store { src, pair, mem, size } => {
+                        if let Value::Stack(at) = state.address(mem, 0) {
+                            stores.insert(at, (size, state.operand(src)));
+                            if let Some(pair) = pair {
+                                stores.insert(at + i64::from(size), (size, state.value(pair)));
+                            }
+                        }
+                    }
+                    Op::Call(_) if state.argument(2) == Value::Constant(ROW as u64) => {
+                        if let Value::Stack(row) = state.argument(1) {
+                            return ControlFlow::Break(row);
+                        }
+                    }
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            })
+            .and_then(|row| {
+                let at = |offset: usize| stores.get(&(row + offset as i64)).copied();
+                (at(ROW_USER_TAG) == Some((8, Value::Constant(1)))
+                    && matches!(at(ROW_USER), Some((8, Value::Argument(_))))
+                    && at(ROW_KIND) == Some((1, Value::Constant(u64::from(USER)))))
+                .then_some(f)
+            })
+            .ok_or_else(|| format!("{f:#x} does not keep the user id at {ROW_USER:#x}"))
+        },
+    )
+    .named("user mention row")
 }
 
 pub fn locate_markup(image: &Image) -> Result<Markup, String> {
@@ -442,6 +499,22 @@ fn enabled() -> bool {
     settings_model::get_or("plugins.AtSomeone.enabled", false)
 }
 
+fn put_first(rows: &mut [[u8; ROW]], order: &[u64]) {
+    rows.sort_by_key(|row| {
+        let word = |at: usize| u64::from_le_bytes(std::array::from_fn(|i| row[at + i]));
+        let user = (row[ROW_KIND] == USER && word(ROW_USER_TAG) == 1).then(|| word(ROW_USER));
+        user.and_then(|user| order.iter().position(|&id| id == user))
+            .unwrap_or(order.len())
+    });
+}
+
+fn set_mention_order(args: &Json) -> Result<Json, String> {
+    let ids = args[0].as_array().ok_or("setMentionOrder expects an array of user ids")?;
+    *ORDER.write().unwrap_or_else(|err| err.into_inner()) =
+        ids.iter().filter_map(|id| id.as_str()?.parse().ok()).collect();
+    Ok(Json::Bool(true))
+}
+
 extern "C-unwind" fn suggest_detour(
     store: usize,
     channel: u64,
@@ -453,6 +526,11 @@ extern "C-unwind" fn suggest_detour(
     // SAFETY: set before the entry is patched.
     let original: Suggest = unsafe { std::mem::transmute(SUGGEST_TRAMP.load(Ordering::Acquire)) };
     let mut rows = original(store, channel, query, query_len, limit, options);
+    let order = ORDER.read().unwrap_or_else(|err| err.into_inner());
+    if !order.is_empty() && rows.len > 1 {
+        put_first(unsafe { std::slice::from_raw_parts_mut(rows.rows, rows.len) }, &order);
+    }
+    drop(order);
     if !enabled() || channel_guild_id(channel).is_none() {
         return rows;
     }
@@ -646,8 +724,15 @@ fn install_suggestions(image: &Image) -> Result<String, String> {
     // as the detour does.
     unsafe { Hook::install(found.rows, suggest_detour as *const () as usize, &SUGGEST_TRAMP) }
         .map_err(|e| format!("mention suggestions hook failed: {e}"))?;
+    let order = match locate_user_rows(image, &found) {
+        Ok(_) => {
+            natives::register("setMentionOrder", set_mention_order);
+            String::new()
+        }
+        Err(err) => format!(", no mention order: {err}"),
+    };
     Ok(format!(
-        "AtSomeone: hooked the mention suggestions at {:#x}",
+        "AtSomeone: hooked the mention suggestions at {:#x}{order}",
         found.rows - image.base
     ))
 }
@@ -707,6 +792,57 @@ pub fn install(image: &Image) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(tag: u64, id: u64, kind: u8) -> [u8; ROW] {
+        let mut row = [0; ROW];
+        row[ROW_USER_TAG..ROW_USER_TAG + 8].copy_from_slice(&tag.to_le_bytes());
+        row[ROW_USER..ROW_USER + 8].copy_from_slice(&id.to_le_bytes());
+        row[ROW_KIND] = kind;
+        row
+    }
+
+    #[test]
+    fn chosen_users_come_first_and_the_other_rows_keep_their_order() {
+        let before = [
+            row(1, 10, USER),
+            row(1, 11, USER),
+            row(1, 12, USER),
+            row(0, 12, HERE),
+            row(0, 11, ROLE),
+        ];
+        let mut rows = before;
+        put_first(&mut rows, &[12, 99, 11]);
+        assert!(rows == [before[2], before[1], before[0], before[3], before[4]]);
+        let mut rows = before;
+        put_first(&mut rows, &[99]);
+        assert!(rows == before);
+    }
+
+    #[test]
+    fn the_mention_order_skips_what_is_no_id_and_an_empty_list_clears_it() {
+        let order = || ORDER.read().unwrap().clone();
+        set_mention_order(&serde_json::json!([["848339671629299742", "nobody", 1, "1"]])).unwrap();
+        assert_eq!(order(), [848339671629299742, 1]);
+        assert!(set_mention_order(&serde_json::json!(["1"])).is_err());
+        assert_eq!(order(), [848339671629299742, 1]);
+        set_mention_order(&serde_json::json!([[]])).unwrap();
+        assert!(order().is_empty());
+    }
+
+    #[test]
+    fn finds_where_a_user_row_keeps_its_id() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let found = locate_suggestions(&image).and_then(|found| locate_user_rows(&image, &found));
+            if variable == "EQUICORD_TEST_PE" {
+                assert!(found.is_ok(), "{variable}: {found:?}");
+            } else if let Err(err) = found {
+                println!("{variable}: {err}");
+            }
+        }
+    }
 
     #[test]
     fn locates_the_mention_suggestions_and_markup() {

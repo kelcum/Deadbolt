@@ -152,6 +152,12 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - Relative time rounding
   - setRelativeTimeFloor: `<t:...:R>` timestamps round down on Linux and macOS, the inbox rounds down, and both update when the shown count changes
 
+- Reduced motion
+  - setReducedMotion: avatars, server icons, banners, decorations, nameplates, status emojis and role gradients stay still, also on hover, and move again once it is off
+
+- Mention order
+  - setMentionOrder: chosen users come first in the @ autocomplete of servers and DMs, and picking a moved row mentions that user
+
 - Member list banners
   - setMemberBanners on Linux and macOS, and in the member list of a group DM
 
