@@ -8746,8 +8746,8 @@ fn better_time_mention_offers_formats_for_the_last_expression() {
 
 #[test]
 fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url_cleaners() {
-    crate::api::state::reset();
     let mut rig = Rig::new();
+    crate::api::state::reset();
 
     // BetterTimeMention
     rig.builtin("BetterTimeMention");
