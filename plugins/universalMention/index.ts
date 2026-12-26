@@ -33,11 +33,19 @@ const dmUsers = new Map<string, string>(); // lower username -> id
 const globalUsers = new Map<string, string>(); // lower username -> id
 const guildUsers = new Map<string, Map<string, string>>(); // guildId -> (lower username/nick -> id)
 
+const handles = new Map<string, string>();
+
 function indexUser(target: Map<string, string>, id: unknown, username: unknown, globalName?: unknown, nick?: unknown): void {
     if (typeof id !== "string") return;
-    if (typeof username === "string" && username) target.set(username.toLowerCase(), id);
-    if (typeof globalName === "string" && globalName) target.set(globalName.toLowerCase(), id);
-    if (typeof nick === "string" && nick) target.set(nick.toLowerCase(), id);
+    if (typeof username === "string" && username) {
+        target.set(username.toLowerCase(), id);
+        handles.set(id, username.toLowerCase());
+    }
+    for (const alias of [globalName, nick]) {
+        if (typeof alias !== "string" || !alias) continue;
+        const key = alias.toLowerCase();
+        if (handles.get(target.get(key) ?? "") !== key) target.set(key, id);
+    }
 }
 
 function getGuildMap(guildId: string): Map<string, string> {
@@ -157,6 +165,7 @@ function clearUsers() {
     dmUsers.clear();
     globalUsers.clear();
     guildUsers.clear();
+    handles.clear();
 }
 
 function rewriteSegment(segment: string, currentGuildMap?: Map<string, string>): string {

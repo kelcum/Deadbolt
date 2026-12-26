@@ -213,13 +213,8 @@ function hydrateGuildVoiceStates(guild: Record<string, any> | undefined): void {
 function hydrateAllVoiceStates(clearFirst = true): void {
     if (clearFirst) clearAllUserVoice();
     if (!running) return;
-    const allVoiceStates = (VoiceStateStore as { voiceStates?: () => Record<string, any>[] }).voiceStates?.();
-    if (Array.isArray(allVoiceStates)) {
-        for (const vs of allVoiceStates) {
-            if (typeof vs?.user_id === "string" && typeof vs?.channel_id === "string" && vs.channel_id) {
-                syncUserVoice(vs.user_id, vs.channel_id);
-            }
-        }
+    for (const vs of VoiceStateStore.getVoiceStates()) {
+        if (vs.user_id && vs.channel_id) syncUserVoice(vs.user_id, vs.channel_id);
     }
     for (const g of GuildStore.getGuilds()) {
         hydrateGuildVoiceStates(g);

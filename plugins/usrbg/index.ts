@@ -52,6 +52,7 @@ definePlugin({
     },
     renderProfileSection: {
         priority: 100,
+        includeModal: true,
         async render({ userId }) {
             const token = generation;
             await pending;

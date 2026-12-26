@@ -1,7 +1,8 @@
 import { addMessagePopoverButton } from "@api/MessagePopover";
+import { isPluginEnabled } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
-import { definePluginSettings, migratePluginSettings } from "@api/Settings";
-import { FrecencyStore, GuildStore } from "@api/Stores";
+import { definePluginSettings, migratePluginSettings, Settings } from "@api/Settings";
+import { FrecencyStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
@@ -121,13 +122,18 @@ async function refreshButtons(attempt = 0) {
             label, tooltip: label, image, reactionEmoji: true,
             async onClick({ channelId, messageId }) {
                 if (!channelId || !messageId || !active) return;
-                const url = "/channels/" + channelId + "/messages/" + messageId + "/reactions/" + encodeURIComponent(value) + "/@me";
+                const url = "/channels/" + channelId + "/messages/" + messageId + "/reactions/" + encodeURIComponent(value);
                 if (pendingClicks.has(url)) return;
                 pendingClicks.add(url);
                 try {
-                    await RestAPI.put({ url });
+                    const burst = isPluginEnabled("SuperReactionTweaks") && Number(UserStore.getCurrentUser()?.premium_type ?? 0) > 0
+                        && (Settings.plugins.SuperReactionTweaks?.superReactByDefault ?? true);
+                    const existing = MessageStore.getMessage(channelId, messageId)?.reactions?.find((r: Record<string, any>) =>
+                        (r.emoji.id ? r.emoji.name + ":" + r.emoji.id : r.emoji.name) === value);
+                    if (burst ? existing?.me_burst : existing?.me) await RestAPI.del({ url: url + (burst ? "/1/@me" : "/@me") });
+                    else await RestAPI.put({ url: url + (burst ? "/@me?type=1" : "/@me") });
                 } catch {
-                    if (token === revision) showToast?.("Could not add reaction", "danger");
+                    if (token === revision) showToast?.("Could not update the reaction.", "danger");
                 } finally {
                     pendingClicks.delete(url);
                 }

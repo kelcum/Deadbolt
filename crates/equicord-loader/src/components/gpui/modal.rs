@@ -1113,7 +1113,7 @@ impl ViewRefusal {
     pub fn describe(&self) -> &'static str {
         match self {
             ViewRefusal::NotLocated => "the modal view functions were not located on this build",
-            ViewRefusal::NoWorkspace => "no workspace yet, open Equicord's Plugins page once first",
+            ViewRefusal::NoWorkspace => "no workspace yet, open Deadbolt's Plugins page once first",
             ViewRefusal::NotHooked => "App::push_effect is not hooked, nothing runs on the main thread",
             ViewRefusal::Busy => "too many requests are waiting for the main thread",
             ViewRefusal::NotOpen => "no plugin modal is open",

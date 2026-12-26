@@ -107,7 +107,7 @@ definePlugin({
             for (const link of extractPluginLinks(msg)) {
                 const name = Object.keys(plugins).find(p => p.toLowerCase() === link.name.toLowerCase());
                 const required = !!name && isPluginRequired(name);
-                const unavailable = "This plugin is unavailable in this build of Equicord.";
+                const unavailable = "This plugin is unavailable in this build of Deadbolt.";
                 nodes.push({
                     type: "card",
                     children: [{
@@ -117,7 +117,7 @@ definePlugin({
                             name
                                 ? { type: "button", id: `settings-${name}`, label: "", icon: "icons/Settings.svg", tooltip: "Settings", action: `settings:${name}` }
                                 : { type: "icon", icon: "icons/Warning.svg", tooltip: unavailable },
-                            ...(required ? [{ type: "icon" as const, icon: "icons/Lock.svg", tooltip: "Equicord requires this plugin." }] : []),
+                            ...(required ? [{ type: "icon" as const, icon: "icons/Lock.svg", tooltip: "Deadbolt requires this plugin." }] : []),
                             {
                                 type: "switch",
                                 id: `card-${link.name}`,
@@ -174,7 +174,7 @@ definePlugin({
             const modal = openModal({
                 title: "Vencord Support Channel Warning",
                 size: "sm",
-                body: { type: "text", text: "Before asking for help. Check updates and if this issue is actually caused by Equicord!" },
+                body: { type: "text", text: "Before asking for help. Check updates and if this issue is actually caused by Deadbolt!" },
                 footer: [
                     { label: "Okay continue", variant: "secondary", action: "cancel" },
                     { label: "Equicord Support", variant: "primary", action: "confirm" },

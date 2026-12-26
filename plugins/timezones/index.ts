@@ -77,6 +77,7 @@ function openZonePicker(userId: string, displayName: string) {
                 else if (formatTimeForZone(selected)) localZones[userId] = selected;
                 else return;
                 void persistLocalZones().catch(() => showToast?.("Could not save local timezones.", "critical"));
+                refreshMessageDecorations();
                 modal.close();
                 return;
             } else return;
@@ -488,8 +489,8 @@ definePlugin({
         let targetUserId = typeof message.author?.id === "string" ? message.author.id : "";
         if (!targetUserId) return null;
         const meId = UserStore.getCurrentUser()?.id;
-        if (settings.store.recipientTimezoneInDms && meId && targetUserId === meId && channel?.type === 1 && Array.isArray(channel.recipients) && channel.recipients.length > 0) {
-            const recip = channel.recipients[0];
+        if (settings.store.recipientTimezoneInDms && meId && targetUserId === meId && channel?.type === 1) {
+            const recip = channel.recipients?.[0] ?? channel.recipient_ids?.[0];
             const recipId = typeof recip === "string" ? recip : (recip?.id ? String(recip.id) : "");
             if (recipId) targetUserId = recipId;
         }

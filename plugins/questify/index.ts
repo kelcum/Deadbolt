@@ -959,7 +959,8 @@ function formatQuestsList(rawQuests: any[], checkNew: boolean = false): { count:
             const enrolled = Boolean(q?.user_status?.enrolled_at ?? q?.userStatus?.enrolledAt);
             const completed = Boolean(q?.user_status?.completed_at ?? q?.userStatus?.completedAt);
             if (!id || completed) continue;
-            if (settings.store.autoCompleteQuests && !activeAutoCompletes.has(id)) {
+            if (settings.store.autoCompleteQuests && canAutoComplete(q, ignored)
+                && (settings.store.autoCompleteQuestsSimultaneously || !activeAutoCompletes.size && sequentialTimer === null)) {
                 void startAutoComplete(q);
                 if (!settings.store.autoCompleteQuestsSimultaneously) break;
             } else if (settings.store.autoEnrollQuests && !enrolled) {
