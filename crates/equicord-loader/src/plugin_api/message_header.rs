@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::api::SharedString;
 use crate::components::gpui;
 use crate::plugin_api::extensions;
-use crate::utils::flow::{self, Holder, Value};
+use crate::utils::flow::{self, Holder, Test, Value};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Image, Slots, Survivors, choose};
-use crate::utils::ops::{Op, Target};
+use crate::utils::image::{Arm64Jumps, Callees, Image, Slots, Survivors, choose};
+use crate::utils::ops::{Cond, Op, Target};
 use crate::utils::sys::is_plausible_ptr;
 
 use super::native_accessories::runtime::decorations_box;
@@ -25,15 +25,26 @@ pub struct HeaderTarget {
     pub message: usize,
 }
 
+impl HeaderTarget {
+    fn forwarded(&self) -> impl Iterator<Item = (usize, usize)> {
+        [(self.assembler, 2), (self.append, 2)]
+            .into_iter()
+            .chain(self.styles.iter().map(|&style| (style, 1)))
+    }
+}
+
 type Assemble = extern "C-unwind" fn(usize, *mut u8) -> usize;
 type Layout = extern "C-unwind" fn(usize, usize, usize, *mut usize) -> usize;
+type SpacedLayout = extern "C-unwind" fn(usize, usize, usize, usize, *mut usize) -> usize;
 type Append = extern "C-unwind" fn(usize, usize) -> usize;
 type Style = extern "C-unwind" fn(usize) -> usize;
 
-static ASSEMBLE: AtomicUsize = AtomicUsize::new(0);
+const COPIES: usize = 3;
+
+static ASSEMBLE: [AtomicUsize; COPIES] = [const { AtomicUsize::new(0) }; COPIES];
 static COZY: AtomicUsize = AtomicUsize::new(0);
 static COMPACT: AtomicUsize = AtomicUsize::new(0);
-static TARGET: OnceLock<HeaderTarget> = OnceLock::new();
+static TARGETS: OnceLock<Vec<HeaderTarget>> = OnceLock::new();
 
 fn called(image: &Image, target: Target) -> Option<usize> {
     match target {
@@ -43,18 +54,60 @@ fn called(image: &Image, target: Target) -> Option<usize> {
     }
 }
 
-pub fn locate(image: &Image) -> Result<HeaderTarget, String> {
+pub fn locate(image: &Image) -> Result<Vec<HeaderTarget>, String> {
     let referencing = |needle: &[u8]| crate::patches::locate::functions_referencing(image, needle);
     let both = |first: &[u8], second: &[u8]| -> Vec<usize> {
         referencing(first).intersection(&referencing(second)).copied().collect()
     };
-    let builder =
-        choose(both(b"\x0fmessage-author-", b"username-badges"), Survivors::One, Ok).named("message header builder")?;
-    let assembler =
-        choose(both(b"message-time-line", b"name-colon"), Survivors::One, Ok).named("message header assembler")?;
+    let builders = both(b"\x0fmessage-author-", b"username-badges");
+    let assemblers = both(b"message-time-line", b"name-colon");
+    if !(1..=COPIES).contains(&builders.len()) || builders.len() != assemblers.len() {
+        return Err(format!(
+            "message header builders and assemblers do not pair up ({} and {} matches)",
+            builders.len(),
+            assemblers.len()
+        ));
+    }
     let template =
         choose(image.find(b"\x0fmessage-author-"), Survivors::One, Ok).named("message author id template")?;
+    let mut targets: Vec<HeaderTarget> = Vec::new();
+    for builder in builders {
+        let mut rule = Callees::CALLS;
+        rule.arm64.jumps = Arm64Jumps::Skipped;
+        let called = image.callees(builder, rule);
+        let assembler = choose(
+            assemblers.iter().copied().filter(|at| called.contains(at)),
+            Survivors::One,
+            Ok,
+        )
+        .named("message header assembler")?;
+        let target = locate_copy(image, builder, assembler, template)?;
+        if let Some(first) = targets.first()
+            && (targets.iter().any(|other| other.assembler == assembler)
+                || [target.compact, target.tag, target.compact_slot, target.message]
+                    != [first.compact, first.tag, first.compact_slot, first.message]
+                || target.styles.len() != first.styles.len()
+                || box_calls(image, target.append)? != box_calls(image, first.append)?)
+        {
+            return Err("message header copies differ".to_owned());
+        }
+        targets.push(target);
+    }
+    Ok(targets)
+}
 
+fn box_calls(image: &Image, append: usize) -> Result<[usize; 2], String> {
+    let (from, to) = image
+        .function_bounds(append)
+        .ok_or("message header append bounds missing")?;
+    let calls = image.calls_in(from, to);
+    let [(_, node), (_, reserve), ..] = calls[..] else {
+        return Err("message header append does not reach the box".to_owned());
+    };
+    Ok([node, reserve])
+}
+
+fn locate_copy(image: &Image, builder: usize, assembler: usize, template: usize) -> Result<HeaderTarget, String> {
     let (from, to) = image
         .function_bounds(builder)
         .ok_or("message header builder bounds missing")?;
@@ -117,7 +170,27 @@ pub fn locate(image: &Image) -> Result<HeaderTarget, String> {
     let mut styling = false;
     let mut tag = None;
     let mut compact_slot = None;
+    let mut appended: Vec<(usize, usize)> = Vec::new();
+    let mut checked: Option<(i64, usize)> = None;
+    let mut wrapped: Vec<(usize, usize)> = Vec::new();
     flow::walk::<()>(image, from, to, |insn, state| {
+        if let Op::Branch(absent) = insn.op {
+            checked = match state.test(insn) {
+                Some(Test {
+                    lhs:
+                        Value::Loaded {
+                            from: Holder::Argument(1),
+                            offset,
+                            size: 8,
+                        },
+                    rhs: Value::Constant(0),
+                    and: false,
+                    size: 8,
+                    cond: Cond::Equal,
+                }) => Some((offset, absent)),
+                _ => None,
+            };
+        }
         if compact.is_empty()
             && matches!(insn.op, Op::Load { size: 1, .. } | Op::Compare { .. })
             && let Some(mem) = insn.mem
@@ -136,12 +209,22 @@ pub fn locate(image: &Image) -> Result<HeaderTarget, String> {
             return ControlFlow::Continue(());
         };
         let callee = called(image, target);
+        if let Some((offset, absent)) = checked
+            && state.argument(0)
+                == (Value::Loaded {
+                    from: Holder::Argument(1),
+                    offset,
+                    size: 8,
+                })
+        {
+            wrapped.push((offset as usize, absent));
+        }
         if styling {
             let chained = match state.argument(0) {
                 Value::Argument(0) => styles.is_empty(),
                 Value::Returned(previous) => previous.is_some() && previous == styles.last().copied(),
                 _ => false,
-            };
+            } && matches!(state.argument(1), Value::Argument(1) | Value::SecondReturned(_));
             match callee.filter(|_| chained) {
                 Some(style) => styles.push(style),
                 None => styling = false,
@@ -154,6 +237,7 @@ pub fn locate(image: &Image) -> Result<HeaderTarget, String> {
         } = state.argument(1)
             && let Some(callee) = callee
         {
+            appended.push((offset as usize, callee));
             if insn.at < time_line {
                 tag = Some((offset as usize, callee));
             }
@@ -166,9 +250,21 @@ pub fn locate(image: &Image) -> Result<HeaderTarget, String> {
     let [compact] = compact[..] else {
         return Err("compact flag of the message header parts not found".to_owned());
     };
-    let (Some((tag, append)), Some((compact_slot, compact_append))) = (tag, compact_slot) else {
+    let (Some((mut tag, append)), Some((compact_slot, compact_append))) = (tag, compact_slot) else {
         return Err("message header tag or compact slot not found".to_owned());
     };
+    if tag == compact_slot
+        && let [(offset, absent)] = wrapped[..]
+        && appended.contains(&(offset, append))
+        && image
+            .calls_in(absent, time_line)
+            .iter()
+            .filter(|&&(_, callee)| callee == append)
+            .count()
+            == 1
+    {
+        tag = offset;
+    }
     if append != compact_append || tag == compact_slot || styles.is_empty() {
         return Err("message header slots are not appended the same way".to_owned());
     }
@@ -340,7 +436,7 @@ fn timestamp_calls(image: &Image) -> Result<([usize; 2], usize), String> {
     Ok(([a, b], target))
 }
 
-pub fn locate_layouts(image: &Image) -> Result<[usize; 2], String> {
+pub fn locate_layouts(image: &Image) -> Result<([usize; 2], usize), String> {
     let referencing = |needle: &[u8]| crate::patches::locate::functions_referencing(image, needle);
     let headers = referencing(b"message-time-text");
     let mut layouts = Vec::new();
@@ -353,23 +449,31 @@ pub fn locate_layouts(image: &Image) -> Result<[usize; 2], String> {
                 && let Value::Stack(_) = state.argument(0)
                 && let Value::Returned(_) = state.argument(1)
                 && let Value::Returned(_) = state.argument(2)
-                && let Value::Stack(_) = state.argument(3)
+                && let Some(nodes) = [3, 4].into_iter().find(|&n| matches!(state.argument(n), Value::Stack(_)))
                 && let Some(layout) = called(image, target)
-                && !layouts.contains(&layout)
+                && !layouts.contains(&(layout, nodes))
             {
-                layouts.push(layout);
+                layouts.push((layout, nodes));
             }
             ControlFlow::Continue(())
         });
     }
     let taking = |count: u64| {
         choose(
-            layouts.iter().copied().filter(|&layout| {
+            layouts.iter().copied().filter(|&(layout, from_argument)| {
                 let Some((from, to)) = image.function_bounds(layout) else {
                     return false;
                 };
                 let (mut body, mut name, mut nodes) = (None, None, None);
+                let mut read = false;
                 flow::walk::<()>(image, from, to, |insn, state| {
+                    if let Op::Load { mem, .. } = insn.op
+                        && let Some(base) = mem.base
+                        && mem.accessed() == 0
+                        && state.value(base) == Value::Argument(from_argument as u8)
+                    {
+                        read = true;
+                    }
                     let Op::Call(target) = insn.op else {
                         return ControlFlow::Continue(());
                     };
@@ -385,16 +489,18 @@ pub fn locate_layouts(image: &Image) -> Result<[usize; 2], String> {
                     }
                     ControlFlow::Continue(())
                 });
-                nodes == Some(Value::Constant(count))
+                read && nodes == Some(Value::Constant(count))
             }),
             Survivors::One,
             Ok,
         )
     };
-    Ok([
-        taking(4).named("cozy message header layout")?,
-        taking(3).named("compact message header layout")?,
-    ])
+    let (cozy, nodes) = taking(4).named("cozy message header layout")?;
+    let (compact, compact_nodes) = taking(3).named("compact message header layout")?;
+    if nodes != compact_nodes {
+        return Err("message header layouts take their nodes differently".to_owned());
+    }
+    Ok(([cozy, compact], nodes))
 }
 
 extern "C-unwind" fn cozy(style: usize, body: usize, name: usize, nodes: *mut usize) -> usize {
@@ -413,11 +519,27 @@ extern "C-unwind" fn compact(style: usize, body: usize, name: usize, nodes: *mut
     }
 }
 
+extern "C-unwind" fn spaced_cozy(style: usize, body: usize, name: usize, spaced: usize, nodes: *mut usize) -> usize {
+    // SAFETY: the trampoline is stored before the entry is patched, and `nodes` is the array of the layout.
+    unsafe {
+        decorate_row(nodes, false);
+        std::mem::transmute::<usize, SpacedLayout>(COZY.load(Ordering::Acquire))(style, body, name, spaced, nodes)
+    }
+}
+
+extern "C-unwind" fn spaced_compact(style: usize, body: usize, name: usize, spaced: usize, nodes: *mut usize) -> usize {
+    // SAFETY: the trampoline is stored before the entry is patched, and `nodes` is the array of the layout.
+    unsafe {
+        decorate_row(nodes, true);
+        std::mem::transmute::<usize, SpacedLayout>(COMPACT.load(Ordering::Acquire))(style, body, name, spaced, nodes)
+    }
+}
+
 unsafe fn decorate_row(nodes: *mut usize, compact: bool) {
     let (channel, message) = RENDERING_ROW.take();
     if channel != 0
         && message != 0
-        && let Some(target) = TARGET.get()
+        && let Some([target, ..]) = TARGETS.get().map(Vec::as_slice)
         && gpui::is_ready()
         && extensions::has_visible_slot(RowKind::Decoration.slot())
     {
@@ -426,10 +548,10 @@ unsafe fn decorate_row(nodes: *mut usize, compact: bool) {
     }
 }
 
-extern "C-unwind" fn assemble(header: usize, parts: *mut u8) -> usize {
+extern "C-unwind" fn assemble<const COPY: usize>(header: usize, parts: *mut u8) -> usize {
     // SAFETY: the trampoline is stored before the entry is patched.
-    let original: Assemble = unsafe { std::mem::transmute(ASSEMBLE.load(Ordering::Acquire)) };
-    if let Some(target) = TARGET.get()
+    let original: Assemble = unsafe { std::mem::transmute(ASSEMBLE[COPY].load(Ordering::Acquire)) };
+    if let Some(target) = TARGETS.get().and_then(|targets| targets.get(COPY))
         && gpui::is_ready()
         && extensions::has_visible_slot(RowKind::Decoration.slot())
     {
@@ -491,33 +613,39 @@ unsafe fn place(target: &HeaderTarget, slot: *mut usize, channel: u64, message: 
 
 pub(super) fn install(image: &Image) -> Result<(), String> {
     use crate::utils::arguments::forwards;
-    let target = locate(image)?;
-    let [cozy_layout, compact_layout] = locate_layouts(image)?;
-    for (function, count) in [
-        (target.assembler, 2),
-        (target.append, 2),
-        (cozy_layout, 4),
-        (compact_layout, 4),
-    ]
-    .into_iter()
-    .chain(target.styles.iter().map(|&style| (style, 1)))
+    let targets = locate(image)?;
+    let ([cozy_layout, compact_layout], nodes) = locate_layouts(image)?;
+    for (function, count) in [(cozy_layout, nodes + 1), (compact_layout, nodes + 1)]
+        .into_iter()
+        .chain(targets.iter().flat_map(HeaderTarget::forwarded))
     {
         forwards(image, function, count).map_err(|refusal| refusal.describe("message header"))?;
     }
-    let assembler = target.assembler;
-    TARGET
-        .set(target)
+    let assemblers: Vec<usize> = targets.iter().map(|target| target.assembler).collect();
+    TARGETS
+        .set(targets)
         .map_err(|_| "message header already prepared".to_owned())?;
-    // SAFETY: the assembler takes the header node and the parts pointer, the layouts a style, two nodes and
-    // the node array. All return the node, checked above.
-    let hooks = unsafe {
-        [
-            Hook::install(assembler, assemble as *const () as usize, &ASSEMBLE)?,
-            Hook::install(cozy_layout, cozy as *const () as usize, &COZY)?,
-            Hook::install(compact_layout, compact as *const () as usize, &COMPACT)?,
-        ]
+    let [cozy_detour, compact_detour] = if nodes == 4 {
+        [spaced_cozy as *const () as usize, spaced_compact as *const () as usize]
+    } else {
+        [cozy as *const () as usize, compact as *const () as usize]
     };
-    std::mem::forget(hooks);
+    // SAFETY: the assembler takes the header node and the parts pointer, the layouts a style, two nodes,
+    // a flag on newer builds and the node array. All return the node, checked above.
+    unsafe {
+        let detours: [Assemble; COPIES] = [assemble::<0>, assemble::<1>, assemble::<2>];
+        let hooks: Vec<(usize, usize, &AtomicUsize)> = assemblers
+            .into_iter()
+            .zip(detours)
+            .zip(&ASSEMBLE)
+            .map(|((assembler, detour), trampoline)| (assembler, detour as *const () as usize, trampoline))
+            .chain([
+                (cozy_layout, cozy_detour, &COZY),
+                (compact_layout, compact_detour, &COMPACT),
+            ])
+            .collect();
+        Hook::install_all(&hooks).map_err(|(_, error)| error)?;
+    }
     HEADER_DECORATIONS.store(true, Ordering::Release);
     #[cfg(target_arch = "x86_64")]
     let time_entry = build_time;
@@ -684,10 +812,10 @@ mod tests {
                 continue;
             };
             let found = locate(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
-            let [cozy, compact] = locate_layouts(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
-            for (function, count) in [(found.assembler, 2), (found.append, 2), (cozy, 4), (compact, 4)]
+            let ([cozy, compact], nodes) = locate_layouts(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+            for (function, count) in [(cozy, nodes + 1), (compact, nodes + 1)]
                 .into_iter()
-                .chain(found.styles.iter().map(|&style| (style, 1)))
+                .chain(found.iter().flat_map(HeaderTarget::forwarded))
             {
                 crate::utils::arguments::forwards(&image, function, count)
                     .unwrap_or_else(|refusal| panic!("{fixture}: {}", refusal.describe("message header")));
@@ -696,11 +824,18 @@ mod tests {
             let (sites, builder) = timestamp_calls(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
             pins.list("time_calls", sites.map(|site| Address(site - image.base)));
             pins.address("time_builder", builder);
-            pins.pin("assembler", Address(found.assembler - image.base));
             pins.pin("cozy_layout", Address(cozy - image.base));
             pins.pin("compact_layout", Address(compact - image.base));
-            pins.pin("append", Address(found.append - image.base));
-            pins.list("styles", found.styles.iter().map(|style| Address(style - image.base)));
+            for (at, found) in found.iter().enumerate() {
+                let name = |name: &str| if at == 0 { name.to_owned() } else { format!("{name}_{at}") };
+                pins.pin(&name("assembler"), Address(found.assembler - image.base));
+                pins.pin(&name("append"), Address(found.append - image.base));
+                pins.list(
+                    &name("styles"),
+                    found.styles.iter().map(|style| Address(style - image.base)),
+                );
+            }
+            let found = &found[0];
             pins.pin("compact_offset", Offset(found.compact));
             pins.pin("tag_offset", Offset(found.tag));
             pins.pin("compact_slot_offset", Offset(found.compact_slot));
