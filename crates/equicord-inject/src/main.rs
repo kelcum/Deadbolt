@@ -293,6 +293,8 @@ enum SetupError {
     ExeWrite(std::path::PathBuf, std::io::Error),
     Write(&'static str, std::io::Error),
     Brand(String),
+    PutBack(Box<SetupError>),
+    NotPutBack(Box<SetupError>, std::io::Error),
 }
 
 #[cfg(windows)]
@@ -319,6 +321,11 @@ impl std::fmt::Display for SetupError {
             SetupError::ExeWrite(exe, err) => write!(f, "could not write {}: {err}", exe.display()),
             SetupError::Write(what, err) => write!(f, "could not write {what}: {err}"),
             SetupError::Brand(err) => write!(f, "{err}. Nothing was changed"),
+            SetupError::PutBack(err) => write!(f, "{err}. Everything was put back as it was before"),
+            SetupError::NotPutBack(err, undo) => write!(
+                f,
+                "{err}. Not everything could be put back ({undo}). Close Discord Phoenix and run this again"
+            ),
         }
     }
 }
@@ -433,11 +440,113 @@ impl SavedFlags {
 }
 
 #[cfg(windows)]
+fn patiently<T>(mut attempt: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    for _ in 0..20 {
+        match attempt() {
+            Err(err)
+                if matches!(
+                    err.raw_os_error(),
+                    Some(ACCESS_DENIED | SHARING_VIOLATION | LOCK_VIOLATION)
+                ) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(250))
+            }
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+#[cfg(windows)]
+fn open_to_write(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    patiently(|| std::fs::OpenOptions::new().read(true).write(true).open(path))
+}
+
+#[cfg(windows)]
+struct Before {
+    exe: std::path::PathBuf,
+    files: Vec<(std::path::PathBuf, Option<Vec<u8>>)>,
+    parts: Vec<(u64, Vec<u8>)>,
+}
+
+#[cfg(windows)]
+impl Before {
+    fn take(
+        app: &std::path::Path,
+        exe: &std::path::Path,
+        patching: &mut std::fs::File,
+        flags: Option<&load_config::LoadFlags>,
+    ) -> Result<Before, SetupError> {
+        use std::io::Read;
+        let mut files = Vec::new();
+        for name in [
+            "version.dll",
+            load_config::RECORD,
+            load_config::BRANDING_RECORD,
+            load_config::BRANDING_NAME,
+            load_config::BRANDING_ICON,
+        ] {
+            let path = app.join(name);
+            let mut bytes = Vec::new();
+            let kept = match open_to_write(&path).and_then(|mut file| file.read_to_end(&mut bytes)) {
+                Ok(_) => Some(bytes),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(SetupError::Write(name, err)),
+            };
+            files.push((path, kept));
+        }
+        let flags = flags.map(|flags| (flags.offset.0, flags.value.0.to_le_bytes().to_vec()));
+        let resources = branding::resource_section(patching).ok().flatten();
+        Ok(Before {
+            exe: exe.to_owned(),
+            files,
+            parts: flags
+                .into_iter()
+                .chain(resources.map(|(_, offset, bytes)| (offset, bytes)))
+                .collect(),
+        })
+    }
+
+    fn put_back(&self) -> std::io::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        let exe = open_to_write(&self.exe).and_then(|mut exe| {
+            for (offset, bytes) in &self.parts {
+                exe.seek(SeekFrom::Start(*offset))?;
+                exe.write_all(bytes)?;
+            }
+            exe.sync_all()
+        });
+        self.files.iter().fold(exe, |done, (path, kept)| {
+            let put = match kept {
+                Some(bytes) if std::fs::read(path).is_ok_and(|now| now == *bytes) => Ok(()),
+                Some(bytes) => {
+                    let mut staged = path.clone().into_os_string();
+                    staged.push(".before");
+                    std::fs::write(&staged, bytes).and_then(|()| patiently(|| std::fs::rename(&staged, path)))
+                }
+                None => match patiently(|| std::fs::remove_file(path)) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    removed => removed,
+                },
+            };
+            done.and(put)
+        })
+    }
+
+    fn undo(&self, err: SetupError) -> SetupError {
+        match self.put_back() {
+            Ok(()) => SetupError::PutBack(err.into()),
+            Err(undo) => SetupError::NotPutBack(err.into(), undo),
+        }
+    }
+}
+
+#[cfg(windows)]
 fn open_for_patching(exe: &std::path::Path) -> Result<std::fs::File, SetupError> {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(exe)
+    open_to_write(exe)
         .map_err(|err| SetupError::ExeNotWritable(exe.to_owned(), err))
 }
 
@@ -457,7 +566,7 @@ fn write_flags(
 
 #[cfg(windows)]
 fn remove_if_present(path: &std::path::Path, what: &'static str) -> Result<(), SetupError> {
-    match std::fs::remove_file(path) {
+    match patiently(|| std::fs::remove_file(path)) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(SetupError::Write(what, err)),
         _ => Ok(()),
     }
@@ -474,12 +583,25 @@ fn install(
     }
     let exe = phoenix_exe(app)?;
     let flags = load_config::load_flags(&exe).ok_or_else(|| SetupError::LoadFlagsNotFound(exe.clone()))?;
-    let val = flags.value;
     let mut patching = open_for_patching(&exe)?;
+    let before = Before::take(app, &exe, &mut patching, Some(&flags))?;
+    install_steps(app, loader, brand, &exe, &flags, patching).map_err(|err| before.undo(err))
+}
+
+#[cfg(windows)]
+fn install_steps(
+    app: &std::path::Path,
+    loader: &std::path::Path,
+    brand: Option<&brand::Brand>,
+    exe: &std::path::Path,
+    flags: &load_config::LoadFlags,
+    mut patching: std::fs::File,
+) -> Result<Installed, SetupError> {
+    let val = flags.value;
     branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Equicord branding backup", err))?;
     let staged = app.join("version.dll.new");
     std::fs::copy(loader, &staged)
-        .and_then(|_| std::fs::rename(&staged, app.join("version.dll")))
+        .and_then(|_| patiently(|| std::fs::rename(&staged, app.join("version.dll"))))
         .map_err(|err| {
             let _ = std::fs::remove_file(&staged);
             SetupError::Write("version.dll", err)
@@ -487,17 +609,17 @@ fn install(
     if val.allows_app_dir() {
         drop(patching);
         if let Some(brand) = brand {
-            branding::install(app, &exe, brand).map_err(|err| SetupError::Write("Equicord branding", err))?;
+            branding::install(app, exe, brand).map_err(|err| SetupError::Write("Equicord branding", err))?;
         }
         return Ok(Installed::AlreadyAllowsAppDir);
     }
     std::fs::write(app.join(load_config::RECORD), flags.record())
         .map_err(|err| SetupError::Write(load_config::RECORD, err))?;
     let patched = val.with_app_dir();
-    write_flags(&exe, &mut patching, flags.offset, patched)?;
+    write_flags(exe, &mut patching, flags.offset, patched)?;
     drop(patching);
     if let Some(brand) = brand {
-        branding::install(app, &exe, brand).map_err(|err| SetupError::Write("Equicord branding", err))?;
+        branding::install(app, exe, brand).map_err(|err| SetupError::Write("Equicord branding", err))?;
     }
     Ok(Installed::Patched { from: val, to: patched })
 }
@@ -505,11 +627,25 @@ fn install(
 #[cfg(windows)]
 fn uninstall(app: &std::path::Path) -> Result<Option<Uninstalled>, SetupError> {
     let exe = phoenix_exe(app)?;
-    let bak = app.join(load_config::RECORD);
-    let saved = std::fs::read_to_string(&bak)
+    let saved = std::fs::read_to_string(app.join(load_config::RECORD))
         .ok()
         .and_then(|text| SavedFlags::parse(&text));
     let mut patching = open_for_patching(&exe)?;
+    let flags = load_config::load_flags(&exe);
+    if saved.is_some() && flags.is_none() {
+        return Err(SetupError::LoadFlagsNotFound(exe));
+    }
+    let before = Before::take(app, &exe, &mut patching, flags.as_ref())?;
+    uninstall_steps(app, exe, saved, patching).map_err(|err| before.undo(err))
+}
+
+#[cfg(windows)]
+fn uninstall_steps(
+    app: &std::path::Path,
+    exe: std::path::PathBuf,
+    saved: Option<SavedFlags>,
+    mut patching: std::fs::File,
+) -> Result<Option<Uninstalled>, SetupError> {
     branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Equicord branding backup", err))?;
     remove_if_present(&app.join("version.dll"), "version.dll")?;
     let outcome = if let Some(saved) = saved {
@@ -528,7 +664,7 @@ fn uninstall(app: &std::path::Path) -> Result<Option<Uninstalled>, SetupError> {
     } else {
         None
     };
-    remove_if_present(&bak, load_config::RECORD)?;
+    remove_if_present(&app.join(load_config::RECORD), load_config::RECORD)?;
     Ok(outcome)
 }
 
@@ -829,6 +965,115 @@ mod tests {
         assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
         assert!(!app.join("version.dll").exists());
         assert!(!app.join(load_config::RECORD).exists());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    fn with_unreadable_resources(mut exe: Vec<u8>) -> Vec<u8> {
+        exe[0x188..0x18E].copy_from_slice(b".rsrc\0");
+        exe
+    }
+
+    fn contents(app: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(app)
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                let name = entry.file_name().into_string().unwrap();
+                (name, std::fs::read(entry.path()).unwrap())
+            })
+            .collect()
+    }
+
+    fn release_soon(held: std::fs::File) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(held);
+        })
+    }
+
+    #[test]
+    fn an_install_that_fails_at_its_last_step_puts_everything_back() {
+        let (app, loader) = app_with("undo-install", &with_unreadable_resources(shipped()));
+        let fresh = contents(&app);
+        assert!(install(&app, &loader, Some(&EQUICORD)).is_err());
+        assert_eq!(contents(&app), fresh);
+
+        install(&app, &loader, None).unwrap();
+        std::fs::write(app.join(load_config::BRANDING_NAME), b"Mine").unwrap();
+        std::fs::write(&loader, b"newer loader").unwrap();
+        let installed = contents(&app);
+        assert!(install(&app, &loader, Some(&EQUICORD)).is_err());
+        assert_eq!(contents(&app), installed);
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn an_uninstall_with_a_locked_loader_changes_nothing() {
+        let (app, loader) = app_with("undo-uninstall", &shipped());
+        install(&app, &loader, None).unwrap();
+        std::fs::write(app.join(load_config::BRANDING_NAME), b"Mine").unwrap();
+        let installed = contents(&app);
+        let running = hold_like_a_running_image(&app.join("version.dll"));
+        assert!(uninstall(&app).is_err());
+        drop(running);
+        assert_eq!(contents(&app), installed);
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn a_lock_that_goes_away_soon_is_waited_for() {
+        let (app, loader) = app_with("brief-lock", &shipped());
+        let exe = app.join("Discord.exe");
+        let release = release_soon(hold_like_a_running_image(&exe));
+        install(&app, &loader, None).unwrap();
+        release.join().unwrap();
+        let release = release_soon(hold_like_a_running_image(&app.join("version.dll")));
+        std::fs::write(&loader, b"newer loader").unwrap();
+        install(&app, &loader, None).unwrap();
+        release.join().unwrap();
+        assert_eq!(std::fs::read(app.join("version.dll")).unwrap(), b"newer loader");
+        let release = release_soon(hold_like_a_running_image(&exe));
+        uninstall(&app).unwrap();
+        release.join().unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), shipped());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn a_real_discord_is_branded_again_while_its_exe_keeps_getting_locked() {
+        let Some(discord) = std::env::var_os("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let (app, loader) = app_with("real-lock", b"");
+        let exe = app.join("Discord.exe");
+        std::fs::copy(discord, &exe).unwrap();
+        let shipped = std::fs::read(&exe).unwrap();
+        install(&app, &loader, Some(&EQUICORD)).unwrap();
+        let installed = std::fs::read(&exe).unwrap();
+        assert!(installed != shipped);
+
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stop, target) = (done.clone(), exe.clone());
+        let scanner = std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let held = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ)
+                    .open(&target);
+                if held.is_ok() {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    drop(held);
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+            }
+        });
+        let again = install(&app, &loader, Some(&EQUICORD));
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        scanner.join().unwrap();
+        again.unwrap();
+        assert!(std::fs::read(&exe).unwrap() == installed);
+        uninstall(&app).unwrap();
+        assert!(std::fs::read(&exe).unwrap() == shipped);
         std::fs::remove_dir_all(&app).unwrap();
     }
 
